@@ -421,7 +421,9 @@ where
     });
     grounds.fencer.release();
     // The status the wait published last: the host's agent turns it over through `Fleet::statuses`.
-    if let Some(status) = status.take() {
+    let status = status.take();
+    cell.period_published.set(status.is_some());
+    if let Some(status) = status {
         let mut published = cell.published.borrow_mut();
         published.retain(|(host, _)| *host != of.host);
         published.push((of.host, status));
@@ -1285,9 +1287,10 @@ impl Fleet<'_> {
 
     /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read
     /// returned to its client, the volume record first and then the shard record: the member waits as the standby
-    /// they name, or reads another role and publishes no `Standby`. A period whose shard read returned no value
-    /// leaves the status as it is. Both a view period of the waits and a takeover's period with its witness publish
-    /// through it.
+    /// they name, or reads another role and publishes no `Standby`. A period whose shard read returned no value, and
+    /// one whose returned records do not decode as the cell's volume and shard records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness publish
+    /// through it. A period whose records name the member standby and whose production wait published no status at
+    /// that target counts in `HostLog::unpublished_waits`.
     pub(super) fn publish_read(&mut self, at: usize, member: usize, returned: &RefCell<Returned>) {
         let placement = self.cells[at].placement;
         let read = {
@@ -1300,10 +1303,22 @@ impl Fleet<'_> {
             return;
         };
         let host = self.topology.members[member].host;
-        let volume = VolumeRecord::decode(&volume.value).expect("a stored volume record");
-        let shard = self.cells[at].decoded(&shard);
+        // A reply that does not decode as the cell's own records reads no role, as the production wait refuses it.
+        let volume = VolumeRecord::decode(&volume.value).ok();
+        let volume = volume.filter(|volume| volume.volume == placement.volume);
+        let shard = ShardRecord::decode(&shard.value).ok();
+        let shard = shard.filter(|shard| shard.shard == placement.shard);
+        let (Some(volume), Some(shard)) = (volume, shard) else {
+            return;
+        };
         if reads_standby(host, &volume, &shard) {
-            self.cells[at].waiting = Some((member, Target::of(&shard), shard.active));
+            // STANDBY-PUBLISHES: a period whose role read names the host standby publishes that read's status.
+            let target = Target::of(&shard);
+            let published = self.cells[at].period_published.get()
+                && (self.cells[at].published.borrow().iter())
+                    .any(|(of, status)| *of == host && status.target == Some(target));
+            self.log.unpublished_waits += u32::from(!published);
+            self.cells[at].waiting = Some((member, target, shard.active));
         } else {
             self.end_wait(at, member);
         }

@@ -1705,6 +1705,29 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         refused.contains("the recovery share's NO_RESERVE is armed"),
         "{refused}"
     );
+    use crate::storage::page_coverage::SHRINKS;
+    use crate::storage::warm_sim::{
+        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+    };
+    type Control = std::thread::LocalKey<std::cell::Cell<bool>>;
+    let controls: [(&Control, &str); 7] = [
+        (&SHRINKS, "the coverage merge's SHRINKS is armed"),
+        (
+            &HOLD_SKIPS_RESTORE,
+            "the warm load's HOLD_SKIPS_RESTORE is armed",
+        ),
+        (&REFUSE_ABSENT, "the warm load's REFUSE_ABSENT is armed"),
+        (&RETAIN_ABSENT, "the warm load's RETAIN_ABSENT is armed"),
+        (&OVER_RESERVE, "the warm load's OVER_RESERVE is armed"),
+        (&NO_QUEUE, "the suffix's NO_QUEUE is armed"),
+        (&FLOORLESS, "the suffix's FLOORLESS is armed"),
+    ];
+    for (control, name) in controls {
+        control.with(|armed| armed.set(true));
+        let refused = message(&|| play(&config, || panic!("a draw preceded the guard check")));
+        control.with(|armed| armed.set(false));
+        assert!(refused.contains(name), "{name}: {refused}");
+    }
 
     assert!(run(&config).is_ok(), "an unarmed run is admitted");
 
@@ -2407,6 +2430,55 @@ fn the_attach_closed_witness_needs_the_committed_end_of_a_host_the_loop_ended() 
     foreign.evidence.pair_reads.clear();
     let unrun = Verdict::Unrun("witness attach-ended missing");
     assert_eq!(hosts::expected(&foreign), unrun);
+}
+
+/// The attach-closed witness binds the committed end to H1, the host the loop's `End` step names: the report keeps
+/// H1's `End` log, its history cut before the version that ends H1's attach, with the last kept version followed by
+/// one in which the owner H0's live entry turns `Ended` at its own sequence number in place while H1 stays live. That
+/// version ends an attach in place, H0's, so the witness reads `Unrun` by its commit side alone.
+#[test]
+fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_witness() {
+    use crate::failover::records::{EventKind, Host, VolumeRecord};
+    let closed = passing(&Config::attach_closed(1));
+    assert_eq!(hosts::expected(&closed), Verdict::Pass);
+    let volume = closed.shards[hosts::ATTACH_CELL].placement.volume;
+    let at = (closed.evidence.volume_histories.iter()).position(|(of, _)| *of == volume);
+    let at = at.expect("s2's volume history");
+    let (h0, h1) = (Host::new(1001).unwrap(), Host::new(1002).unwrap());
+    let shard = hosts::ATTACH_CELL as u32 + 1;
+    let ends_h1 = |entry: &(u32, super::reconcile::Reclaim, u64)| {
+        *entry == (shard, super::reconcile::Reclaim::End, h1.get())
+    };
+    assert!(
+        closed.recon.reclaims.iter().any(ends_h1),
+        "the loop's End of H1"
+    );
+    let mut swapped = closed.clone();
+    let versions = &mut swapped.evidence.volume_histories[at].1;
+    let ending_of = |versions: &[(u64, VolumeRecord)]| {
+        (1..=versions.len()).find(|&len| oracles::attach_ended(&versions[..len], h1))
+    };
+    let h1_ends = ending_of(versions).expect("the version that ends H1's attach");
+    versions.truncate(h1_ends - 1);
+    let (version, mut last) = versions.last().expect("a version before H1's end").clone();
+    let seq = last.live(h0).expect("H0's live attach");
+    assert!(last.live(h1).is_some(), "H1 is live before its end");
+    let own = (last.events.iter_mut()).filter(|event| event.seq == seq && event.host == h0);
+    own.for_each(|event| event.kind = EventKind::Ended);
+    assert_eq!(last.live(h0), None);
+    versions.push((version + 1, last));
+    assert!(oracles::attach_ended(versions, h0));
+    assert!(!oracles::attach_ended(versions, h1));
+    assert!(
+        swapped.recon.reclaims.iter().any(ends_h1),
+        "H1's End log stays"
+    );
+    // The reads of the versions the edit changed would fail their binding first; the edit judges the witness alone.
+    swapped.evidence.pair_reads.clear();
+    assert_eq!(
+        hosts::expected(&swapped),
+        Verdict::Unrun("witness attach-ended missing")
+    );
 }
 
 /// The attach-closed witness reads the committed history of s2's volume and the loop's log, both bound to the host

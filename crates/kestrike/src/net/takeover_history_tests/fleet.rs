@@ -871,7 +871,7 @@ impl Config {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v42-findings";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v43-held-recovery-findings";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1545,9 +1545,9 @@ fn play(config: &Config, draws: impl FnOnce() -> Draws) -> Result<Report, Stoppe
 ///
 /// # Panics
 ///
-/// When the thread's `checkpoint::PLANT`, recovery `PARK` or write guard is armed, before `draws` runs: the
-/// first two change what a recovery does and the run's identity encodes neither, and a fleet tenure serves with
-/// the guard unarmed. On a GET the driver's own client refuses for local pressure.
+/// When a thread-local test control that `refuse_armed_controls` names is armed on the thread, before `draws`
+/// runs: each changes what a recovery, a load, a tenure, an agent or the zone loop does, and the run's identity
+/// encodes none of them. On a GET the driver's own client refuses for local pressure.
 fn play_within(
     config: &Config,
     draws: impl FnOnce() -> Draws,
@@ -1688,7 +1688,12 @@ impl Drop for IgnoredShare {
     }
 }
 
-/// Panics by name when a thread-local test control that a fleet run would reach is armed on the calling thread.
+/// Panics by name when one of these thread-local test controls is armed on the calling thread, each read by a
+/// fleet run's recoveries, warm loads, serving tenures, host agents or zone loop: `checkpoint::PLANT`, the recovery
+/// helpers' `PARK`, the zone loop's `LOST_PROBERS_COUNTED`, the fencer's `KEEPS_COMMAND`, the write guard, the host
+/// agent and serving duties plants, the coverage plants `ACK_ON_UNKNOWN`, `UNBOUND_REPLIES` and `SHRINKS`, the
+/// recovery share's `IGNORE` and `NO_RESERVE`, the warm load's `HOLD_SKIPS_RESTORE`, `REFUSE_ABSENT`,
+/// `RETAIN_ABSENT` and `OVER_RESERVE`, and the suffix's `NO_QUEUE` and `FLOORLESS`.
 fn refuse_armed_controls() {
     let plant = crate::storage::checkpoint::PLANT.with(std::cell::Cell::get);
     assert!(plant.is_none(), "checkpoint::PLANT is armed: {plant:?}");
@@ -1707,10 +1712,29 @@ fn refuse_armed_controls() {
     assert!(!planted, "a host agent plant is armed: {planted}");
     let planted = crate::host::duties::tests::armed();
     assert!(!planted, "a serving duties plant is armed: {planted}");
-    use crate::storage::page_coverage::{ACK_ON_UNKNOWN, UNBOUND_REPLIES};
+    use crate::storage::page_coverage::{ACK_ON_UNKNOWN, SHRINKS, UNBOUND_REPLIES};
     let planted =
         ACK_ON_UNKNOWN.with(std::cell::Cell::get) || UNBOUND_REPLIES.with(std::cell::Cell::get);
     assert!(!planted, "a coverage plant is armed: {planted}");
+    let shrinks = SHRINKS.with(std::cell::Cell::get);
+    assert!(!shrinks, "the coverage merge's SHRINKS is armed: {shrinks}");
+    use crate::storage::warm_sim::{
+        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+    };
+    let warm = [
+        ("HOLD_SKIPS_RESTORE", &HOLD_SKIPS_RESTORE),
+        ("REFUSE_ABSENT", &REFUSE_ABSENT),
+        ("RETAIN_ABSENT", &RETAIN_ABSENT),
+        ("OVER_RESERVE", &OVER_RESERVE),
+    ];
+    for (name, control) in warm {
+        let armed = control.with(std::cell::Cell::get);
+        assert!(!armed, "the warm load's {name} is armed: {armed}");
+    }
+    for (name, control) in [("NO_QUEUE", &NO_QUEUE), ("FLOORLESS", &FLOORLESS)] {
+        let armed = control.with(std::cell::Cell::get);
+        assert!(!armed, "the suffix's {name} is armed: {armed}");
+    }
     let ignored = crate::storage::IGNORE_SHARE.with(std::cell::Cell::get);
     assert!(!ignored, "the recovery share's IGNORE is armed: {ignored}");
     let unreserved = crate::storage::NO_RESERVE_SHARE.with(std::cell::Cell::get);
@@ -1785,8 +1809,9 @@ struct Cell {
     waits: Vec<(u64, u64)>,
     /// The exit of each view period of the shard's standby wait that ended other than `Exit::Stopped`.
     wait_exits: Vec<String>,
-    /// The status the shard's standby process published: the member, and the target and active volume of the shard
-    /// record version its last role read returned while that read named it standby. Three role reads set it: the one of
+    /// Which process waits as the shard's standby, and at what target: the member, and the target and active volume of
+    /// the shard record version its last role read returned while that read named it standby. `Fleet::statuses`
+    /// states the status that process sends. Three role reads set it: the one of
     /// a view period of its wait (`Fleet::standby_waits`), the one of a takeover's period with its witness that ends
     /// `Exit::Stopped` (`Fleet::take_over`, through `Fleet::publish_read`), and the one of an incarnation that waits
     /// (`Fleet::publish_role`). The host's agent reads it as a `Standby` status until the process holds the shard, its
@@ -1826,6 +1851,8 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
+    /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
+    period_published: std::cell::Cell<bool>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
     fresh_refused: bool,
@@ -1977,6 +2004,7 @@ impl Cell {
             device_holds: BTreeSet::new(),
             keeps: std::cell::Cell::new(false),
             published: std::cell::RefCell::default(),
+            period_published: std::cell::Cell::new(false),
             cold: false,
             fresh_refused: false,
             fresh_unread: None,

@@ -26,7 +26,7 @@ use super::super::super::recovery::checkpoint::{Checkpoint, encode};
 pub(crate) use super::super::super::recovery::delta_replay::{
     PLANT as REPLAY_PLANT, Plant as ReplayPlant,
 };
-pub(crate) use super::super::super::recovery::suffix::FLOORLESS;
+pub(crate) use super::super::super::recovery::suffix::{FLOORLESS, NO_QUEUE};
 use super::super::super::recovery::{LoadRefusal, session_at};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
@@ -40,6 +40,7 @@ use super::super::super::{
 use super::super::bootstrap_tests::submitted;
 use super::super::clock_tests::pair_of;
 use super::super::gate_fixture::{self, Reserving, ZeroClock};
+pub(crate) use super::super::helpers::OVER_RESERVE;
 use super::super::helpers::PARK;
 use super::tests::{live, tick, units};
 pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};

@@ -417,6 +417,84 @@ fn the_quorum_loss_scenario_fires_its_set_with_quorum_unreachable() {
     assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"quorum-unreachable")));
 }
 
+/// The quorum-loss witnesses bind to H4's outage. The run's `quorum-unreachable` run of s2 starts while H4 is down,
+/// and H5's recovery of s2 became active after H4's return. The report altered so that every such run of s2 starts
+/// at H4's return reads the blocker witness `Unrun`, and the report altered so that H5's recovery of s2 became
+/// active one round before H4's return reads the takeover witness `Unrun`, with the alarm rows and the takeover log
+/// unchanged.
+#[test]
+fn the_quorum_loss_witnesses_read_unrun_outside_h4s_outage() {
+    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let down = report.hosts.fired[1].expect("H4's crash");
+    assert_eq!(
+        report.hosts.fired[0],
+        Some(down),
+        "H0 and H4 crash together"
+    );
+    let back = down + hosts::QUORUM_DOWN_ROUNDS;
+    let s2 = hosts::QUORUM_CELL as u32 + 1;
+    let quorum = crate::failover::zone_loop::status::Blocker::QuorumUnreachable;
+    let runs: Vec<_> = (report.recon.runs.iter())
+        .filter(|&&(shard, blocker, ..)| shard == s2 && blocker == quorum)
+        .collect();
+    assert!(
+        runs.iter()
+            .any(|&&(_, _, from, _)| (down..back).contains(&from)),
+        "{runs:?}"
+    );
+    let mut late = report.clone();
+    for run in &mut late.recon.runs {
+        if (run.0, run.1) == (s2, quorum) {
+            run.2 = back;
+        }
+    }
+    assert_eq!(
+        hosts::expected(&late),
+        Verdict::Unrun(hosts::QUORUM_UNREACHABLE)
+    );
+    let standby = report.evidence.histories[hosts::QUORUM_CELL].1[0].standby;
+    let mut early = report.clone();
+    let recoveries = &mut early.shards[hosts::QUORUM_CELL].recoveries;
+    let taken = (recoveries.iter_mut()).filter(|recovery| Some(recovery.host) == standby);
+    let mut altered = 0;
+    for recovery in taken {
+        assert!(recovery.rounds >= hosts::QUORUM_DOWN_ROUNDS, "{recovery:?}");
+        recovery.rounds = hosts::QUORUM_DOWN_ROUNDS - 1;
+        altered += 1;
+    }
+    assert_eq!(altered, 1, "H5's one recovery of s2");
+    assert_eq!(
+        hosts::expected(&early),
+        Verdict::Unrun("witness takeovers missing")
+    );
+}
+
+/// The quorum-loss takeover witness judges the takeover's own recovery, H5's first recovery of s2. Control: the
+/// report altered so that this recovery became active one round before H4's return, followed by a later recovery of
+/// s2 by H5 that counts `QUORUM_DOWN_ROUNDS` rounds after a crash, reads the takeover witness `Unrun`, with the
+/// takeover log unchanged. The later recovery alone, appended to the unaltered report, leaves the verdict `Pass`.
+#[test]
+fn control_an_early_takeover_with_a_later_recovery_of_h5_fails_the_quorum_loss_takeover_witness() {
+    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let standby = report.evidence.histories[hosts::QUORUM_CELL].1[0].standby;
+    let recoveries = &report.shards[hosts::QUORUM_CELL].recoveries;
+    let taken = (recoveries.iter()).position(|recovery| Some(recovery.host) == standby);
+    let taken = taken.expect("H5's recovery of s2");
+    let later = recoveries[taken];
+    assert!(later.after_crash && later.rounds >= hosts::QUORUM_DOWN_ROUNDS);
+    let mut restarted = report.clone();
+    restarted.shards[hosts::QUORUM_CELL].recoveries.push(later);
+    assert_eq!(hosts::expected(&restarted), Verdict::Pass);
+    let mut early = restarted;
+    early.shards[hosts::QUORUM_CELL].recoveries[taken].rounds = hosts::QUORUM_DOWN_ROUNDS - 1;
+    assert_eq!(
+        hosts::expected(&early),
+        Verdict::Unrun("witness takeovers missing")
+    );
+}
+
 /// The report's digest covers the alarm log: an edit of one sealed byte, of either refused-seal count or of the
 /// scripted mark changes it.
 #[test]
