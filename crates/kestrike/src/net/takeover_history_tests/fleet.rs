@@ -45,7 +45,9 @@
 //!
 //! Once `Live`, every tenure runs the production serving duties, `host::Duties::turn` after each owner poll of a
 //! fleet round over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
-//! fault actor (`duty_actor`) inside its holder host's outages (`HostOut`): a record view every `DUTY_VIEW_US`, the
+//! fault actor (`duty_actor`) inside its holder host's outages (`HostOut`), and whose control plane lists the attachments
+//! the fleet publishes each round (`plane`): a record view every `DUTY_VIEW_US`, an attachment listing every five views,
+//! the owner's drop of the ended pairs its reclaim returns, the
 //! tenure open's Confirm and suffix reservation, suffix steps and the coverage write of each held INVALIDATE. The
 //! workload helpers that wait for a FILL, an INVALIDATE's acknowledgement or the duties' open step the tenure's owner
 //! and duties inside one fleet round while the other actors wait. Each turn also reads the tenure's recovery line once
@@ -106,6 +108,7 @@ pub(crate) mod handoff;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
+pub(crate) mod plane;
 pub(crate) mod reconcile;
 pub(crate) mod topology;
 pub(crate) mod volumes;
@@ -283,10 +286,13 @@ pub(crate) enum Plant {
     /// (`zone_loop::plan::LOST_PROBERS_COUNTED`) for the whole run, so its status names no `quorum-unreachable`
     /// blocker for a lost owner whose standby cannot gather a quorum. The plant counts as planted for the whole run.
     LostProbersCounted,
+    /// The serving duties of every tenure of the shard at the index run with no control plane, so their polls carry
+    /// no listing, read `Unobserved`, and the owner's reclaim selects no ended pair to drop.
+    Unlisted,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 38] = [
+    pub(crate) const ALL: [Self; 39] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -325,6 +331,7 @@ impl Plant {
         Self::UncommittedPairs,
         Self::UnrefusedHold,
         Self::LostProbersCounted,
+        Self::Unlisted,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -368,6 +375,7 @@ impl Plant {
             Self::UncommittedPairs => 97,
             Self::UnrefusedHold => 98,
             Self::LostProbersCounted => 99,
+            Self::Unlisted => 105,
         }
     }
 }
@@ -871,7 +879,7 @@ impl Config {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v43-held-recovery-findings";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v44-plane";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1036,6 +1044,9 @@ pub(crate) struct DutyLog {
     pub(crate) torn: Vec<(u32, Tenure, bool)>,
     /// The tenures whose recovery line the serving turn read, by shard.
     pub(crate) lines: Vec<(u32, Tenure)>,
+    /// The duties' listing calls through their control plane, by volume: those answered with a listing, then those
+    /// that failed.
+    pub(crate) listings: Vec<(crate::failover::records::VolumeId, (u64, u64))>,
 }
 
 /// What the faulted boot tenure of a store-result scenario did: its tenure, whether a write took the armed fault
@@ -1239,14 +1250,15 @@ impl Report {
         ];
         let duties = &self.duties;
         lines.push(format!(
-            "fleet: {id} duties opened {} acknowledged {} reads {} writes {} exits {:?} torn {:?} lines {:?}",
+            "fleet: {id} duties opened {} acknowledged {} reads {} writes {} exits {:?} torn {:?} lines {:?} listings {:?}",
             duties.opened,
             duties.acknowledged,
             duties.reads,
             duties.writes,
             duties.exits,
             duties.torn,
-            duties.lines
+            duties.lines,
+            duties.listings
         ));
         if self.config.scenario.hosted() {
             let log = &self.hosts;
@@ -1345,12 +1357,13 @@ impl Report {
         if self.config.zoned() {
             let zones = &self.zones;
             lines.push(format!(
-                "fleet: {id} zones down {:?} returned {} unplaced {:?} impaired {:?} down-writes {} down-calls {} other-moved {:?} other-censuses {:?} restarts {:?} deposed {:?} acknowledged {} fence-writes {} settled-in {:?} admissions {}",
+                "fleet: {id} zones down {:?} returned {} unplaced {:?} impaired {:?} down-writes {} down-releases {} down-calls {} other-moved {:?} other-censuses {:?} restarts {:?} deposed {:?} acknowledged {} fence-writes {} settled-in {:?} admissions {}",
                 zones.down,
                 zones.returned,
                 zones.unplaced,
                 zones.impaired,
                 zones.down_writes,
+                zones.down_releases,
                 zones.down_calls,
                 zones.other_moved,
                 zones.other_censuses,
@@ -2390,6 +2403,8 @@ struct Fleet<'c> {
     /// One zone double per zone of a fleet whose reconcilers run, in zone order: instance and attachment listings,
     /// attach requests and the hosts' sealed reports.
     zones: Vec<crate::failover::zone_loop::tests::world::World>,
+    /// The attachment listings the serving duties' control plane reads, which [`Fleet::publish_listings`] refreshes.
+    listings: plane::Listings,
     /// The run's decisions while the hosts run, which the reconcilers' rounds draw from.
     draws: Option<Draws>,
     draw_refusal: Option<Refusal>,
@@ -2425,6 +2440,8 @@ struct Fleet<'c> {
     admissions: Vec<oracles::Admission>,
     /// The reads and the writes of every tenure's serving duties, by key.
     duty_counts: DutyCounts,
+    /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
+    duty_drops: DutyDrops,
     /// The stale read the serving duties' store serves next, and whether it served one.
     stale_read: StaleRead,
     /// Each serving-duty write whose reply was unknown, by key, with whether it changed the value it conditioned on.
@@ -2653,6 +2670,7 @@ impl<'c> Fleet<'c> {
             peak_roles: Vec::new(),
             recon: ReconLog::default(),
             zones: Vec::new(),
+            listings: plane::Listings::default(),
             draws: None,
             draw_refusal: None,
             tallied: Default::default(),
@@ -2672,6 +2690,7 @@ impl<'c> Fleet<'c> {
             returns: Vec::new(),
             admissions: Vec::new(),
             duty_counts: DutyCounts::default(),
+            duty_drops: DutyDrops::default(),
             stale_read: StaleRead::default(),
             duty_unknowns: DutyUnknowns::default(),
             faulted: None,
@@ -3130,6 +3149,7 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.publish_listings();
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
                 && self.stepping(slot)
@@ -3585,6 +3605,7 @@ impl<'c> Fleet<'c> {
         let holder = self.topology.members[cell.holder];
         let holder = holder_on(cell.placement.volume, holder.host, holder.instance);
         serving.duties = Some(Box::new(self.duties_of(at, serving, holder)));
+        self.planted |= self.config.planted_at(Plant::Unlisted, at);
         self.arm_duties(at, tenure);
         let serving = live[at].as_mut().expect("the recovered tenure");
         serving.client.session(serving.turn * ROUND_US);
@@ -3752,8 +3773,9 @@ impl<'c> Fleet<'c> {
 
     /// The serving duties of cell `at`'s `Live` tenure `serving`, held by `holder`: an inline lane over a store client
     /// of the cell's own duty actor ([`duty_actor`]) inside the outage windows of the cell's holder host
-    /// ([`HostOut`]), a watermark log of its own, which starts empty, and the tenure's storage; no attachment listing,
-    /// the suffix bounds of the World's own suffix open ([`super::suffix_bounds`]) and [`duty_periods`] over the
+    /// ([`HostOut`]), a watermark log of its own, which starts empty, and the tenure's storage; a control plane over
+    /// the fleet's [`plane::Listings`], which [`Fleet::publish_listings`] refreshes; the suffix bounds of the World's
+    /// own suffix open ([`super::suffix_bounds`]) and [`duty_periods`] over the
     /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block. The
     /// duties of a cell in [`Fleet::capturing`] run under [`capture_policy`] and publish checkpoints; every other
     /// cell's duties run with no capture policy and publish none.
@@ -3785,6 +3807,10 @@ impl<'c> Fleet<'c> {
         };
         let periods = duty_periods(&self.cells[at].world.bounds);
         let bounds = super::suffix_bounds();
+        self.publish_listings();
+        let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
+        let plane = (!self.config.planted_at(Plant::Unlisted, at))
+            .then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
         let duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
@@ -3792,7 +3818,7 @@ impl<'c> Fleet<'c> {
             ),
             lane,
             records,
-            None,
+            plane,
             bounds,
             periods,
         );
@@ -3804,6 +3830,40 @@ impl<'c> Fleet<'c> {
             Ok(duties) => duties,
             Err(refused) => panic!("cell {at}'s duties refused the capture policy: {refused:?}"),
         }
+    }
+
+    /// Publishes what the serving duties' control plane lists from now on: each zone double's volumes with their
+    /// attachment records, or in a fleet with no zone double each cell's volume with its seeded attachments, and the
+    /// members inside an outage window of the fault script's current round.
+    fn publish_listings(&self) {
+        use crate::failover::attachments::Unlisted;
+        let out: BTreeSet<u32> = match self.config.scenario.hosted() {
+            true => {
+                let faults = self.faults.store.borrow();
+                (0..self.hosts.len() as u32)
+                    .filter(|&member| faults.out(member))
+                    .collect()
+            }
+            false => BTreeSet::new(),
+        };
+        if !self.zones.is_empty() {
+            let listed = (self.zones.iter()).flat_map(|double| {
+                let failed = double.faults.attachments;
+                (double.volumes.iter()).map(move |listed| {
+                    let attachments = (!failed).then(|| listed.attachments.clone());
+                    (listed.volume, attachments.ok_or(Unlisted))
+                })
+            });
+            self.listings.publish(listed, out);
+            return;
+        }
+        let members = &self.topology.members;
+        let seeded = (self.cells.iter()).map(|cell| {
+            let attached = cell.attached().into_iter();
+            let listed = attached.map(|member| members[member].instance.as_str().to_owned());
+            (cell.placement.volume, Ok(listed.collect()))
+        });
+        self.listings.publish(seeded, out);
     }
 
     /// `hosts_requests` subtracts reconciler, enrollment, host agent record-view, serving-duty, and local standby-wait
@@ -3835,6 +3895,7 @@ impl<'c> Fleet<'c> {
             - duty.shard
             - duty.other
             - duty.writes
+            - duty.drops
     }
 
     fn standby_client(
@@ -3849,6 +3910,7 @@ impl<'c> Fleet<'c> {
             inner: DutyCounted {
                 inner: self.store.clone(),
                 counts: counts.keys.clone(),
+                drops: DutyDrops::default(),
                 unknowns: DutyUnknowns::default(),
                 stale: StaleRead::default(),
             },
@@ -3868,6 +3930,7 @@ impl<'c> Fleet<'c> {
         DutyCounted {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
+            drops: self.duty_drops.clone(),
             unknowns: self.duty_unknowns.clone(),
             stale: StaleRead::default(),
         }
@@ -3876,18 +3939,23 @@ impl<'c> Fleet<'c> {
     /// The serving duties' requests on cell `at`'s records as the untouched-shard check reads them, with zero rounds.
     fn duty_views(&self, at: usize) -> oracles::Views {
         let counts = self.duty_counts.borrow();
+        let drops = self.duty_drops.borrow();
         let cell = &self.cells[at];
         let mut views = oracles::Views::default();
         for key in cell.keys() {
             let Some(&(reads, writes)) = counts.get(&key) else {
                 continue;
             };
-            views.writes += writes;
-            match key {
-                Key::Volume(_) => views.volume += reads,
-                Key::Shard(_) => views.shard += reads,
-                _ => views.other += reads,
-            }
+            // A volume-record write that is no drop of ended pairs counts with the shard-record and page writes.
+            let dropped = drops.get(&key).copied().unwrap_or(0);
+            let read = match key {
+                Key::Volume(_) => &mut views.volume,
+                Key::Shard(_) => &mut views.shard,
+                _ => &mut views.other,
+            };
+            *read += reads;
+            views.drops += dropped;
+            views.writes += writes - dropped;
         }
         views
     }
@@ -3924,6 +3992,7 @@ impl<'c> Fleet<'c> {
                     shard: now.shard - then.shard,
                     other: now.other - then.other,
                     writes: now.writes - then.writes,
+                    drops: now.drops - then.drops,
                     rounds: self.round - neighbor.round,
                 },
                 waits: (!self.hosts.is_empty())
@@ -4206,6 +4275,7 @@ impl<'c> Fleet<'c> {
                         });
                         lines.collect()
                     },
+                    listings: self.listings.calls(),
                 }
             },
             alarm_log: self.alarms.clone(),
@@ -4532,6 +4602,28 @@ fn duties_acknowledged(world: &mut World, serving: &mut Serving<'_>, n: u8) -> b
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
+/// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key.
+pub(crate) type DutyDrops = std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, u64>>>;
+
+/// Whether `written` is an owner's drop of ended pairs from the volume record `read`: both decode, and `written` is
+/// `read` with one recorded pair or more removed, each pinning an `Ended` entry of `read`, and nothing else changed,
+/// as `VolumeRecord::dropped` builds it.
+fn drops_ended_pairs(read: &[u8], written: &[u8]) -> bool {
+    let (Ok(read), Ok(written)) = (VolumeRecord::decode(read), VolumeRecord::decode(written))
+    else {
+        return false;
+    };
+    let kept =
+        |recorded: &&crate::failover::records::RecordedPair| written.pairs.contains(recorded);
+    let removed = read.pairs.len() - read.pairs.iter().filter(kept).count();
+    let ended = (read.ended_pairs()).filter(|recorded| !written.pairs.contains(recorded));
+    let rest = VolumeRecord {
+        pairs: read.pairs.iter().filter(kept).copied().collect(),
+        ..read.clone()
+    };
+    removed > 0 && ended.count() == removed && rest == written
+}
+
 /// Each serving-duty write whose reply was unknown, by key, with whether its value differs from the value at the
 /// version it conditioned on: a Confirm writes the viewed value back, and a suffix reservation changes it.
 pub(crate) type DutyUnknowns = std::rc::Rc<std::cell::RefCell<Vec<(Key, bool)>>>;
@@ -4566,13 +4658,16 @@ pub(crate) enum Stale {
 }
 
 /// Counts each read and each write it forwards in `counts`, by key: the store of a tenure's serving duties and of a
-/// standby wait's view period, which aims no stale read. Each
+/// standby wait's view period, which aims no stale read. Each exact write of a volume record that drops ended pairs
+/// from the committed version its condition names ([`drops_ended_pairs`]) also counts in `drops`, whether it commits
+/// or loses that version to a later write. Each
 /// write whose reply is unknown joins `unknowns`. While `stale` aims at a shard and a record kind, the next read of
 /// such a record of the shard that holds two committed versions or more returns the earlier version [`Stale`] names,
 /// clears the aim and marks the stale read served.
 pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
+    pub(crate) drops: DutyDrops,
     pub(crate) unknowns: DutyUnknowns,
     pub(crate) stale: StaleRead,
 }
@@ -4616,9 +4711,13 @@ impl Store for DutyCounted {
                     .map(|item| item.value.clone())
             }
         };
+        let (Write::Create(value) | Write::Exact { value, .. }) = write;
+        let read = (conditioned.as_deref()).filter(|_| matches!(key, Key::Volume(_)));
+        if read.is_some_and(|read| drops_ended_pairs(read, value)) {
+            *self.drops.borrow_mut().entry(*key).or_default() += 1;
+        }
         let outcome = self.inner.write(key, write);
         if outcome == Outcome::Unknown {
-            let (Write::Create(value) | Write::Exact { value, .. }) = write;
             let changed = conditioned.as_ref() != Some(value);
             self.unknowns.borrow_mut().push((*key, changed));
         }
@@ -4687,11 +4786,30 @@ const DUTY_ACTORS: u32 = 1 << 16;
 /// The record view period of a fleet tenure's duties, in microseconds on the owner's poll timeline: three rounds.
 pub(crate) const DUTY_VIEW_US: u64 = 3 * ROUND_US;
 
-/// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing period of ten views that no listing
-/// uses, and store and listing deadlines of one microsecond, which `Periods::new` admits under the fleet's bounds.
+/// The duties' listing deadline: an inline lane runs a listing at its submission, and the duties adopt its
+/// completion at a later turn, one round later when no other completion is ahead of it and two rounds later when one
+/// is. A paused host's tenure takes no turn and its clock stands still, so a pause neither makes a listing late nor
+/// counts toward the duties' hold of it.
+const DUTY_LISTING_DEADLINE_US: u64 = 2 * ROUND_US;
+
+/// The duties' listing period, five view periods.
+const DUTY_LISTING_US: u64 = 5 * DUTY_VIEW_US;
+
+/// The longest span a tenure's duties hold a listing under [`duty_periods`], as `host::duties::Periods::new` bounds
+/// it: the listing period, the listing deadline, the longer of the listing and store deadlines, and one store call.
+fn duty_listing_hold_us() -> u64 {
+    let periods = duty_periods(&reconcile::bounds());
+    let (listing, store) = (periods.listing_deadline_us(), periods.store_deadline_us());
+    DUTY_LISTING_US + listing + listing.max(store) + store
+}
+
+/// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing every [`DUTY_LISTING_US`], a store deadline of
+/// one microsecond and a listing deadline of [`DUTY_LISTING_DEADLINE_US`], which `Periods::new` admits under the
+/// fleet's bounds.
 fn duty_periods(bounds: &crate::failover::bounds::Bounds) -> crate::host::duties::Periods {
+    let deadlines = (1, DUTY_LISTING_DEADLINE_US);
     let periods =
-        crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, 10 * DUTY_VIEW_US, (1, 1));
+        crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, DUTY_LISTING_US, deadlines);
     periods.expect("the fleet's duty periods")
 }
 

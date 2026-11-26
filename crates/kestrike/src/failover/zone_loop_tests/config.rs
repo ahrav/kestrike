@@ -725,3 +725,46 @@ fn the_host_hold_is_exceeded_only_above_its_fraction() {
     assert!(!half.exceeded_by(usize::MAX / 2, usize::MAX));
     assert!(half.exceeded_by(usize::MAX / 2 + 1, usize::MAX));
 }
+
+/// Under the production floor the test seam refuses and admits what `validate` does: the default configuration, a
+/// settle time at the floor, one microsecond above it, a settle time of one microsecond, and an attach stuck time
+/// under its settle time each read the same from both.
+#[test]
+fn the_settle_floor_seam_under_the_production_floor_judges_as_validate() {
+    let changes: [fn(&mut ZoneConfig); 5] = [
+        |_| {},
+        |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US,
+        |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US + 1,
+        |c| c.detach_settle_us = 1,
+        |c| c.attach_stuck_us = c.attach_settle_us - 1,
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        let mut config = config_of(8);
+        change(&mut config);
+        let validated = config
+            .clone()
+            .validate()
+            .map(|bounds| bounds.config().clone());
+        let seamed = (config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US))
+            .map(|bounds| bounds.config().clone());
+        assert_eq!(seamed, validated, "change {at}");
+    }
+    let at_floor = |c: &mut ZoneConfig| c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
+    assert_eq!(refusal(at_floor), ConfigRefusal::DetachSettle);
+}
+
+/// The seam refuses a settle time at or under the floor it is given and admits one a microsecond above it.
+#[test]
+fn the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor() {
+    const FLOOR_US: u64 = 3_500;
+    let judged = |settle_us: u64| {
+        let mut config = config_of(8);
+        config.detach_settle_us = settle_us;
+        config
+            .validate_under_settle_floor(FLOOR_US)
+            .map(|bounds| bounds.config().detach_settle_us)
+    };
+    assert_eq!(judged(FLOOR_US), Err(ConfigRefusal::DetachSettle));
+    assert_eq!(judged(FLOOR_US - 1), Err(ConfigRefusal::DetachSettle));
+    assert_eq!(judged(FLOOR_US + 1), Ok(FLOOR_US + 1));
+}

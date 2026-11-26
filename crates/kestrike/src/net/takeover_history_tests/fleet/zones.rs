@@ -31,6 +31,7 @@ use crate::storage::store::Key;
 use super::draws::{self, Tag};
 use super::hosts::Up;
 use super::oracles::{Admission, Admitted, PageFences};
+use super::reconcile::Reclaim;
 use super::volumes::Restarted;
 use super::{Fleet, Live, Plant, Seen, Slots, Stopped};
 
@@ -65,6 +66,8 @@ pub(super) struct Outage {
     others: Vec<(usize, usize, Seen, Option<Tenure>)>,
     /// The length of the reconcilers' blocker log.
     blockers: usize,
+    /// The loop's `ReleaseAttach` steps of the down zone's shards logged so far.
+    releases: usize,
 }
 
 /// One zone episode's log.
@@ -77,9 +80,11 @@ pub(crate) struct ZoneLog {
     /// and those that took and carried `VolumeImpaired`.
     pub(crate) unplaced: Vec<u32>,
     pub(crate) impaired: Vec<u32>,
-    /// The commits of the down zone's shard records, volume records and receipts, and the provider calls, between
-    /// the last host's stop and the return.
+    /// The commits of the down zone's shard records, volume records and receipts between the last host's stop and
+    /// the return, less the loop's `ReleaseAttach` commits, and the provider calls; then those releases. A release
+    /// marks gone an ended entry the loop detached before the outage, a reclaim the zone hold withholds nothing of.
     pub(crate) down_writes: usize,
+    pub(crate) down_releases: usize,
     pub(crate) down_calls: usize,
     /// The shards of another zone whose shard record, volume record or receipt took a commit, or whose route or
     /// serving tenure changed, during the outage, and the zones whose census took a commit.
@@ -120,6 +125,17 @@ impl Fleet<'_> {
         cells.map(|at| self.cell_commits(at)).sum()
     }
 
+    /// The loop's `ReleaseAttach` steps of `zone`'s shards that advanced, each one committed volume-record write.
+    fn zone_releases(&self, zone: Zone) -> usize {
+        let shards: Vec<u32> = (self.zone_cells(zone).into_iter())
+            .map(|at| self.cells[at].placement.shard.get())
+            .collect();
+        let released = |&&(shard, phase, _): &&(u32, Reclaim, u64)| {
+            phase == Reclaim::Release && shards.contains(&shard)
+        };
+        self.recon.reclaims.iter().filter(released).count()
+    }
+
     fn census_commits(&self, zone: Zone) -> usize {
         self.store.0.borrow().commit_count(&Key::Standbys(zone))
     }
@@ -156,6 +172,7 @@ impl Fleet<'_> {
                 })
                 .collect(),
             blockers: self.recon.blockers.len(),
+            releases: self.zone_releases(zone),
         });
         self.zone_log.down = (self.zone_cells(zone).into_iter())
             .map(|at| self.cells[at].placement.shard.get())
@@ -178,7 +195,9 @@ impl Fleet<'_> {
         };
         self.zone_log.returned = true;
         self.returned_at = Some(self.round);
-        self.zone_log.down_writes = self.zone_commits(outage.zone) - outage.commits;
+        let releases = self.zone_releases(outage.zone) - outage.releases;
+        self.zone_log.down_releases = releases;
+        self.zone_log.down_writes = self.zone_commits(outage.zone) - outage.commits - releases;
         self.zone_log.down_calls = self.zone_provider_calls(outage.zone) - outage.calls;
         for (zone, commits) in outage.censuses {
             if self.census_commits(zone) != commits {

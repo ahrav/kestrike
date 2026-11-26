@@ -909,7 +909,7 @@ pub(crate) const AT_CAP: &str = "witness census-at-cap missing";
 pub(crate) const REFUSED_FULL: &str = "witness refused-full missing";
 pub(crate) const PAST_TARGET: &str = "witness standby-past-target missing";
 pub(crate) const REDESIGNATED: &str = "witness redesignated-attached-host missing";
-pub(crate) const ATTACH_CLOSED: &str = "witness attach-ended missing";
+pub(crate) const ATTACH_CLOSED: &str = "witness attach-reclaimed missing";
 pub(crate) const RETIREMENT: &str = "witness retirement-requested missing";
 pub(crate) const CONDITION: &str = "witness census-write-refused-condition missing";
 pub(crate) const STALE_DESIGNATION: &str = "witness stale-designation-refused missing";
@@ -1484,14 +1484,23 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             let (_, records) = &report.evidence.histories[ATTACH_CELL];
             let third =
                 (records.first()).and_then(|first| super::oracles::third_attach(versions, first));
-            // The loop's `End` step and an in-place `Ended` commit both name the third attach's host.
-            let ended = third.is_some_and(|third| {
-                let step = (recon.reclaims.iter()).any(|&(of, phase, host)| {
-                    (of, phase, host) == (shard, Reclaim::End, third.get())
-                });
-                step && super::oracles::attach_ended(versions, third)
+            // The third attach's host is reclaimed whole: the loop's `End` step and an in-place `Ended` commit, the
+            // owner's drop of the ended entry's pair, the loop's `Detach` and `ReleaseAttach` steps after the `End` in
+            // that order, and the commit that marks the entry `Gone`.
+            let reclaimed = third.is_some_and(|third| {
+                let phases = (recon.reclaims.iter())
+                    .filter(|&&(of, _, host)| (of, host) == (shard, third.get()))
+                    .map(|&(_, phase, _)| phase);
+                let mut phases = phases.skip_while(|phase| *phase != Reclaim::End);
+                let ordered = [Reclaim::End, Reclaim::Detach, Reclaim::Release]
+                    .into_iter()
+                    .all(|due| phases.any(|phase| phase == due));
+                ordered
+                    && super::oracles::attach_ended(versions, third)
+                    && super::oracles::ended_pair_dropped(versions, third)
+                    && super::oracles::ended_entry_gone(versions, third)
             });
-            vec![(ended, ATTACH_CLOSED)]
+            vec![(reclaimed, ATTACH_CLOSED)]
         }
         Scenario::Foreign => vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)],
         Scenario::Racing => vec![
@@ -2953,7 +2962,10 @@ impl<'c> Fleet<'c> {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
                 self.drain(live)?;
-                if self.rerun_due().is_none() && !self.ending(live) {
+                // The drain's turns sampled the settle phase again, so a shard that left its settled state or a
+                // reclaim that came due in them keeps the run open.
+                let settled = !self.repairs() || self.recon.settled;
+                if settled && self.rerun_due().is_none() && !self.ending(live) {
                     break;
                 }
             }
@@ -2992,7 +3004,10 @@ impl<'c> Fleet<'c> {
     /// crash behind it. Each round it samples whether every shard serves with a standby or carries a blocker: the
     /// first settled round sets `turns`, and a later unsettled round clears it again. `ReconLog::settled` records
     /// whether the phase has stayed settled through the fixpoint count's ticks or has passed
-    /// [`REPAIR_SETTLE_ROUNDS`]. The fixpoint count starts at a settled round on which every loop's plan is empty.
+    /// [`REPAIR_SETTLE_ROUNDS`] with a shard unsettled or no reclaim due. The fixpoint count starts at a settled round
+    /// on which every loop's plan is empty and no reclaim is due ([`Fleet::unwinding`]). A run whose shards are all
+    /// settled ends only with no reclaim due: while one is due it goes on past the bound, to the host loop's horizon
+    /// if the reclaim never completes.
     /// A shard that both serves with a standby and carries a blocker other than `VolumeImpaired` counts as
     /// unsettled.
     pub(super) fn settle_phase(&mut self, live: &Live<'_>) {
@@ -3028,16 +3043,44 @@ impl<'c> Fleet<'c> {
             turns: settled,
             ..phase
         });
-        // A settled run ends once the fixpoint count has covered `FIXPOINT_TICKS` ticks, or, in a run whose loops
-        // keep planning steps, after four times as many rounds settled.
+        // A settled run ends once no reclaim is due and the fixpoint count has covered `FIXPOINT_TICKS` ticks, or, in
+        // a run whose loops keep planning steps, after four times as many rounds settled with no reclaim due.
+        let unwinding = self.unwinding();
+        if unwinding {
+            self.recon.unwound_at = turns;
+        }
         let window = u64::from(super::reconcile::FIXPOINT_TICKS) * super::reconcile::TICK_ROUNDS;
         let counted = self.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS;
-        let long = settled.is_some_and(|first| turns - first >= 4 * window);
+        let unwound = self.recon.unwound_at;
+        let long = settled.is_some_and(|first| turns - first.max(unwound) >= 4 * window);
         // The standby-target scenario stays settled until a status counts s5 past the zone's standby target.
         let past = self.config.scenario != Scenario::PastTarget || self.recon.past_target > 0;
-        self.recon.settled = (done && (counted || long) && past) || turns > REPAIR_SETTLE_ROUNDS;
-        let quiet = self.quiet();
+        let ended = done && !unwinding && (counted || long) && past;
+        // Past the bound the run ends for the settle oracle to judge, except while every shard is settled and a
+        // reclaim is due: that run goes on until the reclaim completes or the host loop's horizon names the stall.
+        let late = turns > REPAIR_SETTLE_ROUNDS && !(done && unwinding);
+        self.recon.settled = ended || late;
+        let quiet = self.quiet() && !unwinding;
         self.recon.sample(done, quiet);
+    }
+
+    /// Whether a cell's volume record holds a host outside its shard record's owner and standby roles whose latest
+    /// entry reads `Ended`: the reclaim of that attach is due, the owner's drop of its pair and the loop's `Detach`
+    /// and `ReleaseAttach`, which end the entry `Gone`.
+    pub(super) fn unwinding(&self) -> bool {
+        use crate::failover::records::EventKind;
+        (0..self.cells.len()).any(|at| {
+            let record = self.record_now(at);
+            let volume = self.volume_record(self.cells[at].placement.volume);
+            let volume = volume.expect("a cell's stored volume record");
+            let roles = |host: Host| host == record.owner || record.standby == Some(host);
+            let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
+            hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
+                volume
+                    .latest(host)
+                    .is_some_and(|(_, event)| event.kind == EventKind::Ended)
+            })
+        })
     }
 
     /// Queues the next incarnation of `member`'s process for cell `at` when `exit` names a rerun

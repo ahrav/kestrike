@@ -743,8 +743,9 @@ fn crash_cells_converge(call: reconcile::Call) {
 /// A crash cell's cleanup withdraws its own armed write and leaves the write arms an episode queued for the
 /// enrolling host. The enrollment crash cell runs with no, one and two episodes that arm H3's next write to time out
 /// uncommitted. H3 is the host the cell enrolls: each armed timeout meets one enrollment write, which leaves H3
-/// unenrolled for the next scan, and the cell's own arm meets the write after them. So each episode delays the run
-/// by one scan, every episode's arm is taken, and the cell crashes once and converges each time.
+/// unenrolled for the next scan, and the cell's own arm meets the write after them. So each episode delays the last
+/// designation after the loss by one scan, every episode's arm is taken, and the cell crashes once and converges each
+/// time.
 #[test]
 fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolling_host() {
     use super::faults::{Action, Episode, Faults, Trigger};
@@ -788,13 +789,18 @@ fn a_crash_cells_cleanup_leaves_the_write_arms_an_episode_queued_for_the_enrolli
             Some(Verdict::Pass),
             "{timeouts} timeouts"
         );
-        report.rounds
+        // The last designation after the loss follows H3's enrollment; the run's end follows the reclaims as well.
+        let designated = (report.recon.designations.iter()).filter(|d| d.after_loss);
+        designated
+            .map(|d| d.round)
+            .max()
+            .expect("a designation after the loss")
     };
     let (none, one, two) = (rounds(0), rounds(1), rounds(2));
     let scan = one - none;
     assert!(
         scan > 0,
-        "a timed-out enrollment write costs a scan: {none} and {one} rounds"
+        "a timed-out enrollment write costs a scan: designated at rounds {none} and {one}"
     );
     assert_eq!(
         two,

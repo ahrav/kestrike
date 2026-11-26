@@ -242,7 +242,8 @@ fn impaired_evidence_for_a_down_zone_retains_every_volume_and_provisions_nothing
 
 /// One owner per tenure: H3 crashes and H0 takes s3 over before the zone stops. On return H3's role read of s3 names
 /// it unnamed under a record that names H0, so its incarnation waits and serves nothing, and H0 restarts s3 at the
-/// next attempt.
+/// next attempt. While the zone is down its records take three commits, the loop's `ReleaseAttach` of H3's ended
+/// attach on each of its three shards.
 #[test]
 fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_nothing() {
     let report = passing(&Config::zone_deposed(1));
@@ -270,6 +271,8 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
     let hosts: Vec<u64> = s3.iter().map(|recovered| recovered.host.get()).collect();
     assert_eq!(hosts, [H3, H0, H0]);
     assert_eq!((zones.down_writes, zones.down_calls), (0, 0));
+    // The loop releases H3's ended attaches on its three shards while the zone is down.
+    assert_eq!(zones.down_releases, 3);
     provisions_nothing(&report);
     other_zone_untouched(&report, 4..=8);
     six_owners_returned_warm(&report);

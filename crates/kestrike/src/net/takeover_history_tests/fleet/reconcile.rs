@@ -22,9 +22,7 @@ use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
 use crate::failover::takeover::tests::bound_record;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Verdict};
-use crate::failover::zone_loop::config::{
-    DETACH_SETTLE_FLOOR_US, OwnerBounds, ZoneBounds, ZoneConfig,
-};
+use crate::failover::zone_loop::config::{OwnerBounds, ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
     Color, DerivedKey, Directory, DirectoryState, HostEntry, Listing, Placement as Placed,
     ReconcilerProjection, ShardEntry,
@@ -330,6 +328,8 @@ pub(crate) struct ReconLog {
     /// with its standby past the zone's standby target ([`Fleet::count_past_target`]).
     pub(crate) past_target: u32,
     settled_effects: Option<(u64, u64)>,
+    /// The last settle-phase turn on which a reclaim was due ([`Fleet::unwinding`](super::Fleet::unwinding)).
+    pub(crate) unwound_at: u64,
     seq: u64,
 }
 
@@ -687,6 +687,14 @@ pub(crate) fn loop_now(round: u64) -> u64 {
     round * ROUND_US
 }
 
+/// The floor the fleet's loops validate their detach settle time against, the harness's scaled
+/// `failover::zone_loop::config::DETACH_SETTLE_FLOOR_US`: as that floor equals the longest listing hold of an owner's
+/// poll (`failover::reconcile::LISTING_HOLD_US`), this one exceeds the longest listing hold of the fleet's duties
+/// ([`super::duty_listing_hold_us`]), so a settle time above it covers every listing a poll judges (RELEASE-SETTLED)
+/// on a tenure that steps every round. The hold is measured on the tenure's clock, which stands still while its host
+/// is paused, so the bound does not reach across a pause.
+pub(crate) const SETTLE_FLOOR_US: u64 = 20 * ROUND_US;
+
 pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     let held = bounds();
     let owner = OwnerBounds {
@@ -715,7 +723,12 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     config.impaired_dwell_us = rounds(20);
     config.attach_settle_us = rounds(5);
     config.attach_stuck_us = rounds(120);
-    config.detach_settle_us = DETACH_SETTLE_FLOOR_US + ROUND_US;
+    let hold = super::duty_listing_hold_us();
+    assert!(
+        hold < SETTLE_FLOOR_US,
+        "the duties hold a listing {hold} us, at or above the settle floor"
+    );
+    config.detach_settle_us = SETTLE_FLOOR_US + ROUND_US;
     config.enroll_stuck_us = rounds(120);
     config.create_settle_us = rounds(10);
     config.standby_target_us = rounds(400);
@@ -938,7 +951,8 @@ impl Fleet<'_> {
         let actor = &self.reconcilers[r];
         let shards = self.zone_cells(actor.zone).len();
         let config = zone_config(actor.zone, shards, actor.cap);
-        let bounds: ZoneBounds = config.validate().expect("the fleet's zone configuration");
+        let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
+        let bounds: ZoneBounds = bounds.expect("the fleet's zone configuration");
         ZoneLoop::new(self.recon_client(r), bounds)
     }
 

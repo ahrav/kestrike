@@ -418,21 +418,21 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_40_to_45_50_to_59_95_to_99_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_40_to_45_50_to_59_95_to_99_105_118_and_119()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 51, 52, 53,
-            54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99
+            54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 105
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 39);
+    assert_eq!(identities.len(), 40);
 }
 
 #[test]
@@ -1049,6 +1049,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             shard: 3,
             other: 0,
             writes: 0,
+            drops: 0,
             rounds: 9,
         },
         waits: None,
@@ -1198,6 +1199,15 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
     let judged = oracles::untouched(&[wrote], &served, 1);
     let write = "an untouched shard's serving duties wrote its records";
     assert_eq!(judged, Verdict::Fail(write, "shard 1 1 writes".into()));
+    // The owner's drop of an ended pair is the duties' one volume-record write, which the rule counts apart.
+    let dropped = Watched {
+        views: oracles::Views {
+            drops: 1,
+            ..watch.views
+        },
+        ..watch
+    };
+    assert_eq!(oracles::untouched(&[dropped], &served, 1), Verdict::Pass);
     let moved = Watched {
         moved: true,
         ..watch
@@ -2141,6 +2151,97 @@ fn the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots() {
     );
 }
 
+/// A serving duty's volume-record write counts apart from its other writes, as a drop, only when it is the owner's
+/// drop of ended pairs: an exact-version replace that names a committed version and writes that version with one
+/// recorded pair or more removed, each pinning an `Ended` entry of it, and nothing else changed. The drop counts so
+/// whether it commits or loses its version to a later write. A removal of a live attach's pair, of an ended pair
+/// together with a live one, a write that removes nothing, and an ended-pair removal with another field changed
+/// count with the duties' shard-record and page writes, which the untouched-shard rule fails.
+#[test]
+fn a_duty_volume_write_counts_as_a_drop_only_when_it_removes_pairs_of_ended_entries() {
+    use crate::failover::records::EventKind;
+    let config = Config::settle(1);
+    let fleet = seeded(&config);
+    let key = Key::Volume(fleet.cells[0].placement.volume);
+    let exact = |expect: u64, value: &VolumeRecord| Write::Exact {
+        expect: crate::storage::store::Version::new(expect).expect("a version"),
+        value: value.encode(),
+    };
+    let current = |fleet: &Fleet<'_>| {
+        let store = fleet.store.0.borrow();
+        let item = store.current(&key).expect("the cell's volume record");
+        let record = VolumeRecord::decode(&item.value).expect("a stored volume record");
+        (item.version.get(), record)
+    };
+    let counted = |fleet: &Fleet<'_>| {
+        let views = fleet.duty_views(0);
+        (views.drops, views.writes)
+    };
+    let (seed, live) = current(&fleet);
+    assert!(live.pairs.len() >= 2, "the owner's and the standby's pairs");
+    assert_eq!(live.ended_pairs().count(), 0);
+    // The zone loop's write ends the attach the last pair pins, in place.
+    let last = *live.pairs.last().expect("a seeded pair");
+    let mut ended = live.clone();
+    let entry = (ended.events.iter_mut()).find(|event| event.seq == last.attach);
+    entry.expect("the pinned attach").kind = EventKind::Ended;
+    assert_eq!(ended.ended_pairs().collect::<Vec<_>>(), [&last]);
+    let mut store = fleet.store.clone();
+    let written = Store::write(&mut store, &key, &exact(seed, &ended));
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let (at, _) = current(&fleet);
+    let mut duties = fleet.duty_store();
+    let without = |record: &VolumeRecord, pairs: &[usize]| {
+        let mut fewer = record.clone();
+        let mut at = 0;
+        fewer.pairs.retain(|_| {
+            at += 1;
+            !pairs.contains(&(at - 1))
+        });
+        fewer
+    };
+    let tail = ended.pairs.len() - 1;
+    // Writes that are no drop of ended pairs, each conditioned on a version the store never held so that none commits.
+    let mut refenced = without(&ended, &[tail]);
+    refenced.fence = ended.fence + 1;
+    let others = [
+        ("a live attach's pair", without(&ended, &[0])),
+        ("an ended pair with a live one", without(&ended, &[0, tail])),
+        ("no pair", ended.clone()),
+        ("an ended pair under another fence", refenced),
+    ];
+    for (count, (what, value)) in others.iter().enumerate() {
+        let refused = Store::write(&mut duties, &key, &exact(at, value));
+        // Each is judged against the version its condition names; the first commits and the rest lose that version.
+        assert_eq!(
+            matches!(refused, Outcome::Committed(_)),
+            count == 0,
+            "{what}"
+        );
+        assert_eq!(counted(&fleet), (0, count as u64 + 1), "{what}");
+    }
+    let wrote = others.len() as u64;
+    // The owner's drop of the ended pair, conditioned on the version that held it: refused under the newer version
+    // the first write committed, it still counts as a drop, and so does the drop of the current version.
+    let dropped = without(&ended, &[tail]);
+    let stale = Store::write(&mut duties, &key, &exact(at, &dropped));
+    assert!(!matches!(stale, Outcome::Committed(_)), "{stale:?}");
+    assert_eq!(counted(&fleet), (1, wrote));
+    let (now, held) = current(&fleet);
+    let last_now = held.pairs.len() - 1;
+    assert_eq!(held.ended_pairs().collect::<Vec<_>>(), [&last]);
+    let committed = Store::write(&mut duties, &key, &exact(now, &without(&held, &[last_now])));
+    assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+    assert_eq!(counted(&fleet), (2, wrote));
+    // A create and a write whose condition names no committed version are no drop.
+    let (gone, _) = current(&fleet);
+    let unversioned = Store::write(&mut duties, &key, &exact(gone + 7, &dropped));
+    assert!(!matches!(unversioned, Outcome::Committed(_)));
+    let created = Store::write(&mut duties, &key, &Write::Create(dropped.encode()));
+    assert!(!matches!(created, Outcome::Committed(_)));
+    assert_eq!(counted(&fleet), (2, wrote + 2));
+}
+
 /// The evidence's volume-record histories hold each committed version of every volume record with its store version,
 /// and only those: an exact write and a timed-out write that committed each add a version, while a timed-out write
 /// that did not commit, a write the store acknowledged without applying it and a write at a stale version add none.
@@ -2428,7 +2529,7 @@ fn the_attach_closed_witness_needs_the_committed_end_of_a_host_the_loop_ended() 
     assert_eq!(versions[ending].1.live(stranger), None);
     // The reads of the versions the edit changed would fail their binding first; the edit judges the witness alone.
     foreign.evidence.pair_reads.clear();
-    let unrun = Verdict::Unrun("witness attach-ended missing");
+    let unrun = Verdict::Unrun("witness attach-reclaimed missing");
     assert_eq!(hosts::expected(&foreign), unrun);
 }
 
@@ -2477,7 +2578,7 @@ fn control_another_hosts_in_place_end_under_h1s_end_log_fails_the_attach_closed_
     swapped.evidence.pair_reads.clear();
     assert_eq!(
         hosts::expected(&swapped),
-        Verdict::Unrun("witness attach-ended missing")
+        Verdict::Unrun("witness attach-reclaimed missing")
     );
 }
 
@@ -2526,7 +2627,7 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
     assert!(!oracles::attach_ended(versions, h1));
     // The reads of the versions the edit removed would fail their binding first; the edit judges the witness alone.
     unended.evidence.pair_reads.clear();
-    let unrun = Verdict::Unrun("witness attach-ended missing");
+    let unrun = Verdict::Unrun("witness attach-reclaimed missing");
     assert_eq!(hosts::expected(&unended), unrun);
     // The loop's `End` of s2 logged under another host binds no step to H1.
     let mut misnamed = closed.clone();
@@ -2536,4 +2637,196 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
         }
     }
     assert_eq!(hosts::expected(&misnamed), unrun);
+}
+
+/// The attach-closed witness needs the whole reclaim of the third attach's host H1 after the loop's `End`: the run
+/// commits a version that drops H1's ended pair and a later one that marks H1's entry `Gone`, and the loop logs its
+/// `Detach` and its `ReleaseAttach` of H1 after the `End`. The report altered to keep H1's pair in every version from
+/// the drop on, to hold H1's pair in no version, to end the history before the `Gone` mark, to log no `Detach` or no
+/// `ReleaseAttach` of H1, or to log the release ahead of the detach, reads the witness `Unrun`. A version that marks
+/// a pinned ended entry `Gone` drops no pair by the drop rule and releases no entry by the release rule.
+#[test]
+fn the_attach_closed_witness_needs_the_drop_the_detach_the_release_and_gone_of_the_third_attach() {
+    use super::reconcile::Reclaim;
+    use crate::failover::records::{EventKind, Host};
+    let closed = passing(&Config::attach_closed(1));
+    assert_eq!(hosts::expected(&closed), Verdict::Pass);
+    let volume = closed.shards[hosts::ATTACH_CELL].placement.volume;
+    let at = (closed.evidence.volume_histories.iter()).position(|(of, _)| *of == volume);
+    let at = at.expect("s2's volume history");
+    let history = &closed.evidence.volume_histories[at].1;
+    let h1 = Host::new(1002).expect("a host");
+    assert!(oracles::ended_pair_dropped(history, h1));
+    assert!(oracles::ended_entry_gone(history, h1));
+    let phases: Vec<Reclaim> = (closed.recon.reclaims.iter())
+        .filter(|&&(shard, _, host)| (shard, host) == (3, h1.get()))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    let unrun = Verdict::Unrun("witness attach-reclaimed missing");
+    let altered = |edit: &dyn Fn(&mut Report)| {
+        let mut report = closed.clone();
+        edit(&mut report);
+        // The reads of the versions an edit changed would fail their binding first; the edit judges the witness.
+        report.evidence.pair_reads.clear();
+        hosts::expected(&report)
+    };
+    let dropping = |versions: &[(u64, VolumeRecord)]| {
+        (1..=versions.len()).find(|&len| oracles::ended_pair_dropped(&versions[..len], h1))
+    };
+    let dropped = dropping(history).expect("the version that drops H1's pair") - 1;
+    let pair = (history[dropped - 1].1.pairs.iter()).find(|recorded| recorded.host == h1);
+    let pair = *pair.expect("H1's pinned pair");
+    let kept = |report: &mut Report| {
+        let versions = &mut report.evidence.volume_histories[at].1;
+        for (_, record) in &mut versions[dropped..] {
+            record.pairs.push(pair);
+        }
+        assert!(!oracles::ended_pair_dropped(versions, h1));
+    };
+    assert_eq!(altered(&kept), unrun);
+    // With H1's pair in no version, the entry was never pinned: the release rule holds and only the drop is missing.
+    let unpinned = |report: &mut Report| {
+        let versions = &mut report.evidence.volume_histories[at].1;
+        for (_, record) in versions.iter_mut() {
+            record.pairs.retain(|recorded| recorded.host != h1);
+        }
+        assert!(oracles::ended_entry_gone(versions, h1));
+        assert!(!oracles::ended_pair_dropped(versions, h1));
+    };
+    assert_eq!(altered(&unpinned), unrun);
+    let ungone = |report: &mut Report| {
+        let versions = &mut report.evidence.volume_histories[at].1;
+        let gone =
+            (1..=versions.len()).find(|&len| oracles::ended_entry_gone(&versions[..len], h1));
+        versions.truncate(gone.expect("the version that marks H1 gone") - 1);
+        assert!(oracles::ended_pair_dropped(versions, h1));
+    };
+    assert_eq!(altered(&ungone), unrun);
+    for missing in [Reclaim::Detach, Reclaim::Release] {
+        let unlogged = |report: &mut Report| {
+            let logged = &mut report.recon.reclaims;
+            logged.retain(|&entry| entry != (3, missing, h1.get()));
+        };
+        assert_eq!(altered(&unlogged), unrun, "{missing:?}");
+    }
+    let reordered = |report: &mut Report| {
+        for entry in &mut report.recon.reclaims {
+            if (entry.0, entry.2) == (3, h1.get()) {
+                entry.1 = match entry.1 {
+                    Reclaim::Detach => Reclaim::Release,
+                    Reclaim::Release => Reclaim::Detach,
+                    phase => phase,
+                };
+            }
+        }
+    };
+    assert_eq!(altered(&reordered), unrun);
+    let mut direct = history[..dropped].to_vec();
+    let mut marked = direct[dropped - 1].clone();
+    let entry = (marked.1.events.iter_mut())
+        .find(|event| event.host == h1 && event.kind == EventKind::Ended);
+    entry.expect("H1's ended entry").kind = EventKind::Gone;
+    direct.push(marked);
+    assert!(!oracles::ended_pair_dropped(&direct, h1));
+    assert!(!oracles::ended_entry_gone(&direct, h1));
+}
+
+/// The rounds after the hosts' start past which the `Unlisted` control reads a stall: above the round at which the
+/// unplanted attach-closed run ends on root 1, above the settle bound counted from the planted run's settle phase,
+/// and below the host loop's horizon.
+const UNLISTED_HORIZON: u64 = 900;
+
+/// Control: with s2's serving duties built with no control plane (`Plant::Unlisted`), the owner's polls stay
+/// unobserved, its reclaim drops no pair, and the loop never detaches or releases H1. Every shard settles while the
+/// reclaim of H1 stays due, so the run does not end: past the settle bound it stalls at the host scenario's settle
+/// under a horizon of [`UNLISTED_HORIZON`] rounds, inside which the unplanted run ends. The control reads the stalled
+/// fleet: the plant fired, every shard settled inside the bound and the phase ran past it, a reclaim is due, a
+/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` of H1 and neither a
+/// `Detach` nor a `ReleaseAttach` of it.
+#[test]
+fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaimed() {
+    use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim};
+    let closed = passing(&Config::attach_closed(1));
+    assert!(closed.rounds < UNLISTED_HORIZON, "{} rounds", closed.rounds);
+    let config = Config::attach_closed(1).hostile(Plant::Unlisted, hosts::ATTACH_CELL as u32);
+    let h1 = crate::failover::records::Host::new(1002).expect("a host");
+    let mut stalled = None;
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.horizon = UNLISTED_HORIZON;
+        let ran = fleet.run_hosts(live, slots);
+        let volume = fleet.cells[hosts::ATTACH_CELL].placement.volume;
+        let histories = fleet.volume_histories();
+        let versions = oracles::versions_of(&histories, volume);
+        let phases: Vec<Reclaim> = (fleet.recon.reclaims.iter())
+            .filter(|&&(shard, _, host)| (shard, host) == (3, h1.get()))
+            .map(|&(_, phase, _)| phase)
+            .collect();
+        stalled = Some((
+            fleet.planted,
+            fleet.recon.settle,
+            fleet.round - fleet.host_start,
+            fleet.unwinding(),
+            oracles::attach_ended(versions, h1),
+            oracles::ended_pair_dropped(versions, h1),
+            phases,
+        ));
+        ran
+    });
+    match ran {
+        Err(Stopped::Stalled(stall)) => {
+            assert_eq!(stall.waited, "the host scenario's settle", "{stall:?}")
+        }
+        other => panic!("{:?}", other.map(|report| hosts::expected(&report))),
+    }
+    let (planted, phase, since, unwinding, ended, dropped, phases) = stalled.expect("the fleet");
+    assert!(planted, "the plant fired");
+    let phase = phase.expect("the settle phase");
+    let first = phase.turns.expect("every shard settled");
+    assert!(first <= REPAIR_SETTLE_ROUNDS, "{phase:?}");
+    assert!(since - phase.started > REPAIR_SETTLE_ROUNDS, "{phase:?}");
+    assert!(unwinding, "the reclaim of H1 is due");
+    assert!(ended && !dropped, "H1's attach ended and its pair stayed");
+    assert_eq!(phases, [Reclaim::End]);
+}
+
+/// A tenure's control plane lists what the fleet published last: a listed volume's attachments, `Unlisted` for a
+/// volume no zone double lists and for a zone double whose listing fails, and `Unlisted` for every volume while its
+/// holder member is inside an outage window, whatever another member's plane reads. Each call counts by volume, as
+/// answered or failed, and a later publication replaces the listings and keeps the counts.
+#[test]
+fn a_tenure_s_plane_lists_the_published_attachments_and_fails_inside_its_holder_s_outage() {
+    use crate::failover::attachments::{ControlPlane, Unlisted};
+    use crate::failover::records::VolumeId;
+    let (listed, failed, unknown) = (
+        VolumeId::new("vol-0f000000000000aa1").unwrap(),
+        VolumeId::new("vol-0f000000000000aa2").unwrap(),
+        VolumeId::new("vol-0f000000000000aa3").unwrap(),
+    );
+    let listings = plane::Listings::default();
+    let attached = vec!["i-00000001".to_owned(), "i-00000002".to_owned()];
+    let volumes = [(listed, Ok(attached.clone())), (failed, Err(Unlisted))];
+    listings.publish(volumes.into_iter(), BTreeSet::from([1]));
+    let (mut held, mut out, mut unscoped) = (
+        listings.plane(Some(0)),
+        listings.plane(Some(1)),
+        listings.plane(None),
+    );
+    assert_eq!(held.attachments(&listed), Ok(attached.clone()));
+    assert_eq!(unscoped.attachments(&listed), Ok(attached.clone()));
+    assert_eq!(held.attachments(&failed), Err(Unlisted));
+    assert_eq!(held.attachments(&unknown), Err(Unlisted));
+    assert_eq!(out.attachments(&listed), Err(Unlisted));
+    listings.publish([(listed, Ok(Vec::new()))].into_iter(), BTreeSet::new());
+    assert_eq!(out.attachments(&listed), Ok(Vec::new()));
+    assert_eq!(held.attachments(&failed), Err(Unlisted));
+    let calls = listings.calls();
+    assert_eq!(
+        calls,
+        [(listed, (3, 1)), (failed, (0, 2)), (unknown, (0, 1))]
+    );
 }

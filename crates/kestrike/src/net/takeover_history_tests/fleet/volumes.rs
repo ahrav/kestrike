@@ -299,7 +299,7 @@ impl Fleet<'_> {
         Some(Receipt::decode(&item.value).expect("a stored receipt"))
     }
 
-    fn volume_record(&self, volume: VolumeId) -> Option<VolumeRecord> {
+    pub(super) fn volume_record(&self, volume: VolumeId) -> Option<VolumeRecord> {
         let store = self.store.0.borrow();
         let item = store.current(&Key::Volume(volume))?;
         Some(VolumeRecord::decode(&item.value).expect("a stored volume record"))

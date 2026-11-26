@@ -383,13 +383,16 @@ impl Waits {
 }
 
 /// What a shard's serving duties did on its records over `rounds` fleet rounds: the reads of its volume record, of
-/// its shard record and of any other of its records, and the writes.
+/// its shard record and of any other of its records, the writes of its shard record and coverage pages, and the
+/// writes of its volume record. The duties' one volume-record write is the owner's drop of ended pairs the reclaim
+/// step returned (`host::Job::Drop`), which follows the zone loop's end of an attach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
     pub(crate) shard: u64,
     pub(crate) other: u64,
     pub(crate) writes: u64,
+    pub(crate) drops: u64,
     pub(crate) rounds: u64,
 }
 
@@ -748,6 +751,40 @@ pub(crate) fn attach_ended(versions: &[(u64, VolumeRecord)], host: Host) -> bool
                     && event.kind == crate::failover::records::EventKind::Ended
             })
         })
+    })
+}
+
+/// Whether a committed version of the volume record drops the pair of `host`'s ended entry: the host's latest entry
+/// in one version reads `Ended` with a recorded pair pinning it, and in the next the same entry reads `Ended` with no
+/// pair pinning it (EndOrder's drop).
+pub(crate) fn ended_pair_dropped(versions: &[(u64, VolumeRecord)], host: Host) -> bool {
+    use crate::failover::records::EventKind;
+    versions.windows(2).any(|pair| {
+        let (before, after) = (&pair[0].1, &pair[1].1);
+        let Some((seq, entry)) = before.latest(host) else {
+            return false;
+        };
+        let pinned = entry.kind == EventKind::Ended && before.pinned(host, seq).is_some();
+        let kept = (after.event(seq))
+            .is_some_and(|event| event.host == host && event.kind == EventKind::Ended);
+        pinned && kept && after.pinned(host, seq).is_none()
+    })
+}
+
+/// Whether a committed version of the volume record releases `host`'s ended entry: the host's latest entry reads
+/// `Ended` with no recorded pair pinning it in one version, and the same entry reads `Gone` in the next
+/// (`ReleaseAttach`).
+pub(crate) fn ended_entry_gone(versions: &[(u64, VolumeRecord)], host: Host) -> bool {
+    use crate::failover::records::EventKind;
+    versions.windows(2).any(|pair| {
+        let (before, after) = (&pair[0].1, &pair[1].1);
+        let Some((seq, entry)) = before.latest(host) else {
+            return false;
+        };
+        let unpinned = entry.kind == EventKind::Ended && before.pinned(host, seq).is_none();
+        let gone = (after.event(seq))
+            .is_some_and(|event| event.host == host && event.kind == EventKind::Gone);
+        unpinned && gone
     })
 }
 
