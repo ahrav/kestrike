@@ -116,7 +116,16 @@ kind and names its `arch` (`x86_64` or `aarch64`) and the unique CPU
 A test row's `kind` is `campaign`, `search`, `cohort` or `isa`; it lists its exact
 `tests` and the expressions its
 output must match on exactly one line each, any `witnesses` and its
-`bound`, which a `search` row needs. Its `member` expression's one group
+`bound`, which a `search` row needs; a row's lines are matched among the
+output of its own tests alone: the lines a case prints between its start
+line and its last outcome, published when the case's outcome counts, or, in
+a lane of a target its crate's manifest declares `harness = false`, whose
+harness runs one case at a time, for an outcome that arrives on the start
+line, the lines since the run's previous outcome, start line, target header,
+`running` banner or summary. Every other lane runs libtest on one test
+thread, so libtest prints each case's start line, and its cases take no line
+printed outside a start and its outcome. Its `member`
+expression's one group
 must name each of its `members` once, each followed by ` seed N` for every
 N below its `seeds` when declared; a `cohort` row needs members and every
 test row a witness or members. Both listings are of the lane's target
@@ -158,6 +167,7 @@ import copy
 import json
 import os
 import re
+import stat
 import sys
 import time
 from collections import Counter
@@ -167,6 +177,7 @@ from functools import partial
 INVENTORY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "test-inventory.json")
 REGISTRY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "test-registry.json")
 CATALOG = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "verification", "obligations.json")
+CRATES = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "crates")
 CLASSES = {
     "flaky-quarantine",
     "diagnostic-replay",
@@ -203,6 +214,8 @@ OUTCOME = re.compile(r"^test (.+?)( - (?:should panic|compile fail|compile))? \.
 # that line and the following ones, and the outcome alone on a later line.
 STARTED = re.compile(r"^test (.+?)( - (?:should panic|compile fail|compile))? \.\.\.(?: (.*))?$")
 FINISHED = re.compile(r"^(ok|FAILED|ignored)(?:, .*)?$")
+# The line a harness prints before a target's first case.
+BANNER = re.compile(r"^running [0-9]+ tests?$")
 SUMMARY = re.compile(
     r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
     r"(\d+) measured; (\d+) filtered out; finished in [0-9.]+s$"
@@ -641,10 +654,27 @@ def load_inventory(path):
     return declare(inventory, registry, catalog)
 
 
+# The largest input `read` takes: a lane's run output, listing, inventory or manifest.
+READ_BYTES = 256 << 20
+
+
 def read(path):
+    """The text of the regular file at `path`, its ANSI escapes removed, or a tool-failure Refusal: the open follows no
+    link at the last component and never blocks, so a link, a FIFO or a device is refused unread, and a file over
+    `READ_BYTES` is refused before any byte of it is read."""
     try:
-        with open(path, encoding="utf-8") as file:
-            return ANSI.sub("", file.read())
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise Refusal(TOOL_FAILURE, f"unreadable input {path}: not a regular file")
+            if info.st_size > READ_BYTES:
+                raise Refusal(TOOL_FAILURE, f"unreadable input {path}: over {READ_BYTES} bytes")
+            data = file.read(info.st_size + 1)
+        if len(data) > info.st_size:
+            raise Refusal(TOOL_FAILURE, f"unreadable input {path}: it grew while it was read")
+        # Text mode's universal newlines, which the parsers read lines under.
+        return ANSI.sub("", data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
     except (OSError, UnicodeDecodeError) as error:
         raise Refusal(TOOL_FAILURE, f"unreadable input {path}: {error}") from error
 
@@ -820,12 +850,78 @@ def judge_selection(inventory, lane, crate, target, selection, among_ignored, li
     return report, {target: (set(selection), set())}
 
 
+def custom_harnesses(crate):
+    """The `[[test]]` targets of `crate`'s committed manifest that declare `harness = false`: each runs the crate's
+    own harness, which runs its cases one at a time and prints only each case's outcome line between its cases."""
+    text = read(os.path.join(CRATES, crate, "Cargo.toml"))
+    found = set()
+    for block in re.split(r"^\[", text, flags=re.M):
+        name = re.search(r'^name = "([^"]+)"$', block, re.M)
+        if block.startswith("[test]]") and name and re.search(r"^harness = false$", block, re.M):
+            found.add(name.group(1))
+    return found
+
+
+def libtest_lane(declared):
+    """Whether a qualified lane's target runs libtest's harness, which prints `test NAME ... ` before a case under
+    `--test-threads=1 --nocapture`: every target but the `custom_harnesses` of its crate's manifest."""
+    return declared["target"] not in custom_harnesses(declared["crate"])
+
+
+def test_outputs(text, preceding=True):
+    """Each case's output lines in a run, keyed by case name, with the cases and outcomes `parse_summaries` counts: a
+    started case's lines are its text after the start line and the lines up to its last outcome that arrives alone,
+    published when `parse_summaries` commits the case, so a start with no outcome publishes nothing. An outcome on the
+    start line takes, when `preceding`, the lines since the previous outcome, start, target header, `running` banner or
+    summary, which a custom harness that runs one case at a time and prints its banner before the first case prints
+    for that case; without `preceding` it takes none."""
+    outputs, pending, body = {}, [], []
+    started = kept = None
+
+    def commit():
+        nonlocal started, body, kept
+        if started is not None and kept is not None:
+            outputs.setdefault(started, []).extend(body[:kept])
+        started, body, kept = None, [], None
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if target_of(stripped) is not None or stripped.startswith("test result:") or BANNER.match(stripped):
+            commit()
+            pending = []
+            continue
+        outcome = OUTCOME.match(stripped)
+        if outcome is not None:
+            commit()
+            outputs.setdefault(outcome.group(1), []).extend(pending if preceding else [])
+            pending = []
+            continue
+        if started is not None and FINISHED.match(stripped):
+            kept = len(body)
+            continue
+        begun = STARTED.match(stripped)
+        if begun is not None:
+            commit()
+            pending, started, body = [], begun.group(1), [begun.group(3)] if begun.group(3) else []
+            continue
+        if started is not None:
+            body.append(stripped)
+        else:
+            pending.append(stripped)
+    commit()
+    return outputs
+
+
 def judge_rows(declared, text, summaries):
-    """Judge every row of a qualified lane from its run output; return each row's verdict and blocked reasons."""
-    lines = [line.strip() for line in text.splitlines()]
+    """Judge every row of a qualified lane from its run output; return each row's verdict and blocked reasons. A row's
+    bound, witness and member lines are matched among the output lines `test_outputs` gives the row's own tests; in a
+    lane of its crate's library, which runs one case at a time, only the lines between a case's start line and its
+    outcome are the case's, and in a lane of a custom harness the lines after its banner that precede an outcome."""
+    outputs = test_outputs(text, preceding=not libtest_lane(declared))
     passed = Counter(name for summary in summaries.values() for name in summary["ok"])
     verdicts = []
     for row in declared["rows"]:
+        lines = [line for test in row["tests"] for line in outputs.get(test, [])]
         unpassed = [test for test in row["tests"] if test not in passed]
         repeated = [test for test in row["tests"] if passed[test] > 1]
         reasons = [f"tests {unpassed} did not pass"] if unpassed else []

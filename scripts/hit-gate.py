@@ -177,6 +177,7 @@ evidence is `inconclusive`; nothing in this judgment invents a pass.
 import argparse
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -270,6 +271,50 @@ def read_file(path, what, limit=None):
     if len(data) > info.st_size:
         raise Refusal(f"{what} {path!r} grew while it was read")
     return data
+
+
+# The bounds of one `plain_tree` walk: the entries it lists and the directory depth below its root.
+TREE_ENTRIES = 1 << 20
+TREE_DEPTH = 64
+
+
+def plain_tree(root, what):
+    """Refuse, as a Refusal naming `what`, a `root` that is itself a symbolic link or no directory, or a tree under it
+    that holds a directory that cannot be listed, an entry whose type cannot be read, a symbolic link, a special
+    file, a regular file over READ_LIMIT bytes, the bound `read_file` reads a file under, more than TREE_ENTRIES
+    entries or a directory deeper than TREE_DEPTH levels. The walk lists one directory at a time, at most one entry
+    past the TREE_ENTRIES budget left, and reads each entry's type without following it."""
+    root = Path(root)
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            raise Refusal(f"{what} is a symbolic link or no directory")
+    except OSError as error:
+        raise Refusal(f"{what} cannot be read: {error}") from error
+    pending, entries = [(root, 0)], 0
+    while pending:
+        directory, depth = pending.pop()
+        try:
+            with os.scandir(directory) as listing:
+                found = list(itertools.islice(listing, TREE_ENTRIES - entries + 1))
+        except OSError as error:
+            raise Refusal(f"{what} holds a directory that cannot be listed: {error}") from error
+        for entry in found:
+            entries += 1
+            name = str(Path(entry.path).relative_to(root))
+            if entries > TREE_ENTRIES:
+                raise Refusal(f"{what} holds more than {TREE_ENTRIES} entries")
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as error:
+                raise Refusal(f"{what} holds {name!r}, whose type cannot be read: {error}") from error
+            if stat.S_ISDIR(info.st_mode):
+                if depth + 1 > TREE_DEPTH:
+                    raise Refusal(f"{what} holds {name!r}, deeper than {TREE_DEPTH} levels")
+                pending.append((Path(entry.path), depth + 1))
+            elif not stat.S_ISREG(info.st_mode):
+                raise Refusal(f"{what} holds {name!r}, a symbolic link or special file")
+            elif info.st_size > READ_LIMIT:
+                raise Refusal(f"{what} holds {name!r}, which exceeds {READ_LIMIT} bytes")
 
 
 def integer(value, low=0, high=U64 - 1):
@@ -935,9 +980,12 @@ def obligation_ids(path):
 
 def write_receipt(path, text):
     """Replaces the regular file at `path`, or creates it, with `text` through a new sibling file synced before the
-    rename. An existing entry that is not a regular file, a link included, is refused and left as it was. The receipt
-    takes the mode an ordinary create gets under the process umask."""
+    rename. An existing entry that is not a regular file, a link included, is refused and left as it was, and so is a
+    destination whose directory is a link. A link among the ancestors above that directory is part of the location the
+    caller names and is followed. The receipt takes the mode an ordinary create gets under the process umask."""
     target = Path(path)
+    if target.parent.is_symlink():
+        raise Refusal(f"--output {path!r} lies in {str(target.parent)!r}, a symbolic link")
     try:
         if not stat.S_ISREG(os.lstat(target).st_mode):
             raise Refusal(f"--output {path!r} names an existing entry that is not a regular file")

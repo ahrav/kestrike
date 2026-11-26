@@ -277,7 +277,7 @@ class JudgeKani(unittest.TestCase):
     def judge(self, cases="pr"):
         for output in ("report.json", "receipt.json"):
             (self.evidence / output).unlink(missing_ok=True)
-        result = self.run_script("judge", "--profile", cases, "--evidence", str(self.evidence), "--revision", "0" * 40)
+        result = self.run_script("judge", "--profile", cases, "--kani-home", str(self.home), "--cargo-kani", str(self.cargo_kani), "--evidence", str(self.evidence), "--revision", "0" * 40)
         try:
             report = json.loads((self.evidence / "report.json").read_text())
             receipt = json.loads((self.evidence / "receipt.json").read_text())
@@ -811,11 +811,11 @@ class JudgeKani(unittest.TestCase):
     def test_the_judgment_refuses_a_kani_use_the_source_rule_refuses(self):
         self.identify()
         self.write_runs()
-        report, derived = judge_kani.derive(self.evidence, "0" * 40, "pr")
+        report, derived = judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=(self.home, self.cargo_kani))
         self.assertEqual(report["code"], 0, report)
         dropped = {**EXPECTED, "sources": EXPECTED["sources"][1:]}
         with mock.patch.object(judge_kani, "declaration", lambda path=None: dropped):
-            report, derived = judge_kani.derive(self.evidence, "0" * 40, "pr")
+            report, derived = judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=(self.home, self.cargo_kani))
         self.assertEqual(report["code"], judge_kani.TOOL_FAILURE, report)
         self.assertIn(f"{EXPECTED['sources'][0]}:", report["reason"])
         self.assertIn("uses kani:: outside the declared sources", report["reason"])
@@ -836,7 +836,7 @@ class JudgeKani(unittest.TestCase):
         absent = [*judge_kani.MANIFESTS, ROOT / "crates/kestrike/src/absent_source.rs"]
         for sources, reason in ((unlisted, "not UTF-8"), (lambda: absent, "cannot read an input")):
             with self.subTest(reason=reason), mock.patch.object(judge_kani, "compiled_sources", sources):
-                report, derived = judge_kani.derive(self.evidence, "0" * 40, "pr")
+                report, derived = judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=(self.home, self.cargo_kani))
                 self.assertEqual(report["code"], judge_kani.TOOL_FAILURE, report)
                 self.assertIn(reason, report["reason"])
                 self.assertEqual((derived["executed"], derived["selection"]["credited"]), ([], False))
@@ -850,7 +850,7 @@ class JudgeKani(unittest.TestCase):
             raise judge_kani.Refusal(judge_kani.TOOL_FAILURE, "the declaration names a harness twice")
 
         with mock.patch.object(judge_kani, "declaration", refused):
-            code = judge_kani.main(["judge", "--profile", "pr", "--evidence", str(fresh), "--revision", "0" * 40])
+            code = judge_kani.main(["judge", "--profile", "pr", "--kani-home", str(self.home), "--cargo-kani", str(self.cargo_kani), "--evidence", str(fresh), "--revision", "0" * 40])
         self.assertEqual(code, judge_kani.TOOL_FAILURE)
         self.assertEqual(sorted(path.name for path in fresh.iterdir()), [])
 
@@ -872,6 +872,68 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual({name for name in receipt["inputs"] if "/" in name or name == "Cargo.toml"} - tracked, set())
         self.assertIn("cargo-config.json", receipt["inputs"])
         self.assertEqual(receipt["inputs"].get("Cargo.lock"), sha256(self.evidence / "Cargo.lock"), "the resolved lock file the proof built with is unbound")
+
+    def test_a_judgment_on_the_host_hashes_only_the_provisioned_install(self):
+        """On the lane's host the identity's cargo-kani and bundle must be the `--kani-home` and `--cargo-kani` the
+        lane names, compared as written before any file is hashed or walked, so a record naming another install, even
+        with its true digests, is refused unread."""
+        self.identify()
+        self.write_runs()
+        other = Path(self.temp.name) / "other-cargo-kani"
+        shutil.copy(self.cargo_kani, other)
+        identity = judge_kani.read_json(self.evidence / "identity.json")
+        identity["cargo_kani"] = {"path": str(other), "sha256": judge_kani.sha256(other)}
+        (self.evidence / "identity.json").write_text(json.dumps(identity))
+        for provisioned in ((self.home, self.cargo_kani), None):
+            with self.subTest(provisioned=provisioned), mock.patch.object(judge_kani, "check_installed") as installed:
+                report = judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=provisioned)[0]
+                self.assertEqual(report["code"], judge_kani.TOOL_FAILURE, report)
+                self.assertIn("not the provisioned", report["reason"])
+                installed.assert_not_called()
+        result = self.run_script("judge", "--profile", "pr", "--evidence", str(self.evidence), "--revision", "0" * 40)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--kani-home", result.stderr)
+
+    def test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host(self):
+        """pins.txt is the receipt's provenance, so a credited judgment requires it to be the lines identity.json's
+        record gives, on the lane's host and away from it."""
+        self.identify()
+        self.write_runs()
+        report, _ = self.judge()
+        self.assertEqual(report["code"], 0, report)
+        pins = (self.evidence / "pins.txt").read_text()
+        (self.evidence / "pins.txt").write_text(pins.replace("bundle tree sha256 ", "bundle tree sha256 0", 1))
+        for host in (True, False):
+            with self.subTest(host=host):
+                refused = judge_kani.derive(self.evidence, "0" * 40, "pr", host=host, provisioned=(self.home, self.cargo_kani))[0]
+                self.assertEqual(refused["code"], judge_kani.TOOL_FAILURE, refused)
+                self.assertIn("pins.txt is not the provenance identity.json records", refused["reason"])
+
+    def test_evidence_judged_away_from_its_host_reads_no_install(self):
+        self.identify()
+        self.write_runs()
+        report, receipt = self.judge()
+        self.assertEqual(report["code"], 0, report)
+        shutil.rmtree(self.home)
+        self.cargo_kani.unlink()
+        moved = judge_kani.derive(self.evidence, "0" * 40, "pr", host=False)
+        self.assertEqual((moved[0], moved[1]), (report, receipt))
+        self.assertIn("cargo-kani changed", judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=(self.home, self.cargo_kani))[0]["reason"])
+        with self.assertRaises(TypeError):
+            judge_kani.derive(self.evidence, "0" * 40, "pr", None)
+        for falsy in (None, 0, ""):
+            with self.subTest(host=falsy):
+                self.assertEqual(judge_kani.derive(self.evidence, "0" * 40, "pr", host=falsy)[0]["code"], judge_kani.TOOL_FAILURE)
+        identity = judge_kani.read_json(self.evidence / "identity.json")
+        for member, field in (("cargo_kani", "path"), ("bundle", "sha256"), ("compiler", "path")):
+            with self.subTest(member=member):
+                broken = {**identity, member: {**identity[member], field: ""}}
+                (self.evidence / "identity.json").write_text(json.dumps(broken))
+                refused = judge_kani.derive(self.evidence, "0" * 40, "pr", host=False)[0]
+                self.assertEqual(refused["code"], judge_kani.TOOL_FAILURE, refused)
+                self.assertIn("the Kani identity ", refused["reason"])
+                self.assertIn(member, refused["reason"])
+        (self.evidence / "identity.json").write_text(json.dumps(identity))
 
     def test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused(self):
         self.identify()
@@ -1137,7 +1199,7 @@ class JudgeKani(unittest.TestCase):
         with mock.patch.dict(EXPECTED, {"batch_budget": split["batch_budget"]}), \
                 mock.patch.object(judge_kani, "declaration", lambda path=None: split):
             self.write_runs("pr")
-            report, receipt = judge_kani.derive(self.evidence, "0" * 40, "pr")
+            report, receipt = judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=(self.home, self.cargo_kani))
             self.assertEqual(sorted(path.name for path in self.evidence.iterdir() if judge_kani.BATCH_FILE.fullmatch(path.name)), sorted(files[1:]))
             self.assertEqual((report["code"], receipt["executed"]), (0, profile("pr")), report)
             self.assertEqual(report["harnesses"].keys(), set(profile("pr")))
@@ -1145,7 +1207,7 @@ class JudgeKani(unittest.TestCase):
                 self.assertEqual(receipt["inputs"].get(name), sha256(self.evidence / name), f"{name} is unbound")
             self.write_runs("pr", batches={2: {"text": run_text(planned[1], failing).replace("0 failures", "1 failures").replace(
                 f"{len(planned[1])} successfully", f"{len(planned[1]) - 1} successfully"), "exit_code": 1}})
-            report, receipt = judge_kani.derive(self.evidence, "0" * 40, "pr")
+            report, receipt = judge_kani.derive(self.evidence, "0" * 40, "pr", provisioned=(self.home, self.cargo_kani))
             self.assertEqual((report["code"], report["harnesses"]), (1, {}), report)
             self.assertIn("(batch 2 of 2)", report["reason"])
 
@@ -1153,7 +1215,7 @@ class JudgeKani(unittest.TestCase):
         """Moving a weight moves the cut; a run recorded under the old cut is refused against the new declaration."""
         self.identify()
         self.write_runs("scheduled")
-        report, _ = judge_kani.derive(self.evidence, "0" * 40, "scheduled")
+        report, _ = judge_kani.derive(self.evidence, "0" * 40, "scheduled", provisioned=(self.home, self.cargo_kani))
         self.assertEqual(report["code"], 0, report)
         weights, budget = EXPECTED["weights"], EXPECTED["batch_budget"]["scheduled"]
         heavy = next(name for name in profile("scheduled") if weights.get(name, 1) == budget)
@@ -1163,7 +1225,7 @@ class JudgeKani(unittest.TestCase):
                 changed = {**EXPECTED, "weights": moved}
                 self.assertNotEqual(judge_kani.batches(changed, "scheduled"), judge_kani.batches(EXPECTED, "scheduled"))
                 with mock.patch.object(judge_kani, "declaration", lambda path=None: changed):
-                    report, receipt = judge_kani.derive(self.evidence, "0" * 40, "scheduled")
+                    report, receipt = judge_kani.derive(self.evidence, "0" * 40, "scheduled", provisioned=(self.home, self.cargo_kani))
                 self.assertEqual(report["code"], judge_kani.TOOL_FAILURE, report)
                 self.assertRegex(report["reason"], "batches; the scheduled profile declares|batch files differ|the lane ran|another harness list")
                 self.assertEqual(receipt["executed"], [])
@@ -1204,7 +1266,7 @@ class JudgeKani(unittest.TestCase):
                 with mock.patch.dict(EXPECTED, {"batch_budget": whole["batch_budget"]}), \
                         mock.patch.object(judge_kani, "declaration", lambda path=None, whole=whole: whole):
                     self.write_runs(name)
-                    report, receipt = judge_kani.derive(self.evidence, "0" * 40, name)
+                    report, receipt = judge_kani.derive(self.evidence, "0" * 40, name, provisioned=(self.home, self.cargo_kani))
                 self.assertEqual(sorted(path.name for path in self.evidence.iterdir() if judge_kani.BATCH_FILE.fullmatch(path.name)),
                                  ["kani.argv", "kani.exit", "kani.txt"])
                 self.assertEqual((report["code"], receipt["executed"]), (0, profile(name)), report)
@@ -1212,7 +1274,7 @@ class JudgeKani(unittest.TestCase):
                 for file in (judge_kani.RUN_RECORD, "kani.argv", "kani.txt", "kani.exit"):
                     self.assertEqual(receipt["inputs"].get(file), sha256(self.evidence / file), f"{file} is unbound")
                 self.assertGreaterEqual(len(judge_kani.batches(EXPECTED, name)), 2)
-                report, receipt = judge_kani.derive(self.evidence, "0" * 40, name)
+                report, receipt = judge_kani.derive(self.evidence, "0" * 40, name, provisioned=(self.home, self.cargo_kani))
                 self.assertEqual((report["code"], receipt["executed"]), (judge_kani.TOOL_FAILURE, []), report)
 
     def test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone(self):
@@ -1839,7 +1901,9 @@ class JudgeKani(unittest.TestCase):
         deep = "[" * 100_000 + "]" * 100_000
         version = json.dumps(f"Kani Rust Verifier {EXPECTED['kani']} (cargo plugin)")
         # These two shapes reach a check's own refusal; every other one raises inside the judgment.
-        checked = {'{"version": "", "cargo_kani": []}': "Kani reports ''", '{"standard-harnesses": {"f": [5]}}': "undeclared [5]"}
+        checked = {'{"version": "", "cargo_kani": []}': "Kani reports ''", '{"standard-harnesses": {"f": [5]}}': "undeclared [5]",
+                   f'{{"version": {version}, "cargo_kani": "x"}}': "the Kani identity names no path for cargo_kani",
+                   f'{{"version": {version}, "cargo_kani": {{"path": 5}}}}': "the Kani identity names no path for cargo_kani"}
         for name, texts in (("identity.json", ("[]", '{"version": 5}', '{"version": "", "cargo_kani": []}', f'{{"version": {version}, "cargo_kani": "x"}}',
                                                f'{{"version": {version}, "cargo_kani": {{"path": 5}}}}', deep)),
                             ("kani-list.json", ("[]", '{"standard-harnesses": [1]}', '{"standard-harnesses": {"f": 5}}',

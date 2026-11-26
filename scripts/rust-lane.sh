@@ -308,23 +308,31 @@ workspace() {
 # A test lane of the inventory's `qualified` map: its target built with the
 # pinned stable under the workspace profile, its rows' tests run by exact ID,
 # among the ignored cases when the lane declares them, with output uncaptured
-# so credit needs those tests passed and each row's lines in run.txt. It
+# so credit needs those tests passed and each row's lines in run.txt, a
+# library target's on one test thread. It
 # reuses the workspace lane's target cache when it
 # runs on the same host.
 qualified() {
-  local lane=$1 spec crate target ignored ids selector
+  local lane=$1 spec crate target ignored ids selector threads
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  mapfile -t spec < <(python3 -c 'import json, sys
+  mapfile -t spec < <(python3 -c 'import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
+select = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(select)
 lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
-  crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:3}")
-  selector=(--test "$target")
+print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "libtest" if select.libtest_lane(lane) else "custom",
+      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
+  crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
+  selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
+  # libtest prints a case's start line only on one test thread, and credit
+  # gives a libtest lane's case the lines between its start line and outcome.
+  [ "${spec[3]}" != libtest ] || threads=(--test-threads=1)
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}")
   listings --cfg qualified --module "$lane"
-  RUN=("${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}" -- ${ignored:+"$ignored"} --nocapture --exact "${ids[@]}")
+  RUN=("${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}" -- ${ignored:+"$ignored"} --nocapture "${threads[@]}" --exact "${ids[@]}")
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only %s\n' "${RUN[*]}" \
     > "$EVIDENCE/replay.txt"
   judge 30m --cfg qualified --module "$lane"
@@ -799,7 +807,8 @@ miri() {
 # must produce a nonzero exit and its declared diagnostic. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
 # leaves 124 in exit.txt, as a stopped step does. controls.txt records each run's id, exit and whether the diagnostic
-# appeared; the receipt binds it and credits the lane from those lines.
+# appeared, and control-N.txt holds the log of line N's run; the receipt binds both, and credit reads each control's
+# diagnostic and failed run from its own log, whose test must be the line's and whose flag the line must agree with.
 miri_controls() {
   local id diagnostic code n=0 controls found
   controls=$(python3 -c 'import json; [print(c["test"], c["diagnostic"], sep="\t") for c in json.load(open("scripts/test-inventory.json"))["miri"]["controls"]]') \
@@ -1057,7 +1066,8 @@ kani() {
   # graph it proves against; the receipt binds that resolution.
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
-  python3 scripts/judge-kani.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || code=$?
+  python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+    --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1173,7 +1183,7 @@ genmc() {
   done
   [ "$#" -eq 0 ] || return 0
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || code=$?
+  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1284,16 +1294,18 @@ tlc_tools() {
 }
 
 tlc() {
-  local profile=$1 prefix workers code=0 verdict=0 argv
+  local profile=$1 prefix workers code=0 verdict=0 argv jar output
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
   export PATH="$prefix/jdk/bin:$PATH"
-  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$prefix/tla2tools.jar" \
+  # The jar and output are recorded canonical, the form tla/check.py prints
+  # on its `Evidence:` line, so the judge compares them as written.
+  jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
+  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
   rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
-  argv=(python3 tla/check.py --jar "$prefix/tla2tools.jar" --workers "$workers" --tier "$profile"
-    --output "$EVIDENCE/tlc")
+  argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of 105 minutes
   # since the lane started, so a cold tool install shortens the run and the
@@ -1602,7 +1614,8 @@ barriers() {
     || fail "the build identity was refused; see identity.txt"
   code=0
   python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
-    --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" 2> "$EVIDENCE/scan.txt" || code=$?
+    --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
+    2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
 import json, sys

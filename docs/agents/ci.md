@@ -1818,7 +1818,9 @@ refuses every other mount configuration and umask.
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
-uses four Cargo workers and four Rust test threads. Miri runs single-threaded;
+uses four Cargo workers and four Rust test threads, except the qualified lanes
+of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
+prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating

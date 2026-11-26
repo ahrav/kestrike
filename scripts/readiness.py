@@ -215,8 +215,9 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               names are resolved as a `lanes` path is, and one that does not resolve refuses the file.
   lanes       [{job, module, evidence}], each credited by `scripts/verify-receipts.py credit --receipt --read-only`
               through the acceptance judge's lane runner, after a path that does not resolve (a symbolic link
-              loop) and a tree with a link or special file are refused; a lane receipt naming another revision reads
-              STALE.
+              loop) and a tree that hit-gate.py's plain_tree refuses (a link, a special file, a file over its
+              READ_LIMIT bytes, or more entries or depth than its bounds) are refused; a lane receipt naming another
+              revision reads STALE.
   hit_gate    a hit-gate campaign, judged by `scripts/hit-gate.py`; its candidate is the revision.
   fis         {profile: {episode, lane}}: a fault-injection episode receipt in the controller's version 1 envelope,
               checked for its profile and episode id, and the hardware lane receipt of that episode, which

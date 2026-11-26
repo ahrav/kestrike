@@ -2328,8 +2328,9 @@ class LaneCancellation(unittest.TestCase):
     def qualified_lane(self, lane, run, exit_code=0):
         """Run the qualified test lane LANE over a stub target whose selected run prints `run`, then credit its evidence.
 
-        `run` is formatted with the target's `header`, the `filtered` count of a run by exact ID, the selection's
-        `outcomes` and every row's sample `lines`.
+        `run` is formatted with the target's `header`, the `filtered` count of a run by exact ID and the selection's
+        `outcomes`, each row's sample lines printed just before the outcome of one of its tests; `lines` is empty, and
+        `bare` holds the outcomes alone.
         """
         declared = json.loads((ROOT / "scripts/test-inventory.json").read_text())["qualified"][lane]
         selection = [test for row in declared["rows"] for test in row["tests"]]
@@ -2341,11 +2342,11 @@ class LaneCancellation(unittest.TestCase):
             return "\n".join([header, *(f"{name}: test" for name in listed), "", f"{len(listed)} tests, 0 benchmarks", ""])
 
         self.native_install("x86-64-v2")
-        lines = "".join(f"{line}\n" for row in declared["rows"] for line in select_fixture.ROW_LINES[row["id"]])
-        outcomes = "".join(f"test {name} ... ok\n" for name in selection)
+        printed = [line for row in declared["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
+        lines, outcomes = "", select_fixture.placed_outcomes(lane, selection, printed)
         stubs = {"list": listing(names), "ignored": listing(ignores),
                  "run": run.format(header=header, filtered=len(names) - len(selection), outcomes=outcomes, lines=lines,
-                                   passed=len(selection))}
+                                   bare="".join(f"test {name} ... ok\n" for name in selection), passed=len(selection))}
         for name, text in stubs.items():
             (self.dir / f"stub-{name}.txt").write_text(text)
         calls = self.dir / "cargo-calls.txt"
@@ -2379,10 +2380,20 @@ class LaneCancellation(unittest.TestCase):
             "campaigns": ("--test sim_worker -- --nocapture --exact", "Worker campaigns",
                           ["worker-campaigns-replay-bundles-and-trees-in-fresh-processes",
                            "lane-credit-derives-the-selection-verdict-from-the-raw-run",
+                           "barrier-credit-derives-the-scan-verdict-from-the-extents",
+                           "aggregation-judges-checker-and-fuzz-lanes-again-from-their-evidence",
+                           "qualified-row-lines-match-inside-the-rows-own-tests",
+                           "miri-controls-and-guest-exit-derive-from-their-bound-logs",
+                           "aggregation-reads-lane-files-under-the-acceptance-guards",
+                           "aggregation-bounds-each-lanes-reading-and-judgment",
+                           "lane-outputs-replace-only-regular-files",
+                           "envelope-names-its-install-record-by-repository-path",
+                           "aggregation-binds-a-receipts-run-to-its-artifact-name",
+                           "a-wrong-shape-receipt-is-only-its-lanes-incomplete-entry",
                            "fleet-pinned-runs-report-one-digest-in-fresh-processes"]),
-            "search": ("--lib -- --nocapture --exact", "ServeCore search, pull-request bound",
+            "search": ("--lib -- --nocapture --test-threads=1 --exact", "ServeCore search, pull-request bound",
                        ["serve-search-exhausts-its-pull-request-bound"]),
-            "search-nightly": ("--lib -- --ignored --nocapture --exact", "ServeCore search, nightly bounds",
+            "search-nightly": ("--lib -- --ignored --nocapture --test-threads=1 --exact", "ServeCore search, nightly bounds",
                                ["serve-search-exhausts-its-nightly-bound",
                                 "serve-search-exhausts-its-prefinal-ack-bound",
                                 "serve-search-exhausts-its-completed-held-bound",
@@ -2436,14 +2447,15 @@ class LaneCancellation(unittest.TestCase):
                   "test scaled::every_seed_passes_on_one_engine_each ... ok\n"
                   "test scaled::every_larger_geometry_passes_on_one_engine_each ... ok\n\n"
                   "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.00s\n")
-        unwitnessed = self.PASSED.replace("{lines}", "")
+        unwitnessed = self.PASSED.replace("{outcomes}", "{bare}")
         for name, lane, run, exit_code, codes in (
             ("zero selection", "long-run", zero, 0, {"selection-refused", "zero-executions", "missing-result"}),
             ("interruption", "long-run", cut, 124, {"timeout", "zero-executions", "missing-result"}),
             ("missing summary", "long-run", cut, 0, {"selection-refused", "zero-executions", "missing-result"}),
             ("failed case", "long-run", failed, 101, {"selection-refused", "raw-failed", "missing-result"}),
             ("missing witnesses", "campaigns", unwitnessed, 0, {"selection-refused"}),
-            ("capped search", "search", self.PASSED.replace("{lines}", "serve-search-shallow: Incomplete Totals {{ alphabet: 12, depth: 5 }}\n"),
+            ("capped search", "search", self.PASSED.replace("{outcomes}", "{bare}").replace(
+                "{lines}", "serve-search-shallow: Incomplete Totals {{ alphabet: 12, depth: 5 }}\n"),
              0, {"selection-refused"}),
         ):
             with self.subTest(case=name):
@@ -2800,7 +2812,7 @@ class LaneCancellation(unittest.TestCase):
         envelope, record = receipt["qualified"], receipt["guest"]
         self.assertEqual((envelope["domain"], envelope["attempt"], envelope["run"], envelope["host"]["accel"]), ("qemu", "3", "70", self.accel))
         self.assertEqual(envelope["artifact"]["generated"], "x86_64-unknown-linux-gnu-x86-64-v2")
-        self.assertEqual(envelope["install"], str(ROOT / "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2"))
+        self.assertEqual(envelope["install"], "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2")
         qualified = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
         install = qualified.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
         self.assertEqual(envelope["generated"], str(qualified.output_bindings(install).parent))
@@ -3355,7 +3367,7 @@ class LaneCancellation(unittest.TestCase):
         # Run the real wrapper and judge against one batch per profile in an isolated tree.
         fixture = self.dir / "worker-fixture"
         (fixture / "scripts").mkdir(parents=True)
-        for script in ("rust-lane.sh", "judge-kani.py", "judge-genmc.py", "judge-rc11.py", "judge-verus.py"):
+        for script in ("rust-lane.sh", "judge-kani.py", "judge-genmc.py", "judge-rc11.py", "judge-verus.py", "hit-gate.py"):
             shutil.copyfile(ROOT / "scripts" / script, fixture / "scripts" / script)
         (fixture / "crates/kestrike").mkdir(parents=True)
         (fixture / "Cargo.lock").write_text("")

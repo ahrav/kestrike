@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -343,6 +344,43 @@ def outcomes(ran, ignored=(), failed=()):
     return "\n".join(lines) + "\n"
 
 
+def row_owner(lane, line):
+    """The row of qualified lane `lane` that prints `line`: the row whose sample lines hold it, else the first row
+    whose bound, witness or member pattern it matches, else None."""
+    rows = INVENTORY["qualified"][lane]["rows"]
+    exact = [row for row in rows if line in ROW_LINES.get(row["id"], [])]
+    if exact:
+        return exact[0]
+    return next((row for row in rows if any(re.search(pattern, line) for pattern in row_patterns(row))), None)
+
+
+def row_patterns(row):
+    """The bound, witness and member patterns a qualified row's lines must match."""
+    return [*([row["bound"]] if "bound" in row else []), *row.get("witnesses", []), *([row["member"]] if "member" in row else [])]
+
+
+def placed_outcomes(lane, ran, lines, failed=()):
+    """The outcome lines of `ran` with each of `lines` printed by a case of the row that prints it, just before
+    that case's first outcome, as a run under `--nocapture` prints a case's output before its outcome, and in a lane
+    of its crate's library after the case's start line, as libtest prints it on one thread; a line no row prints, or
+    whose row has no case in `ran`, comes before the first outcome."""
+    printed = {name: [] for name in ran}
+    first = []
+    for line in lines:
+        row = row_owner(lane, line)
+        cases = [test for test in (row or {}).get("tests", []) if test in printed]
+        (printed[cases[0]] if cases else first).append(line)
+    body = "".join(f"{line}\n" for line in first)
+    started = select_tests.libtest_lane(INVENTORY["qualified"][lane])
+    for name in ran:
+        verdict, own = "FAILED" if name in failed else "ok", printed.pop(name, [])
+        if started and own:
+            body += f"test {name} ... {own[0]}\n" + "".join(f"{line}\n" for line in own[1:]) + f"{verdict}\n"
+        else:
+            body += "".join(f"{line}\n" for line in own) + f"test {name} ... {verdict}\n"
+    return body
+
+
 def ordinary_run(runnable=ORDINARY_RUNNABLE, ignored=None, header=ORDINARY_HEADER):
     ignored = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"] if ignored is None else ignored
     return f"{header}\n{outcomes(runnable, ignored)}{summary(len(runnable), 0, len(ignored))}\n"
@@ -608,6 +646,20 @@ class SelectTests(unittest.TestCase):
         output = f"{LOOM_HEADER}\n{LOOM_SUMMARY}\n##[error]The operation was canceled.\n"
         code, report = self.loom(output=output)
         self.assertEqual(code, 4, report)
+
+    def test_an_input_that_is_a_link_a_pipe_or_oversized_is_refused_unread(self):
+        """`read` opens with no link at the last component and without blocking, so a link and a FIFO are refused
+        without a read, and a file over READ_BYTES is refused; a regular file reads with universal newlines."""
+        regular = self.dir / "regular.txt"
+        regular.write_bytes(b"a\r\nb\rc\n")
+        self.assertEqual(select_tests.read(str(regular)), "a\nb\nc\n")
+        (self.dir / "linked.txt").symlink_to(regular)
+        os.mkfifo(self.dir / "pipe.txt")
+        for name in ("linked.txt", "pipe.txt"):
+            with self.subTest(name), self.assertRaisesRegex(select_tests.Refusal, "unreadable input"):
+                select_tests.read(str(self.dir / name))
+        with unittest.mock.patch.object(select_tests, "READ_BYTES", 4), self.assertRaisesRegex(select_tests.Refusal, "over 4 bytes"):
+            select_tests.read(str(regular))
 
     def test_an_unknown_module_or_a_bad_input_is_a_tool_failure(self):
         code, report = self.select(
@@ -1304,9 +1356,8 @@ class SelectTests(unittest.TestCase):
         filtered = len(QUALIFIED_LISTED[lane]) - len(selection) if filtered is None else filtered
         lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in ROW_LINES[row["id"]]] if lines is None else lines
         passed = len(ran) - len(failed)
-        printed = "".join(f"{line}\n" for line in lines)
-        return (f"{QUALIFIED_HEADERS[lane]}\n\nrunning {len(ran)} tests\n{printed}"
-                f"{outcomes(ran, failed=failed)}\n{summary(passed, len(failed), 0, filtered)}\n{tail}")
+        return (f"{QUALIFIED_HEADERS[lane]}\n\nrunning {len(ran)} tests\n{placed_outcomes(lane, ran, lines, failed)}"
+                f"\n{summary(passed, len(failed), 0, filtered)}\n{tail}")
 
     GUEST_HEADER = "     Running unittests src/lib.rs (guest/kestrike-0123456789abcdef)"
 
@@ -1955,6 +2006,98 @@ class SelectTests(unittest.TestCase):
         first = INVENTORY["qualified"]["campaigns"]["rows"][1]["members"][0]
         code, report, blocked = self.blocked("campaigns", lines=ROW_LINES["worker-campaigns"] + ROW_LINES["history-cohorts"][1:] + ROW_LINES["fleet-replay"])
         self.assertEqual((code, blocked), (4, {"history-cohorts": [f"skipped members ['{first}']"]}), report)
+
+    def test_a_row_line_printed_by_another_rows_case_blocks_only_that_row(self):
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        for moved in rows:
+            with self.subTest(row=moved["id"]):
+                other = next(row for row in rows if row is not moved and not set(row["tests"]) & set(moved["tests"]))
+                kept = [line for row in rows if row is not moved for line in ROW_LINES[row["id"]]]
+                output = self.qualified_output("campaigns", lines=kept)
+                outcome = f"test {other['tests'][0]} ... ok\n"
+                self.assertIn(outcome, output)
+                output = output.replace(outcome, "".join(f"{line}\n" for line in ROW_LINES[moved["id"]]) + outcome, 1)
+                code, report = self.qualified("campaigns", output=output)
+                self.assertEqual(code, 4, report)
+                self.assertEqual([row["id"] for row in report["rows"] if not row["credited"]], [moved["id"]])
+
+    def test_a_row_line_between_its_cases_start_and_outcome_lines_is_its_own(self):
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        selection = select_tests.selection_of(INVENTORY["qualified"]["campaigns"])
+        output = self.qualified_output("campaigns")
+        for row in rows:
+            for line in ROW_LINES[row["id"]]:
+                output = output.replace(f"{line}\n", "", 1)
+            started = f"test {row['tests'][0]} ... "
+            printed = "".join(f"{line}\n" for line in ROW_LINES[row["id"]])
+            output = output.replace(f"{started}ok\n", f"{started}{printed}ok\n", 1)
+        self.assertEqual(len(re.findall(r"^ok$", output, re.M)), len(rows))
+        code, report = self.qualified("campaigns", output=output)
+        self.assertEqual((code, [row["credited"] for row in report["rows"]]), (0, [True] * len(rows)), report)
+        self.assertEqual(len(selection), report["targets"][next(iter(report["targets"]))]["executed"])
+
+    def inline_rows(self, lane, place):
+        """LANE's run with each row's lines moved from before its first test's outcome to `place(started, printed)`,
+        the text that replaces that test's one-line outcome."""
+        output = self.qualified_output(lane, lines=[])
+        for row in INVENTORY["qualified"][lane]["rows"]:
+            started = f"test {row['tests'][0]} ... "
+            printed = "".join(f"{line}\n" for line in ROW_LINES[row["id"]])
+            output = output.replace(f"{started}ok\n", place(started, printed), 1)
+        return output
+
+    def test_a_case_ends_at_its_last_outcome_that_arrives_alone(self):
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        output = self.inline_rows("campaigns", lambda started, printed: f"{started}\nok\n{printed}ok\n")
+        code, report = self.qualified("campaigns", output=output)
+        self.assertEqual((code, [row["credited"] for row in report["rows"]]), (0, [True] * len(rows)), report)
+        output = self.inline_rows("campaigns", lambda started, printed: f"{started}\nok\n{printed}")
+        code, report = self.qualified("campaigns", output=output)
+        self.assertEqual((code, [row["credited"] for row in report["rows"]]), (4, [False] * len(rows)), report)
+
+    def test_a_witness_in_a_start_with_no_outcome_credits_no_later_pass(self):
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        output = self.inline_rows("campaigns", lambda started, printed: f"{started}{printed}{started}ok\n")
+        code, report = self.qualified("campaigns", output=output)
+        self.assertEqual(code, 4, report)
+        self.assertEqual([row["credited"] for row in report["rows"]], [False] * len(rows), report)
+
+    def test_a_custom_harness_lane_credits_no_line_printed_before_its_banner(self):
+        """A sim_worker lane gives an outcome the lines since the worker's `running` banner or the previous outcome,
+        so a row's line printed before the banner, outside every case, credits no row."""
+        lane = "campaigns"
+        rows = INVENTORY["qualified"][lane]["rows"]
+        self.assertFalse(select_tests.libtest_lane(INVENTORY["qualified"][lane]))
+        output = self.qualified_output(lane)
+        for row in rows:
+            with self.subTest(row=row["id"]):
+                line = ROW_LINES[row["id"]][-1]
+                moved = output.replace(f"{line}\n", "", 1).replace("\nrunning ", f"\n{line}\nrunning ", 1)
+                self.assertNotEqual(moved, output)
+                code, report = self.qualified(lane, output=moved)
+                self.assertEqual(code, 4, report)
+                self.assertFalse(next(entry for entry in report["rows"] if entry["id"] == row["id"])["credited"], report)
+
+    def test_a_libtest_integration_target_is_framed_like_the_library(self):
+        """Only a target the crate's manifest declares `harness = false` runs the crate's own harness; every other
+        target, a libtest integration target included, runs libtest and takes only lines inside a case's start and
+        outcome."""
+        self.assertEqual(select_tests.custom_harnesses("kestrike"), {"sim_worker"})
+        for target, framed in (("kestrike", True), ("store_history", True), ("sim_worker", False)):
+            with self.subTest(target=target):
+                self.assertEqual(select_tests.libtest_lane({"crate": "kestrike", "target": target}), framed)
+
+    def test_a_library_lane_credits_only_lines_inside_its_cases_start_and_outcome(self):
+        lane = "search-nightly"
+        self.assertTrue(select_tests.libtest_lane(INVENTORY["qualified"][lane]))
+        rows = INVENTORY["qualified"][lane]["rows"]
+        code, report = self.qualified(lane, output=self.qualified_output(lane))
+        self.assertEqual((code, [row["credited"] for row in report["rows"]]), (0, [True] * len(rows)), report)
+        output = self.inline_rows(lane, lambda started, printed: f"{printed}{started}ok\n")
+        code, report = self.qualified(lane, output=output)
+        self.assertEqual(code, 4, report)
+        self.assertEqual([row["credited"] for row in report["rows"]],
+                         [not row.get("witnesses") and "bound" not in row and "members" not in row for row in rows], report)
 
     def test_a_skipped_or_duplicate_selection_blocks_the_lane_and_its_row(self):
         selection = select_tests.selection_of(INVENTORY["qualified"]["campaigns"])

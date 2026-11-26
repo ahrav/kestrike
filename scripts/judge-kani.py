@@ -6,7 +6,7 @@ Usage:
   judge-kani.py batches --profile NAME
   judge-kani.py arguments
   judge-kani.py identity --kani-home DIR --cargo-kani PATH --evidence DIR
-  judge-kani.py judge --profile NAME --evidence DIR [--revision SHA]
+  judge-kani.py judge --profile NAME --kani-home DIR --cargo-kani PATH --evidence DIR [--revision SHA]
   judge-kani.py record begin --profile NAME --evidence DIR --workers N [--cap N] --total SECONDS
   judge-kani.py inventory --evidence DIR
   judge-kani.py record remaining --evidence DIR
@@ -131,7 +131,9 @@ a recorded version whose `CBMC` lines are other than one line naming the CBMC
 that `COMPARED` records for the declared Kani release; a bundle or toolchain
 that changed since the identity was taken is refused.
 
-`judge` reads `identity.json`, `cargo-config.json` (the merged cargo file
+`judge` binds the identity's `cargo_kani` and `bundle` paths, as written, to
+the `--cargo-kani` and `--kani-home` the lane provisioned before it hashes
+or walks any of them. It reads `identity.json`, `cargo-config.json` (the merged cargo file
 configuration the lane recorded beside the package), `kani-list.json` (the
 harnesses `cargo kani list --format json` found in the package),
 `kani-run.json`, and each batch's command (one argument per line), output and
@@ -577,14 +579,8 @@ def identity(args):
     }
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    (evidence / "identity.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    lines = [
-        f"- {record['version'].splitlines()[0] if record['version'] else 'Kani'}; cargo-kani sha256 {record['cargo_kani']['sha256']}",
-        f"- toolchain {record['toolchain']}",
-        f"- bundle tree sha256 {record['bundle']['sha256']} over {record['bundle']['files']} files at {home}",
-        f"- toolchain tree sha256 {record['compiler']['sha256']} over {record['compiler']['files']} files at {compiler}",
-    ]
-    (evidence / "pins.txt").write_text("\n".join(lines) + "\n")
+    rc11.write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
+    rc11.write_output(evidence / "pins.txt", "\n".join(pin_lines(record)) + "\n")
     print(json.dumps({"identity": str(evidence / "identity.json")}))
     return CREDITED
 
@@ -594,9 +590,33 @@ def cbmc_versions(lines):
     return [line.removeprefix("CBMC ") for line in (raw.strip() for raw in lines) if line.startswith("CBMC ")]
 
 
-def check_identity(expected, record):
+def check_identity(expected, record, *, host=True, provisioned=None):
+    """Refuse a recorded Kani identity of another release or CBMC than the declared one, one whose cargo-kani, bundle
+    or compiler names no path or no SHA-256 digest, or, on the lane's host,
+    whose cargo-kani and bundle are not the `provisioned` pair of `--kani-home` and `--cargo-kani` the lane names, or
+    whose cargo-kani, bundle or toolchain changed since the identity was taken. The paths are compared before any
+    file is hashed or walked. Only `host` False checks the record alone."""
     if not record.get("version", "").startswith(f"Kani Rust Verifier {expected['kani']} "):
         raise Refusal(TOOL_FAILURE, f"Kani reports {record.get('version')!r}, declared {expected['kani']}")
+    for member in ("cargo_kani", "bundle", "compiler"):
+        if gap := rc11.recorded_gap(record, member, "sha256"):
+            raise Refusal(TOOL_FAILURE, f"the Kani identity {gap}")
+    if host is not False:
+        kani_home, cargo_kani = provisioned or (None, None)
+        if not kani_home or not cargo_kani or (record["cargo_kani"]["path"], record["bundle"]["path"]) \
+                != (str(cargo_kani), str(bundle(kani_home, expected["kani"]))):
+            raise Refusal(TOOL_FAILURE, f"the Kani identity names {record['cargo_kani']['path']} and {record['bundle']['path']}, "
+                                        f"not the provisioned {cargo_kani} and {kani_home}")
+        check_installed(record)
+    # `cargo kani --version` prints the CBMC the identified Kani runs; the digests `check_installed` compares bind that executable and its bundle.
+    cbmc, bundled = cbmc_versions(record["version"].splitlines()), COMPARED[expected["kani"]][0]
+    if cbmc != [bundled]:
+        raise Refusal(TOOL_FAILURE, f"the identified Kani reports CBMC {cbmc}; the cbmc arguments were compared under Kani {expected['kani']} "
+                                    f"with CBMC {bundled}")
+
+
+def check_installed(record):
+    """Refuse a recorded Kani identity whose cargo-kani, bundle or toolchain on this host changed since it was taken."""
     tool = record.get("cargo_kani") or {}
     if not Path(tool.get("path", "")).is_file() or sha256(tool["path"]) != tool.get("sha256"):
         raise Refusal(TOOL_FAILURE, "cargo-kani changed since the identity was taken")
@@ -608,11 +628,6 @@ def check_identity(expected, record):
     installed = Path(compiler.get("path", ""))
     if (home / "toolchain").resolve() != installed or not installed.is_dir() or install_digest(installed)["sha256"] != compiler.get("sha256"):
         raise Refusal(TOOL_FAILURE, f"the toolchain behind {home}/toolchain changed since the identity was taken")
-    # `cargo kani --version` prints the CBMC the identified Kani runs; the digests above bind that executable and its bundle.
-    cbmc, bundled = cbmc_versions(record["version"].splitlines()), COMPARED[expected["kani"]][0]
-    if cbmc != [bundled]:
-        raise Refusal(TOOL_FAILURE, f"the identified Kani reports CBMC {cbmc}; the cbmc arguments were compared under Kani {expected['kani']} "
-                                    f"with CBMC {bundled}")
 
 
 def check_manifests(manifests=MANIFESTS):
@@ -860,6 +875,16 @@ def check_kani_config(evidence):
             raise Refusal(TOOL_FAILURE, f"the cargo configuration sets env.{name}, which redirects the Cargo-launched Kani processes")
 
 
+def pin_lines(record):
+    """The provenance lines `identity` writes to pins.txt for the identity `record`."""
+    return [
+        f"- {record['version'].splitlines()[0] if record['version'] else 'Kani'}; cargo-kani sha256 {record['cargo_kani']['sha256']}",
+        f"- toolchain {record['toolchain']}",
+        f"- bundle tree sha256 {record['bundle']['sha256']} over {record['bundle']['files']} files at {record['bundle']['path']}",
+        f"- toolchain tree sha256 {record['compiler']['sha256']} over {record['compiler']['files']} files at {record['compiler']['path']}",
+    ]
+
+
 def check_bound(evidence):
     """Refuse evidence that lacks `pins.txt` or `Cargo.lock`, or whose pins are not UTF-8.
 
@@ -875,10 +900,13 @@ def check_bound(evidence):
         raise Refusal(TOOL_FAILURE, f"pins.txt is not UTF-8: {error}") from error
 
 
-def judge(evidence, expected, record, profile, revision):
-    """Return the results of every harness of `profile`, judged batch by batch, or raise the first refusal."""
-    check_identity(expected, record)
+def judge(evidence, expected, record, profile, revision, *, host=True, provisioned=None):
+    """Return the results of every harness of `profile`, judged batch by batch, or raise the first refusal. `host`
+    False judges the evidence away from the lane's host, as `check_identity` states."""
+    check_identity(expected, record, host=host, provisioned=provisioned)
     check_bound(evidence)
+    if (evidence / "pins.txt").read_text(encoding="utf-8").splitlines() != pin_lines(record):
+        raise Refusal(TOOL_FAILURE, "pins.txt is not the provenance identity.json records")
     check_manifests()
     check_surface(expected)
     check_config(evidence)
@@ -1095,10 +1123,7 @@ def lock_digest():
 
 def write_run(evidence, run):
     """Replace the run record whole, so a reader sees the record before or after one step."""
-    path = evidence / RUN_RECORD
-    staged = path.with_name(f"{RUN_RECORD}.tmp")
-    staged.write_text(json.dumps(run, indent=2, sort_keys=True) + "\n")
-    os.replace(staged, path)
+    rc11.write_output(evidence / RUN_RECORD, json.dumps(run, indent=2, sort_keys=True) + "\n")
 
 
 def number(value, name, kind: type = int, least=0):
@@ -1236,11 +1261,14 @@ def gap_assumptions(expected):
     return stated
 
 
-def derive(evidence, revision, profile):
-    """Judge the evidence directory for `profile` and return the report and the receipt it supports, writing neither."""
+def derive(evidence, revision, profile, *, host=True, provisioned=None):
+    """Judge the evidence directory for `profile` and return the report and the receipt it supports, writing neither.
+    `host` False judges the evidence away from the lane's host, as `check_identity` states; on the host,
+    `provisioned` is the lane's `--kani-home` and `--cargo-kani`."""
     code, reason, results, completion = CREDITED, None, {}, "completed"
     try:
-        results = judge(evidence, declaration(), read_json(evidence / "identity.json"), profile, revision)
+        results = judge(evidence, declaration(), read_json(evidence / "identity.json"), profile, revision, host=host,
+                        provisioned=provisioned)
     except Refusal as refusal:
         code, reason, completion = refusal.code, str(refusal), refusal.completion
     except (TypeError, ValueError, KeyError, AttributeError, IndexError, RecursionError) as error:
@@ -1254,10 +1282,11 @@ def derive(evidence, revision, profile):
 
 def run_judge(args):
     evidence = Path(args.evidence)
-    report, derived = derive(evidence, args.revision or rc11.git_revision(), args.profile)
-    (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    report, derived = derive(evidence, args.revision or rc11.git_revision(), args.profile,
+                             provisioned=(args.kani_home, args.cargo_kani))
+    rc11.write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
     derived["inputs"]["report.json"] = sha256(evidence / "report.json")
-    (evidence / "receipt.json").write_text(json.dumps(derived, indent=2, sort_keys=True) + "\n")
+    rc11.write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))
     if report["reason"]:
         print(f"judge-kani: {report['reason']}", file=sys.stderr)
@@ -1425,8 +1454,8 @@ def main(argv=None):
             if args.action in ("batch", "timeout") and not args.index or args.action == "batch" and not args.start:
                 parser.error(f"record {args.action} needs --index{' and --start' if args.action == 'batch' else ''}")
             return record_run(args)
-        if not args.profile:
-            parser.error("judge needs --profile")
+        if not args.profile or not args.kani_home or not args.cargo_kani:
+            parser.error("judge needs --profile, --kani-home and --cargo-kani")
         return run_judge(args)
     except (Refusal, OSError, KeyError) as error:
         print(f"judge-kani: {error}", file=sys.stderr)

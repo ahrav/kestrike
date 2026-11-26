@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -932,7 +933,52 @@ class LaneAdapter(unittest.TestCase):
             def silent(argv, **_):
                 return subprocess.CompletedProcess(argv, 2, b"", b"usage\nthe tlc job needs --module\n")
             self.refused(str(d), silent, "(exit 2): no report; the tlc job needs --module")
-            self.refused(str(Path(temp) / "missing"), child, "is no directory")
+            self.refused(str(Path(temp) / "missing"), child, "cannot be read")
+            (Path(temp) / "linked").symlink_to(d)
+            self.refused(str(Path(temp) / "linked"), child, "is a symbolic link or no directory")
+            with (d / "big").open("wb") as big:
+                big.truncate(acc.gate.READ_LIMIT + 1)
+            self.refused(str(d), child, f"holds 'big', which exceeds {acc.gate.READ_LIMIT} bytes")
+            (d / "big").unlink()
+            deep = d / "deep"
+            for _ in range(acc.gate.TREE_DEPTH + 1):
+                deep = deep / "d"
+            deep.mkdir(parents=True)
+            self.refused(str(d), child, f"deeper than {acc.gate.TREE_DEPTH} levels")
+            try:
+                shutil.rmtree(d / "deep")
+            except OSError as error:
+                self.fail(f"the deep fixture cannot be removed: {error}")
+            (d / "extra").write_text("a second entry")
+            with mock.patch.object(acc.gate, "TREE_ENTRIES", 1):
+                self.refused(str(d), child, "holds more than 1 entries")
+            (d / "extra").unlink()
+            wide = Path(self.temp.name if hasattr(self, "temp") else d.parent) / "wide"
+            wide.mkdir()
+            for index in range(50):
+                (wide / f"f{index}").write_text("")
+            listed, scandir = [], os.scandir
+
+            class Counted:
+                def __init__(self, path):
+                    self.inner = scandir(path)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    self.inner.close()
+
+                def __iter__(self):
+                    for entry in self.inner:
+                        listed.append(entry.name)
+                        yield entry
+
+            with mock.patch.object(acc.gate, "TREE_ENTRIES", 3), mock.patch.object(acc.gate.os, "scandir", Counted):
+                with self.assertRaises(acc.gate.Refusal):
+                    acc.gate.plain_tree(wide, "a wide tree")
+            self.assertLessEqual(len(listed), 4, "plain_tree listed the whole directory before its entry budget")
+            shutil.rmtree(wide)
             (d / "artifacts").mkdir()
             for name, make in (("run.txt", lambda path: path.symlink_to("/dev/zero")), ("run.txt", os.mkfifo),
                                ("artifacts/input", lambda path: path.symlink_to(d / "receipt.json"))):
@@ -1005,7 +1051,7 @@ class Command(unittest.TestCase):
             self.assertFalse(lanes['["workspace", null]']["credited"])
             cite = column(receipt, "host-loss", "safety")["structural"]["kinds"]["simulation"]["citations"][0]
             self.assertEqual(cite["verdict"], "inconclusive")
-            self.assertIn(f"unbound-revision: receipt revision None, expected {revision}", cite["reasons"])
+            self.assertIn("unbound-input: the imported receipt differs from the receipt derived from the evidence", cite["reasons"])
             self.assertIn("the campaign names no 40-hex revision", receipt["evidence"]["packages"]["CR-1"])
             hardware = column(receipt, "host-loss", "retention")["structural"]["kinds"]["hardware"]
             self.assertEqual(hardware["citations"][0]["reasons"], [

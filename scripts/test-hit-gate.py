@@ -1198,6 +1198,18 @@ class Command(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("refused", err)
 
+    def test_a_link_at_the_outputs_directory_is_refused_and_a_link_above_it_is_followed(self):
+        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
+            outside, link = Path(temp) / "outside", Path(temp) / "link"
+            (outside / "sub").mkdir(parents=True)
+            link.symlink_to(outside)
+            with self.assertRaises(gate.Refusal):
+                gate.write_receipt(link / "report.json", "refused\n")
+            self.assertEqual([entry.name for entry in outside.iterdir()], ["sub"])
+            gate.write_receipt(link / "sub" / "report.json", "written\n")
+            self.assertEqual((outside / "sub" / "report.json").read_text(), "written\n")
+            self.assertEqual([entry.name for entry in (outside / "sub").iterdir()], ["report.json"])
+
 
 if __name__ == "__main__":
     unittest.main()
