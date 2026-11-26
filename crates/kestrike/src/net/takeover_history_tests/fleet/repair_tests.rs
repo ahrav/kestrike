@@ -497,7 +497,7 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
         .first()
         .expect("the retired process's park");
     assert_eq!((park.shard, &park.exit, &park.left), (shard, &exit, &None));
-    assert!(park.periods > 0);
+    assert!(park.periods > 0 && park.published > 0);
 }
 
 /// The retired-park control's fast witness: the foreign-registrant run's report altered so that s0 enters no
@@ -516,21 +516,53 @@ fn a_foreign_registrant_report_whose_s0_ends_unserved_with_no_blocker_fails_f5_u
     assert_eq!(unpublished.1, Verdict::Fail(unsettled, "shard 1".into()));
 }
 
-/// The retired-park control on `root`: with its parked process publishing no status, the retired s0 raises no
-/// `RetirementRequested`, and F5 fails it unsettled.
-pub(super) fn retired_park_unpublished_on(root: u64) {
+/// The foreign-registrant run on `root` with `knob` set on its fleet before it plays.
+fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     let config = Config::foreign(root);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
-    fleet.park_unpublished = true;
+    knob(&mut fleet);
     fleet.alarms.scripted = true;
-    let report = fleet.play_script(draws).expect("a run inside the limits");
-    assert_eq!(blocked(&report, 1), None);
-    assert_eq!(
-        report.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 1".into())
-    );
+    fleet.play_script(draws).expect("a run inside the limits")
+}
+
+/// What the retired-park controls read: s0's blocker, F5's verdict judged from the report's evidence
+/// ([`Report::judged`]), and the statuses the park of s0's `Retire` exit sent its agent, `None` with no such park.
+fn retired_park(report: &Report) -> (Option<Blocker>, Verdict, Option<u32>) {
+    let retired = |park: &&super::handoff::Park| {
+        park.shard == 1 && matches!(park.exit, crate::host::Exit::Retire(_))
+    };
+    let park = report.hosts.parks.iter().find(retired);
+    let published = park.map(|park| park.published);
+    (blocked(report, 1), report.judged().settles, published)
+}
+
+/// The retired-park control on `root`: with its parked process publishing no status, the retired s0 raises no
+/// `RetirementRequested`, F5 fails it unsettled, and s0's `Retire` park sent its agent no status.
+pub(super) fn retired_park_unpublished_on(root: u64) {
+    let report = retired_park_run(root, |fleet| fleet.park_unpublished = true);
+    let unsettled = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
+    assert_eq!(retired_park(&report), (None, unsettled, Some(0)));
+}
+
+/// Control of the retired-park control: the foreign-registrant run's report altered as a park that publishes
+/// `Parked` with no entry leaves it, s0 with no flip flag and so no `RetirementRequested`, unserved with no blocker,
+/// while its `Retire` park sent its agent each status, reads the blocker and F5 verdict of the unpublished park and
+/// fails its check that the park sent none.
+#[test]
+fn a_retired_park_that_sent_its_statuses_fails_the_unpublished_park_check() {
+    let report = run_shared(&Config::foreign(1)).expect("a run inside the limits");
+    let mut entryless = report.clone();
+    entryless
+        .recon
+        .blockers
+        .retain(|(_, shard, ..)| *shard != 1);
+    unsettle(&mut entryless, 1);
+    let (blocker, settles, published) = retired_park(&entryless);
+    let unsettled = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());
+    assert_eq!((blocker, settles), (None, unsettled));
+    assert!(published.is_some_and(|rounds| rounds > 0), "{published:?}");
 }
 
 /// Two reconcilers after H0's loss: reconciler 1's actuation inside reconciler 0's census read of its first

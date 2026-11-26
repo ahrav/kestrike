@@ -2350,6 +2350,7 @@ impl<'c> Fleet<'c> {
             let exit = &self.log.parks[parked.entry].exit;
             if !statuses.iter().any(|status| status.volume == last.volume) {
                 statuses.push(last.parked(exit));
+                self.log.parks[parked.entry].published += 1;
             }
         }
         let mut published = false;

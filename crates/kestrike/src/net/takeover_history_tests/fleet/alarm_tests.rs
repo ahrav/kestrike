@@ -233,15 +233,60 @@ fn scenarios() -> Vec<(String, Config)> {
     all
 }
 
+/// A scheduled scenario's verdict beside its alarm set: its required outcome and witnesses ([`hosts::expected`]),
+/// then, for the standby-target scenario, F5 judged from the same report's evidence ([`Report::judged`]), since its
+/// stop condition and its witnesses read no blocker's refusal.
+fn member(report: &Report) -> Verdict {
+    match (hosts::expected(report), report.config.scenario) {
+        (Verdict::Pass, Scenario::PastTarget) => report.judged().settles,
+        (reached, _) => reached,
+    }
+}
+
+/// The standby-target witness counts a tick by s5's own exception row. On the seeded standby-target fleet, whose one
+/// cell seeded with no standby is cell 5, a status part whose one `Past` row is another shard's, with a zone-wide
+/// `Past` count of 1, leaves `ReconLog::past_target` at zero, and the same part with s5's row counts one tick.
+#[test]
+fn the_standby_target_witness_reads_the_exception_row_of_s5() {
+    use crate::failover::report::status::{Class, ExceptionRow, Standby, ZonePart};
+    let config = Config::past_target(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let bare = |at: &usize| !config.scenario.seed(*at).standby;
+    let bare: Vec<usize> = (0..fleet.cells.len()).filter(bare).collect();
+    assert_eq!(bare, [5]);
+    let (s5, other) = (fleet.cells[5].placement, fleet.cells[2].placement);
+    assert_eq!(s5.zone, other.zone);
+    let row = |shard| ExceptionRow {
+        shard,
+        class: Class::Served,
+        standby: Standby::Past,
+        age_us: 0,
+    };
+    let mut part = ZonePart::blank(s5.zone);
+    part.standby[Standby::Past as usize] = 1;
+    part.rows.push(row(other.shard));
+    fleet.count_past_target(&part);
+    assert_eq!(fleet.recon.past_target, 0);
+    part.rows.push(row(s5.shard));
+    fleet.count_past_target(&part);
+    assert_eq!(fleet.recon.past_target, 1);
+}
+
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
-/// required outcome and witnesses (`hosts::expected`) on the same report, and prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the volume cases and
-/// the replacement cells read not judged. The fleet verdict over all of them reads incomplete, and over the scenarios
+/// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), and
+/// prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the volume
+/// cases and the replacement cells read not judged. The fleet verdict over all of them reads incomplete, and over the scenarios
 /// that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
 /// against its set widened by `volume-lost` reads that row missing, and a settle under a census cap of five read
 /// through `Report::alarms` under the clean settle's configuration, whose set is empty, reads its two census rows
 /// extra; the standby-target scenario judged under a catalog without `no-standby-past-target` reads that row
-/// missing; and the quorum loss under `LostProbersCounted` (code 99) reads `quorum-unreachable` missing. The scenarios'
-/// names and configuration identities are distinct. The last line counts the three kinds and the controls.
+/// missing; and the quorum loss under `LostProbersCounted` (code 99) reads `quorum-unreachable` missing. A fifth
+/// control fails the standby-target member by F5: its report with the refusal link of s5's logged blockers dropped
+/// fires its set and holds its outcome and witnesses, and `member` reads "a blocker was recorded with no typed
+/// refusal behind it". The scenarios' names and configuration identities are distinct. The last line counts the
+/// three kinds and the four `ALARM_SET` controls.
 #[test]
 #[ignore = "every fleet scenario's alarm set on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
@@ -263,7 +308,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         match &verdict {
             Verdict::Pass => {
                 // The member counts only when the scenario's own outcome and witnesses hold on the same report.
-                let reached = hosts::expected(&report);
+                let reached = member(&report);
                 assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
                 println!("fleet: scheduled alarms-{name} root {root}: pass");
                 passed.push(verdict.clone());
@@ -324,6 +369,16 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
     let at = "missing [\"no-standby-past-target\"] extra []".to_owned();
     assert_eq!(judged, Verdict::Fail(text, at));
     println!("fleet: scheduled alarms-control-past-target-row root 1: pass");
+    // The standby-target member reads F5: the same report with the refusal link of each of s5's logged blockers
+    // dropped fires the scenario's set and holds its outcome and witnesses, and its member fails by F5's rule.
+    let mut unlinked = past;
+    let s5 = (unlinked.recon.blockers.iter_mut()).filter(|(_, shard, ..)| *shard == 6);
+    s5.for_each(|entered| entered.3 = None);
+    assert_eq!(unlinked.alarms(), Verdict::Pass);
+    assert_eq!(hosts::expected(&unlinked), Verdict::Pass);
+    let unbacked = "a blocker was recorded with no typed refusal behind it";
+    let at = "shard 6 CensusFull".to_owned();
+    assert_eq!(member(&unlinked), Verdict::Fail(unbacked, at));
     quorum_unreachable_control_on(1);
     println!("fleet: scheduled alarms-control-quorum-unreachable-row root 1: pass");
     println!(

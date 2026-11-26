@@ -326,7 +326,8 @@ pub(crate) struct ReconLog {
     pub(crate) retired: Vec<u64>,
     pub(crate) effects: (u64, u64),
     pub(crate) cap_below: Option<(usize, usize)>,
-    /// The ticks whose status part counted a shard with no live named standby past the zone's standby target.
+    /// The ticks whose status part lists the exception row of cell 5's shard, the standby-target scenario's s5,
+    /// with its standby past the zone's standby target ([`Fleet::count_past_target`]).
     pub(crate) past_target: u32,
     settled_effects: Option<(u64, u64)>,
     seq: u64,
@@ -1238,6 +1239,17 @@ impl Fleet<'_> {
         at.expect("a repairing fleet's zone double")
     }
 
+    /// Counts one tick in [`ReconLog::past_target`] when its status `part` lists the exception row of cell 5's
+    /// shard, the standby-target scenario's s5, with its standby past the zone's standby target. The zone-wide
+    /// `Standby::Past` count sums every such shard and names none.
+    pub(super) fn count_past_target(&mut self, part: &crate::failover::report::status::ZonePart) {
+        use crate::failover::report::status::Standby;
+        let s5 = self.cells.get(5).map(|cell| cell.placement.shard);
+        let mut rows = part.rows.iter();
+        let past = rows.any(|row| Some(row.shard) == s5 && row.standby == Standby::Past);
+        self.recon.past_target += u32::from(past);
+    }
+
     fn survey_turn(&mut self, r: usize) -> Survey {
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
@@ -1255,8 +1267,7 @@ impl Fleet<'_> {
         };
         // The actor seals the tick's status part as the service shell does, before the plant and the actuation.
         (self.sealers).seal(r, &tick.part, now, &mut self.alarms);
-        let past = crate::failover::report::status::Standby::Past as usize;
-        self.recon.past_target += u32::from(tick.part.standby[past] > 0);
+        self.count_past_target(&tick.part);
         let mut survey = tick.survey;
         self.plant_survey(&mut survey);
         survey
