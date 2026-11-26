@@ -935,7 +935,10 @@ fixtures, `scripts/readiness.py` or a script it loads or hashes at import,
 `scripts/fis-profiles.json`,
 `verification/readiness/gamedays.json`, a file that declares one of its
 `FLEET_BOUNDS` or
-`verification/readiness/failover.json`. No CI job runs it yet: the line that
+`verification/readiness/failover.json`. For a file other than the judge and
+its self-test it runs it only at a tip that holds the self-test; a change to
+the judge or its self-test runs it at any tip, so a push that removes the
+self-test fails on the missing file. No CI job runs it yet: the line that
 adds it to the "Script self-checks" step after `python3 scripts/readiness.py
 check` waits for a login with the `workflow` scope, so a clone without the
 hook runs it by hand.

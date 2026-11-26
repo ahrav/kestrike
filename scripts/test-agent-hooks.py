@@ -545,7 +545,15 @@ class PrePushChecks(unittest.TestCase):
                   and [getattr(target, "id", None) for target in node.targets] == ["OWNING"]]
         self.assertEqual(len(owning), 1)
         self.assertGreaterEqual(len(owning[0]), 9)
-        for name in owning[0]:
+        # A change to `scripts/gameday-judge.py` runs the self-test at any tip, so a push that removes the self-test
+        # fails. A change to any other script of the tuple runs the self-test only when the tip contains the self-test.
+        own = [name for name in owning[0] if f"scripts/{name}" in hook.GAMEDAY_OWN]
+        self.assertEqual(own, ["gameday-judge.py"])
+        for name in own:
+            with self.subTest(judge_own=name):
+                self.assertEqual(hook.checks_for([f"scripts/{name}"], set(), set(), gameday_held=False,
+                                                 host_stop_held=False), list(hook.GAMEDAY_TEST))
+        for name in (name for name in owning[0] if name not in own):
             with self.subTest(readiness_hashes=name):
                 self.assertIn(hook.GAMEDAY_TEST[0], hook.checks_for([f"scripts/{name}"], set(), set()))
                 self.assertNotIn(hook.GAMEDAY_TEST[0],
