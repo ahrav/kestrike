@@ -1484,6 +1484,13 @@ pull request that cites a mutation report, follow
   cancelled lane step records exit 143 and its receipt completes as `timeout`.
   An earlier failure stays under the flaky-test policy until its reproduction
   is cited.
+- A lane writes into `EVIDENCE`, by default `evidence` under the directory it
+  starts in. `scripts/rust-lane.sh` anchors a relative value to that
+  directory and folds its leading `..` steps, so `EVIDENCE=../name` names a
+  sibling of the checkout. The judges and scans write through
+  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
+  `..` step and a directory that is a link: give an absolute `EVIDENCE`, and a
+  tool's own `--output` or `--evidence`, without `..`.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

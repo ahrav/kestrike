@@ -688,15 +688,20 @@ class LaneCancellation(unittest.TestCase):
     ARTIFACT_PROFILE = {"opt_level": "1", "debuginfo": "line-tables-only", "debug_assertions": True,
                         "overflow_checks": True, "test": True}
 
-    def barriers_lane(self, cpuinfo, demangler="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n", llvm="22.1.8"):
+    def barriers_lane(self, cpuinfo, demangler="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n", llvm="22.1.8",
+                      named=None, linked=False):
         """Run `rust-lane.sh barriers` from a copy of the lane that reads `cpuinfo` and a pinned SPDK header, under
         stub native pins, an AArch64 `uname -m`, a stub `llvm-cxxfilt-22` reporting `demangler`, the `LLVM` pin
         `llvm`, a build naming one stub test executable whose declared callers pass, and return the step and its
         evidence directory. The stub executable is no ELF file, so the scan refuses it after the lane has written
-        its pins and identity."""
+        its pins and identity. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
+        `named` or else to the directory's absolute path; with `linked` the directory is a link to another."""
         run = Path(tempfile.mkdtemp(dir=self.dir))
         root, evidence = run / "root", run / "evidence"
         (root / "scripts").mkdir(parents=True)
+        if linked:
+            (run / "linked").mkdir()
+            evidence.symlink_to(run / "linked")
         (run / "cpuinfo").write_text(cpuinfo)
         (run / "include" / "spdk").mkdir(parents=True)
         (run / "include" / "spdk" / "version.h").write_text("#define SPDK_VERSION_MAJOR 25\n#define SPDK_VERSION_MINOR 5\n"
@@ -733,7 +738,7 @@ class LaneCancellation(unittest.TestCase):
         for name, text in stubs.items():
             (self.dir / "bin" / name).write_text(text)
             (self.dir / "bin" / name).chmod(0o755)
-        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
+        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named or str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
                    STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4242", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="barriers",
                    LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse")
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=root, env=env,
@@ -824,6 +829,23 @@ class LaneCancellation(unittest.TestCase):
         summary = (evidence.parent / "summary.md").read_text()
         self.assertIn(f"- revision {revision}, run 4242 attempt 2; the scan gates rust-gate and credits no "
                       "obligation record\n", summary)
+
+    def test_a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused(self):
+        """The writer of `identity.json` and `report.json` refuses a path that holds a `..` step. The lane folds
+        the leading step of `../evidence` against its starting directory, so both files are written beside `root`;
+        the fold leaves a link at the directory's own name in place, and the writer refuses it."""
+        step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence")
+        self.assertEqual(step.returncode, 1, step.stderr)
+        self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
+        self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
+                         json.loads((evidence / "identity.json").read_text()))
+        for named in (None, "../evidence"):
+            with self.subTest(named=named):
+                step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named, linked=True)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertIn("the build identity was refused", (evidence / "failure.txt").read_text(), step.stderr)
+                self.assertIn("a symbolic link", (evidence / "identity.txt").read_text())
+                self.assertEqual(sorted(path.name for path in evidence.glob("*.json")), ["build.json"])
 
     def test_the_barrier_scan_requires_the_pinned_demangler_before_building(self):
         version = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n"

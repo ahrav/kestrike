@@ -3,8 +3,25 @@ set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
 # Lanes and the processes they start may change directory, so a relative
-# EVIDENCE is anchored to the directory the lane started in.
-case $EVIDENCE in /*) ;; *) EVIDENCE=$PWD/$EVIDENCE ;; esac
+# EVIDENCE is anchored to the directory the lane started in. The judges' writer
+# refuses a path that holds a `..` step, so the leading `..` steps of a relative
+# EVIDENCE are folded here against the physical starting directory, which is
+# where the kernel takes them. Every later component stays as it is named: an
+# evidence directory that is a link stays a link, and that writer refuses it.
+case $EVIDENCE in
+  /*) ;;
+  .. | ../*)
+    EVIDENCE_ANCHOR=$(pwd -P)
+    while [[ $EVIDENCE == .. || $EVIDENCE == ../* ]]; do
+      EVIDENCE_ANCHOR=${EVIDENCE_ANCHOR%/*}
+      EVIDENCE=${EVIDENCE#..}
+      EVIDENCE=${EVIDENCE#/}
+    done
+    EVIDENCE=$EVIDENCE_ANCHOR${EVIDENCE:+/$EVIDENCE}
+    : "${EVIDENCE:=/}"
+    ;;
+  *) EVIDENCE=$PWD/$EVIDENCE ;;
+esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4

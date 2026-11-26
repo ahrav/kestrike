@@ -982,8 +982,12 @@ def write_receipt(path, text):
     """Replaces the regular file at `path`, or creates it, with `text` through a new sibling file synced before the
     rename. An existing entry that is not a regular file, a link included, is refused and left as it was, and so is a
     destination whose directory is a link. A link among the ancestors above that directory is part of the location the
-    caller names and is followed. The receipt takes the mode an ordinary create gets under the process umask."""
+    caller names and is followed. A path that holds a `..` step is refused before anything is created, so the directory
+    is the last component the path names, the entry the link check reads, and the kernel and a fold of the path by text
+    name one place for the sibling. The receipt takes the mode an ordinary create gets under the process umask."""
     target = Path(path)
+    if ".." in target.parts:
+        raise Refusal(f"--output {path!r} holds a `..` step; name the path without one")
     if target.parent.is_symlink():
         raise Refusal(f"--output {path!r} lies in {str(target.parent)!r}, a symbolic link")
     try:

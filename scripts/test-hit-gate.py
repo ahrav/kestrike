@@ -3,6 +3,7 @@
 safety, sample binding and receipt over the committed manifest and synthetic samples."""
 
 import copy
+import errno
 import functools
 import hashlib
 import importlib.util
@@ -1107,6 +1108,57 @@ class Files(unittest.TestCase):
                 self.assertRaisesRegex(gate.Refusal, "is not a regular file"):
             gate.read_file(temp, "file")
 
+    def test_a_receipt_whose_path_holds_a_parent_step_is_refused_before_anything_is_created(self):
+        """`alias/..` names `actual`, the parent of the link's target, where the kernel walks the path, and `tree`
+        where the text is folded. A path with a `..` step is refused with or without a link in it, by an absolute
+        and a relative name, and neither directory gains a file."""
+        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
+            tree = Path(temp) / "tree"
+            reports, folded, child = tree / "actual" / "reports", tree / "reports", tree / "actual" / "child"
+            for directory in (reports, folded, child):
+                directory.mkdir(parents=True)
+            (tree / "alias").symlink_to(child)
+            here = os.getcwd()
+            for directory, path in ((temp, f"{tree}/alias/../reports/report.json"),
+                                    (temp, "tree/alias/../reports/report.json"),
+                                    (temp, f"{tree}/actual/child/../reports/report.json"),
+                                    (child, "../reports/report.json")):
+                with self.subTest(path=path):
+                    os.chdir(directory)
+                    try:
+                        with mock.patch.object(gate.tempfile, "mkstemp", side_effect=AssertionError("a file was staged")), \
+                                self.assertRaisesRegex(gate.Refusal, r"holds a `\.\.` step"):
+                            gate.write_receipt(path, "refused\n")
+                    finally:
+                        os.chdir(here)
+                    self.assertEqual((os.listdir(reports), os.listdir(folded)), ([], []))
+
+    def test_a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file(self):
+        """The sibling stands beside the receipt under a dot name until the rename, and a failed sync or rename
+        removes it and raises the failure."""
+        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
+            path = Path(temp) / "report.json"
+            gate.write_receipt(path, "first\n")
+            seen = []
+
+            def refuse(source, _target):
+                seen.append((sorted(os.listdir(temp)), os.path.basename(source)))
+                raise OSError(errno.EIO, "the rename failed")
+
+            for name, fault in (("fsync", OSError(errno.EIO, "the sync failed")), ("replace", refuse)):
+                with self.subTest(fails=name):
+                    with mock.patch.object(gate.os, name, side_effect=fault), \
+                            self.assertRaisesRegex(OSError, f"the {'sync' if name == 'fsync' else 'rename'} failed"):
+                        gate.write_receipt(path, "second\n")
+                    self.assertEqual(os.listdir(temp), ["report.json"])
+                    self.assertEqual(path.read_text(), "first\n")
+            (staged, source), = seen
+            self.assertEqual(staged, sorted([source, "report.json"]))
+            self.assertTrue(source.startswith(".report.json."), source)
+            gate.write_receipt(path, "third\n")
+            self.assertEqual(os.listdir(temp), ["report.json"])
+            self.assertEqual(path.read_text(), "third\n")
+
 
 class Command(unittest.TestCase):
     def call(self, *argv):
@@ -1197,15 +1249,22 @@ class Command(unittest.TestCase):
             code, _, err = self.call("judge", "--campaign", str(campaign), "--output", str(Path(temp) / "no" / "r"))
             self.assertEqual(code, 2)
             self.assertIn("refused", err)
+            code, _, err = self.call("judge", "--campaign", str(campaign), "--output", f"{temp}/no/../receipt.json")
+            self.assertEqual(code, 2)
+            self.assertIn("holds a `..` step", err)
+            self.assertEqual(target.read_text(), "kept\n")
+            self.assertTrue(output.is_symlink())
 
     def test_a_link_at_the_outputs_directory_is_refused_and_a_link_above_it_is_followed(self):
         with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
             outside, link = Path(temp) / "outside", Path(temp) / "link"
             (outside / "sub").mkdir(parents=True)
             link.symlink_to(outside)
-            with self.assertRaises(gate.Refusal):
-                gate.write_receipt(link / "report.json", "refused\n")
-            self.assertEqual([entry.name for entry in outside.iterdir()], ["sub"])
+            for name in ("report.json", "sub/../report.json"):
+                with self.subTest(name=name), self.assertRaises(gate.Refusal):
+                    gate.write_receipt(f"{link}/{name}", "refused\n")
+                self.assertEqual([entry.name for entry in outside.iterdir()], ["sub"])
+                self.assertEqual(list((outside / "sub").iterdir()), [])
             gate.write_receipt(link / "sub" / "report.json", "written\n")
             self.assertEqual((outside / "sub" / "report.json").read_text(), "written\n")
             self.assertEqual([entry.name for entry in (outside / "sub").iterdir()], ["report.json"])
