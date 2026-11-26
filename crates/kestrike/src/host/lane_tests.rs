@@ -27,6 +27,19 @@ use crate::storage::{Bomb, CpuSet, Dropped, Storage};
 ///
 /// When 60 s pass with a completion unsent.
 pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) {
+    landed_or(lane, || false);
+}
+
+/// [`landed`], which also returns once `held` reads true: for a test whose store holds a job's request until the
+/// test releases it.
+///
+/// # Panics
+///
+/// When 60 s pass with a completion unsent and `held` false.
+pub(crate) fn landed_or<S, L, P: crate::storage::Platform>(
+    lane: &Lane<'_, S, L, P>,
+    held: impl Fn() -> bool,
+) {
     let Mode::Thread {
         waiting, adopted, ..
     } = &lane.mode
@@ -37,7 +50,7 @@ pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let sent = waiting.landed.load(Ordering::Acquire);
-        if sent & GONE != 0 || sent >= due {
+        if sent & GONE != 0 || sent >= due || held() {
             return;
         }
         assert!(

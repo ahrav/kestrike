@@ -618,7 +618,12 @@ pub(super) fn bind_eni(
 
 /// A fixture with a second, unrelated dataplane ENI, which no bind may touch.
 pub(super) fn with_secondary() -> (Fixture, FakeMetadata) {
-    let fixture = Fixture::new(4096);
+    with_secondary_under(&std::env::temp_dir())
+}
+
+/// [`with_secondary`] with the fixture's tree under `base`.
+pub(super) fn with_secondary_under(base: &Path) -> (Fixture, FakeMetadata) {
+    let fixture = Fixture::under(base, 4096);
     fixture.netdev("ens7", SECONDARY_BDF, "0a:77:77:77:77:77", 0x1003);
     let metadata = FakeMetadata::new();
     let base = "network/interfaces/macs/";

@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use crate::failover::records::{
 use crate::failover::restart::tests::{shard_now, volume_id};
 use crate::failover::serving::{Cause, Event};
 use crate::failover::takeover::tests::instance_of;
-use crate::host::lane::tests::{Locked, SharedLog, bounds, landed, locked_client};
+use crate::host::lane::tests::{Locked, SharedLog, bounds, landed, landed_or, locked_client};
 use crate::host::lane::{Job, Lane};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, TestOwner, staged, staged_over};
 use crate::host::serve::tests::{content, warm_volume_certified};
@@ -1237,19 +1238,22 @@ pub(super) fn on_the_lane_thread(store: &Locked) -> Result<usize, String> {
     }
 }
 
-/// A store that sends on `entered` from the thread that issues a request, then holds the request until `release`
-/// receives `()` or the last sender of `release` drops. The issuing thread panics if `release` stays connected and
-/// receives no signal for `limit`.
+/// A store that sends on `entered` and then raises `holding` from the thread that issues a request, then holds the
+/// request until `release` receives `()` or the last sender of `release` drops. The issuing thread panics if `release`
+/// stays connected and receives no signal for `limit`.
 struct Gated {
     inner: Locked,
     entered: mpsc::Sender<()>,
+    holding: Arc<AtomicBool>,
     release: mpsc::Receiver<()>,
     limit: Duration,
 }
 
 impl Gated {
     fn hold(&self) {
+        // `entered` is sent first, so a wait that `holding` ends finds the entry already on the channel.
         let _ = self.entered.send(());
+        self.holding.store(true, Ordering::Release);
         let held = self.release.recv_timeout(self.limit);
         assert_ne!(held, Err(mpsc::RecvTimeoutError::Timeout), "a held request");
     }
@@ -1309,9 +1313,11 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
         let storage = stage.storage;
         let (entered, entries) = mpsc::channel();
         let (release, held) = mpsc::channel();
+        let holding = Arc::new(AtomicBool::new(false));
         let gated = Gated {
             inner: store.clone(),
             entered,
+            holding: Arc::clone(&holding),
             release: held,
             limit: Duration::from_secs(60),
         };
@@ -1326,7 +1332,11 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
             .unwrap();
             let mut duties = duties_over(lane);
             let served = gets_while_held(&mut stage, (entries, release), |owner, now| {
-                duties.turn(owner, now)
+                let exit = duties.turn(owner, now);
+                // Until the store holds the lane's first request, the turn ends once the lane thread has landed
+                // every job it holds, so the stage's turn bound counts the duties' steps.
+                landed_or(&duties.lane, || holding.load(Ordering::Acquire));
+                exit
             });
             assert_eq!(served, (Exit::Stopped, true, GETS));
             drop(duties.end());
@@ -1395,6 +1405,7 @@ fn a_store_call_on_the_owner_thread_answers_no_get_while_the_store_holds_it() {
         let gated = Gated {
             inner: store.clone(),
             entered,
+            holding: Arc::default(),
             release: held,
             limit: Duration::from_millis(50),
         };

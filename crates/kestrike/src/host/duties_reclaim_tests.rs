@@ -14,7 +14,7 @@ use crate::failover::records::{
 };
 use crate::failover::restart::tests::volume_id;
 use crate::failover::takeover::tests::{c_host, c_pair, designate, instance_of, volume_now};
-use crate::host::lane::tests::{Locked, SharedLog, bounds};
+use crate::host::lane::tests::{Locked, SharedLog, bounds, landed_or};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::{fresh_own, own_holds};
 use crate::host::serve::loop_tests::{Rounds, Stage, staged, staged_over_on};
@@ -574,11 +574,12 @@ fn held_drop(threaded: bool) -> Locked {
                     }
                 },
                 |owner, now| {
-                    // The lane thread runs a listing well inside its deadline of ten owner turns.
-                    if threaded && duties.plane.is_none() {
-                        std::thread::sleep(std::time::Duration::from_micros(200));
-                    }
                     let exit = duties.turn(owner, now);
+                    // Until the listing's completion is adopted, the turn ends once the lane thread has landed every
+                    // job it holds, so the listing lands inside its deadline of ten owner turns.
+                    if threaded && duties.plane.is_none() {
+                        landed_or(&duties.lane, || gated.holding());
+                    }
                     if threaded && held_from.get().is_none() && gated.holding() {
                         held_from.set(Some((
                             now / crate::host::serve::loop_tests::ROUND_US,

@@ -110,6 +110,40 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
+/// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
+pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
+    static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        let shm = Path::new("/dev/shm");
+        if on_writable_tmpfs(shm) {
+            shm.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        }
+    })
+    .clone()
+}
+
+pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+    let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
+    let result = unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) };
+    // SAFETY: a zero result means the kernel filled the whole record.
+    if result != 0 || unsafe { found.assume_init() }.f_type != libc::TMPFS_MAGIC {
+        return false;
+    }
+    if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    // For a directory, `X_OK` tests search permission.
+    // SAFETY: `path` is NUL-terminated.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 impl Fixture {
     /// An instance with the volume's controller `nvme1` at [`BDF`] on `nvme`,
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
