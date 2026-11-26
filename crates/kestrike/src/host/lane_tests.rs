@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::{DEPTH, Done, Job, Lane, Mode, Monitors};
+use super::{DEPTH, Done, GONE, Job, Lane, Mode, Monitors};
 use crate::failover::records::{NamedCheckpoint, ShardRecord};
 use crate::failover::restart::tests::{volume_id, volume_record};
 use crate::failover::retire::Target;
@@ -18,6 +18,35 @@ use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, storage};
 use crate::storage::{Bomb, CpuSet, Dropped, Storage};
+
+/// Returns once the lane thread of `lane` has sent the completion of every job outstanding, or its body ended, and
+/// adopts none: the next [`Lane::poll`] finds each, and the lane thread is between jobs until the next submit. An
+/// inline lane returns at once.
+///
+/// # Panics
+///
+/// When 60 s pass with a completion unsent.
+pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) {
+    let Mode::Thread {
+        waiting, adopted, ..
+    } = &lane.mode
+    else {
+        return;
+    };
+    let due = adopted + lane.outstanding.len() as u64;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let sent = waiting.landed.load(Ordering::Acquire);
+        if sent & GONE != 0 || sent >= due {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lane thread sent no completion in 60 s"
+        );
+        std::thread::yield_now();
+    }
+}
 
 /// One store request as [`Locked`] saw it: the issuing thread's name and affinity mask, whether it wrote, and its key.
 #[derive(Debug, Clone, PartialEq)]

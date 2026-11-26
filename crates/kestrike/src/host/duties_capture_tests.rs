@@ -11,7 +11,7 @@ pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
 use crate::failover::records::{Host, NamedCheckpoint, Suffix, VolumeRecord};
 use crate::failover::report::Gauge;
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
-use crate::host::lane::tests::{Locked, bounds, locked_client};
+use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
@@ -899,6 +899,9 @@ fn the_encode_runs_on_a_helper_and_the_publish_on_the_lane_thread() {
                 },
                 |owner, now| {
                     let exit = duties.turn(owner, now);
+                    // The turn ends once the lane thread has landed every job it holds, so the stage's turn bound
+                    // counts the steps of the open and the capture.
+                    landed(&duties.lane);
                     let capture = duties.capture.as_ref().unwrap();
                     done.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
                     exit

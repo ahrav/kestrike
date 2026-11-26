@@ -14,7 +14,7 @@ use crate::failover::records::{
 use crate::failover::restart::tests::{shard_now, volume_id};
 use crate::failover::serving::{Cause, Event};
 use crate::failover::takeover::tests::instance_of;
-use crate::host::lane::tests::{Locked, SharedLog, bounds, locked_client};
+use crate::host::lane::tests::{Locked, SharedLog, bounds, landed, locked_client};
 use crate::host::lane::{Job, Lane};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, TestOwner, staged, staged_over};
 use crate::host::serve::tests::{content, warm_volume_certified};
@@ -1359,7 +1359,12 @@ fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
                 },
                 |owner, now| {
                     let exit = duties.turn(owner, now);
-                    opened.set(duties.open == Open::Opened && log_open(storage));
+                    // The turn ends once the lane thread has landed every job it holds, so the stage's turn bound
+                    // counts the open's steps and the read below finds the `capture` mutex free.
+                    landed(&duties.lane);
+                    let log = storage.with_suffix(|log| log.is_open());
+                    let log = log.expect("the capture mutex of a lane between jobs");
+                    opened.set(duties.open == Open::Opened && log);
                     exit
                 },
             );
