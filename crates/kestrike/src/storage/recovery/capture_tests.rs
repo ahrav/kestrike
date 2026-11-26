@@ -1,4 +1,4 @@
-//! Capture passes on a live storage: snapshot membership at `t0` across publications and removals, the side list, the load guard over the drained entries, and the policy's triggers.
+//! Capture passes on a live storage: snapshot membership at `t0` across publications and removals, the side list, the load guard over the drained entries, the policy's triggers, the suffix cut a start seals, and what a poisoned capture leaves of its pass and its suffix log.
 
 use super::super::extent::ExtentLocator;
 use super::super::owner::Storage;
@@ -1731,9 +1731,32 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
         cut,
         "the sealed block is below the proof's cut"
     );
+    {
+        let mut capture = s.pool().capture_lock().unwrap();
+        assert!(
+            capture.suffix.pending(),
+            "the block the start sealed waits for its write"
+        );
+        let taken = super::suffix_tests::take(&mut capture.suffix).map(|(lsn, _)| lsn);
+        assert_eq!(
+            taken,
+            Some(5),
+            "the sealed block is the one that holds the record before the start"
+        );
+        capture.suffix.written(5);
+        assert_eq!(
+            (
+                capture.suffix.durable(),
+                super::suffix_tests::take(&mut capture.suffix).map(|(lsn, _)| lsn)
+            ),
+            (cut, None),
+            "the durable prefix reaches the cut once the sealed block is written, and the record after the \
+             start stays in the open block"
+        );
+    }
     finish(&s, started.counter).unwrap();
 }
-/// Opens `log` at LSN 5 of a 20-block delta region, reserved to LSN 20.
+/// Opens `log` at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed and nothing durable.
 fn open_suffix(log: &mut super::suffix::SuffixLog) {
     let layout = crate::failover::records::Layout {
         units: 21,
@@ -1758,6 +1781,56 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         crate::net::ownership::Shard::new(7).unwrap(),
     );
     assert!(log.open(identity, (limits, &layout), suffix, 0));
+    assert_eq!(
+        (log.head(), log.durable(), log.pending()),
+        (5, 5, false),
+        "premise: the open block is the first of the suffix and nothing is sealed"
+    );
+}
+/// The record the suffix tests append for `slot`.
+fn insert(slot: usize) -> super::delta::Record {
+    super::delta::Record::Insert(entry(slot, 1, slot as u64 * 8))
+}
+/// Appends an insert of `slot` to the suffix of `capture` and returns the LSN of the block that holds it.
+fn append(capture: &mut Capture, slot: usize) -> Result<u64, super::suffix::SuffixRefusal> {
+    capture
+        .suffix
+        .append(0, &insert(slot))
+        .map(|position| position >> 32)
+}
+/// The cut the proof of the pass in flight carries, under the tenure `open_suffix` opens the log for.
+fn proven_cut(capture: &Capture) -> Result<u64, CaptureError> {
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    capture
+        .intact(tenure, CaptureEpoch::default())
+        .map(|proof| proof.cut())
+}
+/// Two records with no capture start between them share the suffix's open block: nothing is sealed, no block waits
+/// for a write, and with no pass there is no proof and no cut.
+#[test]
+fn without_a_capture_start_the_two_records_share_the_open_block() {
+    let mut capture = Capture::default();
+    open_suffix(&mut capture.suffix);
+    let before = append(&mut capture, 0);
+    let after = append(&mut capture, 1);
+    assert_eq!(
+        (before, after, capture.suffix.head()),
+        (Ok(5), Ok(5), 5),
+        "nothing sealed the open block, so both records lie in it"
+    );
+    assert_eq!(
+        (
+            capture.suffix.pending(),
+            super::suffix_tests::take(&mut capture.suffix).map(|(lsn, _)| lsn)
+        ),
+        (false, None),
+        "no block waits for a write"
+    );
+    assert_eq!(
+        proven_cut(&capture),
+        Err(CaptureError::Idle),
+        "no pass, no proof"
+    );
 }
 /// A poisoned capture mutex closes the suffix log for every membership change that follows: the open block, which
 /// may hold a record of the interrupted change, is dropped, while a sealed, acknowledged block keeps its payload and
@@ -1768,7 +1841,6 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
     let sealed = {
         let mut capture = s.pool().capture_lock().unwrap();
         open_suffix(&mut capture.suffix);
-        let insert = |slot| super::delta::Record::Insert(entry(slot, 1, slot as u64 * 8));
         capture.suffix.append(0, &insert(0)).unwrap();
         capture.suffix.seal_cut();
         let (lsn, _) = super::suffix_tests::take(&mut capture.suffix).unwrap();
@@ -1790,9 +1862,8 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
     );
     let mut capture = pool.capture_membership_lock().unwrap();
     assert_eq!(capture.suffix.durable(), 6, "the durable prefix stays");
-    let insert = super::delta::Record::Insert(entry(3, 1, 24));
     assert_eq!(
-        capture.suffix.append(0, &insert),
+        capture.suffix.append(0, &insert(3)),
         Err(super::suffix::SuffixRefusal::Closed)
     );
     capture.suffix.failed(6);
@@ -1809,6 +1880,125 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
         "the open block was dropped"
     );
     assert_eq!(capture.suffix.seal_cut(), 7);
+}
+
+/// A capture with a pass in flight whose suffix holds block 5, sealed by the pass's start, block 6, sealed after it,
+/// and a record in the open block 7. Returns it with the bytes block 5 hands its writer, taken once and given back
+/// as a failed write.
+fn a_pass_over_two_sealed_blocks_and_an_open_one() -> (Capture, Box<[u8; super::delta::UNIT_LEN]>) {
+    let mut capture = Capture::default();
+    open_suffix(&mut capture.suffix);
+    assert_eq!(append(&mut capture, 0), Ok(5));
+    let cap = SideCap {
+        entries: 4,
+        words: 4,
+    };
+    assert_eq!(
+        capture.start((0, CaptureEpoch::default()), 4, 0, 4, true, cap),
+        Ok(1),
+        "premise: the pass starts"
+    );
+    assert_eq!(append(&mut capture, 1), Ok(6));
+    assert_eq!(
+        capture.suffix.seal_cut(),
+        7,
+        "premise: the second block is sealed"
+    );
+    assert_eq!(append(&mut capture, 2), Ok(7));
+    assert_eq!(
+        capture.advance(4),
+        Ok(()),
+        "premise: the pass completes its walk"
+    );
+    let (lsn, bytes) =
+        super::suffix_tests::take(&mut capture.suffix).expect("premise: a sealed block waits");
+    assert_eq!(lsn, 5, "premise: the oldest sealed block goes first");
+    capture.suffix.failed(5);
+    (capture, bytes)
+}
+
+/// Takes and writes every block the suffix of `capture` still hands out, and returns their LSNs with the first
+/// one's bytes.
+fn write_out(capture: &mut Capture) -> (Vec<u64>, Option<Box<[u8; super::delta::UNIT_LEN]>>) {
+    let mut first = None;
+    let mut lsns = Vec::new();
+    // The log holds at most its three blocks; one more turn shows it is empty.
+    for _ in 0..4 {
+        let Some((lsn, bytes)) = super::suffix_tests::take(&mut capture.suffix) else {
+            break;
+        };
+        capture.suffix.written(lsn);
+        first.get_or_insert(bytes);
+        lsns.push(lsn);
+    }
+    (lsns, first)
+}
+
+/// `Capture::poison` with a pass in flight and two sealed blocks waiting abandons the pass, so its proof is gone, and
+/// closes the suffix log: the open block and its record are dropped, the next append is refused and a seal leaves
+/// the head in place, while both sealed blocks still drain, the first with the bytes it had, and the durable prefix
+/// ends below the dropped block.
+#[test]
+fn a_poison_abandons_the_pass_in_flight_and_both_sealed_blocks_still_drain() {
+    let (mut capture, sealed) = a_pass_over_two_sealed_blocks_and_an_open_one();
+    capture.poison();
+    assert!(capture.poisoned(), "the capture stays poisoned");
+    assert_eq!(
+        proven_cut(&capture),
+        Err(CaptureError::Abandoned),
+        "the poison abandons the in-flight pass"
+    );
+    assert_eq!(
+        append(&mut capture, 3),
+        Err(super::suffix::SuffixRefusal::Closed),
+        "the poison closes the suffix log"
+    );
+    assert_eq!(
+        capture.suffix.seal_cut(),
+        7,
+        "the poison dropped the open block, so a seal cuts no block and the head stays"
+    );
+    let (lsns, first) = write_out(&mut capture);
+    assert_eq!(
+        lsns,
+        [5, 6],
+        "each block sealed before the poison is still taken and the open block's record is gone"
+    );
+    assert!(
+        first == Some(sealed),
+        "a sealed block drains with the bytes it had before the poison"
+    );
+    assert_eq!(
+        (capture.suffix.durable(), capture.suffix.pending()),
+        (7, false),
+        "the sealed blocks count in the durable prefix, which ends below the dropped open block"
+    );
+}
+
+/// The same pass and blocks with no poison: the pass keeps its proof and its cut, the open block admits the next
+/// record, and once it is sealed all three blocks drain.
+#[test]
+fn without_a_poison_the_pass_keeps_its_cut_and_the_open_block_drains_too() {
+    let (mut capture, sealed) = a_pass_over_two_sealed_blocks_and_an_open_one();
+    assert!(!capture.poisoned());
+    assert_eq!(
+        proven_cut(&capture),
+        Ok(6),
+        "the pass keeps its proof and its cut"
+    );
+    assert_eq!(
+        append(&mut capture, 3),
+        Ok(7),
+        "the open block admits the next record"
+    );
+    assert_eq!(capture.suffix.seal_cut(), 8);
+    let (lsns, first) = write_out(&mut capture);
+    assert_eq!(lsns, [5, 6, 7], "every block drains, the open one included");
+    assert!(
+        first == Some(sealed),
+        "the first block drains with the bytes it had"
+    );
+    assert_eq!(capture.suffix.durable(), 8);
 }
 
 /// A resident capture member, inserted before the pass starts, whose locator was rewritten into a sequence handle it does not own, so its return's side-list copy in `capture_remove` panics in `capture_entry`. Returns the member's transfer.

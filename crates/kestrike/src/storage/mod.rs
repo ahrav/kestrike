@@ -558,6 +558,8 @@ mod held_successor_eviction_tests;
 mod later_header_key_tests;
 mod layout;
 mod ledger;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lookup_deadline_oracle_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]

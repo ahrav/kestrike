@@ -236,6 +236,21 @@ fn conservation(
     assert_eq!(r.abandoned, quarantined, "{r:?}");
 }
 
+/// The first `len` bytes of the payload the driver passed with its latest submit, read at the address the
+/// script recorded.
+///
+/// # Safety
+///
+/// The latest submit's payload is at least `len` bytes of a buffer in a live arena, its command has ended,
+/// and nothing writes the buffer during the call.
+unsafe fn submitted_payload(len: usize) -> Vec<u8> {
+    let address = SCRIPT
+        .with_borrow(|s| s.submits.last().map(|submit| submit.payload))
+        .expect("the driver submitted a command");
+    // SAFETY: the caller's contract.
+    unsafe { std::slice::from_raw_parts(address as *const u8, len) }.to_vec()
+}
+
 #[test]
 fn connect_options_replace_the_process_default_with_the_persisted_exhid() {
     let persisted = Exhid::new(*b"persisted-exhid!").unwrap();
@@ -827,7 +842,33 @@ fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffe
         .unwrap();
     assert!(table.reservation_report(first).is_none());
     let mut out = Vec::with_capacity(8);
-    table.poll(&mut out);
+    let polled = table.poll(&mut out);
+    assert_eq!((polled.delivered, polled.stale), (1, 0));
+    assert!(
+        matches!(
+            out.as_slice(),
+            [Terminal::Reservation {
+                token,
+                status: Some(crate::storage::DeviceStatus::Nvme(0)),
+                report_error: None,
+            }] if *token == first
+        ),
+        "one successful terminal names the Report and carries no identity refusal: {out:?}"
+    );
+    assert_eq!(
+        super::disk_tests::calls()
+            .iter()
+            .filter(|call| **call == Call::Report)
+            .count(),
+        1
+    );
+    assert_eq!(
+        // SAFETY: the latest submit is the Report `first`, whose payload starts a reservation buffer of
+        // `arena` no shorter than `report(1)`. The Report has ended and this thread alone reads the buffer.
+        unsafe { submitted_payload(report(1).len()) },
+        report(1),
+        "the Report's bytes are in the command's buffer after the callback"
+    );
     assert_eq!(
         table.reservation_report(first).unwrap(),
         report(1)
@@ -859,6 +900,74 @@ fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffe
         ]
     ));
     conservation(&table, &arena);
+}
+
+/// A Report whose completion carries a failed status exposes no bytes, although the device copied a
+/// well-formed Report into the command's buffer before the callback. Each status runs as the one Report of a
+/// new table: 0x104, and 0x0004, generic status code 2, Invalid Field in Command. The successful Report of
+/// `a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffer_reuse` carries the same
+/// bytes and is exposed, so the status alone withholds these.
+#[test]
+fn a_failed_report_exposes_no_bytes_although_its_buffer_holds_the_report() {
+    let bytes = report(1);
+    for (name, status) in [
+        ("scripted:failed-report-0x104", 0x104),
+        ("scripted:failed-report-invalid-field", 0x0004),
+    ] {
+        let arena = arena();
+        let mut table = table(&arena, name);
+        SCRIPT.with_borrow_mut(|s| s.report_bytes = bytes.clone());
+        let token = table
+            .submit_reservation(ReservationCommand::Report { not_before: 0 }, 0)
+            .unwrap();
+        assert!(
+            table.reservation_report(token).is_none(),
+            "status {status:#x}: nothing is readable before the terminal"
+        );
+        SCRIPT.with_borrow_mut(|s| s.status.push_back(status));
+        let mut out = Vec::with_capacity(8);
+        let polled = table.poll(&mut out);
+        assert_eq!(
+            // SAFETY: the latest submit is this Report, whose payload starts a reservation buffer of `arena`
+            // no shorter than `bytes`. The Report has ended and this thread alone reads the buffer.
+            unsafe { submitted_payload(bytes.len()) },
+            bytes,
+            "premise, status {status:#x}: the Report's bytes are in the command's buffer after the callback"
+        );
+        assert_eq!(
+            super::disk_tests::calls()
+                .iter()
+                .filter(|call| **call == Call::Report)
+                .count(),
+            1,
+            "premise, status {status:#x}: one Report call"
+        );
+        assert_eq!(
+            (polled.delivered, polled.stale),
+            (1, 0),
+            "premise, status {status:#x}: one terminal"
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Terminal::Reservation {
+                    token: ended,
+                    status: Some(crate::storage::DeviceStatus::Nvme(raw)),
+                    report_error: None,
+                }] if *ended == token && *raw == status
+            ),
+            "premise, status {status:#x}: the terminal names the Report and carries the failed status and no identity refusal: {out:?}"
+        );
+        assert!(
+            table.reservation_report(token).is_none(),
+            "status {status:#x}: a Report whose completion failed exposes no bytes"
+        );
+        assert!(
+            table.refused_report(token).is_none(),
+            "status {status:#x}: a failed Report is not a refused one"
+        );
+        conservation(&table, &arena);
+    }
 }
 
 #[test]
@@ -1083,19 +1192,28 @@ fn report_output_identity_type_and_bound_refusals_are_distinct() {
     );
 }
 
-/// Report bytes whose rows all read controller ID 65535: `rows` of `(host ID byte, key, holder)`.
-fn rows(rows: &[(u8, Key, bool)]) -> Vec<u8> {
+/// Report bytes under reservation type 2: `rows` of `(controller ID, host ID byte, key, holder)`.
+fn rows_at(rows: &[(u16, u8, Key, bool)]) -> Vec<u8> {
     let mut bytes = vec![0; 64 + 64 * rows.len()];
     bytes[4] = 2;
     bytes[5..7].copy_from_slice(&(rows.len() as u16).to_le_bytes());
-    for (n, &(host, key, holder)) in rows.iter().enumerate() {
+    for (n, &(cntlid, host, key, holder)) in rows.iter().enumerate() {
         let entry = &mut bytes[64 + 64 * n..64 + 64 * (n + 1)];
-        entry[..2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        entry[..2].copy_from_slice(&cntlid.to_le_bytes());
         entry[2] = u8::from(holder);
         entry[8..16].copy_from_slice(&key.encode().to_le_bytes());
         entry[16..32].fill(host);
     }
     bytes
+}
+
+/// Report bytes whose rows all read controller ID 65535: `rows` of `(host ID byte, key, holder)`.
+fn rows(rows: &[(u8, Key, bool)]) -> Vec<u8> {
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|&(host, key, holder)| (0xFFFF, host, key, holder))
+        .collect();
+    rows_at(&rows)
 }
 
 /// Submits one Report of `bytes` on `table` and returns its terminal's identity refusal and the bytes
@@ -1207,6 +1325,87 @@ fn own_record_count_refuses_an_alias_a_foreign_key_and_a_partial_row() {
     assert_eq!(
         report_through(&mut table, rows(&[(1, key(3), true)])),
         (Some(ReportError::OwnHostIdKey), None)
+    );
+    conservation(&table, &arena);
+}
+
+/// Completes one Report of `sent` as the one Report of a new table over the scripted driver named `name`
+/// and asserts that it passes: its terminal carries no identity refusal, `reservation_report` exposes the
+/// bytes sent, and the own-record count over its rows is `Ok`.
+fn passes_and_exposes_its_bytes(name: &str, sent: Vec<u8>) {
+    let arena = arena();
+    let mut table = table(&arena, name);
+    let (refusal, exposed) = report_through(&mut table, sent.clone());
+    assert_eq!(refusal, None, "{name}");
+    assert!(
+        exposed.is_some_and(|exposed| exposed.starts_with(&sent)),
+        "{name}: the table exposes the bytes sent"
+    );
+    assert_eq!(
+        crate::storage::check_own_record(&sent[64..], scripted_pair(key(1))),
+        Ok(()),
+        "{name}"
+    );
+    conservation(&table, &arena);
+}
+
+/// A Report with no row of the own host ID passes on the table, because an absent own entry is legal before
+/// Register: a Report of type 0 with no row at all, one foreign row, and two foreign rows at controller IDs
+/// of their own, one of them under the own key.
+#[test]
+fn a_report_with_no_row_of_the_own_host_id_passes_and_exposes_its_bytes() {
+    let mut no_row = rows_at(&[]);
+    no_row[4] = 0;
+    for (name, sent) in [
+        ("scripted:own-absent-no-row", no_row),
+        (
+            "scripted:own-absent-one-foreign",
+            rows_at(&[(0xFFFF, 5, key(3), true)]),
+        ),
+        (
+            "scripted:own-absent-two-foreign",
+            rows_at(&[(7, 5, key(3), true), (0x1234, 9, key(1), false)]),
+        ),
+    ] {
+        passes_and_exposes_its_bytes(name, sent);
+    }
+}
+
+/// A Report with one row of the own host ID under the own key passes on the table wherever the row sits,
+/// holding or not, with controller ID 65535 on both rows or a controller ID of its own on each.
+#[test]
+fn a_report_with_the_own_row_under_the_own_key_passes_and_exposes_its_bytes() {
+    for (name, sent) in [
+        (
+            "scripted:own-present-first",
+            rows_at(&[(0xFFFF, 1, key(1), true), (0xFFFF, 5, key(3), false)]),
+        ),
+        (
+            "scripted:own-present-second",
+            rows_at(&[(3, 5, key(3), true), (4, 1, key(1), false)]),
+        ),
+    ] {
+        passes_and_exposes_its_bytes(name, sent);
+    }
+}
+
+/// Two rows of the own host ID at different controller IDs, the second under another key, refuse on the
+/// table as a duplicate own record, and `reservation_report` withholds the bytes.
+#[test]
+fn a_second_own_row_at_another_controller_id_withholds_the_bytes() {
+    let sent = rows_at(&[(1, 1, key(1), true), (2, 1, key(2), false)]);
+    let expected = ReportError::DuplicateOwnHostId { records: 2 };
+    let arena = arena();
+    let mut table = table(&arena, "scripted:own-twice");
+    assert_eq!(
+        report_through(&mut table, sent.clone()),
+        (Some(expected), None),
+        "the table refuses the Report and exposes none of its bytes"
+    );
+    assert_eq!(
+        crate::storage::check_own_record(&sent[64..], scripted_pair(key(1))),
+        Err(expected),
+        "the own-record count over the rows sent"
     );
     conservation(&table, &arena);
 }

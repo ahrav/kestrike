@@ -1,7 +1,9 @@
 //! Tests for exact removal, replacement and invalidation: the mixed-history
-//! oracle, bucket recycling, slot-neutral replacement, the retirement
+//! oracle, bucket recycling, pending pairs, which hold their bucket and
+//! which a removal walk passes, slot-neutral replacement, the retirement
 //! obligation each ended mapping produces, the revocation ordering point,
-//! terminal and closed shards, and zero allocation.
+//! terminal and closed shards, the last commit before the terminal value,
+//! and zero allocation.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -901,28 +903,38 @@ fn invalidation_is_the_revocation_ordering_point() {
     assert_eq!(reader.enter().err(), Some(PinError::Closed));
 }
 
-/// In a terminal shard funded removal and invalidation succeed under the
-/// terminal value while the snapshot stays contended, and a shard whose next
-/// commit would exhaust the sequence becomes terminal through a removal.
-#[test]
-fn a_terminal_shard_still_ends_mappings() {
+/// A one-shard storage of four visible entries under `one_chain` with keys
+/// 0x41 and 0x42 resident and `sequence` stored in the shard's sequence word.
+/// Returns the storage and the two identities in key order.
+fn two_residents_at(sequence: u64) -> (Storage<TestPlatform>, AllocationId, AllocationId) {
     let slot_count = 16;
     let limits = [4usize];
     let config = index_config(&limits, (1, 1), 1);
     let mut storage = storage(slot_count, &config);
     install_seam(&mut storage, one_chain);
-    let index = storage.index.as_ref().unwrap();
-    let shard = index.image.shard(crate::index::ShardIndex(0)).unwrap();
-    // SAFETY: the index mapping is live.
-    let control = unsafe { shard.control(&index.mapping) };
     let first = completed(&storage, key(0x41))
         .publish(TRIES, &mut budget())
         .unwrap();
     let second = completed(&storage, key(0x42))
         .publish(TRIES, &mut budget())
         .unwrap();
+    let index = storage.index.as_ref().unwrap();
+    let shard = index.image.shard(crate::index::ShardIndex(0)).unwrap();
+    // SAFETY: the index mapping is live.
+    let control = unsafe { shard.control(&index.mapping) };
+    control.sequence.store(sequence, Ordering::SeqCst);
+    (storage, first, second)
+}
+
+/// In a terminal shard funded removal and invalidation succeed under the
+/// terminal value while the snapshot stays contended and a publication is
+/// refused `IndexFull`, with a resident still visible and with none; a shard
+/// whose next commit would exhaust the sequence becomes terminal through a
+/// removal.
+#[test]
+fn a_terminal_shard_still_ends_mappings() {
     // The next commit would land on the reserved value.
-    control.sequence.store(TERMINAL - 2, Ordering::SeqCst);
+    let (storage, first, second) = two_residents_at(TERMINAL - 2);
     let ack = storage
         .invalidate(&key(0x41), TRIES, &mut budget())
         .unwrap();
@@ -930,6 +942,7 @@ fn a_terminal_shard_still_ends_mappings() {
     assert_eq!(ack.removed.map(|r| r.0), Some(first));
     let after = report(&storage, 0);
     assert!(after.terminal);
+    assert_eq!(after.sequence, TERMINAL);
     // The capacity lost counts the entry this removal freed.
     assert_eq!((after.visible, after.lost_capacity), (1, 4 - 1));
     let mut reader = storage.register().unwrap();
@@ -940,12 +953,22 @@ fn a_terminal_shard_still_ends_mappings() {
             .snapshot(&key(0x42), RETRIES, &mut budget()),
         Ok(None)
     );
+    let (owner, error) = completed(&storage, key(0x43))
+        .publish(TRIES, &mut budget())
+        .err()
+        .unwrap();
+    assert_eq!(error, PublishError::IndexFull);
+    discard(&storage, owner);
     assert_eq!(
         storage.remove(&key(0x42), second, TRIES, &mut budget()),
         Ok(RetireOutcome::Recorded)
     );
-    assert_eq!(report(&storage, 0).visible, 0);
-    assert_eq!(report(&storage, 0).sequence, TERMINAL);
+    let end = report(&storage, 0);
+    assert_eq!(
+        (end.terminal, end.sequence, end.visible),
+        (true, TERMINAL, 0),
+        "the exact removal did not complete under the terminal value"
+    );
     let absent = storage
         .invalidate(&key(0x42), TRIES, &mut budget())
         .unwrap();
@@ -975,6 +998,42 @@ fn a_terminal_shard_still_ends_mappings() {
     assert_eq!(error, PublishError::Closed);
     discard(&storage, owner);
     discard(&storage, third);
+}
+
+/// A shard two commits short of the terminal value commits a removal inside
+/// a sequence bracket and keeps serving: an invalidation at `TERMINAL - 4`
+/// is acknowledged at `TERMINAL - 2`, no capacity is lost, and a reader
+/// finds the remaining key.
+#[test]
+fn an_invalidation_at_terminal_minus_four_commits_and_leaves_the_shard_serving() {
+    let (storage, first, _) = two_residents_at(TERMINAL - 4);
+    let ack = storage
+        .invalidate(&key(0x41), TRIES, &mut budget())
+        .unwrap();
+    assert_eq!(
+        (ack.sequence, ack.removed.map(|r| r.0)),
+        (TERMINAL - 2, Some(first))
+    );
+    let after = report(&storage, 0);
+    assert!(
+        !after.terminal,
+        "the shard turned terminal one commit early"
+    );
+    assert_eq!(
+        (after.sequence, after.visible, after.lost_capacity),
+        (TERMINAL - 2, 1, 0)
+    );
+    let mut reader = storage.register().unwrap();
+    let other = reader
+        .enter()
+        .unwrap()
+        .snapshot(&key(0x42), RETRIES, &mut budget())
+        .map(|found| found.map(<[_]>::len));
+    assert!(
+        matches!(other, Ok(Some(_))),
+        "a serving shard's reader did not find the remaining key: {other:?}"
+    );
+    assert_eq!(report(&storage, 0).sequence, TERMINAL - 2);
 }
 
 /// A malformed table refuses removal `Corrupt` and poisons the gate: a
@@ -1565,6 +1624,26 @@ fn a_replacement_hints_its_incumbents_retirement_and_return_lines() {
 /// fills it in place.
 #[test]
 fn a_pending_pair_keeps_its_emptied_overflow_bucket_linked() {
+    pending_pair_history(false);
+}
+
+/// A removal walk takes occupied lanes only: an exact removal of the
+/// identity a pending pair names, made while the pair's bucket still holds
+/// a visible pair, is `Absent`, changes no word of the shard report, leaves
+/// the lane pending and the bucket linked, and every visible key is still
+/// found.
+#[test]
+fn removing_the_identity_of_a_pending_pair_is_absent_and_leaves_the_lane_pending() {
+    pending_pair_history(true);
+}
+
+/// Fills one chain with 15 visible keys, the last alone in overflow bucket
+/// 0, reserves pair 5 of that bucket as a pending pair, and then removes
+/// the bucket's visible pair, removes the pending pair's identity, cancels
+/// the pending pair and publishes into the emptied bucket, asserting what
+/// each step leaves. With `absent_first` the pending pair's identity is
+/// also removed before the visible pair, while the bucket holds both.
+fn pending_pair_history(absent_first: bool) {
     let slot_count = 48;
     let limits = [32usize];
     let config = index_config(&limits, (1, 2), 2);
@@ -1595,9 +1674,38 @@ fn a_pending_pair_keeps_its_emptied_overflow_bucket_linked() {
         crate::index::OverflowLink::decode(buckets[route.bucket()].next()),
         Some(0)
     );
+    // Slot 40 lies past the 15 published slots, so no publication
+    // committed this identity.
     let pending = AllocationId::new(SlotIndex(40), 1);
     assert!(overflow.reserve_pair(5, route.tag(), pending));
     let before = report(&storage, 0);
+    assert_eq!(
+        (before.visible, before.free_overflow),
+        (15, 1),
+        "premise: 15 visible keys with one overflow bucket in use"
+    );
+    if absent_first {
+        assert_eq!(
+            storage.remove(&k(0), pending, TRIES, &mut budget()),
+            Err(RemoveError::Absent),
+            "the removal walk took the pending lane"
+        );
+        assert_eq!(report(&storage, 0), before, "the shard report changed");
+        assert!(
+            crate::index::is_pending(overflow.control(), 5),
+            "the lane is no longer pending"
+        );
+        assert_eq!(
+            crate::index::OverflowLink::decode(buckets[route.bucket()].next()),
+            Some(0),
+            "the overflow bucket was unlinked"
+        );
+        assert_eq!(
+            candidates(&storage, &k(0)),
+            published,
+            "a visible key is no longer found"
+        );
+    }
     assert_eq!(
         storage.remove(&k(14), published[14], TRIES, &mut budget()),
         Ok(RetireOutcome::Recorded)
