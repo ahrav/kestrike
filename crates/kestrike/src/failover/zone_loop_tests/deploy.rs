@@ -61,6 +61,8 @@ struct Zone {
     unlisted: bool,
     /// An entry host `BYSTANDER`, neither the shard's owner nor its standby, reports.
     bystander: Option<VolumeEntry>,
+    /// An entry of another shard the owner's host reports after its entry of the record's shard.
+    sibling: Option<VolumeEntry>,
 }
 
 fn deadline() -> NonZeroU32 {
@@ -98,6 +100,7 @@ impl Zone {
             exit_status: ExitStatus::Received,
             unlisted: false,
             bystander: None,
+            sibling: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -164,7 +167,9 @@ impl Zone {
 
     /// Publishes a report of every host that is not silent.
     fn publish(&mut self) {
-        let owner = self.owner_entry();
+        let owner: Vec<VolumeEntry> = std::iter::once(self.owner_entry())
+            .chain(self.sibling)
+            .collect();
         let standby = self.standby_entry();
         let named = self.record().standby.map(|host| host.get());
         for number in 1..=self.fixture.hosts {
@@ -172,7 +177,7 @@ impl Zone {
                 continue;
             }
             let entries: &[VolumeEntry] = match number {
-                OWNER => core::slice::from_ref(&owner),
+                OWNER => &owner,
                 _ if Some(number) == named && !self.unlisted => core::slice::from_ref(&standby),
                 BYSTANDER => self.bystander.as_slice(),
                 _ => &[],
@@ -460,6 +465,27 @@ fn the_zone_status_carries_no_gate_until_the_phase_opens() {
 }
 
 #[test]
+fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    let opened = zone.step();
+    assert_eq!(
+        opened.status.gate,
+        Some((State::Held, Some(Reason::Rebuilding)))
+    );
+    zone.rebuild(Vec::new());
+    zone.step();
+    let idle = zone.step();
+    assert_eq!(idle.status.gate, Some((State::Idle, Some(Reason::NoWave))));
+    zone.open(200);
+    let reopened = zone.step();
+    assert_eq!(
+        reopened.status.gate,
+        Some((State::Held, Some(Reason::Rebuilding)))
+    );
+}
+
+#[test]
 fn the_listing_hold_and_the_detach_settle_floor_are_one_value() {
     assert_eq!(
         crate::failover::reconcile::LISTING_HOLD_US,
@@ -658,6 +684,7 @@ impl Zone {
             exit_status: ExitStatus::Received,
             unlisted: false,
             bystander: None,
+            sibling: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -973,6 +1000,38 @@ fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
             status: ExitStatus::Exited,
         }),
         ..zone.owner_entry()
+    });
+    for _ in 0..3 {
+        zone.step();
+    }
+    let requests = zone.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].operation, requests[0].operation);
+    assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
+fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
+    let record = zone.record();
+    zone.sibling = Some(VolumeEntry {
+        exit: Some(Exit {
+            operation: ExitOperation::new([7; 16]).unwrap(),
+            status: ExitStatus::Exited,
+        }),
+        ..entry(
+            volume(2).as_str(),
+            2,
+            record.generation.get(),
+            record.attempts,
+        )
     });
     for _ in 0..3 {
         zone.step();
@@ -1686,6 +1745,7 @@ impl Zone {
             exit_status: ExitStatus::Received,
             unlisted: false,
             bystander: None,
+            sibling: None,
         };
         for _ in 0..3 {
             zone.step();
@@ -1934,6 +1994,7 @@ impl Zone {
             exit_status: ExitStatus::Received,
             unlisted: false,
             bystander: None,
+            sibling: None,
         };
         for _ in 0..3 {
             zone.step();

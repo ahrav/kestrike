@@ -7,13 +7,13 @@
 //!   outgoing owner is a transfer request's sole recipient.
 //! - UNKNOWN-DELIVERY: a delivery error or timeout leaves the action and its slot in the gate. `Deploy::resend`
 //!   names the action again once the resend interval has passed since that delivery, with the record still at the
-//!   admitted tenure and no entry of the owner's report naming the operation; `Deploy::send` then delivers the same
-//!   operation under a new sequence. A delivery the transport accepted is final. The gate's progress bound runs from
-//!   the action's admission. `open_deploy` admits only bounds that hold one resend tick inside it for a first copy
-//!   sent on the tick after the admission. A first copy that a hold delays, or that a successor sends for a rebuilt
-//!   row, takes what is left of the bound: past it the gate halts `ProgressUnverified` with the action and its slot
-//!   kept, `Resume` proceeds once the owner's report verifies the action, and `Abandon` ends an action whose copy
-//!   reached no owner.
+//!   admitted tenure and no entry of the owner's report for the action's shard naming the operation; `Deploy::send`
+//!   then delivers the same operation under a new sequence. A delivery the transport accepted is final. The gate's
+//!   progress bound runs from the action's admission. `open_deploy` admits only bounds that hold one resend tick
+//!   inside it for a first copy sent on the tick after the admission. A first copy that a hold delays, or that a
+//!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
+//!   with the action and its slot kept, `Resume` proceeds once the owner's report verifies the action, and `Abandon`
+//!   ends an action whose copy reached no owner.
 //! - LOGGED-FIRST: the admission tick returns the action in [`ZoneLoop::deployed`]; its first copy leaves on a
 //!   later tick. The caller logs every admitted action before its next [`ZoneLoop::actuate`], so a successor that
 //!   rebuilds from the log counts every request in transit as in flight.
@@ -155,8 +155,9 @@ impl Deploy {
             .find(|host| host.entry.host == action.host)
             .and_then(|host| host.report.as_deref());
         let answered = report.is_some_and(|report| {
-            (report.entries.iter())
-                .any(|entry| entry.exit.is_some_and(|exit| exit.operation == action.id))
+            (report.entries.iter()).any(|entry| {
+                entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)
+            })
         });
         !answered
     }
@@ -367,7 +368,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
 /// The gate state a survey publishes: the last deploy phase's, or, when the survey's zone view, its census or a
 /// store read it needs failed, [`Gate::unobserved`]'s at `now_us`, which runs the hold-alarm timer and becomes the
-/// phase's last outcome until the deploy phase of a tick whose zone view read replaces it.
+/// phase's last outcome until the deploy phase of a tick whose zone view read replaces it. An open phase that has run
+/// no deploy phase yet publishes `Held` with [`Reason::Rebuilding`], the state of a gate that has admitted nothing, and
+/// leaves the hold-alarm timer as it is.
 pub(super) fn status(
     deploy: Option<&mut Deploy>,
     observation: &Observation,
@@ -385,8 +388,10 @@ pub(super) fn status(
     if !whole {
         deploy.last = Some(deploy.gate.unobserved(now_us));
     }
-    let outcome = deploy.last.as_ref()?;
-    Some((outcome.state, outcome.reason))
+    Some(match &deploy.last {
+        Some(outcome) => (outcome.state, outcome.reason),
+        None => (State::Held, Some(Reason::Rebuilding)),
+    })
 }
 
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
