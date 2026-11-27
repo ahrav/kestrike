@@ -1338,10 +1338,16 @@ also for a mark it linked whose sync then failed (exit 1), since that mark
 stands or may stand again after a crash. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
 does and refuses an entry outside the layout before it reads any file but
 `package.json`. It reads each file relative to the descriptor of its
-directory, following no link, syncs each file, then `records/`, `injection/` and DIR, and runs
+directory, following no link, syncs each file and reads it again past the
+page cache (`O_DIRECT`), refusing a file whose second read differs from its
+first and asking for it to be written again from its source, then syncs
+`records/`, `injection/` and DIR, and runs
 the judge's loader over the bytes it seals with the mark it would write, so
 it refuses evidence the loader would refuse; the judge's witness checks
-against `roles.json` run in the judge alone. The seal names a restoration
+against `roles.json` run in the judge alone. Keep a game-day run's evidence
+directory on a file system that serves `O_DIRECT` reads (a disk file system,
+or tmpfs from Linux 6.6 on): `seal` refuses a DIR whose file system refuses
+such a read. The seal names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
 before any call, refuses a package other than the approval's and any evidence

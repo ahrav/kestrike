@@ -18,7 +18,9 @@ counts a suspend, and a stop leaves only while the two clocks have moved within 
 run's start. `roles.json` holds the SHA-256 of the `--package` bytes, which the judge requires `DIR/package.json` to
 hold: the operator copies the package there first. The operator file, the snapshot and the reviewed record stay outside
 DIR, where the judge admits no file outside its layout. Marks need Linux: DIR's file system takes unnamed files
-(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name.
+(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. The operator keeps DIR on a file system that serves
+`O_DIRECT` reads (a disk file system; tmpfs from Linux 6.6 on): `seal` reads each file there past the page cache and
+refuses a DIR whose file system refuses such a read.
 
 The operator file, kept outside the repository:
   {region, identity, approval, instances, snapshot, snapshot_max_age_seconds, alarms, effect_timeout_seconds,
@@ -147,23 +149,30 @@ that is a link or no directory; a `package.json` whose SHA-256 is not the approv
 simulation export seals its own files), or a `roles.json` of another package; a wall clock before the package's run
 window ends; an entry of DIR, `records/` or `injection/` outside the judge's layout, or a file of the layout missing,
 which it refuses once `package.json` is read and before it reads any other file, as the judge lists them before it
-reads; a file or directory sync that fails; and any evidence the judge's `load_evidence` refuses, run over the bytes it
-read with the mark it would write: a `coverage.json` off the judge's layout or naming other files than the package's
-collected files (the judge's `collected`: each `records/` file, `activations.jsonl`, `witness.jsonl` and each
-observation file of its world), a collected file malformed, holding another line count than its coverage entry or
-spanned past the seal's time. The judge's witness checks against `roles.json` run in the judge alone. It reads every
-file relative to the descriptor of its directory, following no link, and syncs each file it reads, then `records/`,
-`injection/` and DIR, before the mark. It writes `collected.json` {time, files}: `time` the wall clock read at its
-start, at or after the run window's end, and `files` the SHA-256 of `coverage.json`, of each collected file and of each
-mark that stands in `injection/`, the bytes as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark
-it linked whose sync then failed, which stands or may stand again after a crash. The judge refuses a file whose bytes
-differ from that digest, a named file that is missing and a mark the seal does not name (a restoration that ends no
-observation excepted, one dated at or after the run window's end plus `clock_error_seconds`), so a row removed from a
-collection after the seal, with its count lowered to match, and an abort or restoration mark removed or, with that
-exception, added after it are refused. A collection short before the seal stays the collector's declaration, and a seal
-removed and written again reads as the first, so the operator keeps the printed digest, which the judge's record
-carries. `seal` checks for an existing mark and links its own by the pathname `DIR/injection`, as `restore` does, and
-keeping DIR under that name until `seal` ends is the operator's.
+reads; a file or directory sync that fails; a file whose bytes, read again past the page cache after its sync, differ
+from its first read; and any evidence the judge's `load_evidence` refuses, run over the bytes it read with the mark it
+would write: a `coverage.json` off the judge's layout or naming other files than the package's collected files (the
+judge's `collected`: each `records/` file, `activations.jsonl`, `witness.jsonl` and each observation file of its
+world), a collected file malformed, holding another line count than its coverage entry or spanned past the seal's time.
+The judge's witness checks against `roles.json` run in the judge alone. It reads every file relative to the descriptor
+of its directory, following no link. It reads each file, syncs it and reads it again past the page cache (`O_DIRECT`
+set on the same descriptor), so a file whose writeback failed under an earlier seal, and whose cached bytes a later
+sync acknowledges, is refused while storage returns other bytes, whoever maps its pages. A refusal leaves the cached
+bytes in place, so a seal repeated over the file as it stands is refused again while they stay cached. A refused sync
+or read-back asks for the file to be written again from its source before another seal. A file system that refuses an
+`O_DIRECT` read is refused by that cause; one that answers a direct read from its cache (tmpfs, ext4 mounted
+`data=journal`) shows the second read no more than the first. It then syncs `records/`, `injection/` and DIR, before
+the mark. It writes `collected.json` {time, files}: `time` the wall clock read at its start, at or after the run
+window's end, and `files` the SHA-256 of `coverage.json`, of each collected file and of each mark that stands in
+`injection/`, the bytes as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose
+sync then failed, which stands or may stand again after a crash. The judge refuses a file whose bytes differ from that
+digest, a named file that is missing and a mark the seal does not name (a restoration that ends no observation
+excepted, one dated at or after the run window's end plus `clock_error_seconds`), so a row removed from a collection
+after the seal, with its count lowered to match, and an abort or restoration mark removed or, with that exception,
+added after it are refused. A collection short before the seal stays the collector's declaration, and a seal removed
+and written again reads as the first, so the operator keeps the printed digest, which the judge's record carries.
+`seal` checks for an existing mark and links its own by the pathname `DIR/injection`, as `restore` does, and keeping
+DIR under that name until `seal` ends is the operator's.
 
 The marks, in the judge's field names, each written once by `publish`: an unnamed file in `injection/`, synced, linked
 to the mark's name (failing when an entry stands there), synced again, then the directory synced; when a sync after
@@ -1207,8 +1216,9 @@ class Controller:
     def sealing(self, evidence):
         """Returns 0 with collected.json written, or 1 with none written or with one that stands with its durability
         unknown, or raises a Refusal, or Interrupted before the mark's write. Every file is read relative to the
-        descriptor of the directory it stands in, following no link, and synced before the mark; the mark is checked
-        first by the judge's own loader over the bytes it seals. The digest of a mark it linked is printed."""
+        descriptor of the directory it stands in, following no link, synced and read again past the page cache before
+        the mark; the mark is checked first by the judge's own loader over the bytes it seals. The digest of a mark it
+        linked is printed."""
         need(evidence != "", "no evidence directory is named")
         now, root = self.clock(), Path(evidence)
         injection = root / "injection"

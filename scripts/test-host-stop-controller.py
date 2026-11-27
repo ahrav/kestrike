@@ -18,10 +18,12 @@ import ast
 import contextlib
 import copy
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
+import mmap
 import os
 import re
 import shutil
@@ -270,19 +272,30 @@ def launch_text(seconds, zone="+00:00"):
     return whole + (f".{round(seconds % 1 * 1000):03}" if seconds % 1 else "") + zone
 
 
-def memory_scratch():
-    """The POSIX shared-memory file system's directory when this host has one the test may write, else None for the
-    default temporary directory. The cases' directories stand there: each mark's write still syncs the file and its
-    directory, which costs a disk flush on a disk-backed file system. `tempfile.mkdtemp` makes each case's directory
-    private (mode 0700) under it, and each case removes its directory at its end."""
-    shared = Path(os.sep, "dev", "shm")
-    try:
-        return str(shared) if shared.is_dir() and os.access(shared, os.W_OK | os.X_OK) else None
-    except OSError:
-        return None
+def direct_scratch(own):
+    """The directory the cases' trees stand under: the first of the POSIX shared-memory file system's directory, the
+    default temporary directory and `own`, a directory of the checkout's build tree that is made when the first two
+    are passed, in which this host lets the test write a file that takes O_DIRECT, the flag `seal` sets to read each
+    file past the page cache. The shared-memory file system comes first because each mark's write syncs the file and
+    its directory, which costs a disk flush on a disk-backed file system. `tempfile.mkdtemp` makes each case's
+    directory private (mode 0700) under it, and each case removes its directory at its end. A host where none of the
+    three serves O_DIRECT ends the self-test with a message that names them."""
+    tried = (Path(os.sep, "dev", "shm"), Path(tempfile.gettempdir()), own)
+    for directory in tried:
+        try:
+            if directory == own:
+                own.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=directory) as probe:
+                fcntl.fcntl(probe.fileno(), fcntl.F_SETFL, fcntl.fcntl(probe.fileno(), fcntl.F_GETFL) | os.O_DIRECT)
+        except OSError:
+            continue
+        return str(directory)
+    raise SystemExit(f"no file system under {', '.join(map(str, tried))} serves O_DIRECT, which seal needs to read "
+                     "each file past the page cache: run this self-test with one of them on a disk file system, or "
+                     "on tmpfs from Linux 6.6 on")
 
 
-SCRATCH = memory_scratch()
+SCRATCH = direct_scratch(ROOT / "target" / "test-host-stop-controller")
 
 
 def parse(path):
@@ -2953,7 +2966,8 @@ class Judged(Case):
         real = os.fsync
         for rel, reason in (("witness.jsonl", "witness.jsonl cannot be read and synced"),
                             ("records/receipts.jsonl", "records/receipts.jsonl cannot be read and synced"),
-                            ("records", "records cannot be synced"), ("", f"{root} cannot be synced")):
+                            ("records", "records cannot be synced"), ("injection", "injection cannot be synced"),
+                            ("", f"{root} cannot be synced")):
             with self.subTest(rel=rel):
                 failed = os.stat(root / rel)
 
@@ -2964,6 +2978,47 @@ class Judged(Case):
                 with patched(hsc.os, "fsync", failing):
                     self.assert_seal_refused(root, reason)
         self.assertEqual(self.seal(root), 0, self.output)
+
+    def test_a_seal_after_a_failed_sync_seals_no_bytes_that_storage_reads_back_otherwise(self):
+        root = self.restored_copy()
+        witness = root / "witness.jsonl"
+        written, failed = witness.read_bytes(), os.stat(witness)
+        # The test models a lost write: fsync reports EIO once, the page cache keeps `written`, and a read past the
+        # cache returns `held`, the rows that reached storage.
+        held, real_sync, real_read, direct = written[:written.rindex(b"\n", 0, -1) + 1], os.fsync, os.preadv, []
+        faults = [OSError(errno.EIO, "I/O error")]
+
+        def syncing(fd):
+            if os.path.samestat(os.fstat(fd), failed) and faults:
+                raise faults.pop()
+            return real_sync(fd)
+
+        def reading(fd, buffers, offset):
+            if held is None or not os.path.samestat(os.fstat(fd), failed):
+                return real_read(fd, buffers, offset)
+            direct.append((fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_DIRECT, offset, len(buffers[0]) % mmap.PAGESIZE))
+            part = held[offset:offset + len(buffers[0])]
+            buffers[0][:len(part)] = part
+            return len(part)
+        back = ("witness.jsonl reads back other bytes after its sync, so storage may not hold the bytes written: write "
+                "it again from its source before another seal")
+        with patched(hsc.os, "fsync", syncing), patched(hsc.os, "preadv", reading), \
+                patched(hsc.os, "posix_fadvise", lambda *_: self.fail("a seal dropped cached pages")):
+            self.assert_seal_refused(root, "witness.jsonl cannot be read and synced: I/O error")
+            self.assertIn("I/O error; storage may not hold its bytes, so write it again from its source before "
+                          "another seal", self.output)
+            # The second seal reads `written` from the cache and its fsync succeeds; storage returns `held`. A third
+            # seal is refused as the second is: a refusal leaves the cached bytes in place.
+            self.assert_seal_refused(root, back)
+            self.assert_seal_refused(root, back)
+            self.assertEqual(direct, [(os.O_DIRECT, 0, 0)] * 2)
+            held = None
+            witness.write_bytes(written)
+            self.assertEqual(self.seal(root), 0, self.output)
+        self.assertEqual(parse(root / "injection" / "collected.json")["files"]["witness.jsonl"],
+                         hashlib.sha256(written).hexdigest())
+        self.assertEqual(gj.read_evidence(str(root))["seal_sha256"],
+                         hashlib.sha256((root / "injection" / "collected.json").read_bytes()).hexdigest())
 
     def test_a_seal_held_by_a_restore_is_refused_and_one_unwritten_or_left_standing_ends_with_exit_1(self):
         root = self.restored_copy()
@@ -3327,6 +3382,33 @@ esac
         vars(hsc)["AWS"] = str(self.tmp / "missing")
         with self.assertRaises(hsc.CallFailed):
             self.call("echo")
+
+
+class Scratch(unittest.TestCase):
+    """`direct_scratch` passes a directory whose file system refuses O_DIRECT, makes the checkout's own directory when
+    it reaches it, and ends the self-test naming all three where none serves the flag."""
+
+    def test_the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories(self):
+        real = fcntl.fcntl
+
+        def serving(*served):
+            """`fcntl.fcntl` with a change of flags refused, as tmpfs refused O_DIRECT before Linux 6.6, for every
+            descriptor of a file outside the directories `served`."""
+            def control(fd, command, *argument):
+                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(served):
+                    raise OSError(errno.EINVAL, "Invalid argument")
+                return real(fd, command, *argument)
+            return control
+        top = Path(tempfile.mkdtemp(prefix="host-stop-scratch.", dir=SCRATCH))
+        self.addCleanup(shutil.rmtree, top)
+        own = top / "target" / "own"
+        with patched(fcntl, "fcntl", serving(f"{own}{os.sep}")):
+            self.assertEqual(direct_scratch(own), str(own))
+        self.assertTrue(own.is_dir())
+        with patched(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
+            direct_scratch(own)
+        self.assertIn(f"no file system under /dev/shm, {tempfile.gettempdir()}, {own} serves O_DIRECT",
+                      str(ended.exception))
 
 
 class Bytecode(unittest.TestCase):
