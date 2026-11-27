@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there; a drained host takes no new role. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's handoffs ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. |
-| Verification | For a moved shard: the shard record names the target owner and the target's entry reads `serving` at `E + 2`; the former owner's exit reads `exited`, or its reports stopped and the missing exit is recorded. The gate releases that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` and a new standby is enrolled, with the shard row `Protected`; until then the action keeps its slot. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. |
+| Verification | For a handoff refused at step 2: the decision and its reason are recorded, the shard record still names the owner at step 1's `(g, E)`, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner and the target's entry reads `serving` at `E + 2`; the former owner's exit reads `exited`, or its reports stopped and the missing exit is recorded. The gate releases that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` and a new standby is enrolled, with the shard row `Protected`; until then the action keeps its slot. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a roll the owner starts itself. |
 | Evidence | The records before and after, the exit statuses, in `{evidence_store}`. |
@@ -72,7 +72,11 @@
   flight together (APART in `failover/rollout/gate.rs`).
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
 - **Deviation:** the command's decision reads `Refused` with a reason (the decision, not the published `gate`): read
-  it and stop. `Refused` with `busy`: an earlier action of the same host is unreleased, as a moved shard's is until
+  it and stop. `Refused` with `receipts`: the gate keeps a row for each handoff it took, as that handoff's receipt,
+  for its whole life, and at `MAX_HOSTS` (4096) rows refuses every handoff under a new id (RECEIPTS in
+  `failover/rollout/gate.rs`), so a resend refuses the same way. No step of this procedure frees a row: record the
+  decision, leave the shard on its owner at step 1's `(g, E)`, escalate to `{escalation_owner}` with the decision
+  and the zone, and stop; the handoff stays blocked until the escalation decides. `Refused` with `busy`: an earlier action of the same host is unreleased, as a moved shard's is until
   its new standby is enrolled (step 4); wait for that release and send again. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in
   the gate, and only an approved `Abandon` releases it, whose target proof for a live host reads

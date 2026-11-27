@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 20 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -150,12 +150,16 @@ planner's order. While the old host stands by, the planner needs nothing for the
 only this list shows a bound before the edit; the enrollment that proves it afterwards reads
 `TBD - BLOCKS EXECUTION` on this tree, behind `StandbyGate`. The zone's counts (`cap`, `census` and the shard rows
 of `status.json`) do not show it alone, and neither does a report that was only read. Read the list on a document
-that reads `complete`: each shard the tick left unread counts against every host's role room. Read the list
-again right before the edit, on the latest document and under the directory lock: the loop keeps enrolling while
-the proof is read, and a reservation it gives a named host since then is charged like the others. Between that
-last read and the edit, nothing on this tree holds that capacity for the retiring host's shards; a reservation
-that lands in that gap leaves the shard `NoCandidate` after the retirement, and [RB-blocker](RB-blocker.md) names
-its blocker.
+that reads `complete`: each shard the tick left unread counts against every host's role room. Read it on a
+document whose `holds.warm_up` reads false: the hold is the zone's, and while it reads true the plan takes no
+step at all, a reservation and a designation included (`plan` in `failover/zone_loop/plan.rs`), so no role is
+proven under it for any candidate, with a live attach or without one. Wait for it to clear by the
+`warm-up-unended` row of the control-plane guide ([RB-route-control-plane](RB-route-control-plane.md)). Read the
+list again right before the edit, on the latest document and under the directory lock: the loop keeps enrolling
+while the proof is read, and a reservation it gives a named host since then is charged like the others. Between
+that last read and the edit, nothing on this tree holds that capacity for the retiring host's shards; a
+reservation that lands in that gap leaves the shard `NoCandidate` after the retirement, and
+[RB-blocker](RB-blocker.md) names its blocker.
 
 For the shard of each role, the named host:
 
@@ -188,8 +192,13 @@ For the shard of each role, the named host:
    candidate keeps the retirement blocked: after the retirement no operator act on this tree frees a `KeyTaken`
    or a full entry space;
 8. where it has no live attach there, is one the planner opens an attach for: the provider's listing of the
-   volume's attachments reads and omits the host's instance, and the host's report names a build era at or above
-   `MIN_ERA`;
+   volume's attachments reads and omits the host's instance, the host's report names a build era at or above
+   `MIN_ERA`, and `holds.operator` and `holds.zone_host` read false in `status.json` on the document of each read
+   of this list. While either of those holds reads true the planner opens no new attach for a standby need
+   (`fn admit` in `failover/zone_loop/plan.rs`), and the operator hold also withholds an in-flight attach (`plan`,
+   same file), so a role whose only candidates need a new attach under such a hold is not proven: wait for the
+   hold to clear, by [RB-zone-hold](RB-zone-hold.md) for the operator hold, and read the list again before the
+   retirement edit;
 9. has headroom in a fresh report (`room` in `failover/standbys.rs`; a host with no fresh report has none):
    `headroom.recovery` reads room, and where the host has no live attach there, `headroom.attachments` reads room
    beyond what the host owes. It owes one attach for each role this list has given it: each role this list gives

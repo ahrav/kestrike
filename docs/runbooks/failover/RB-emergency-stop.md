@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). |
@@ -52,16 +52,26 @@ abandoned action is accounted for.
 - **Action:** stop the zone's deploy dispatch at the deployment controller, every color and not the wave's color
   alone, with `{controller_stop}`, the controller's command the operator file names (the controller is outside
   this repository; O-12 leaves its contract to the owner). Under the O-12 assumption the controller then sends no
-  further `Start`, `Rollback`, `Handoff` or `Resume` for the zone and mints no new authorization, until step 4
-  lets it resume. A stop that leaves one of those commands able to go out is no stop: escalate.
+  further `Start`, `Rollback`, `Handoff`, `Resume` or `Abandon` of its own for the zone and mints no new
+  authorization, until step 4 lets it resume; the abandons of step 2 go out by `{controller_abandon}` alone. An
+  abandon frees its action's slot and cancels no request, so one the controller sends by itself adds an action
+  step 4 must account for. A stop that leaves one of those commands able to go out is no stop: escalate. Then read
+  the controller's action log for every `Abandon` it sent for the zone before the stop that no earlier run of
+  step 4 accounted for, under this wave's authorization or an earlier one: each is an abandoned action of step 4,
+  since a request sent for an action abandoned in an earlier wave can still reach its owner. That readback is
+  `TBD - BLOCKS EXECUTION`, as step 2's target proof states; until it exists the controller's own abandons cannot
+  be listed, so step 4 cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`.
 - **Expected invariant:** the wave's authorization is not renewed, and no deploy command of the zone leaves the
   controller.
 - **Timeout:** one tick.
 - **Deviation:** the controller keeps dispatching: escalate to `{escalation_owner}`.
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** resume the controller's dispatch, after step 4's accounts when step 2 abandoned an
-  action.
-- **Evidence:** the time, the authorization's `until_us`, and the page's alarm id or the approver.
+- **Rollback or roll-forward:** resume the controller's dispatch only after step 4's accounts for every action
+  abandoned in the zone, by step 2 or by the controller itself (this step's read of its action log). While that
+  read is `TBD - BLOCKS EXECUTION` the controller's own abandons are unknown: keep the dispatch stopped and
+  escalate to `{escalation_owner}`, as the Action states.
+- **Evidence:** the time, the authorization's `until_us`, the page's alarm id or the approver, and the action ids
+  of the controller's own abandons read from its log.
 
 ### Step 2: Let the authorization lapse and abandon the unreleased actions
 
@@ -118,12 +128,14 @@ abandoned action is accounted for.
 
 - **Effect:** READ-ONLY
 - **Precondition:** steps 1 and 2, whether or not step 3 ran; the controller's dispatch is still stopped for the
-  whole zone, every color included: it sends no `Start`, `Rollback`, `Handoff` or `Resume` and mints no new
-  authorization.
-- **Target proof:** for each action step 2 abandoned, the operation id the `Abandon` released (the retry's id
+  whole zone, every color included: it sends no `Start`, `Rollback`, `Handoff`, `Resume` or `Abandon` of its own
+  and mints no new authorization, as step 1 requires of the stop.
+- **Target proof:** for each action abandoned in the zone, by step 2 or by the controller before step 1's stop (the
+  ids step 1 read from the controller's action log), the operation id the `Abandon` released (the retry's id
   where a retry had replaced the action), its owner host, its shard and its `(g, E)`; and the hosts in flight, from
   their `entries.exit.status`.
-- **Action:** keep the dispatch stopped and read, for each abandoned action, until one of these shows:
+- **Action:** keep the dispatch stopped and read, for each abandoned action of the target proof, the controller's
+  own included, until one of these shows:
   1. its owner's report names that operation id in `entries.exit.operation` with a status `resumed-*`
      ([reading a host report](README.md#reading-a-host-report)): the tenure took the request and ended it in
      place, and a later copy of the operation is a repeat that starts nothing (`Ledger::admit` in
@@ -139,8 +151,9 @@ abandoned action is accounted for.
   Under any other status (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `restarting-*`) the request
   is running or has moved the record: wait for 1 or 2. Elapsed time is no proof: a request's deadline counts from
   its receipt. Then choose: a new wave of another release id, or a rollback ([RB-rollback](RB-rollback.md)). A
-  `Start` of the same release with a new authorization continues the stopped wave only when step 2 abandoned
-  nothing, its canary included, after a `Resume` if the gate is halted ([RB-wave](RB-wave.md) step 6): the wave
+  `Start` of the same release with a new authorization continues the stopped wave only when no action was
+  abandoned in the zone, by step 2 or by the controller, its canary included, after a `Resume` if the gate is
+  halted ([RB-wave](RB-wave.md) step 6): the wave
   proposes an abandoned shard again only once its record moves to a new tenure.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
   sent in the zone while an abandoned action's request can still withdraw its owner. The gate itself would accept

@@ -3,12 +3,12 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Issued` or `Created` can already have a volume under its token; that volume stays recorded by the receipt and is no orphan. For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
 | Entry conditions | One of the entry points below. |
-| Global abort | The zone diagnosis is incomplete, the requester is the approver, the receipt names another replacement than the one diagnosed, or the volume's contents matter to a rehearsal. |
+| Global abort | On the release path, before and at step 4: the zone diagnosis is incomplete, the requester is the approver, or the receipt names another replacement than the one diagnosed. At any step: the volume's contents matter to a rehearsal. The read-only steps of a volume lost alone (step A1) and of an exhausted generation (step X1) run with the zone diagnosis incomplete. |
 | Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. The release command's access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` requests; `{approver}`, a different person, approves the release. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED; the effect of step X2 reads `TBD - BLOCKS EXECUTION` |
@@ -56,9 +56,9 @@ zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB
 - **Deviation:** a volume of the set reads no value: its health is unknown. The loop counts it neither impaired nor
   lost, and reads the loss judgements of the tick's other shards incomplete; do not count it, and read a later tick
   before any further step. `unnamed_volumes` reads null: the tick's count is incomplete; read a later tick before
-  any further step. Only the held volume reads impaired or lost and `unnamed_volumes` reads 0: read the receipt
-  (step 2) before any further step; a hold with one loss comes from an earlier tick's count, and a latched hold
-  stays after its neighbor recovers.
+  any further step. Only the held volume reads impaired or lost, or no volume of the set does, and
+  `unnamed_volumes` reads 0: a latched hold stays after its volumes recover, so go on to the receipt (step 2) and
+  the diagnosis (step 3) before any further step; a hold with one loss or none comes from an earlier tick's count.
 - **Retry or reconcile:** read again on later ticks.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the list.
@@ -88,7 +88,10 @@ zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB
   `{approver}` whether the held volume is lost on its own evidence, apart from the zone event.
 - **Expected invariant:** no state changes.
 - **Timeout:** `{diagnosis_wait}`.
-- **Deviation:** the provider reports a zone event that can return the volumes: keep the hold and stop.
+- **Deviation:** the provider reports a zone event that can return the volumes: keep the hold and stop. The held
+  volume is not lost on its own evidence, as when it reads available again: keep the hold, record the diagnosis,
+  escalate to `{escalation_owner}` with the receipt and the volume's state, and stop; a latched receipt stays held
+  until a release, and this procedure releases only a volume step 3 found lost.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the case id and the diagnosis.
@@ -128,7 +131,15 @@ zone while it lists impaired or lost: clear it first with [RB-volume-unnamed](RB
 - **Expected invariant:** the loop starts no new replacement while `replacements_inflight_max` (default 1) are in
   flight; a released replacement already in flight can raise the count above it.
 - **Timeout:** `{replacement_wait}`.
-- **Deviation:** the row stays `ReplacementHeld`: reread the receipt. `held: true` means step 4 has not committed
+- **Deviation:** first, for a row that stays `Replacing` past `{replacement_wait}` in any phase, read
+  `holds.operator`, `holds.zone_host` and `holds.warm_up` in `status.json`: while the operator hold or the zone
+  host hold reads true the loop advances no replacement in any phase, `Open`, `Issued` and `Created` alike,
+  except the latch of a receipt whose hold is due (`fn replacements` in `failover/zone_loop/plan.rs`), and while
+  the warm-up hold reads true the plan takes no step at all (`plan`, same file). Record the stall as hold-driven
+  and escalate to `{escalation_owner}` with the hold: the operator hold ends by [RB-zone-hold](RB-zone-hold.md),
+  the zone host hold by the hosts that read lost or unknown (the standby-capacity guide's `fresh-held-zone-host`
+  row), and the warm-up hold by the source its row names (the control-plane guide's `warm-up-unended` row,
+  [RB-route-control-plane](RB-route-control-plane.md)). Read the cases below only while all three read false. The row stays `ReplacementHeld`: reread the receipt. `held: true` means step 4 has not committed
   yet and may still commit; follow step 4's reconcile rule. `held: false` means the document predates the release;
   read the next one. A released receipt is never latched again. The row reads `Replacing` and stays at `Open` or
   `Issued` past `{replacement_wait}`. At `Open` the released receipt waits for a free in-flight unit
@@ -177,8 +188,10 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
 - **Expected invariant:** one replacement per shard, from a receipt that records each attempt's token before its
   create call; the new owner starts cold at `E = 0` on the new volume.
 - **Timeout:** `{replacement_wait}`.
-- **Deviation:** `Replacing` with `phase` `Issued` for many ticks: its creates keep failing or returning an unknown
-  outcome; a token EC2 dropped shows as two volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md)).
+- **Deviation:** `Replacing` in any phase for many ticks or past the timeout: first read `holds.operator`,
+  `holds.zone_host` and `holds.warm_up`, and while one of them reads true treat the stall as hold-driven as step
+  5's Deviation does; read the cases below only while all three read false. `Replacing` with `phase` `Issued` for
+  many ticks: its creates keep failing or returning an unknown outcome; a token EC2 dropped shows as two volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md)).
   `Replacing` at `Open` or `Issued` past the timeout: the loss is confirmed, the replacement has not completed and the
   shard has no volume to serve from. `Replacing` at `Created` past the timeout: the volume exists, and its attach, its
   naming as the spare or the flip has not completed; read it as step 5's Deviation does and escalate to

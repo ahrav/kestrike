@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's): the displaced volume of a flip that committed and whose retirement did not finish. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)). |
@@ -106,12 +106,15 @@ production command calls, so the operator retires a stranded volume by the steps
 ### Step 4: Release the latched receipt
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** step 3 committed both its writes (a retired volume record and the settled shard write); a
-  shard of the zone reads `ReplacementHeld` from a loss judged beside the
-  stranded volume.
-- **Target proof:** that shard's receipt names the replacement the operator diagnosed.
-- **Action:** follow [RB-correlated-hold](RB-correlated-hold.md) from its step 1: the release is
-  `Reconciler::release_hold`, `TBD - BLOCKS EXECUTION` on this tree.
+- **Precondition:** step 3 committed both its writes (a retired volume record and the settled shard write); one or
+  more shards of the zone read `ReplacementHeld` from a loss judged beside the stranded volume.
+- **Target proof:** the list of every shard of the zone whose row reads `ReplacementHeld`, read on a complete tick
+  after step 3; for each, its receipt names the replacement the operator diagnosed.
+- **Action:** for each shard of the list in turn, follow [RB-correlated-hold](RB-correlated-hold.md) from its step
+  1, under that procedure's approvals for each receipt: the release is `Reconciler::release_hold`,
+  `TBD - BLOCKS EXECUTION` on this tree. After each, read the list again: a receipt the same retired volume
+  latched stays held after another's release, and the step ends when no shard of the zone reads `ReplacementHeld`
+  on a retired volume's account, or at the first escalation.
 - **Expected invariant:** as in that runbook.
 - **Timeout:** as in that runbook.
 - **Deviation:** no shard reads `ReplacementHeld`: nothing latched; stop after step 3. A receipt whose generation

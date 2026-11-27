@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` for observations; the enable-I/O decision and the registrant removal need `{oncall}` and `{approver}`. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step F2, the registrant removal); every other step READ-ONLY; steps F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the two decision steps. |
-| Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; `status.json` shows no `Replacing` state for the shard. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V2 or the hold's step read it (its hold, or `serving` for an impaired volume whose owner still serves), and the escalation or the provider case is recorded. |
+| Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; `status.json` shows no `Replacing` state for the shard. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V2 or the hold's step read it (its hold, or `serving` for an impaired volume whose owner still serves), and the escalation or the provider case is recorded. |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
 | Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
@@ -39,10 +39,18 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
 ### Step D1: Read the hold
 
 - **Effect:** READ-ONLY
-- **Precondition:** `hold-device` fired.
+- **Precondition:** `hold-device` fired, or a shard row in `status.json` reads the blocker `DeviceFailureHold`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
-  active volume ([reading a store record](README.md#reading-a-store-record)).
-- **Action:** read `entries.recovery.check`, `.attempts`, `.next` and the host part's `health`
+  active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the
+  row, the owner host and active volume its shard record names, and the host that holds. The planner raises the
+  blocker for a device hold that a zone host's last accepted report keeps on that shard and active volume
+  (`holds_device` in `failover/zone_loop/plan.rs`). That host is the owner where its entry reads `entries.phase`
+  held. Otherwise it is the `host` of a row in state `Enrolling`, or, for a row in state `NoCandidate`, each host
+  whose entry for that shard and volume reads phase held: read first the hosts with a live attach in the active
+  volume's record, then the zone's other hosts. `target` in `status.json` is the census slot's and names no
+  owner.
+- **Action:** read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
   ([reading a host report](README.md#reading-a-host-report)). The check names the step: `driver` a held device
   address or lock, or a binding other than the userspace driver (`restart::Driver`); `ready` the controller's
   ready wait; `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
@@ -50,12 +58,34 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs with the
   own pair account for every listed one, so the Report is no observation (`Check::Unobserved`): the table
   counts one above the bound with this host's own pair holding
-  ([a full registrant table](#a-full-registrant-table)).
+  ([a full registrant table](#a-full-registrant-table)). For an entry reached through the blocker: a check
+  `recorded-holder` of kind `lineage` is the arm's refusal or a full table; go
+  to [step L1](#step-l1-read-the-arms-refusal). Any other check outside the nine above, such as `bump` with a
+  store label or `coverage`, names no device step: the planner prints this blocker for every held entry but a
+  recorded holder's, one of an `unheld` or `unverified` withdrawal and the diagnostic entry of an unknown bump
+  (`device_hold` in `failover/zone_loop/plan.rs`). Route it by
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) and leave this section. An entry that
+  reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
+  checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step
+  is named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
+  `entries.withdrawal`. A label `unsupported`, `unloadable` or `fault` routes by RB-blocker step 3. An
+  `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges
+  the holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that
+  restart's check through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go
+  on to step D2.
 - **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the
   restart holds and the record names a standby on another host.
 - **Timeout:** none.
-- **Deviation:** `health` reads `healthy` with no standby named: no takeover ends the hold; it ends at a rerun, the
-  fresh-host attach or a replacement on control-plane evidence of volume loss. The shard record names another
+- **Deviation:** the blocker's hold is on a host other than the owner, whose own entry reads no hold: the owner
+  is not held. The blocker then stops the shard's standby enrollment while another attached host holds and the
+  owner's entry is absent or not yet serving (DEVICE-HOLD-GUARD), withholds the steps of a slot host that holds
+  (SLOT-HOST), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`.
+  The Expected invariant and step D2 describe a held owner and do not apply. Record the holding host, its entry and its check,
+  and read that host's next reports: the row keeps the blocker while a report of that host keeps the held entry.
+  The entry still stands after `{recovery_wait}`: escalate to `{escalation_owner}` with the row and the entry, and
+  stop. No host's entry for the shard and volume reads phase held: record the row and the reports read, and
+  escalate to `{escalation_owner}`. `health` reads `healthy` with no standby named: no takeover ends the hold; it
+  ends at a rerun, the fresh-host attach or a replacement on control-plane evidence of volume loss. The shard record names another
   owner or a later generation than the alarm's series: a takeover ended the hold before this read. Record the
   successor's `(g, owner, E)`, confirm on a later report that the new owner's entry reads `serving`, and stop; the
   page is stale.
@@ -75,8 +105,8 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** `unobserved` recurs on every rerun: a registration above the bound stands beside this host's
   holding pair, and every takeover refuses at its Report #1 while it does; go to
-  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). Another check recurs on every rerun and no
-  standby takes over: suspect the device; read the
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). Another check recurs on every rerun, or a
+  hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
   ([step V3](#step-v3-open-the-provider-case)).
 - **Retry or reconcile:** none for the operator.
@@ -259,7 +289,12 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   confirming a loss; read the volume's state and status again on later ticks, read-only, and do not assume the
   loss will be confirmed ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)).
   `ReplacementExhausted`: the volume is lost at the last generation; escalate to `{escalation_owner}`. Several
-  shards of the zone read `VolumeImpaired`: note it for the correlated-hold diagnosis.
+  shards of the zone read `VolumeImpaired`: note it for the correlated-hold diagnosis. The impairment cleared, at
+  this step or on a later pass through it: the row no longer reads `VolumeImpaired`, `describe-volume-status`
+  reads `ok` and `describe-volumes` the state `in-use`, a shard record read now still names the same active volume,
+  no replacement receipt of a later generation exists, and the owner entry reads `serving` on a report issued
+  after these reads: record them, close the provider case of step V3 with them, and stop; steps V2 to V4 do not
+  run. With any of these short, read again on later ticks.
 - **Retry or reconcile:** read again on later ticks; `loss_ticks` complete `error` observations in a row make the
   volume lost.
 - **Rollback or roll-forward:** none.

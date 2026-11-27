@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported` or `foreign-format` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
@@ -25,12 +25,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `replacement-exhausted` | page | An active volume is lost at the last generation a replacement can activate (`ShardState::ReplacementExhausted`). | the shard row's `state`, `zones.budgets.generation` | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
-| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. The shard's class reads `blocked`; while its record is at `E = 0` it reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. `stale-write` on a volume last served by a build of another recovery-block version, or of an unread one: [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported). |
+| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. The shard's class reads `blocked`; while its record is at `E = 0` it reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. `stale-write` on a volume last served by a build of another recovery-block version, or of an unread one: [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported), which opens RB-blocker at step 1. |
 | `retention-damage` | ticket | The warm load's account names a first damage of the checkpoint slot, at its commit or when it ended after its stage (once per tenure). | `entries.retention` | Observation; escalate to `{escalation_owner}` with the counts. |
 | `chain-at-cap` | ticket | The last accepted shard record retains `MAX_CHAIN` (4) ancestry suffixes. | `entries.pressure.ancestry` | Observation; the next checkpoint publication shortens it (`publication-stuck` if it does not). |
 | `first-hit-slow` | ticket | The first complete read at live came more than 30 s after the tenure's attach (assumed number, once per tenure). | `entries.times` | Observation. |
 | `suffix-backlog-full` | ticket | The tenure's suffix blocks not yet durable reach the queue's bound: their delta writes to the device lag (a store outage refuses appends before the queue instead). | `entries.suffix.blocks`, `entries.suffix.flush_lag_us` | Observation. Compare the gauges across reports of this tenure; one full sample does not show a stall. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). Escalate to `{escalation_owner}` while the gauge stays full. |
-| `publication-stuck` | ticket | The tenure's suffix asks for a checkpoint publication on six reports in a row. | `entries.publication_due`, `entries.checkpoint_age_us` | Observation; a store outage is the usual cause: [RB-store-degraded](RB-store-degraded.md). |
+| `publication-stuck` | ticket | The tenure's suffix asks for a checkpoint publication on six reports in a row. | `entries.publication_due`, `entries.checkpoint_age_us`, `entries.roll_due`, `entries.roll_active` | Observation. `entries.roll_active` true: a planned same-host restart runs; watch it as [RB-handoff](RB-handoff.md#step-3-watch-the-exit) does. `entries.roll_due` true: an owner with no capture policy publishes only through a planned same-host restart, so the due publication sets the roll due (`stepped` in `host/duties.rs`) and waits for that roll's conditions: read the deploy guide's `handoff-due` row, its handoff and standby-capacity diagnosis ([RB-route-deploy](RB-route-deploy.md)). Both false: read `entries.store.unavailable`, `entries.store.unknown`, `entries.store.refused` and `entries.captures.refused` over the same reports. A store counter rises: a store outage holds the publication: [RB-store-degraded](RB-store-degraded.md). The store counters stay flat and `entries.captures.refused` rises: the owner's capture refuses its stages with the store healthy, and a stage refused for memory sets no roll due (`stepped`); no procedure of this tree repairs it, so record the counters and escalate to `{escalation_owner}`, not to the store's owner. Neither rises: record the entry and escalate to `{escalation_owner}`. |
 | `owner-attach-ended` | ticket | A shard record names an owner whose latest attach entry on the active volume reads ended or gone, whatever ended it. | `zones.owners_ended`, a count that names no shard. Naming the counted shards needs each shard record's owner and active volume and, on that volume's record, the owner's latest attach entry: the counted shards are those where it reads ended or gone ([reading a store record](README.md#reading-a-store-record)). The decoder of those records is `TBD - BLOCKS EXECUTION`, and the parked owner publishes no status, so until the decoder exists this row does not name its shards | Observation, whichever write named the owner: the records read the same after a planned transfer and after a takeover, so these reads do not show which it was. The owner's restart refuses `Local::Ended` and parks, and `need-fresh` fires beside this row while `E` is above 0 and no live standby is named (the section below). During a handoff the operator is running: [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target). Until the decoder exists, stop at the count: record it with the `need-fresh` rows beside it, and escalate to `{escalation_owner}` while it stays above 0. |
 
 ### Step G1: Read the alarm's series
@@ -85,21 +85,23 @@ carries only beside `entries.metadata` `unloadable` (`Owner::report_entry_at` in
 check, the mark a damaged version field leaves, or a whole root of another version stands beside a valid root of this
 one. The host holds the volume without formatting it. The shard counts in `shard-blocked` while the entry reads
 `entries.phase` held, and that row names its procedure directly: open
-[RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) (index id `RB-unsupported-volume`). An
-entry that reads `unsupported` in another phase classes the shard `recovering` or `withdrawn` and fires no row; open
-the same section.
+[RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id
+`RB-unsupported-volume`); its steps 2 and 3 read the owner the shard record names and send the entry to
+[the section on a refused stored format](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). An
+entry that reads `unsupported` in another phase classes the shard `recovering` or `withdrawn` and fires no row;
+open RB-blocker at step 1 the same way.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
 version wrote, with no valid root of this build's version beside it. Every attach probes both root slots before any
 other read, a restart or takeover whose shard record names a checkpoint included (the root gate that section of
 RB-blocker describes), so the entry reads the same label cold and warm, its bring-up parks with a retirement
-request, and neither `unsupported` nor `load-refused` arises for it. Open the same section of RB-blocker, whose
-step M3 serves the request through [RB-retirement](RB-retirement.md).
+request, and neither `unsupported` nor `load-refused` arises for it. Open RB-blocker at step 1 for the shard the
+same way; the section's step M3 serves the request through [RB-retirement](RB-retirement.md).
 
 A warm attach over a root pair that shows no format goes on to its load: a root whose version field is damaged, or
 a root block that is invalid or unreadable. On a volume of another root encoding version in that state the load of a
 checkpoint with a data unit ends `entries.metadata` `unloadable` with `entries.load_refusal` `stale-write`, so
 `load-refused` fires for it. For that label on a volume last served by a build whose `recovery block` version
-differs from the present build's, or cannot be read, open the same section of RB-blocker; its step M1 tells such a
-volume from a stale write on a slot of a volume of the present build's format, which stays this guide's
-observation.
+differs from the present build's, or cannot be read, open RB-blocker at step 1 for the shard the same way; its
+step 3 sends the entry to step M1, which tells such a volume from a stale write on a slot of a volume of the
+present build's format, which stays this guide's observation.

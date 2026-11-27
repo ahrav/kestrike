@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`) and a restart hold on one store error ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit and `entries.store.unknown` stops rising; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry still reads `entries.watermark` `log`, the shard record, or its raw item and `ver` while the decoder is blocked, reads as step L1 read it, and the escalation is acknowledged. |
+| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry still reads `entries.watermark` `log`, the shard record, or its raw item and `ver` while the decoder is blocked, reads as step L1 read it, and the escalation is acknowledged. |
 | Escalation | `{escalation_store}` |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`. |
@@ -81,13 +81,25 @@
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
-  not reach 0. Read `entries.store.unknown` across reports of one boot: it stops rising; read
-  `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
-- **Expected invariant:** no operator write was needed.
+  not reach 0. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
+  of one boot on each owner: all three stop rising, since the reconciler's reads and the provider's reply do not
+  show that the owners' own reads and writes succeed, and a write the store denies counts as `refused` alone.
+  That counter also counts condition and size refusals (`submit` in `storage/store/client.rs`), one for each
+  write whose unknown outcome committed during the outage and whose repeat at the old basis the store refuses,
+  so it can rise while the backlog drains and then stops. Read `entries.recovery.outcome` of held restarts: a
+  rerun reads `running`, then completes.
+- **Expected invariant:** no operator write was needed; every owner's `entries.store.unavailable` stands still
+  across consecutive reports of one boot, and its `entries.store.refused` stops rising before the timeout.
 - **Timeout:** `{store_wait}`.
 - **Deviation:** a restart still holds on a store class after the store answers: open
   [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error). A gauge that stays at its limit while the store
-  answers: escalate to `{escalation_store}`.
+  answers: escalate to `{escalation_store}`. An owner's `entries.store.unavailable` still rises past the timeout:
+  that owner's reads still fail, and the outage is not over for it; escalate to `{escalation_store}` with the host
+  and return to step 2. An owner's `entries.store.refused` still rises past the timeout: a denial is still in
+  force, or a writer's condition refusals continue; the report carries no count by kind, and the read of a
+  principal's denied calls tells the two apart (`TBD - BLOCKS EXECUTION`, as
+  [RB-blocker step S1](RB-blocker.md#step-s1-check-the-store) states). Escalate to `{escalation_store}` with the
+  host and return to step 2.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the gauges before and after.
@@ -130,7 +142,8 @@ The reconciler exits 3 on a withdrawn client, and its unit does not restart on e
 - **Precondition:** a restore is planned, or step 1 found a withdrawn client.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
-- **Action:** on each of them, `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
+- **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
+  its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
@@ -143,9 +156,12 @@ The reconciler exits 3 on a withdrawn client, and its unit does not restart on e
   cannot be shown stopped: the fleet is not shown closed (step R3).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
-  step recorded, `sudo systemctl start kestrike-reconciler` returns it. On a detected entry there is none: the
+  step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
+  `active`, `activating` or `reloading` before this step's stop: the stop ended a run, or a start the unit had
+  pending (`Restart=always` leaves the unit `activating` between two runs). A unit that read `inactive`, `failed`
+  or `deactivating` stays as it was: it ran nothing for this step to stop. On a detected entry there is none: the
   name points at the table after the event, and the unit stays stopped.
-- **Evidence:** `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
+- **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time.
 
 ### Step R2: Stop every owner and standby process that opened the table name

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). Excludes a loss the reconciler judged from EC2 evidence ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -161,9 +161,13 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   no entry is step 2's unbound attachment: return to step 3 and take exit B.
 - **Action:** by cause, each `TBD - BLOCKS EXECUTION` on this tree: a registration under an ended key is removed as
   [RB-hold-device step F2](RB-hold-device.md#step-f2-remove-the-registration-and-let-the-restart-run-again)
-  states, once the owner ruling that step waits on names its issuer; a foreign registrant or attachment is removed
-  with the command the activation change names (no
-  production command reaches a device's registrants or sends `DetachVolume`); a host-local fault is repaired by
+  states, once the owner ruling that step waits on names its issuer; a foreign registrant is removed under the
+  same rule: only once [RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key)
+  classes every registrant under its key as a registration under an ended key, and step F2's owner ruling and its
+  target proof (the serving issuer, its pair the sole holder, the volume record tying the key to ended entries
+  only) hold on reads issued right before the removal; without both, remove nothing, leave the request pending and
+  escalate to `{escalation_owner}`. A foreign attachment is detached with the command the activation change names
+  (no production command reaches a device's registrants or sends `DetachVolume`); a host-local fault is repaired by
   the host's own procedure, which never removes, renames or edits an `authority-refused-*` file.
 - **Expected invariant:** the owner's next Report or listing no longer shows the cause.
 - **Timeout:** `{recovery_wait}`.

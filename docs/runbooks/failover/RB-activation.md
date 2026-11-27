@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate ships, or the gate stays closed. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate. Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
@@ -104,21 +104,29 @@ or edit its configuration or the directory file run on this tree, under their ow
 - **Target proof:** each runbook step that reads `TBD - BLOCKS EXECUTION`.
 - **Action:** for each such step, confirm that the change names the command, its access and its approvers, and
   that the runbook is revised to name them. Confirm also that an alarm row or a named monitor opens each procedure
-  whose Entry points row names a state that only a report entry shows. Two such states exist today. A fresh
+  whose Entry points row names a state that only a report entry shows. Five such states exist today. A fresh
   acquisition that parked at `E = 0` with a retirement request reads `entries.flip` false and class `fresh`, so
-  neither `retirement-requested` nor `shard-blocked` fires on it ([RB-retirement](RB-retirement.md)). An owner
+  neither `retirement-requested` nor `shard-blocked` fires on it ([RB-retirement](RB-retirement.md)). A fresh
+  acquisition that refuses with no retirement request and reruns at `E = 0` reads class `fresh`, kind `fresh`,
+  outcome `refused` and `next` `stop` or `restart` on each attempt, so neither `shard-blocked` nor
+  `recovery-stuck` fires on it
+  ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). An owner
   that stalls while its health bit reads true keeps `entries.served` flat on fresh reports, which no alarm row
   watches ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)); its monitor needs
-  the stall window the owner sets.
+  the stall window the owner sets. An owner entry that reads `entries.ended` `fault`, which is a refused root area
+  or another setup fault, is read by no alarm row, and neither is an entry that reads `entries.metadata`
+  `unsupported` outside phase held, which classes `recovering` or `withdrawn`
+  ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)).
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
-  owner wants verified, and every parked state a runbook names has an alarm row or a monitor that opens its
-  procedure.
+  owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
+  or a named monitor that opens its procedure. The stall monitor names its window `{stall_window}` with a value.
 - **Timeout:** none.
-- **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A parked state stays
-  without an entry point: the gate stays closed.
+- **Deviation:** a step stays unknown: its runbook cannot read `VERIFIED` for that path. A state named above has
+  no alarm row and no named monitor, or the stall monitor names no window: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the revised runbooks.
+- **Evidence:** the revised runbooks; for each state named above, the id of its alarm row or the name and
+  definition of its monitor, and the stall monitor's window.
 
 ### Step 6: Registrant room
 

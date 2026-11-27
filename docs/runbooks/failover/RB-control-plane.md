@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -108,8 +108,8 @@
   pending creates, attaches, detaches, flips and retirements at its start, and no stop returns those: for such a
   service this step's effect class and approvals read `TBD - BLOCKS EXECUTION` until the change that opens the
   production gate names them ([RB-activation](RB-activation.md)).
-- **Precondition:** the unit is inactive, failed, or restarting after an exit 1 (`Restart=always`, `RestartSec=30`);
-  or step 1 found a running unit whose loop refuses the directory file.
+- **Precondition:** the unit is inactive, failed, or restarting after an exit 1 or any other exit outside 2 to 4
+  (`Restart=always`, `RestartSec=30`); or step 1 found a running unit whose loop refuses the directory file.
 - **Target proof:** the exit status from step 1.
 - **Action:** by exit status:
   - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
@@ -138,17 +138,34 @@
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
     service started). A readable file does not show this. A lost or replaced file, or a cause you cannot confirm:
     keep the unit stopped and follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file).
-  - 4: read the cause in the journal's line `state directory: ...`. Another process holds the lock, the directory
+  - 4 with `another process holds the directory's lock` (`StateError::Busy` in
+    `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
+    the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
+    lists the processes with the directory open, and `ps -o pid,lstart,args -p <pid>` shows each one's start and
+    command. A reconciler process of this host started outside the unit: stop it (`sudo kill -TERM <pid>`; it
+    reads only, as this step's effect states), wait until `sudo lsof {state_dir}` lists no process, then start the
+    unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
+    nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
+    and escalate to `{escalation_owner}` with the listing.
+  - 4 with any other cause: read the cause in the journal's line `state directory: ...`. The directory
     failed a check, or a publish failed: repair the state directory as
     [the reconciler guide](../../agents/reconciler.md#state-directory) states, then start. The directory ran before
     and holds no `watermark`, or the repair would put another `watermark` file in place: keep the unit stopped and
     follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Restoring a `watermark`
     file is that step's act, with its two approvals, and no part of this step. Never run `init` over a directory
     that ran before.
+  - Any other exit status, or a death by a signal (`systemctl status kestrike-reconciler` reads `code=killed`
+    or `code=dumped`; a Rust panic exits 101): record the status and the journal's last lines
+    (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 30 s; when it is stopped,
+    start it once. When the next run also ends by exit 1, by another status of this branch or by a signal, the
+    same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
+    restart every 30 s, and escalate to `{escalation_owner}` with both runs' journal lines.
 - **Expected invariant:** the service reloads the recorded watermark before its first request and prints a line per
   tick.
 - **Timeout:** two tick periods (`tick_us`, default 10 s).
-- **Deviation:** it exits again with the same status: stop and escalate to `{escalation_owner}`.
+- **Deviation:** it exits again with the same status, or two runs in a row end by exit 1, by another status
+  outside 2 to 4 or by a signal, whether or not the two match: stop the unit
+  (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
 - **Retry or reconcile:** one start per repair.
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
   found put back (`{config}`) or the previous content at a higher version (the directory file).

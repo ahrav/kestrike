@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
-| Outcome | Every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
+| Outcome | A return stopped at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the operator hold stays set, and what stopped it is recorded: a shard that held or parked is in [RB-blocker](RB-blocker.md), and a host that does not run or report, or an origin rate past its budget, is escalated. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)) and a volume loss ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). A game day takes both before its injection. |
 | Global abort | A volume of the zone reads `Replacing`; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
-| Verification | Each shard row of the zone reads `Protected` or `Enrolling`, each owner entry reads `serving`, and the receipts show no new generation. |
+| Verification | By the branch taken. A completed return: each shard row of the zone reads `Protected` or `Enrolling`, each owner entry reads `serving`, and the receipts show no new generation. A return stopped at an unverified batch (a deviation of step 3 or step 4): `holds.operator` reads true, each batch before the stopped one reads as step 4 verified it, `{instance_control}` lists the hosts not yet started stopped, the receipts show no new generation, and the record names the batches started and what stopped the return: the shard that held or parked, with its blocker and the [RB-blocker](RB-blocker.md) step or the escalation it stands at; the host that does not run or report, with its escalation; or the origin rate read against `{origin_load_budget}`, with its escalation. |
 | Escalation | `{escalation_owner}`; `{escalation_provider}` for the zone. |
 | Entry points | A planned action after a zone outage; game day `GD-5`. |
 | Evidence | The documents, the order of host starts, the origin baseline with its window and the origin rate of each batch, in `{evidence_store}`. |
@@ -47,13 +47,15 @@ unknown than the largest partition holds and more than `host_hold` (one quarter 
 - **Effect:** READ-ONLY
 - **Precondition:** step 1.
 - **Target proof:** the zone's shard rows and shard records, against a baseline of the zone's shard records read
-  before the outage (`{zone_baseline}`).
+  before the outage (`{zone_baseline}`), and the volume records of the records' active volumes.
 - **Action:** read the rows ([reading the reconciler status](README.md#reading-the-reconciler-status)): none reads
   `Replacing`, `ReplacementHeld` or `Initial`, and `unnamed_volumes` reads 0. Read each shard record of the zone
   strongly consistent ([reading a store record](README.md#reading-a-store-record); the decode reads
   `TBD - BLOCKS EXECUTION`) and compare its owner, active volume and generation with the baseline. For the
   checkpoint, read that the record names one: a serving owner publishes a new checkpoint with each capture, so a
-  checkpoint later than the baseline's is the expected reading and no difference.
+  checkpoint later than the baseline's is the expected reading and no difference. Then read the volume record of
+  each record's active volume (`volume#<volume id>`, strongly consistent, the same decode) and list its live attach
+  entries by host: step 3 orders each batch by them.
 - **Expected invariant:** every shard record still names the owner, the volume and the generation it named before
   the outage, and a checkpoint, so each restart loads warm.
 - **Timeout:** none.
@@ -65,7 +67,7 @@ unknown than the largest partition holds and more than `host_hold` (one quarter 
   names no checkpoint: its restart is cold; escalate to `{escalation_owner}` before its batch starts.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the document.
+- **Evidence:** the document, the shard records and each active volume's live attach entries.
 
 ### Step 3: Start the hosts in order
 
@@ -90,15 +92,23 @@ unknown than the largest partition holds and more than `host_hold` (one quarter 
   has not set the batch size). Wait for step 4 on each batch before the next. Within a batch, start a shard's
   owner first and verify it by step 4 before any other host of the batch that holds a live attach of that shard's
   volume (the volume records of step 2 list the attaches): the loop can designate such a host through its attach
-  while the owner is still down, and it then takes the shard over. Two hosts that each own a shard whose volume
-  the other holds a live attach of have no such order: start them together in one act, so that each runs its own
-  restart before the other's silence can count against it, and read in step 4 which host each record names.
+  while the owner is still down, and it then takes the shard over. Hosts whose attaches form a cycle have no such
+  order: two hosts that each own a shard whose volume the other holds a live attach of, or a longer ring in which
+  each host owns a shard whose volume the next host holds a live attach of. For each cycle, start them together
+  in one act, so that each runs its own restart before another's silence can count against it, and read in step
+  4 which host each record names.
 - **Expected invariant:** each returning owner reaches its tenure only by its own acknowledged bump, and a host
   that takes a shard over does so by the takeover's own bump: one owner for each attempt.
 - **Timeout:** `{restart_wait}` per batch.
 - **Deviation:** no rate from before the outage can be read: the budget cannot be judged; start no batch and
-  escalate to `{escalation_owner}`. An owner's restart holds or parks: open [RB-blocker](RB-blocker.md) and
-  continue with the next batch only once the cause is known.
+  escalate to `{escalation_owner}`. An owner's restart holds or parks: the batch is not verified (step 4); start
+  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. The return is then
+  stopped: the verified batches keep running, the later hosts stay down, and the record names the shard, its
+  blocker and the batches started. A stopped return continues once the shard's owner entry reads
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard
+  served by the host its record names. Then repeat step 2, start the hosts of the stopped batch that were not yet
+  started, verify the whole batch by step 4, and only then start the next batch. A stop that RB-blocker ends at
+  an escalation stays stopped until `{escalation_owner}` decides.
 - **Retry or reconcile:** the supervisor reruns; the operator starts each host once.
 - **Rollback or roll-forward:** keep a verified batch running and pause the later starts (step 4's deviation).
   Stopping hosts whose owners serve is no rollback: a live standby of an earlier batch is nominated and takes the

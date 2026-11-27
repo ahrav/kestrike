@@ -514,6 +514,11 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub fn accept",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/state.rs",
+     "symbol": "pub enum StateError",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -738,6 +743,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn loss_run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "fn short_of_live",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn holds_device",
      "sha256": null
     }
    ],
@@ -1471,6 +1486,11 @@
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub fn report_entry_at",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn stepped",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1509,6 +1529,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn host_evidence",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn zone_host_hold",
      "sha256": null
     }
    ],
@@ -2269,6 +2294,16 @@
     {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub fn stand_by",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn host_side",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
      "sha256": null
     }
    ],
