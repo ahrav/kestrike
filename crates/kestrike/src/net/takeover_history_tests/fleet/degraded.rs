@@ -159,10 +159,11 @@ impl Kind {
     }
 }
 
-/// One tick of a reconciler's loop in a run whose script holds a dependency fault: its round since the hosts
-/// started, the reconciler's actor id and zone, the zone's shards, each volume those shards' placements and records
-/// name with its shard, whether the tick actuated its survey, the kind and shard of each step of an actuated plan,
-/// and the requests the reconciler sent on each key from the survey's start to the actuation's end.
+/// One tick of a reconciler's loop in a run that logs its ticks (`Fleet::faulted`: every drawn-cycles run, and any
+/// other run whose script holds a store or control-plane fault): its round since the hosts started, the reconciler's
+/// actor id and zone, the zone's shards, each volume those shards' placements and records name with its shard,
+/// whether the tick actuated its survey, the kind and shard of each step of an actuated plan, and the requests the
+/// reconciler sent on each key from the survey's start to the actuation's end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
     pub(crate) round: u64,

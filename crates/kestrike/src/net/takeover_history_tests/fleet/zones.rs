@@ -3,10 +3,11 @@
 //! volume records and receipts, the provider's call count and the zone loop's create, attach and detach requests.
 //! For each other zone, it records census and shard-record commit counts, record tenures and routes, and serving
 //! tenures. When the hosts return the fleet compares them. For the down zone [`ZoneLog`] holds the shard-record and
-//! receipt commits and each volume-record commit other than the end of one leftover entry
-//! ([`ZoneLog::down_writes`]), those ends ([`ZoneLog::down_ends`]), the provider calls and the requests; for another
-//! zone it holds the shards and censuses that changed. The outage closes in the round every host of its zone runs
-//! again, and the comparison covers the rounds until then.
+//! receipt commits and each volume-record commit other than the end of one leftover entry and the loop's release of
+//! an ended entry it detached before the outage ([`ZoneLog::down_writes`]), those ends ([`ZoneLog::down_ends`]),
+//! those releases ([`ZoneLog::down_releases`]), the provider calls and the requests; for another zone it holds the
+//! shards and censuses that changed. The outage closes in the round every host of its zone runs again, and the
+//! comparison covers the rounds until then.
 //!
 //! The fleet queues each shard a returning host held when it stopped, and the run's decisions select the order of
 //! the restart attempts. A host whose shard record names another owner reads its role unnamed or standby, waits and
@@ -306,9 +307,10 @@ impl Fleet<'_> {
     }
 
     /// Closes the outage once every host of its zone runs again, and returns whether it closed: logs the down zone's
-    /// requests and provider calls, its commits other than a leftover entry's end, those ends, the shards and
-    /// censuses of every other zone the outage changed, and the blockers the down zone's shards took and still
-    /// carry. A return of another zone's host, or of some of the zone's hosts, leaves the outage open.
+    /// requests and provider calls, its commits other than a leftover entry's end and the loop's release of an ended
+    /// entry it detached before the outage, those ends, those releases, the shards and censuses of every other zone
+    /// the outage changed, and the blockers the down zone's shards took and still carry. A return of another zone's
+    /// host, or of some of the zone's hosts, leaves the outage open.
     pub(super) fn zone_returned(&mut self, live: &Live<'_>) -> bool {
         let zone = self.outage.as_ref().map(|outage| outage.zone);
         let members = self.topology.members.iter().enumerate();

@@ -453,8 +453,13 @@ profile gives a catch. Classify each such suspect by
 over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. A
 scenario is a fault script and the outcome it requires, and
-`fleet::catalog` lists every scenario and cell of the build with that
-outcome. A legal scenario requires credit `pass`: every fleet check the
+`fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
+names and each cell of the crash, replacement, unknown-reply, restart,
+takeover and successive-owner cell tables. The other scenarios of
+`hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
+and their cases, the planned handoffs and their fault cells, `UnknownBump`,
+`Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall` and the two
+reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
 fleet's rules; its line names that profile, and it never counts as a legal

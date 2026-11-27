@@ -186,11 +186,10 @@ impl Kind {
 
 /// The kinds the drawn cycles may draw, a set over [`Kind::code`]. [`Kinds::DRAWN`] holds the eleven kinds of
 /// [`Kinds::ELEVEN`], the link drop, the timed impairment, the released volume loss, the reconciler crash and the
-/// restart with an unknown bump reply. The other two composed kinds each join it once the finding of their first runs
-/// is classed and repaired, and the link delay runs in a set of its own ([`delayed_discovery`]), since its delayed
-/// rounds move the windows the untouched-shards check needs, as does the window of device errors
-/// ([`errored_discovery`]), with which no root of the drawn cycles' eight passed that check. A case pinned to a root
-/// names an explicit set of its own, so a kind that joins `DRAWN` leaves its tape as it is.
+/// restart with an unknown bump reply; the composed kinds `RestartOutage` and `LossUnknown` lie outside it. The link
+/// delay ([`delayed_discovery`]) and the window of device errors ([`errored_discovery`]) each run in a set of their
+/// own, since each moves the rounds of the requests the untouched-shards check needs. A case pinned to a root names an
+/// explicit set of its own, so a kind that joins `DRAWN` leaves its tape as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kinds(u32);
 
@@ -273,7 +272,7 @@ struct Ledger {
     planes: BTreeSet<u64>,
     volume_lost: bool,
     /// The cells whose boot tenure a drawn round ended: a restart or a zone's loss of their host, a loss, pause or
-    /// isolation that a standby took over, or a stall. A volume loss needs a cell whose boot tenure serves, since the
+    /// isolation that a standby took over, a stall, or a window of device errors. A volume loss needs a cell whose boot tenure serves, since the
     /// history's judgment of a lost volume needs every tenure that read before the loss to have read every object.
     moved: BTreeSet<usize>,
     /// The zone of a drawn volume loss. No later round targets a host of the zone or a volume in it: the zone loop
@@ -797,8 +796,9 @@ pub(crate) struct Window {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CycleLog {
     pub(crate) kinds: Vec<Drawn>,
-    /// Each drawn round's episode as the dependency-fault judgments read a script: its action, its store reach and
-    /// its heal, in the order of `kinds`.
+    /// Each drawn episode as the dependency-fault judgments read a script, in script order: its action, its store
+    /// reach and its heal. A round of `kinds` gives as many entries as [`Kind::episodes`] counts for its kind: two for
+    /// a composed kind and three for a volume loss.
     pub(crate) script: Vec<(Action, Reach, Option<u64>)>,
     pub(crate) samples: Vec<Boundary>,
     pub(crate) sampled: u32,
@@ -996,8 +996,9 @@ impl Fleet<'_> {
 
     /// Whether cell `at` holds a background INVALIDATE in drawn span `span`. A cell that an open loss watches holds
     /// none, since the untouched-shards check judges its records' requests until the loss closes. In a span whose
-    /// round loses or crashes hosts, or stalls a volume, only the cells of the round's targets hold one: the other
-    /// cells are the loss's neighbours, and a crash can fall inside the targets' held window.
+    /// round loses, crashes, pauses or isolates hosts, drops a host's links, stalls or loses a volume, or opens a
+    /// window of device errors on it, only the cells of the round's targets hold one: the other cells are the loss's
+    /// neighbours, and a crash can fall inside the targets' held window.
     fn holds_in(&self, span: usize, at: usize) -> bool {
         let watched = (self.losses.iter())
             .any(|loss| loss.episode.before.iter().any(|sampled| sampled.at == at));
@@ -1802,15 +1803,14 @@ pub(crate) fn reconciled_discovery(
 /// `CYCLE_TRANSIENT`, storage tables the conservation judge refuses fail by the judge's rule, and an unread pool or
 /// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire and a drawn round
 /// the log lacks read `Unrun(CYCLE_ROUNDS)`, and an untouched-shards check that is unrun for a reason other than
-/// `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`. Five controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
-/// count, a boundary missing one shard's sample, a boundary sampled after its round's episode fired, a report short
-/// of one shard of the shape with that shard's boundary entries, and a report whose first episodes of rounds one and
-/// two fired in each other's places. A workload that held no INVALIDATE or ran in one span fewer reads
+/// `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`. Six controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
+/// count, a duplicate `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its
+/// round's episode fired, a report short of one shard of the shape with that shard's boundary entries, and a report
+/// whose first episodes of rounds one and two fired in each other's places. A workload that held no INVALIDATE or ran in one span fewer reads
 /// `Unrun(CYCLE_WORK)`. A census that credits the persistence site while no crash window held an INVALIDATE, and a
 /// crash with no window, read `Unrun(CYCLE_WINDOWS)`. A receipt cleared for a shard whose volume loss the run did not
 /// draw reads `Unrun(CYCLE_LOSSES)`.
 ///
-/// A duplicate `(round, shard)` sample yields `Verdict::Unrun(CYCLE_BOUNDARIES)`.
 /// If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`.
 ///
 /// # Errors

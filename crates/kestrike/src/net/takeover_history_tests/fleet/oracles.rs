@@ -978,8 +978,8 @@ fn unclosed(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The episodes of the run's script as the dependency-fault judgments read them, each with its action, its store
-/// reach and its heal: the scenario's script (`Scenario::episodes`), and under `Scenario::Cycles` the rounds the
-/// run's root drew (`cycles::CycleLog::script`).
+/// reach and its heal: the scenario's script (`Scenario::episodes`), and under `Scenario::Cycles` the episodes of the
+/// rounds the run's root drew, one entry an episode in script order (`cycles::CycleLog::script`).
 fn scripted(
     report: &super::Report,
 ) -> Vec<(super::faults::Action, super::faults::Reach, Option<u64>)> {
@@ -4139,7 +4139,7 @@ pub(crate) fn successive_witnesses(
                             })
                     })
                 });
-                // The shard's one coverage page, page 0, carries that fence.
+                // The INVALIDATE's coverage page, page 0, carries that fence; the shard's other page is page 1.
                 let fence = next.map(|(tenure, _)| super::degraded::fence_of(tenure));
                 let newer = fence.map(|fence| Cause::NewerFence { page: 0, fence });
                 let fenced = newer.is_some() && of.withdrawal == newer;

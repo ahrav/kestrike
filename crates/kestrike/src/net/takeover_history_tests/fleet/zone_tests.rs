@@ -963,6 +963,7 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
     let zones = &report.zones;
     assert_eq!((zones.down_writes, zones.down_calls), (0, 0));
     assert_eq!(zones.down_requests, [0, 0, 0]);
+    assert_eq!(zones.down_releases, 0);
     let h0 = report.shards[0].owner.get();
     assert!(
         zones.leftover.iter().all(|&(_, host)| host == h0),

@@ -1572,8 +1572,8 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
     assert_eq!(refused.map_err(|refusal| refusal.applied), Err(0));
 }
 
-/// The scheduled roots of the repair, host, dependency-fault and successive-owner scenarios, in the order the case
-/// runs them. Root 2 of the thirteen repair and host scenario tests whose fast-tier case runs root 1 (the nine above,
+/// The scheduled roots of the repair, host, dependency-fault and successive-owner scenarios; the case runs them in
+/// the order of its `checks` table. Root 2 of the thirteen repair and host scenario tests whose fast-tier case runs root 1 (the nine above,
 /// three in `host_tests` and one in `tests`); the census and settle controls and the dropped standby need's control
 /// on roots 1 and 2; the census and settle siblings with the stranded-s5 control on roots 1 and 2; on root 1 the live
 /// planted controls whose fast tests judge altered reports (the retired park's unpublished status, the three handoff

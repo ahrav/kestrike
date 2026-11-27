@@ -1,6 +1,6 @@
 //! Successive owners of one retained volume: an isolated old owner, the same isolation with a stale record view
-//! of each deposed tenure, the old host's return before and after its successor's takeover commits, a successor stopped after its ownership write on either side of its reservation
-//! preempt, and recovery by a third host. Each cell runs on `small` over the production host agents, standby
+//! of each deposed tenure, the old host's return before and after its successor's takeover commits, a successor
+//! stopped after its ownership write on either side of its reservation preempt, and recovery by a third host. Each cell runs on `small` over the production host agents, standby
 //! processes and restarts, and logs the results of each deposed tenure's FILL and INVALIDATE after its successor's
 //! preempt, and the records and reservation table a stopped successor's next incarnation finds.
 

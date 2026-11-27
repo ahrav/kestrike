@@ -1511,8 +1511,9 @@ pub(crate) const PARKED_DEVICE: &str =
 pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 
 /// The outcomes every zone scenario requires of its [`ZoneLog`](super::zones::ZoneLog): each commit the down zone
-/// takes during the outage ends one non-role entry of a volume record, and its provider calls and its create, attach
-/// and detach requests stay at their counts; every other zone keeps its records, censuses and tenures; each
+/// takes during the outage ends one non-role entry of a volume record or is the loop's release of an ended entry it
+/// detached before the outage (counted apart as `down_releases`), and its provider calls and its create, attach and
+/// detach requests stay at their counts; every other zone keeps its records, censuses and tenures; each
 /// returning owner's tenure is one attempt above the shard record its restart read and served its whole retained
 /// set; and each restart of a host whose record named another owner is refused.
 fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
@@ -3969,8 +3970,10 @@ impl<'c> Fleet<'c> {
     /// Tracks the settle phase of a run whose reconcilers run. The phase starts at the first round with every
     /// episode healed, every loop incarnation running for [`AGE_ROUNDS`](super::reconcile::AGE_ROUNDS) rounds, every
     /// zone's census covering its live named standbys or its loop out of warm-up, in a crash-table cell the cell's
-    /// crash behind it and, in the drawn cycles, no returning restart queued. Each round it samples whether every shard serves with a standby or carries a blocker: the
-    /// first settled round sets `turns`, and a later unsettled round clears it again. `ReconLog::settled` records
+    /// crash behind it and, in the drawn cycles, the returns over ([`Fleet::returns_done`]): no return queued, none
+    /// refused and waiting for its rerun, none running and none whose bring-up rises. Each round it samples whether
+    /// every shard serves with a standby or carries a blocker: the first settled round sets `turns`, and a later
+    /// unsettled round clears it again. `ReconLog::settled` records
     /// whether the phase has stayed settled through the fixpoint count's ticks or has passed
     /// [`REPAIR_SETTLE_ROUNDS`] with a shard unsettled or no reclaim due. The fixpoint count starts at a settled round
     /// on which every loop's plan is empty and no reclaim is due ([`Fleet::unwinding`]). A run whose shards are all

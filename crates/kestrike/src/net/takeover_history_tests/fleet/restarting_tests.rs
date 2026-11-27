@@ -2412,8 +2412,8 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
     // No rerun then runs one round after the restart before it, so the rerun rule fails the report as well.
     assert_eq!(judged(&bunched), Some(oracles::RESTART_RERUN));
     assert!(!witnessed(&bunched, Cell::Outage, hosts::RESTART_REFUSED));
-    // The restart judged after the heal is the first by round: a refused restart with no request, logged after the
-    // serving one with the heal's round, ran first and recovered nothing.
+    // A refused restart with no request, logged after the serving one with the heal's round. The recovery rule's
+    // choice of the first restart after the heal by round is left unexercised by this report.
     let healed = outage.degraded.windows[0].healed().expect("a heal");
     let first_after = altered(&outage, &|r| {
         let log = &mut r.degraded.restarts;

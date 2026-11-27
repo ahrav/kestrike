@@ -219,12 +219,12 @@ pub(super) fn stale_view_on(root: u64) {
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
     assert_eq!(shards, [1, 2, 3]);
     for of in deposed {
-        // The duties' requests over the offer: one read and one write of the shard's coverage page, and none on
-        // its record.
+        // The duties' requests over the offer: one read and one write of the INVALIDATE's coverage page 0, and none
+        // on the shard's other page, page 1, or on its record.
         let shard = Shard::new(of.shard).expect("a shard number");
         assert_eq!(of.requests, [(Key::Page(shard, 0), (1, 1))], "{of:?}");
         assert_eq!((of.sent_on(Key::Shard(shard)), of.held), ((0, 0), true));
-        // The authority's own cause: a fence on the shard's one coverage page, the session of its successor.
+        // The authority's own cause: a fence on the INVALIDATE's coverage page 0, the session of its successor.
         let fence = super::degraded::fence_of(successor_of(&report, of.shard));
         // The store's history of that page ends at the deposed tenure's fence and then its successor's: the
         // coverage write of the offer committed no version.
@@ -645,7 +645,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         page: 0,
         fence: own,
     };
-    // The successor's fence on another coverage page than the shard's one.
+    // The successor's fence on page 1, the shard's other coverage page, in place of the INVALIDATE's page 0.
     let Some(Cause::NewerFence { fence, .. }) = stale.degraded.successive.deposed[1].withdrawal
     else {
         panic!("the built report's cause");
