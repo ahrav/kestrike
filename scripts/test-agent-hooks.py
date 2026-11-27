@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,69 @@ def hook_module():
             sys.dont_write_bytecode = writes
         sys.modules["pre_push_checks"] = module
     return sys.modules["pre_push_checks"]
+
+
+def index_and_worktree(repo, env):
+    """Return HEAD, every index entry and its flags, the staged and unstaged diffs, the status, the stash
+    list, and the mode and content of every worktree file of `repo`."""
+    def git(*args):
+        return subprocess.run(("git", *args), cwd=repo, env=env, capture_output=True, check=True).stdout
+
+    state = {name: git(*args) for name, args in (
+        ("HEAD", ("rev-parse", "HEAD")),
+        ("index", ("ls-files", "--stage", "-z")),
+        ("flags", ("ls-files", "-v", "-z")),
+        ("staged", ("diff", "--cached", "--binary")),
+        ("unstaged", ("diff", "--binary")),
+        ("status", ("status", "--porcelain=v2", "-z", "--untracked-files=all")),
+        ("stashes", ("stash", "list")),
+    )}
+    for folder, folders, files in os.walk(repo):
+        if Path(folder) == repo:
+            folders.remove(".git")
+        for path in (Path(folder, name) for name in folders + files):
+            mode = path.lstat().st_mode
+            link, file = stat.S_ISLNK(mode), stat.S_ISREG(mode)
+            content = os.readlink(bytes(path)) if link else path.read_bytes() if file else b""
+            state[f"./{path.relative_to(repo)}"] = oct(mode).encode() + b" " + content
+    return state
+
+
+def changed(before, after):
+    """Return the names of the parts that differ between two results of `index_and_worktree`."""
+    return [part for part in {**before, **after} if before.get(part) != after.get(part)]
+
+
+def split_hunks(repo, env, staged, unstaged):
+    """Write and stage `staged`, then write `unstaged` over it, each a map of path to content. Write the
+    untracked file `untracked.txt` and flag the tracked `flagged.txt` assume-unchanged and skip-worktree."""
+    def git(*args):
+        subprocess.run(("git", *args), cwd=repo, env=env, capture_output=True, check=True)
+
+    for path, content in staged.items():
+        (repo / path).write_text(content)
+        git("add", "--", path)
+    for path, content in unstaged.items():
+        (repo / path).write_text(content)
+    (repo / "untracked.txt").write_text("untracked\n")
+    for flag in ("--assume-unchanged", "--skip-worktree"):
+        git("update-index", flag, "--", "flagged.txt")
+
+
+# RECORDS and CASES are long enough that an edit at the start and one at the end form separate diff hunks.
+RECORDS = "[\n" + "".join(f'  {{"id": "r{i}"}},\n' for i in range(12)) + '  {"id": "last"}\n]\n'
+CASES = "".join(f"def test_{i}():\n    pass\n\n\n" for i in range(8))
+
+
+def hunks(staged_line):
+    """Return the staged and the worktree contents of RECORDS and CASES; `staged_line` opens the staged hunk
+    of CASES."""
+    records = RECORDS.replace('[\n', '[\n  {"id": "staged"},\n', 1)
+    cases = f"{staged_line}\n{CASES}"
+    staged = {"obligations.json": records, "test_cases.py": cases}
+    unstaged = {"obligations.json": records.replace('{"id": "last"}', '{"id": "unstaged"}'),
+                "test_cases.py": cases + "def test_unstaged():\n    pass\n"}
+    return staged, unstaged
 
 class AgentHooks(unittest.TestCase):
     def setUp(self):
@@ -147,6 +211,48 @@ class AgentHooks(unittest.TestCase):
         self.stage("a.rs", f"// {MARKER}\n")
         result = self.run_command("bash", str(ROOT / ".githooks/pre-commit"))
         self.assertEqual(result.returncode, 1)
+
+    def test_a_refused_commit_leaves_the_index_and_the_worktree_as_they_were(self):
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        (scripts / "forbid-comment-markers.sh").symlink_to(ROOT / "scripts/forbid-comment-markers.sh")
+        self.env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        self.stage("obligations.json", RECORDS)
+        self.stage("test_cases.py", CASES)
+        self.stage("flagged.txt", "flagged\n")
+        self.run_command("git", "commit", "-q", "-m", "base", check=True)
+        self.run_command("git", "config", "core.hooksPath", str(ROOT / ".githooks"), check=True)
+        failing = self.repo / "failing-tools"
+        failing.mkdir()
+        (failing / "awk").write_text("#!/bin/sh\nexit 3\n")
+        (failing / "awk").chmod(0o755)
+        refusals = (
+            ("marker", f"# {MARKER}", {}, "forbidden comment marker in staged changes"),
+            ("tool failure", "# A staged case.", {"PATH": f"{failing}:{self.env['PATH']}"},
+             "forbid-comment-markers: awk failed with exit 3"),
+        )
+        commits = (
+            ("git", "commit", "-q", "-m", "m"),
+            ("git", "commit", "-q", "-a", "-m", "m"),
+            ("git", "commit", "-q", "-m", "m", "--only", "--", "test_cases.py"),
+            ("git", "commit", "-q", "-m", "m", "--include", "--", "obligations.json"),
+            ("git", "commit", "-q", "--amend", "-m", "m"),
+        )
+        for refusal, staged_line, env, reason in refusals:
+            for argv in commits:
+                with self.subTest(refusal=refusal, command=" ".join(argv[2:])):
+                    self.run_command("git", "reset", "-q", "--hard", check=True)
+                    split_hunks(self.repo, self.env, *hunks(staged_line))
+                    before = index_and_worktree(self.repo, self.env)
+                    self.assertTrue(before["staged"] and before["unstaged"])
+                    self.assertIn(b"s flagged.txt\0", before["flags"])
+                    result = subprocess.run(argv, cwd=self.repo, env=dict(self.env, **env), text=True,
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(reason, result.stderr)
+                    after = index_and_worktree(self.repo, self.env)
+                    self.assertEqual(changed(before, after), [])
 
     def test_pre_push_preserves_global_guard_arguments_input_and_failure(self):
         hooks = self.repo / "shared hooks"
@@ -289,6 +395,44 @@ class PrePushChecks(unittest.TestCase):
         self.assertEqual(self.ran(), [
             "test-select-tests.py", "verify-receipts.py admit", "judge-verus.py reconcile",
         ])
+
+    def test_a_refused_push_leaves_the_index_and_the_worktree_as_they_were(self):
+        base = self.commit({"obligations.json": RECORDS, "test_cases.py": CASES, "flagged.txt": "flagged\n"})
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        head = self.commit({"scripts/test-inventory.json": '{"rows": []}'})
+        remote = Path(self.temp.name) / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("config", "core.hooksPath", str(ROOT / ".githooks"))
+        guard = Path(self.temp.name) / "user hooks"
+        guard.mkdir()
+        (guard / "pre-push").write_text("#!/bin/sh\ncat > /dev/null\necho user guard refused >&2\nexit 37\n")
+        (guard / "pre-push").chmod(0o755)
+        global_config = Path(self.env["GIT_CONFIG_GLOBAL"])
+        refusals = (
+            ("a check fails", "", {"STUB_TEST_SELECT_TESTS": "3"}, "failed: python3 scripts/test-select-tests.py"),
+            ("the user-wide hook refuses", str(guard), {}, "user guard refused"),
+            ("the user-wide hook path is this one", str(ROOT / ".githooks"), {},
+             "global hook path points back to this hook"),
+            ("the user-wide hook is missing", str(Path(self.temp.name) / "missing"), {},
+             "missing/pre-push: No such file or directory"),
+        )
+        for refusal, hooks_path, env, reason in refusals:
+            with self.subTest(refusal=refusal):
+                global_config.write_text(f'[core]\n\thooksPath = "{hooks_path}"\n' if hooks_path else "")
+                self.git("reset", "-q", "--hard", head)
+                split_hunks(self.repo, self.env, *hunks("# A staged case."))
+                before = index_and_worktree(self.repo, self.env)
+                self.assertTrue(before["staged"] and before["unstaged"])
+                self.assertIn(b"s flagged.txt\0", before["flags"])
+                result = subprocess.run(("git", "push", "-q", "origin", "HEAD:refs/heads/x"), cwd=self.repo,
+                                        env=dict(self.env, **env), text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(reason, result.stderr)
+                after = index_and_worktree(self.repo, self.env)
+                self.assertEqual(changed(before, after), [])
+        self.assertEqual(subprocess.run(("git", "--git-dir", str(remote), "for-each-ref"), env=self.env, text=True,
+                                        capture_output=True, check=True).stdout, "")
 
     def links(self):
         """Commit a model links registry that enrolls `tla/M.tla` and cites `crates/cited.rs`, with the check and
