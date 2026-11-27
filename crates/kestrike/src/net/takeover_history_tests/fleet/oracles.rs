@@ -1340,8 +1340,8 @@ fn window_verdict(
 /// store window's contract, request bounds and release for the serving duties it faults (`owner_verdict`); a store
 /// window that is not its script's episode, by [`UNSCRIPTED`] ([`unscripted_window`]); the stuck-enrollment
 /// scenario's host window (`enroll_verdict`); a plan whose reservations or census releases the reconcilers' log
-/// does not count, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an enrolled standby,
-/// by [`UNRECOVERED`]. The request bound is one request per intended operation of each tick, read from the
+/// does not count, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an enrolled standby
+/// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`]. The request bound is one request per intended operation of each tick, read from the
 /// reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run that is
 /// neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two apart by the scenario's
 /// witnesses.
@@ -1383,11 +1383,13 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = unplanned(report) {
         return Some(failed);
     }
+    // A shard that ends unserved under a volume-side blocker F5 leaves carried, an impaired volume or a correlated
+    // hold the operator has not released, is F5's to judge.
     let unserved = report
         .evidence
         .settled
         .iter()
-        .find(|settled| !settled.served);
+        .find(|settled| !settled.served && !settled.blocker.is_some_and(standing));
     unserved.map(|settled| fail(UNRECOVERED, format!("shard {}", settled.shard.get())))
 }
 

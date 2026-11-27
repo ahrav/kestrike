@@ -1006,6 +1006,34 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let rule = "a shard on a stalled volume changed hands more than once";
     let twice = format!("shard {S3} moved 2 times");
     assert_eq!(back, Verdict::Fail(rule, twice));
+    // Two changes of hands before the stall, away from the owner and back, leave the stall's window with its one move:
+    // the rule counts the moves from the first version committed once the stall began. The same two changes inside
+    // the window, beside the stall's own move, count three.
+    let stall = (stalled.volumes.stall_versions.iter())
+        .find(|(shard, _)| *shard == S3)
+        .copied()
+        .expect("the stall of s3");
+    assert_eq!(hosts::moved_in_stall(&stalled, stall), 1);
+    let (_, from) = stall;
+    let at = from.max(1);
+    let mut twice = stalled.clone();
+    let versions = &mut twice.evidence.histories[FAULTED].1;
+    let before = versions[at - 1];
+    let away = ShardRecord {
+        owner: before.standby.expect("a named standby"),
+        ..before
+    };
+    versions.splice(at..at, [away, before]);
+    assert_eq!(
+        hosts::moved_in_stall(&twice, (S3, at + 2)),
+        1,
+        "two moves before the stall"
+    );
+    assert_eq!(
+        hosts::moved_in_stall(&twice, (S3, at)),
+        3,
+        "two moves inside the window"
+    );
 
     // Judged as the impaired cases, the stall log lacks the impaired blocker; with that blocker logged it lacks each
     // outcome the stall did not have.

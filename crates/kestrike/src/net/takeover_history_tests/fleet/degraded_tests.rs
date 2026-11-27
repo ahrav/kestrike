@@ -367,6 +367,20 @@ pub(super) fn a_reconciler_store_outage_names_store_unavailable_and_repairs_afte
     assert_eq!(recovery, healed..healed + RECOVERY_ROUNDS);
     assert!(first.iter().any(|((actor, _), _)| *actor == reconciler()));
     assert_eq!(oracles::degraded(&report), None);
+    // The recovery judgment's final reading: a shard that ends unserved fails it with no blocker and with a blocker
+    // other than the two volume-side ones F5 leaves carried, and is F5's to judge under `VolumeImpaired` or
+    // `CorrelatedHold` (decision L543).
+    let ended = |blocker: Option<Blocker>| {
+        let mut report = report.clone();
+        let settled = &mut report.evidence.settled[0];
+        (settled.served, settled.blocker) = (false, blocker);
+        oracles::degraded(&report)
+    };
+    let unrecovered = Some(Verdict::Fail(oracles::UNRECOVERED, "shard 1".to_owned()));
+    assert_eq!(ended(None), unrecovered);
+    assert_eq!(ended(Some(Blocker::StoreUnavailable)), unrecovered);
+    assert_eq!(ended(Some(Blocker::VolumeImpaired)), None);
+    assert_eq!(ended(Some(Blocker::CorrelatedHold)), None);
     for &(zone, store, actors) in &report.degraded.census_requests {
         assert_eq!(store, actors + 1, "zone {zone}");
     }

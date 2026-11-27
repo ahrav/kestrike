@@ -1,22 +1,24 @@
 //! The drawn fault rounds of `Scenario::Cycles` on the `large` layout: each root draws [`ROUNDS`] rounds of legal
 //! fault kinds, [`SPAN_ROUNDS`] apart from [`FIRST_ROUND`], against a slot ledger that keeps every drawn episode
-//! within the hosts' tenure slots. Before each round and after the last the fleet samples every serving tenure's
-//! transient counts and storage tables (the boundary ledger), and the crash-window census reads which required
-//! sites the runs reached. Replaying a run reproduces its sequence of fault rounds.
+//! within the hosts' tenure slots. A crash round fires at a drawn offset into its span ([`OFFSETS`]), and each span
+//! runs a background workload of a GET, a FILL and an INVALIDATE on its serving tenures ([`Fleet::background`]), so a
+//! crash can drop an owner while it holds a GET or an INVALIDATE. Before each round and after the last the fleet
+//! samples every serving tenure's transient counts and storage tables (the boundary ledger), and the crash-window
+//! census reads which required sites the crash windows reached, from the production owners the crash dropped.
+//! Replaying a run reproduces its sequence of fault rounds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::sim::cut::{Class, Site};
-use crate::sim::ledger::UNDECIDED;
 
 use super::super::cycles::Verdict;
-use super::super::cycles::census::{Descriptor, Status};
+use super::super::cycles::census::{Descriptor, Refused, Status, census_of};
 use super::catalog::{Entry, Required};
 use super::draws::{self, Draws, Refusal, Tag};
 use super::faults::{Action, Episode, Reach, Trigger};
 use super::hosts::{BRIEF_ROUNDS, PAUSE_ROUNDS, Scenario};
 use super::topology::{Placing, Topology};
-use super::{Config, Fleet, Live, Report, Stopped, replay, run};
+use super::{Config, Fleet, Live, Purpose, Report, Stopped, replay, run};
 use crate::net::observe::{Lenses, Tables, tables};
 
 pub(crate) const ROUNDS: usize = 16;
@@ -25,6 +27,27 @@ pub(crate) const SPAN_ROUNDS: u64 = 400;
 pub(crate) const LOSS_ROUNDS: u64 = 120;
 pub(crate) const SLOTS_PER_HOST: usize = 10;
 pub(crate) const RERUN_SLOTS: usize = 2;
+/// The rounds a drawn link drop or delay lasts.
+pub(crate) const LINK_ROUNDS: u64 = 40;
+/// The round of each span, after its first, at which the background workload runs ([`Fleet::background`]).
+pub(crate) const WORK_ROUND: u64 = 2;
+/// Each cell publishes a background FILL in one span of every `FILL_SPANS`, at the span its index names.
+pub(crate) const FILL_SPANS: usize = 8;
+/// The rounds after its span's first at which a crash kind's round fires, one drawn a round: before the span's
+/// background workload ([`WORK_ROUND`]), two and three rounds after it, when the dropped owners can still hold its GET
+/// and its INVALIDATE, and once the workload has settled.
+pub(crate) const OFFSETS: [u64; 4] = [0, WORK_ROUND + 2, WORK_ROUND + 3, 64];
+
+/// The first object of the background workload's FILLs: the workload's FILL and fresh INVALIDATE keys take the
+/// `2 * ROUNDS` object numbers from here, below `u8::MAX`, above the checkpoint objects and the FILL of each return
+/// of a shard (`Fleet::restart_returned`), which counts up from `objects + 2`.
+const BACKGROUND_OBJECTS: u8 = u8::MAX - 2 * ROUNDS as u8;
+
+/// The objects of drawn span `span`'s background workload: the FILL's and the fresh INVALIDATE's.
+pub(crate) fn background_objects(span: usize) -> (u8, u8) {
+    let fill = BACKGROUND_OBJECTS + span as u8;
+    (fill, fill + ROUNDS as u8)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
@@ -46,10 +69,18 @@ pub(crate) enum Kind {
     RestartUnknown,
     /// `LossUnknown` pairs a host loss with an unknown reply to the standby taking over the lost host's first shard.
     LossUnknown,
+    /// A zone's reconciler crashes and restarts under a new loop incarnation.
+    ReconcilerCrash,
+    /// The links between a host and the next host of its zone drop for [`LINK_ROUNDS`].
+    LinkDrop,
+    /// The links between a host and every other host are delayed by one round.
+    LinkDelay,
+    /// The zone double lists a shard's volume impaired, and lists it `ok` again at the heal.
+    VolumeImpair,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 18] = [
         Self::Restart,
         Self::Loss,
         Self::Pause,
@@ -64,6 +95,10 @@ impl Kind {
         Self::RestartOutage,
         Self::RestartUnknown,
         Self::LossUnknown,
+        Self::ReconcilerCrash,
+        Self::LinkDrop,
+        Self::LinkDelay,
+        Self::VolumeImpair,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -82,7 +117,24 @@ impl Kind {
             Self::RestartOutage => "host-restart-store-outage",
             Self::RestartUnknown => "host-restart-unknown-reply",
             Self::LossUnknown => "host-loss-unknown-takeover",
+            Self::ReconcilerCrash => "reconciler-crash",
+            Self::LinkDrop => "link-drop",
+            Self::LinkDelay => "link-delay",
+            Self::VolumeImpair => "volume-impaired",
         }
+    }
+
+    /// Whether a drawn round of the kind crashes hosts, and so draws its crash offset ([`OFFSETS`]).
+    pub(crate) fn crashes(self) -> bool {
+        matches!(
+            self,
+            Self::Restart
+                | Self::Loss
+                | Self::ZoneLoss
+                | Self::RestartOutage
+                | Self::RestartUnknown
+                | Self::LossUnknown
+        )
     }
 
     /// The episodes a drawn round of the kind fires: two for a composed kind, the crash and its store fault.
@@ -109,17 +161,24 @@ impl Kind {
             Self::RestartOutage => 12,
             Self::RestartUnknown => 13,
             Self::LossUnknown => 14,
+            Self::ReconcilerCrash => 15,
+            Self::LinkDrop => 16,
+            Self::LinkDelay => 17,
+            Self::VolumeImpair => 18,
         }
     }
 }
 
-/// Drawn cycles select from a set of [`Kind::code`] values. [`Kinds::DRAWN`] contains the standalone kinds.
-/// Tests select composed kinds with [`Kinds::with`].
+/// Drawn cycles select from a set of [`Kind::code`] values. [`Kinds::DRAWN`] contains the standalone kinds other
+/// than the reconciler crash and the link delay. A configuration adds one of those two or a composed kind with
+/// [`Kinds::with`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Kinds(u16);
+pub(crate) struct Kinds(u32);
 
 impl Kinds {
-    pub(crate) const DRAWN: Self = Self(0b0000_0111_1111_1111);
+    pub(crate) const DRAWN: Self = Self(0b0010_1000_0111_1111_1111);
+    /// The kinds of codes 1 to 11, the set the frozen open-finding case draws from.
+    pub(crate) const ELEVEN: Self = Self(0b0111_1111_1111);
 
     /// The set with `kind` added.
     pub(crate) const fn with(self, kind: Kind) -> Self {
@@ -130,7 +189,7 @@ impl Kinds {
         self.0 & 1 << (kind.code() - 1) != 0
     }
 
-    pub(crate) const fn bits(self) -> u16 {
+    pub(crate) const fn bits(self) -> u32 {
         self.0
     }
 }
@@ -288,10 +347,27 @@ fn targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kinds)) -
         Kind::PlaneOutage => (zones.map(u64::from))
             .filter(|zone| !ledger.planes.contains(zone))
             .collect(),
-        Kind::ReconcilerOutage | Kind::ReconcilerLatency | Kind::DutyOutage | Kind::DutyLatency => {
-            zones.map(u64::from).collect()
-        }
+        Kind::ReconcilerOutage
+        | Kind::ReconcilerLatency
+        | Kind::DutyOutage
+        | Kind::DutyLatency
+        | Kind::ReconcilerCrash => zones.map(u64::from).collect(),
+        Kind::LinkDrop | Kind::LinkDelay => members.map(|m| m as u64).collect(),
+        Kind::VolumeImpair => (0..ledger.owner.len()).map(|at| at as u64).collect(),
     }
+}
+
+/// The member of `member`'s zone after it, by member index, wrapping: the peer a [`Kind::LinkDrop`] cuts it from.
+fn peer(topology: &Topology, member: usize) -> usize {
+    let zone = topology.members[member].zone;
+    let of_zone: Vec<usize> = (0..topology.members.len())
+        .filter(|&m| topology.members[m].zone == zone)
+        .collect();
+    let index = of_zone
+        .iter()
+        .position(|&m| m == member)
+        .expect("a member of its zone");
+    of_zone[(index + 1) % of_zone.len()]
 }
 
 fn episodes(
@@ -372,6 +448,26 @@ fn episode(kind: Kind, target: u64, at: u64, topology: &Topology) -> Episode {
         Kind::RestartOutage | Kind::RestartUnknown | Kind::LossUnknown => {
             unreachable!("a composed kind's episodes come from `episodes`")
         }
+        Kind::ReconcilerCrash => Episode {
+            trigger,
+            scope: Vec::new(),
+            action: Action::ReconcilerCrash(target as usize - 1),
+            heal: None,
+        },
+        Kind::LinkDrop => one(
+            Action::Drop(vec![peer(topology, target as usize)]),
+            LINK_ROUNDS,
+        ),
+        Kind::LinkDelay => {
+            let others = (0..members).filter(|&m| m != target as usize).collect();
+            one(Action::Delay(others, 1), LINK_ROUNDS)
+        }
+        Kind::VolumeImpair => Episode {
+            trigger,
+            scope: Vec::new(),
+            action: Action::Impair(target as usize),
+            heal: Some(super::hosts::IMPAIRED_ROUNDS),
+        },
         Kind::ZoneLoss => Episode {
             trigger,
             scope: (0..members)
@@ -429,9 +525,17 @@ pub(super) fn draw(
             Kind::ReconcilerOutage
             | Kind::ReconcilerLatency
             | Kind::DutyOutage
-            | Kind::DutyLatency => {}
+            | Kind::DutyLatency
+            | Kind::ReconcilerCrash
+            | Kind::LinkDrop
+            | Kind::LinkDelay
+            | Kind::VolumeImpair => {}
         }
-        let at = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
+        let offset = match kind.crashes() {
+            true => draws.value(draws::EPISODE, Tag::Round, &OFFSETS)?,
+            false => 0,
+        };
+        let at = FIRST_ROUND + round as u64 * SPAN_ROUNDS + offset;
         episodes.extend(self::episodes(*kind, target, at, (commit, taker), topology));
         kinds.push((*kind, target));
     }
@@ -455,6 +559,28 @@ pub(crate) struct Boundary {
     pub(crate) tables: Tables,
 }
 
+/// What the background workload of the drawn spans did, over the run: the GETs it sent, served and lost to a crash of
+/// their tenure, the FILLs it published, and the INVALIDATEs it held and saw acknowledged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) spans: u32,
+    pub(crate) gets: u32,
+    pub(crate) served: u32,
+    pub(crate) interrupted: u32,
+    pub(crate) fills: u32,
+    pub(crate) held: u32,
+    pub(crate) acknowledged: u32,
+}
+
+/// One host crash of the drawn cycles, read from the production owners of the tenures the crash dropped: the
+/// crashed member, the GETs the owners held, active or draining, and the INVALIDATEs they held unacknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) member: u32,
+    pub(crate) gets: u32,
+    pub(crate) invalidations: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CycleLog {
     pub(crate) kinds: Vec<Drawn>,
@@ -469,6 +595,14 @@ pub(crate) struct CycleLog {
     pub(crate) unserved: Vec<(u32, u32)>,
     /// The count of episodes fired when each boundary was sampled, by boundary.
     pub(crate) fired_at: Vec<usize>,
+    pub(crate) work: Work,
+    /// The drawn reconciler crashes that dropped a running loop.
+    pub(crate) reconciler_crashes: u32,
+    /// Each host crash's window, in crash order.
+    pub(crate) windows: Vec<Window>,
+    /// The background workload's INVALIDATEs that are held and unacknowledged: the cell, the object, the tenure that
+    /// holds it and [`Fleet::page_counts`] of its shard at the hold.
+    pub(crate) holds: Vec<(usize, u8, super::Tenure, Vec<usize>)>,
 }
 
 impl CycleLog {
@@ -479,11 +613,22 @@ impl CycleLog {
         let reached: Vec<String> = (self.reached.iter())
             .map(|(class, site)| format!("{class:?}/{}", site.name()))
             .collect();
+        let work = self.work;
+        let windows: Vec<String> = (self.windows.iter())
+            .map(|w| format!("{}:{}/{}", w.member, w.gets, w.invalidations))
+            .collect();
         format!(
-            "cycles rounds {kinds:?} boundaries {} samples {} crashes {} reached {reached:?}",
+            "cycles rounds {kinds:?} boundaries {} samples {} crashes {} reached {reached:?} work spans {} gets {} served {} interrupted {} fills {} held {} acknowledged {} windows {windows:?}",
             self.sampled,
             self.samples.len(),
             self.crashes,
+            work.spans,
+            work.gets,
+            work.served,
+            work.interrupted,
+            work.fills,
+            work.held,
+            work.acknowledged,
         )
     }
 }
@@ -495,17 +640,185 @@ pub(crate) const REQUIRED: Descriptor = [
     (Class::ReplacementAttach, &[]),
 ];
 
+/// The sites one crash window reached under host loss: `Response` when an owner the crash dropped held a GET, and
+/// `Persistence` when it held an INVALIDATE it had not acknowledged.
+pub(crate) fn reach(window: &Window) -> Vec<(Class, Site)> {
+    let mut reached = Vec::new();
+    if window.gets > 0 {
+        reached.push((Class::HostOrDevice, Site::Response));
+    }
+    if window.invalidations > 0 {
+        reached.push((Class::HostOrDevice, Site::Persistence));
+    }
+    reached
+}
+
 impl Fleet<'_> {
-    pub(super) fn crash_window(&mut self, member: usize) {
+    /// Reads the window of `member`'s crash from the production owners of the tenures it is about to drop, adds the
+    /// sites it reached, and takes the background GETs in flight to the shards `member` holds: their tenures drop
+    /// with the host, so each settles interrupted with no outcome. The read and the cut share this one point, after
+    /// the foreground GETs drained, so a background GET an owner served during the drain settles served.
+    pub(super) fn drop_window(&mut self, live: &Live<'_>, member: usize) {
         if self.config.scenario != Scenario::Cycles {
             return;
         }
-        self.cycles.crashes += 1;
-        let held = |at: usize| self.cells[at].holder == member;
-        let unsettled =
-            (0..self.cells.len()).any(|at| held(at) && !self.cells[at].unsettled.is_empty());
-        if unsettled {
-            (self.cycles.reached).insert((Class::HostOrDevice, Site::Persistence));
+        let cells = &self.cells;
+        let (cut, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flights)
+            .into_iter()
+            .partition(|f| f.purpose == Purpose::Background && cells[f.at].holder == member);
+        self.flights = kept;
+        self.cycles.work.interrupted += cut.len() as u32;
+        let mut window = Window {
+            member: member as u32,
+            gets: 0,
+            invalidations: 0,
+        };
+        for (cell, serving) in self.cells.iter().zip(live.iter()) {
+            let Some(serving) = serving.as_ref().filter(|_| cell.holder == member) else {
+                continue;
+            };
+            let requests = serving.owner.census();
+            window.gets += requests.active + requests.draining;
+            window.invalidations += serving.owner.held_invalidations() as u32;
+        }
+        self.cycles.reached.extend(reach(&window));
+        self.cycles.windows.push(window);
+    }
+
+    /// The background workload of one drawn span, [`WORK_ROUND`] rounds after the span's first round: each tenure
+    /// whose serving duties are open and whose host steps sends a GET of a checkpoint object outside its acknowledged
+    /// INVALIDATEs, and on a cell [`Fleet::holds_in`] admits it holds an INVALIDATE: of the span's fresh object after
+    /// a FILL of it, which a cell publishes in one span of every [`FILL_SPANS`] when its storage grants the fill, and
+    /// of a second fresh key otherwise. An INVALIDATE counts as held when the owner's held count rose. The duties
+    /// acknowledge it on a later turn ([`Fleet::background_acks`]); a crash before that drops it held.
+    pub(super) fn background(&mut self, live: &mut Live<'_>) {
+        if self.config.scenario != Scenario::Cycles {
+            return;
+        }
+        let span = self.cycles.work.spans as u64;
+        let since = self.round - self.host_start;
+        if span >= ROUNDS as u64 || since < FIRST_ROUND + span * SPAN_ROUNDS + WORK_ROUND {
+            return;
+        }
+        self.cycles.work.spans += 1;
+        let (fill, invalidate) = background_objects(span as usize);
+        for at in 0..self.cells.len() {
+            let opened = live[at].as_ref().is_some_and(|serving| {
+                let open = serving.duties.as_ref().map(|duties| duties.open());
+                serving.duty_exit.is_none() && open == Some(crate::host::duties::Open::Opened)
+            });
+            if !opened || !self.stepping(at) {
+                continue;
+            }
+            let tenure = live[at].as_ref().expect("an opened tenure").tenure;
+            // A FILL goes where the INVALIDATE of its object follows, in one span of every `FILL_SPANS` a cell.
+            let holds = self.holds_in(span as usize, at);
+            let turn = span as usize % FILL_SPANS == at % FILL_SPANS;
+            let submitted = self.page_counts(at);
+            let serving = live[at].as_mut().expect("an opened tenure");
+            let filled = holds && turn && serving.try_fill(&mut self.cells[at].world, fill);
+            if filled {
+                self.cycles.work.fills += 1;
+                self.admit(at, tenure, super::oracles::Admitted::Fill, submitted);
+            }
+            let invalidate = if filled { fill } else { invalidate };
+            let submitted = self.page_counts(at);
+            let serving = live[at].as_mut().expect("an opened tenure");
+            let before = serving.owner.held_invalidations();
+            let taken = holds && super::super::hold(serving, invalidate).is_ok();
+            if taken && serving.owner.held_invalidations() > before {
+                let page = self.cells[at].world.page_key(invalidate);
+                self.cells[at].unsettled.push((invalidate, page, tenure));
+                self.cycles.holds.push((at, invalidate, tenure, submitted));
+                self.cycles.work.held += 1;
+            }
+            let idle = self.flights.iter().all(|flight| flight.at != at);
+            let invalidated = &self.cells[at].invalidated;
+            let objects: Vec<u8> = (1..=self.config.shape.objects)
+                .filter(|n| !invalidated.contains(n))
+                .collect();
+            if idle && !objects.is_empty() {
+                let n = objects[span as usize % objects.len()];
+                self.cycles.work.gets += 1;
+                self.send(live, at, n, Purpose::Background);
+            }
+        }
+    }
+
+    /// Whether cell `at` holds a background INVALIDATE in drawn span `span`. A cell that an open loss watches holds
+    /// none, since the untouched-shards check judges its records' requests until the loss closes. In a span whose
+    /// round loses or crashes hosts, or stalls a volume, only the cells of the round's targets hold one: the other
+    /// cells are the loss's neighbours, and a crash can fall inside the targets' held window.
+    fn holds_in(&self, span: usize, at: usize) -> bool {
+        let watched = (self.losses.iter())
+            .any(|loss| loss.episode.before.iter().any(|sampled| sampled.at == at));
+        if watched {
+            return false;
+        }
+        let Some(&(kind, target)) = self.cycles.kinds.get(span) else {
+            return false;
+        };
+        let holder = self.cells[at].holder;
+        match kind {
+            Kind::Restart
+            | Kind::Loss
+            | Kind::Pause
+            | Kind::Isolation
+            | Kind::RestartOutage
+            | Kind::RestartUnknown
+            | Kind::LossUnknown
+            | Kind::LinkDrop => holder as u64 == target,
+            Kind::ZoneLoss => u64::from(self.topology.members[holder].zone.0) == target,
+            Kind::Stall => at as u64 == target,
+            Kind::ReconcilerOutage
+            | Kind::ReconcilerLatency
+            | Kind::DutyOutage
+            | Kind::DutyLatency
+            | Kind::PlaneOutage
+            | Kind::ReconcilerCrash
+            | Kind::LinkDelay
+            | Kind::VolumeImpair => true,
+        }
+    }
+
+    /// Whether cell `at` holds a background INVALIDATE its duties have not acknowledged.
+    pub(super) fn holding(&self, live: &Live<'_>, at: usize) -> bool {
+        let tenure = live[at].as_ref().map(|serving| serving.tenure);
+        (self.cycles.holds.iter()).any(|hold| hold.0 == at && Some(hold.2) == tenure)
+    }
+
+    /// Each background INVALIDATE whose tenure's duties acknowledged it: it leaves the held set and the cell's
+    /// unsettled entries, and is recorded as the shard's INVALIDATE. A hold whose tenure no longer serves leaves the
+    /// held set; `Cell::close` resolved its unsettled entry.
+    pub(super) fn background_acks(&mut self, live: &Live<'_>) {
+        if self.config.scenario != Scenario::Cycles || self.cycles.holds.is_empty() {
+            return;
+        }
+        for (at, n, tenure, submitted) in std::mem::take(&mut self.cycles.holds) {
+            let Some(serving) = live[at].as_ref().filter(|serving| serving.tenure == tenure) else {
+                continue;
+            };
+            let key = crate::storage::warm_sim::object_key(n);
+            let acknowledged = (serving.duties.as_ref())
+                .is_some_and(|duties| duties.acknowledged().iter().any(|(of, _)| *of == key));
+            if !acknowledged {
+                self.cycles.holds.push((at, n, tenure, submitted));
+                continue;
+            }
+            let cell = &mut self.cells[at];
+            cell.unsettled
+                .retain(|entry| !(entry.0 == n && entry.2 == tenure));
+            // The history holds the INVALIDATE of a published object; a fresh key's leaves no object to judge.
+            if cell.world.objects.iter().any(|object| object.n == n) {
+                let event = super::super::Event::Invalidate {
+                    n,
+                    tenure: Some(tenure),
+                };
+                cell.world.events.push(event);
+            }
+            cell.invalidated.insert(n);
+            self.cycles.work.acknowledged += 1;
+            self.admit(at, tenure, super::oracles::Admitted::Invalidate, submitted);
         }
     }
 
@@ -600,7 +913,9 @@ impl Fleet<'_> {
     }
 }
 
-use super::hosts::{CYCLE_BOUNDARIES, CYCLE_ROUNDS, CYCLE_UNREAD, CYCLE_UNTOUCHED};
+use super::hosts::{
+    CYCLE_BOUNDARIES, CYCLE_ROUNDS, CYCLE_UNREAD, CYCLE_UNTOUCHED, CYCLE_WINDOWS, CYCLE_WORK,
+};
 use super::oracles::CYCLE_TRANSIENT;
 
 pub(crate) fn broken(report: &Report) -> Option<Verdict> {
@@ -644,7 +959,22 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         (boundaries_complete(report), CYCLE_BOUNDARIES),
         (read && !log.samples.is_empty(), CYCLE_UNREAD),
         (untouched, CYCLE_UNTOUCHED),
+        (worked(&log.work), CYCLE_WORK),
+        (windowed(log), CYCLE_WINDOWS),
     ]
+}
+
+/// Whether the background workload ran in every drawn span and sent a GET, published a FILL and held an
+/// INVALIDATE.
+pub(crate) fn worked(work: &Work) -> bool {
+    work.spans as usize == ROUNDS && work.gets > 0 && work.fills > 0 && work.held > 0
+}
+
+/// Whether the log read one window a host crash, and the census's reached sites are exactly those its windows
+/// reached.
+pub(crate) fn windowed(log: &CycleLog) -> bool {
+    let reached: BTreeSet<(Class, Site)> = log.windows.iter().flat_map(reach).collect();
+    log.windows.len() == log.crashes as usize && reached == log.reached
 }
 
 /// Whether the run sampled a boundary before each drawn round and after the last, and each boundary names every
@@ -691,7 +1021,8 @@ pub(crate) fn boundaries_complete(report: &Report) -> bool {
 
 /// What a passing run of [`discovery`] keeps for its closing lines.
 pub(crate) struct Ran {
-    reached: BTreeSet<(Class, Site)>,
+    pub(crate) identity: String,
+    pub(crate) reached: BTreeSet<(Class, Site)>,
     kinds: Vec<Drawn>,
     samples: usize,
     crashes: u32,
@@ -699,26 +1030,17 @@ pub(crate) struct Ran {
     untouched: bool,
 }
 
-pub(crate) fn census(reports: &[Ran]) -> Vec<(Class, Site, Status)> {
-    let reached = |class: Class, site: Site| {
-        (reports.iter()).any(|report| report.reached.contains(&(class, site)))
-    };
-    let mut rows = Vec::new();
-    for (class, sites) in REQUIRED {
-        for site in Site::ALL {
-            let status = if UNDECIDED.contains(&site) {
-                Status::Undecided
-            } else if !sites.contains(&site) {
-                Status::NotRequired
-            } else if reached(class, site) {
-                Status::Covered
-            } else {
-                Status::Gap
-            };
-            rows.push((class, site, status));
-        }
-    }
-    rows
+/// The crash-window census of `reports` under [`REQUIRED`], through the warm cycles' census, which refuses a
+/// descriptor that requires an undecided site and two runs of one identity.
+///
+/// # Errors
+///
+/// The census's refusal.
+pub(crate) fn census(reports: &[Ran]) -> Result<Vec<(Class, Site, Status)>, Refused> {
+    let runs: Vec<(&str, &BTreeSet<(Class, Site)>)> = (reports.iter())
+        .map(|ran| (ran.identity.as_str(), &ran.reached))
+        .collect();
+    census_of(&REQUIRED, &runs)
 }
 
 /// Runs the drawn cycles of `Config::large` on each of `roots`, as [`discover`] does.
@@ -738,8 +1060,20 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 ///
 /// When a run stops, ends without credit pass or replays to another report: the count of such runs, each with its
 /// root and its reason, the run lines so far and the report lines of the first that ran. A planted form that reads
-/// another verdict than its own returns that verdict.
+/// another verdict than its own returns that verdict, and a census that refuses the runs returns its refusal.
 pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<String>, String> {
+    discover_by(configs, replay)
+}
+
+/// [`discover`] with each run's recording replayed by `replayed`.
+///
+/// # Errors
+///
+/// As [`discover`].
+pub(crate) fn discover_by(
+    configs: impl Iterator<Item = Config>,
+    replayed: impl Fn(&Config, &super::Recording) -> Result<Report, Stopped>,
+) -> Result<Vec<String>, String> {
     let (mut lines, mut reports, mut failed, mut first) =
         (Vec::new(), Vec::new(), Vec::new(), None);
     for config in configs {
@@ -751,7 +1085,7 @@ pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<Stri
                 continue;
             }
         };
-        let replayed = replay(&config, &report.recording());
+        let replayed = replayed(&config, &report.recording());
         lines.push(super::catalog::verdict_line(
             "fleet: cycles",
             &report,
@@ -772,6 +1106,7 @@ pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<Stri
             controls(&report)?;
         }
         reports.push(Ran {
+            identity: report.identity,
             reached: report.cycles.reached,
             kinds: report.cycles.kinds,
             samples: report.cycles.samples.len(),
@@ -789,7 +1124,8 @@ pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<Stri
             lines.join("\n")
         ));
     }
-    let rows = census(&reports);
+    let rows =
+        census(&reports).map_err(|refused| format!("the census refused the runs: {refused:?}"))?;
     let count = |status: Status| rows.iter().filter(|(.., of)| *of == status).count();
     let gaps: Vec<String> = (rows.iter())
         .filter(|(.., status)| *status == Status::Gap)
@@ -834,7 +1170,9 @@ pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<Stri
 /// `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`. Five controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
 /// count, a boundary missing one shard's sample, a boundary sampled after its round's episode fired, a report short
 /// of one shard of the shape with that shard's boundary entries, and a report whose first two episodes fired out of
-/// script order.
+/// script order. A workload that held no INVALIDATE or ran in one span fewer reads `Unrun(CYCLE_WORK)`. A census that
+/// credits the persistence site while no crash window held an INVALIDATE, and a crash with no window, read
+/// `Unrun(CYCLE_WINDOWS)`.
 ///
 /// A duplicate `(round, shard)` sample yields `Verdict::Unrun(CYCLE_BOUNDARIES)`.
 /// If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`.
@@ -870,8 +1208,9 @@ fn controls(report: &Report) -> Result<(), String> {
             ));
         }
     }
-    // A round that did not fire, a drawn round the log lacks, a boundary short of the count and an untouched-shards
-    // check that read unrun for another reason each read unrun by their own witness.
+    // A round that did not fire, a drawn round the log lacks, a boundary short of the count, an untouched-shards
+    // check that read unrun for another reason, a workload short of a hold or a span, a persistence site credited
+    // while no crash window held an INVALIDATE and a crash with no window each read unrun by their own witness.
     let whole = |edit: &dyn Fn(&mut Report)| {
         let mut report = report.clone();
         edit(&mut report);
@@ -892,6 +1231,24 @@ fn controls(report: &Report) -> Result<(), String> {
         (
             whole(&|report| report.verdicts.untouched = Verdict::Unrun("a planted reason")),
             CYCLE_UNTOUCHED,
+        ),
+        (whole(&|report| report.cycles.work.held = 0), CYCLE_WORK),
+        (whole(&|report| report.cycles.work.spans -= 1), CYCLE_WORK),
+        (
+            whole(&|report| {
+                let log = &mut report.cycles;
+                for window in &mut log.windows {
+                    window.invalidations = 0;
+                }
+                log.reached.insert((Class::HostOrDevice, Site::Persistence));
+            }),
+            CYCLE_WINDOWS,
+        ),
+        (
+            whole(&|report| {
+                report.cycles.windows.pop();
+            }),
+            CYCLE_WINDOWS,
         ),
     ];
     // A duplicate `(round, shard)` sample yields `Verdict::Unrun(CYCLE_BOUNDARIES)`.

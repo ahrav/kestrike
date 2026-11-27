@@ -3331,20 +3331,25 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
     ));
 }
 
+/// The open finding frozen from the drawn cycles: on `large` root 6, under [`Kinds::ELEVEN`] and a restart with an
+/// unknown reply to the shard-record write of the first shard the host restarts, shard 6's restart incarnation ends
+/// held on its attempt bump (`RecoveryCheck::Bump`), nothing runs the restart again (`refused-reruns 0`), and the
+/// shard stays dark with no blocker the reconciler names for it at the settle bound, so fleet oracle F5 refuses the
+/// run by its name. The case pins the fleet as it runs.
 #[test]
 #[ignore = "the campaign's open finding of a held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fails_f5() {
     use super::cycles::{Kind, Kinds};
     let config = Config {
-        drawn: Kinds::DRAWN.with(Kind::RestartUnknown),
-        ..Config::large(2)
+        drawn: Kinds::ELEVEN.with(Kind::RestartUnknown),
+        ..Config::large(6)
     };
     let report = run(&config).expect("a run inside the limits");
     let shard = report
         .shards
         .iter()
-        .find(|shard| shard.placement.shard.get() == 14)
-        .expect("shard 14");
+        .find(|shard| shard.placement.shard.get() == 6)
+        .expect("shard 6");
     assert!(
         shard.blockers.iter().any(|blocker| blocker == "Bump"),
         "{:?}",
@@ -3353,9 +3358,9 @@ fn open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fa
     assert_eq!(report.hosts.refused_reruns, 0);
     assert_eq!(
         report.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 14".to_owned()),
+        Verdict::Fail(oracles::UNSETTLED, "shard 6".to_owned()),
         "{}",
         report.summary()
     );
-    println!("fleet: scheduled open-finding unknown-bump root 2: pass");
+    println!("fleet: scheduled open-finding unknown-bump root 6: pass");
 }

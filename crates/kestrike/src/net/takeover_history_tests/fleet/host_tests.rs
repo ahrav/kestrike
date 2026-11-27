@@ -3701,6 +3701,24 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
     }
 }
 
+/// The background workload's FILL and fresh INVALIDATE objects lie above the checkpoint objects and above the FILL
+/// of every return of a shard, which counts up from `objects + 2`, and are distinct across the drawn spans.
+#[test]
+fn the_background_objects_lie_above_every_return_fill() {
+    let objects = Config::large(1).shape.objects;
+    let mut keys = std::collections::BTreeSet::new();
+    for span in 0..super::cycles::ROUNDS {
+        let (fill, invalidate) = super::cycles::background_objects(span);
+        assert!(keys.insert(fill) && keys.insert(invalidate), "span {span}");
+    }
+    let returns = super::cycles::ROUNDS * super::cycles::SLOTS_PER_HOST;
+    let lowest = *keys.first().expect("a key");
+    assert!(
+        usize::from(objects) + 1 + returns < usize::from(lowest),
+        "a return's fill reaches the background objects from {lowest}"
+    );
+}
+
 #[test]
 fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
     use super::cycles::{Kind, Kinds, LOSS_ROUNDS};
@@ -3772,6 +3790,103 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
         }
         assert!(judged > 0, "{} judged on no root of 64", composed.name());
     }
+}
+
+/// Every kind outside [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN) other than the three composed ones draws one
+/// episode at its round's first round: a reconciler crash of its zone's reconciler with no heal, and a delay of one
+/// round on the links between its host and every other host, healed after `LINK_ROUNDS`. A kind with no expectation
+/// here fails the test, and each kind is judged on at least one root of 64.
+#[test]
+fn each_held_out_standalone_kind_draws_its_one_episode() {
+    use super::cycles::{FIRST_ROUND, Kind, Kinds, LINK_ROUNDS, SPAN_ROUNDS};
+    use super::topology::Topology;
+    let composed = [Kind::RestartOutage, Kind::RestartUnknown, Kind::LossUnknown];
+    let held_out = (Kind::ALL.into_iter())
+        .filter(|kind| !Kinds::DRAWN.contains(*kind) && !composed.contains(kind));
+    let mut kinds = 0;
+    for kind in held_out {
+        kinds += 1;
+        let mut judged = 0;
+        for root in 1..=64 {
+            let mut draws = Draws::record(root);
+            let topology =
+                Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+            let drawn = Kinds::DRAWN.with(kind);
+            let (episodes, rounds) =
+                super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
+            assert_eq!(episodes.len(), rounds.len(), "root {root}");
+            for (round, &(of, target)) in rounds.iter().enumerate() {
+                if of != kind {
+                    continue;
+                }
+                judged += 1;
+                let target = target as usize;
+                let what = format!("{} of {target} on root {root}", kind.name());
+                let (scope, action, heal) = match kind {
+                    Kind::ReconcilerCrash => {
+                        let zones = topology.members.iter().map(|member| member.zone.0);
+                        let zones = usize::from(zones.max().expect("a member"));
+                        assert!((1..=zones).contains(&target), "{what}");
+                        (Vec::new(), Action::ReconcilerCrash(target - 1), None)
+                    }
+                    Kind::LinkDelay => {
+                        let others = (0..topology.members.len()).filter(|&m| m != target);
+                        let delay = Action::Delay(others.collect(), 1);
+                        (vec![target], delay, Some(LINK_ROUNDS))
+                    }
+                    other => panic!("{} is held out with no expectation", other.name()),
+                };
+                let episode = &episodes[round];
+                let at = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
+                assert!(
+                    matches!(episode.trigger, Trigger::AtTime(time) if time == at),
+                    "{what}"
+                );
+                assert_eq!(
+                    (&episode.scope, &episode.action, episode.heal),
+                    (&scope, &action, heal),
+                    "{what}"
+                );
+            }
+        }
+        assert!(judged > 0, "{} judged on no root of 64", kind.name());
+    }
+    assert_eq!(kinds, 2, "the held-out standalone kinds");
+}
+
+/// A scripted crash of the tiny fleet's one reconciler, with no other fault: the running loop drops and the crash
+/// counts once, a second crash episode that fires while the reconciler is down drops nothing, the loop starts again
+/// once after `RESTART_ROUNDS`, and the run settles with credit pass. The same fleet with no script counts no crash
+/// and no restart.
+#[test]
+fn a_scripted_reconciler_crash_drops_the_running_loop_once_and_the_loop_restarts() {
+    let crash = |at| Episode {
+        trigger: Trigger::AtTime(at),
+        scope: Vec::new(),
+        action: Action::ReconcilerCrash(0),
+        heal: None,
+    };
+    let config = Config::tiny_settle(1);
+    let quiet = scripted(&config, Vec::new());
+    assert_eq!(
+        (quiet.cycles.reconciler_crashes, quiet.recon.restarts),
+        (0, 0),
+        "{}",
+        quiet.summary()
+    );
+    let report = scripted(&config, vec![crash(40), crash(41)]);
+    assert!(
+        report.hosts.fired.iter().all(Option::is_some),
+        "{:?}",
+        report.hosts.fired
+    );
+    assert_eq!(
+        (report.cycles.reconciler_crashes, report.recon.restarts),
+        (1, 1),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
 #[test]

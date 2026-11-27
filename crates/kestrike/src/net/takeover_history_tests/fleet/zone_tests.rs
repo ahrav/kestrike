@@ -1386,3 +1386,26 @@ fn control_a_pair_gone_before_the_owners_poll_fails_the_pair_drop_witness() {
         report.summary()
     );
 }
+
+/// The restart queue of root 15's drawn zone loss (decision L491): H0, H2 and H4 of zone 1 stop and return, five of
+/// their eight queued restarts run, and H2 stops again while its cell 4 still waits. Its second return queues each
+/// of its cells once, and a stopped host's queued restart leaves the queue until that return.
+#[test]
+fn a_host_that_stops_again_before_its_queued_restart_queues_each_cell_once() {
+    let (mut returns, mut held) = (Vec::new(), Vec::new());
+    for (member, lost) in [(0, &[0, 1, 2, 3][..]), (2, &[4, 5]), (4, &[6, 7])] {
+        zones::stopped(&mut returns, &mut held, (member, lost));
+    }
+    for member in 0..6 {
+        zones::returned(&mut returns, &mut held, member);
+    }
+    for ran in [(7, 4), (5, 2), (2, 0), (6, 4), (3, 0)] {
+        returns.retain(|&queued| queued != ran);
+    }
+    assert_eq!(returns, [(0, 0), (1, 0), (4, 2)]);
+    zones::stopped(&mut returns, &mut held, (2, &[4, 5]));
+    assert_eq!(returns, [(0, 0), (1, 0)], "a stopped host's queued restart");
+    returns.retain(|&queued| queued != (0, 0));
+    zones::returned(&mut returns, &mut held, 2);
+    assert_eq!(returns, [(1, 0), (4, 2), (5, 2)]);
+}

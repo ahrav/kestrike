@@ -1014,7 +1014,7 @@ fn s3_taken_over(fleet: &Fleet<'_>) -> bool {
 /// [`UNHELD_ROUNDS`](super::volumes::UNHELD_ROUNDS) rounds after the injector's last volume fault. The second arm reads
 /// the injector's state alone, so a run whose hold never latches still reaches its release and the
 /// create-before-release rule judges the provider's calls.
-fn release_due(fleet: &Fleet<'_>) -> bool {
+pub(super) fn release_due(fleet: &Fleet<'_>) -> bool {
     let volumes = &fleet.volumes;
     let (since, rounds) = match volumes.held_since {
         Some(held) => (Some(held), super::volumes::RELEASE_ROUNDS),
@@ -1630,6 +1630,8 @@ pub(crate) const LEFTOVER_ENDS: &str = "witness leftover-entries-ended missing";
 pub(crate) const HELD_ENDS: &str = "witness ends-under-zone-hold missing";
 pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing";
 pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
+pub(crate) const CYCLE_WORK: &str = "witness background-workload missing";
+pub(crate) const CYCLE_WINDOWS: &str = "witness census-reached-by-crash-windows missing";
 pub(crate) const RERUN_AFTER_REFUSED_READ: &str = "witness rerun-after-refused-read missing";
 pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
@@ -1922,8 +1924,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         });
         changes.count()
     };
-    if let Some(&shard) = volumes.stalled.iter().find(|&&shard| moved(shard) > 1) {
-        let at = format!("shard {shard} moved {} times", moved(shard));
+    let in_stall = |stall: &(u32, usize)| moved_in_stall(report, *stall);
+    let moved_twice = (volumes.stall_versions.iter()).find(|stall| in_stall(stall) > 1);
+    if let Some(stall) = moved_twice {
+        let at = format!("shard {} moved {} times", stall.0, in_stall(stall));
         return Err(Verdict::Fail(MOVED_TWICE, at));
     }
     // A waiting phase holds no device: a standby wait that ended `Exit::Fault` held one.
@@ -2023,10 +2027,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             format!("volume {}", volume.as_str()),
         ));
     }
-    let stalled_moves = volumes.stalled.first().map(|&shard| moved(shard));
+    let stalled_moves = volumes.stall_versions.first().map(in_stall);
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
-    // stalled shard at one move.
-    let stalled_taken = volumes.stalled.iter().any(|&shard| moved(shard) == 1);
+    // stalled shard at one move inside its stall.
+    let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == 1);
     let warm = |shard: u32| {
         let recoveries = &report.shards[shard as usize - 1].recoveries;
         let swept = |r: &Recovered| {
@@ -3459,6 +3463,7 @@ impl<'c> Fleet<'c> {
                 Effect::Impair(at, on) => self.impair(at, on),
                 Effect::Release(at) => self.release_hold(at),
                 Effect::Plane(zone, on) => self.plane(zone, on),
+                Effect::ReconcilerCrash(r) => self.crash_reconciler(r),
                 Effect::Rerun(at) => self.rerun_held(at),
                 Effect::KeepCommand(at) => self.cells[at].keeps.set(true),
                 Effect::ForgeReport(member) => self.forging.push(member),
@@ -3492,7 +3497,8 @@ impl<'c> Fleet<'c> {
                 Effect::Crash(member) if self.hosts[member].up == Up::Down => {}
                 Effect::Crash(member) => {
                     crashed = true;
-                    self.crash_window(member);
+                    // The drawn cycles count each host crash here and read its window where the tenures drop.
+                    self.cycles.crashes += u32::from(self.config.scenario == Scenario::Cycles);
                     lost.extend(self.lose_host(live, member, Up::Down)?);
                 }
                 Effect::Return(member) => {
@@ -3543,7 +3549,15 @@ impl<'c> Fleet<'c> {
         member: usize,
         up: Up,
     ) -> Result<Vec<usize>, Stopped> {
-        self.drain(live)?;
+        match up {
+            // The drawn cycles' background GETs to other hosts' shards stay in flight across a crash, so the crash
+            // drops its tenures in the window the crash offset drew.
+            Up::Down => {
+                self.drain_foreground(live)?;
+                self.drop_window(live, member);
+            }
+            _ => self.drain(live)?,
+        }
         let mut lost = Vec::new();
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
         let rising: Vec<usize> = self.rises.iter().map(|rise| rise.at).collect();
@@ -3575,8 +3589,14 @@ impl<'c> Fleet<'c> {
                     fresh.push(at);
                 }
             }
-            let stopped = lost.iter().filter(|at| !fresh.contains(at));
-            (self.held_at_stop).extend(stopped.map(|&at| (at, member)));
+            let stopped: Vec<usize> = (lost.iter().copied())
+                .filter(|at| !fresh.contains(at))
+                .collect();
+            super::zones::stopped(
+                &mut self.returns,
+                &mut self.held_at_stop,
+                (member, &stopped),
+            );
         }
         self.host_lost.extend(lost.iter().copied());
         // A crash also drops each tenure the host still runs for a shard another host took over.
@@ -3636,8 +3656,12 @@ impl<'c> Fleet<'c> {
                 // A tenure whose serving duties ended at an exit serves through no loss.
                 let serving =
                     (live[at].as_ref()).is_some_and(|serving| serving.duty_exit.is_none());
+                // A cell that holds a background INVALIDATE of the drawn cycles writes its own coverage page during
+                // the loss, and the loss does not watch it.
+                let holding = self.holding(live, at);
                 let rising = self.rising_at(at);
-                serving && !rising && self.hosts[holder].up == Up::Running && !lost.contains(&at)
+                let up = self.hosts[holder].up == Up::Running;
+                serving && !rising && up && !lost.contains(&at) && !holding
             })
             .map(|at| self.sample(at))
             .collect();
@@ -3875,8 +3899,8 @@ impl<'c> Fleet<'c> {
 
     /// Tracks the settle phase of a run whose reconcilers run. The phase starts at the first round with every
     /// episode healed, every loop incarnation running for [`AGE_ROUNDS`](super::reconcile::AGE_ROUNDS) rounds, every
-    /// zone's census covering its live named standbys or its loop out of warm-up and, in a crash-table cell, the cell's
-    /// crash behind it. Each round it samples whether every shard serves with a standby or carries a blocker: the
+    /// zone's census covering its live named standbys or its loop out of warm-up, in a crash-table cell the cell's
+    /// crash behind it and, in the drawn cycles, no returning restart queued. Each round it samples whether every shard serves with a standby or carries a blocker: the
     /// first settled round sets `turns`, and a later unsettled round clears it again. `ReconLog::settled` records
     /// whether the phase has stayed settled through the fixpoint count's ticks or has passed
     /// [`REPAIR_SETTLE_ROUNDS`] with a shard unsettled or no reclaim due. The fixpoint count starts at a settled round
@@ -3895,9 +3919,13 @@ impl<'c> Fleet<'c> {
         });
         let crashed =
             !matches!(self.config.scenario, Scenario::Crash(_)) || !self.recon.crashed.is_empty();
+        // The host loop restarts a returning zone's shards one after another. In the drawn cycles, whose zones hold
+        // eight shards each, the phase starts once no return is queued, so the bound measures the repair after the
+        // returns and not the length of the harness's queue.
+        let returned = self.config.scenario != Scenario::Cycles || self.returns.is_empty();
         let phase = match self.recon.settle {
             Some(phase) => phase,
-            None if healed && running && crashed && self.booted_all() => {
+            None if healed && running && crashed && returned && self.booted_all() => {
                 let phase = super::reconcile::SettlePhase {
                     started: since,
                     turns: None,
@@ -4603,4 +4631,15 @@ impl<'c> Fleet<'c> {
         });
         Ok(())
     }
+}
+
+/// The owner changes of stalled shard `shard`'s record inside the stall's window, which opens at the first version
+/// committed once the stall began (`from`, the versions the record held then). Changes of hands before the stall are
+/// the takeover rules' to judge.
+pub(crate) fn moved_in_stall(report: &super::Report, (shard, from): (u32, usize)) -> usize {
+    let (_, versions) = &report.evidence.histories[shard as usize - 1];
+    let pairs = versions.windows(2).skip(from.saturating_sub(1));
+    let changes = pairs
+        .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
+    changes.count()
 }

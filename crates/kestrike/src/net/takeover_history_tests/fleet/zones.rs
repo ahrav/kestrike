@@ -402,11 +402,7 @@ impl Fleet<'_> {
 
     /// Queues, for a host that returned, the restart of each shard it held when it stopped.
     pub(super) fn queue_returns(&mut self, member: usize) {
-        let (due, held): (Vec<_>, Vec<_>) =
-            (self.held_at_stop.drain(..)).partition(|(_, of)| *of == member);
-        self.held_at_stop = held;
-        self.returns.extend(due);
-        self.returns.sort_unstable();
+        returned(&mut self.returns, &mut self.held_at_stop, member);
     }
 
     /// The next restart of a returning host, a decision among the queued ones.
@@ -797,4 +793,28 @@ impl Fleet<'_> {
         let at = self.zones.iter().position(|double| double.zone == zone);
         at.map_or([0; 3], |at| self.zone_requests[at])
     }
+}
+
+/// The restart queue after `member` returns: the cells `member` held at its stops since its last return join the
+/// queued restarts, in cell order.
+pub(super) fn returned(
+    returns: &mut Vec<(usize, usize)>,
+    held_at_stop: &mut Vec<(usize, usize)>,
+    member: usize,
+) {
+    let (due, held): (Vec<_>, Vec<_>) = (held_at_stop.drain(..)).partition(|(_, of)| *of == member);
+    *held_at_stop = held;
+    returns.extend(due);
+    returns.sort_unstable();
+}
+
+/// The restart queue after `member` stops while holding the cells `lost`: each cell joins the cells held at a stop,
+/// and `member`'s queued restarts leave the queue, since its next return queues each cell it holds once.
+pub(super) fn stopped(
+    returns: &mut Vec<(usize, usize)>,
+    held_at_stop: &mut Vec<(usize, usize)>,
+    (member, lost): (usize, &[usize]),
+) {
+    returns.retain(|&(_, of)| of != member);
+    held_at_stop.extend(lost.iter().map(|&at| (at, member)));
 }

@@ -152,10 +152,11 @@ def fleet_scenario_line(key):
 
 # The fault kinds the fleet's drawn cycles compose, as the long-run case names them.
 FLEET_CYCLE_KINDS = ("host-restart", "host-loss", "host-pause", "host-isolation", "device-stall", "reconciler-store-outage",
-                     "reconciler-store-latency", "duty-store-outage", "duty-store-latency", "control-plane-outage", "zone-loss")
+                     "reconciler-store-latency", "duty-store-outage", "duty-store-latency", "control-plane-outage", "zone-loss",
+                     "link-drop", "volume-impaired")
 # The fault kinds the fleet's drawn cycles compose, as the long-run case names them, with their counts over the eight roots;
 # they sum to one kind a round, 16 rounds a root.
-FLEET_CYCLE_COUNTS = (10, 14, 6, 10, 16, 16, 12, 9, 14, 13, 8)
+FLEET_CYCLE_COUNTS = (10, 12, 5, 8, 12, 12, 10, 8, 10, 8, 8, 13, 12)
 
 
 def fleet_row(inventory, name):
@@ -322,9 +323,8 @@ ROW_LINES = {
         *(f"fleet: cycles root {root} profile legal: one owner per tenure pass; volume kept pass; retained set pass; settle or "
           f"blocker pass; host share pass; untouched shards "
           f"{'pass' if root == 8 else 'unrun [a request to an untouched shard was not served before the recovering session was active]'}; "
-          f"census cap pass; fence before admission pass; credit pass; situations 4 of 4; identity {'f1' * 8}" for root in range(1, 9)),
-        'fleet: cycles census: covered 0 gap 2 undecided 8 not-required 30; gaps ["HostOrDevice/qualified-persistence", '
-        '"HostOrDevice/external-response-observation"]',
+          f"census cap pass; fence before admission pass; credit pass; situations 6 of 6; identity {'f1' * 8}" for root in range(1, 9)),
+        "fleet: cycles census: covered 2 gap 0 undecided 8 not-required 30; gaps []",
         "fleet: cycles composed: " + ", ".join(f"{kind} {FLEET_CYCLE_COUNTS[at]}" for at, kind in enumerate(FLEET_CYCLE_KINDS)),
         "fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples 2153 conserved; crashes 72; owner changes 80; "
         "untouched shards passed in 1 runs; boundary controls failed by name",
@@ -395,7 +395,8 @@ ROW_LINES = {
         "fleet: scheduled roots-and-replays: 7 checks passed",
         *(f"fleet: scheduled zone-rule {check} root 1: pass"
           for check in ("paused", "control role-end", "control pair-drop", "control detach")),
-        "fleet: scheduled open-finding unknown-bump root 2: pass",
+        "fleet: scheduled open-finding unknown-bump root 6: pass",
+        "fleet: scheduled sweeps credit-and-refusals root 1: pass",
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"
           for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "record-namespace", "settle", "forged", "reconciler-namespace", "reconciler-regressed", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "quorum-loss", "unknown-bump", "partition-repair", "partition-repair-at", "census-full", "past-target", "attach-survivor", "attach-closed", "foreign", "foreign-attach", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed",
                            "impaired", "impaired-brief", "stall", "lost-alone", "correlated", "correlated-late",
@@ -2055,7 +2056,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 327)
+        self.assertEqual(len(scheduled), 328)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -2247,18 +2248,17 @@ class SelectTests(unittest.TestCase):
             self.assertNotEqual(lines, cycles)
             return lines
 
-        # The census names its two gaps in either order. The judge reads the counts of the situations line and of the
-        # composed line by their sums, so a count moved between two names of a line, each still at least 1, is credited.
-        census_was = ('covered 0 gap 2 undecided 8 not-required 30; gaps ["HostOrDevice/qualified-persistence", '
-                      '"HostOrDevice/external-response-observation"]')
-        for name, lines in (
-            ("the two gaps in the other order", edited(census_was, 'covered 0 gap 2 undecided 8 not-required 30; gaps '
-                                                       '["HostOrDevice/external-response-observation", "HostOrDevice/qualified-persistence"]')),
-            ("a round moved from one drawn kind to another", edited("host-restart 10, host-loss 14", "host-restart 9, host-loss 15")),
-        ):
-            with self.subTest(credited=name):
-                code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
-                self.assertEqual((code, blocked), (0, {}), report)
+        # The judge reads the counts of the composed line by their sum, so a count moved between two names of the line,
+        # each still at least 1, is credited.
+        moved = edited("host-restart 10, host-loss 12", "host-restart 9, host-loss 13")
+        code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, moved)
+        self.assertEqual((code, blocked), (0, {}), report)
+        persistence, response = "HostOrDevice/qualified-persistence", "HostOrDevice/external-response-observation"
+        listed = "covered 2 gap 0 undecided 8 not-required 30; gaps []"
+
+        def gapped(covered, gaps):
+            """A census of `covered` covered sites that lists `gaps`."""
+            return f"covered {covered} gap {len(gaps)} undecided 8 not-required 30; gaps {json.dumps(gaps)}"
 
         for name, lines in (
             ("a skipped root", cycles[1:]),
@@ -2273,25 +2273,22 @@ class SelectTests(unittest.TestCase):
             ("no boundary control", edited("; boundary controls failed by name", "")),
             ("an untouched total that disagrees with its lines", edited("passed in 1 runs", "passed in 2 runs")),
             ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9")),
-            ("a census that places a third site", edited("covered 0 gap 2", "covered 1 gap 2")),
-            ("a census that lists one gap of two", edited('["HostOrDevice/qualified-persistence", ', '[')),
-            ("a census that lists one gap twice", edited('"HostOrDevice/external-response-observation"',
-                                                        '"HostOrDevice/qualified-persistence"')),
-            ("a census that lists a gap at no required site", edited('"HostOrDevice/external-response-observation"',
-                                                                    '"HostOrDevice/decode"')),
+            ("a census that places a third site", edited("covered 2 gap 0", "covered 3 gap 0")),
+            ("a census that lists a gap it does not count", edited("gaps []", f'gaps ["{persistence}"]')),
+            ("a census that lists one gap twice", edited(listed, gapped(0, [persistence] * 2))),
+            ("a census that lists a gap at no required site", edited(listed, gapped(1, ["HostOrDevice/decode"]))),
             ("a second line for a root under another credit", [*cycles, cycles[2].replace("credit pass", "credit FAIL [a rule] at 1")]),
             ("a second line for a root with an identity of 15 digits", [*cycles, cycles[2].replace(f"identity {'f1' * 8}", "identity " + "f" * 15)]),
-            ("a census that reads both required sites covered", edited(census_was, "covered 2 gap 0 undecided 8 not-required 30; gaps []")),
-            ("a census that reads one required site covered",
-             edited(census_was, 'covered 1 gap 1 undecided 8 not-required 30; gaps ["HostOrDevice/qualified-persistence"]')),
+            ("a census that reads both required sites as gaps", edited(listed, gapped(0, [persistence, response]))),
+            ("a census that reads one required site covered", edited(listed, gapped(1, [persistence]))),
             ("a census whose gap list nests deeper than the decoder recurses",
-             edited(census_was, "covered 0 gap 2 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000)),
+             edited(listed, "covered 2 gap 0 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000)),
             ("a census whose gap list holds a number of more digits than an integer conversion takes",
-             edited(census_was, f"covered 0 gap 2 undecided 8 not-required 30; gaps [{'7' * 4301}, 1]")),
+             edited(listed, f"covered 0 gap 2 undecided 8 not-required 30; gaps [{'7' * 4301}, 1]")),
             ("a totals line whose run count has more digits than an integer conversion takes",
              edited("fleet: cycles: 8 runs", f"fleet: cycles: {'7' * 4301} runs")),
             ("a census whose covered count has more digits than an integer conversion takes",
-             edited("covered 0 gap 2", f"covered {'7' * 4301} gap 2")),
+             edited("covered 2 gap 0", f"covered {'7' * 4301} gap 0")),
             ("a composed count of more digits than an integer conversion takes",
              edited("host-restart 10", f"host-restart {'7' * 4301}")),
             ("a second totals line ahead of the witness's, with no untouched pass",
@@ -2303,15 +2300,13 @@ class SelectTests(unittest.TestCase):
             with self.subTest(edit=name):
                 code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
                 self.assertEqual((code, list(blocked)), (4, ["fleet-cycles"]), report)
-        # A census the judge accepts and the witness refuses, ahead of one the witness accepts and the judge refuses: the
-        # rule that each closing line stands once is the row's one reason.
-        second = ['fleet: cycles census: covered 0 gap 2 undecided 9 not-required 30; gaps ["HostOrDevice/qualified-persistence", '
-                  '"HostOrDevice/external-response-observation"]',
-                  *edited('"HostOrDevice/external-response-observation"', '"HostOrDevice/decode"')]
+        # A census the judge accepts and the witness refuses, ahead of the passing run's: the rule that each closing line
+        # stands once is the row's one reason.
+        second = ["fleet: cycles census: covered 2 gap 0 undecided 9 not-required 30; gaps []", *cycles]
         code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, second)
         self.assertEqual((code, blocked), (4, {"fleet-cycles": ["2 lines start with 'fleet: cycles census: '"]}), report)
         # A ninth run line in the judge's looser form names no member; the totals line's count of runs refuses it.
-        ninth = f"fleet: cycles root 9 profile legal: one owner per tenure pass; credit pass; situations 4 of 4; identity {'f1' * 8}"
+        ninth = f"fleet: cycles root 9 profile legal: one owner per tenure pass; credit pass; situations 6 of 6; identity {'f1' * 8}"
         code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, [*cycles, ninth])
         self.assertEqual((code, blocked), (4, {"fleet-cycles": ["the totals line names 8 runs and 1 untouched passes, the lines 9 and 1"]}),
                          report)
@@ -2420,10 +2415,11 @@ class SelectTests(unittest.TestCase):
         def counted(runs, passes, lines, untouched):
             return f"the totals line names {runs} runs and {passes} untouched passes, the lines {lines} and {untouched}"
 
-        def placed(covered, gaps):
-            return f"the census places {covered} covered and 2 gap of 2 sites and lists gaps {gaps}"
+        def placed(covered, gap, gaps):
+            return f"the census places {covered} covered and {gap} gap of 2 sites and lists gaps {gaps}"
 
-        gaps = ["HostOrDevice/qualified-persistence", "HostOrDevice/external-response-observation"]
+        persistence = "HostOrDevice/qualified-persistence"
+        listed = "covered 2 gap 0 undecided 8 not-required 30; gaps []"
         for name, lines, reasons in (
             ("a skipped root", cycles[1:], ["skipped members ['root 1']", counted(8, 1, 7, 1)]),
             ("a run count that disagrees with its lines", edited("fleet: cycles: 8 runs", "fleet: cycles: 7 runs"),
@@ -2432,10 +2428,12 @@ class SelectTests(unittest.TestCase):
             ("a kind never drawn", edited("zone-loss 8", "zone-loss 0"), [composed, "the composed kinds count 120 rounds, 8 runs of 16 rounds"]),
             ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9"),
              ["the composed kinds count 127 rounds, 8 runs of 16 rounds"]),
-            ("a census that places a third site", edited("covered 0 gap 2", "covered 1 gap 2"), [census, placed(1, gaps)]),
-            ("a census that lists one gap of two", edited('["HostOrDevice/qualified-persistence", ', '['), [placed(0, gaps[1:])]),
-            ("a census that lists one gap twice", edited('"HostOrDevice/external-response-observation"',
-                                                        '"HostOrDevice/qualified-persistence"'), [placed(0, gaps[:1] * 2)]),
+            ("a census that places a third site", edited("covered 2 gap 0", "covered 3 gap 0"), [census, placed(3, 0, [])]),
+            ("a census that lists a gap it does not count", edited("gaps []", f'gaps ["{persistence}"]'),
+             [census, placed(2, 0, [persistence])]),
+            ("a census that lists one gap twice",
+             edited(listed, f'covered 0 gap 2 undecided 8 not-required 30; gaps ["{persistence}", "{persistence}"]'),
+             [census, placed(0, 2, [persistence] * 2)]),
         ):
             with self.subTest(edit=name):
                 code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
@@ -2489,12 +2487,12 @@ class SelectTests(unittest.TestCase):
                 code, report, blocked = self.blocked("long-run", lines=others + edited)
                 self.assertEqual((code, list(blocked)), (4, ["slot-reuse-cycles"]), report)
 
-    def test_a_fleet_cycle_line_names_every_verdict_in_order_and_all_four_situations(self):
+    def test_a_fleet_cycle_line_names_every_verdict_in_order_and_all_six_situations(self):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-cycles" for line in ROW_LINES[row["id"]]]
         cycles = ROW_LINES["fleet-cycles"]
         for name, old, new in (
-            ("fewer situations reached", "situations 4 of 4", "situations 3 of 4"),
+            ("fewer situations reached", "situations 6 of 6", "situations 5 of 6"),
             ("a verdict removed", "census cap pass; ", ""),
             ("verdicts out of order", "volume kept pass; retained set pass", "retained set pass; volume kept pass"),
         ):

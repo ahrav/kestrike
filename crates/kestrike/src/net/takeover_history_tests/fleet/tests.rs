@@ -1973,16 +1973,43 @@ fn a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep() 
     assert_eq!(alike("six", &report, &stopped), Err(refused.into()));
 }
 
-/// The catalog's credit of one run and the three sweeps that decide the scheduled cases' credit. An entry is met
-/// only by its required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a
-/// hostile entry and a required failure not by a legal pass. A run is credited only beside an equal replay. Each
-/// sweep returns an error for a run that misses its entry's outcome and for a run that stops: the catalog's sweep
-/// over roots (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles' sweep
-/// (`cycles::discover`). The cycles' sweep requires credit pass under every profile. It sends its first passing run
-/// through the boundary controls, which refuse a run with no boundary sample.
+/// The three sweeps that decide the scheduled cases' credit refuse a run that stops before it runs: the catalog's
+/// sweep over roots (`catalog::swept`) and its digest lines (`catalog::digests`) a shape the fleet refuses, and the
+/// drawn cycles' sweep (`cycles::discover`) a shape the cycles refuse. The cases that make runs are the scheduled
+/// tier's ([`the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay`]).
 #[test]
-fn an_entry_is_credited_only_by_its_required_outcome_and_an_equal_replay_and_each_sweep_refuses_the_rest()
- {
+fn each_sweep_refuses_a_run_that_stops_before_it_runs() {
+    use super::catalog::{Entry, digests, swept};
+    let mut wide = Config::six(1);
+    wide.shape.shards = 33;
+    let wide = [Entry::new("wide", wide)];
+    let refused = "wide root 1: Shape(Shards(33))";
+    assert_eq!(
+        swept(&wide, 1..=2),
+        Err(format!(
+            "2 of 2 runs failed: {refused}; wide root 2: Shape(Shards(33))\n"
+        ))
+    );
+    assert_eq!(digests(&wide, 1), Err(refused.into()));
+    let mut small = Config::large(1);
+    small.shape.objects = 2;
+    let stopped = cycles::discover([small].into_iter()).unwrap_err();
+    assert!(
+        stopped.starts_with("1 runs failed: root 1: Shape(Objects(2))"),
+        "{stopped}"
+    );
+}
+
+/// The catalog's credit of one run and the sweeps' refusals of runs that miss it. An entry is met only by its
+/// required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a hostile entry
+/// and a required failure not by a legal pass. A run is credited only beside an equal replay. Each sweep returns an
+/// error for a run that misses its entry's outcome: the catalog's sweep over roots (`catalog::swept`), its digest
+/// lines (`catalog::digests`) and the drawn cycles' sweep (`cycles::discover`). The cycles' sweep requires credit
+/// pass under every profile, refuses a run whose replay is another report, and sends its first passing run through
+/// the boundary controls, which refuse a run with no boundary sample.
+#[test]
+#[ignore = "the sweeps' credit of nine runs of the six-host and host-loss layouts; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
+fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
     use super::catalog::{Entry, Required, digests, swept};
     let report = passing(&Config::six(1));
     let legal = Entry::new("restarts-six", Config::six(1));
@@ -2042,26 +2069,9 @@ fn an_entry_is_credited_only_by_its_required_outcome_and_an_equal_replay_and_eac
     assert_eq!(swept(std::slice::from_ref(&hostile), 1..=1), Err(unmet));
     let unmet = format!("restarts-six root 1: pass\n{lines}");
     assert_eq!(digests(std::slice::from_ref(&hostile), 1), Err(unmet));
-    let mut wide = Config::six(1);
-    wide.shape.shards = 33;
-    let wide = [Entry::new("wide", wide)];
-    let refused = "wide root 1: Shape(Shards(33))";
-    assert_eq!(
-        swept(&wide, 1..=2),
-        Err(format!(
-            "2 of 2 runs failed: {refused}; wide root 2: Shape(Shards(33))\n"
-        ))
-    );
-    assert_eq!(digests(&wide, 1), Err(refused.into()));
 
-    // The drawn cycles' sweep: a shape the cycles refuse, and a run that ends without credit.
-    let mut small = Config::large(1);
-    small.shape.objects = 2;
-    let stopped = cycles::discover([small].into_iter()).unwrap_err();
-    assert!(
-        stopped.starts_with("1 runs failed: root 1: Shape(Objects(2))"),
-        "{stopped}"
-    );
+    // The drawn cycles' sweep: a run that ends without credit, a run under a hostile profile, a run whose replay is
+    // another report, and a first passing run with no boundary sample for the boundary controls.
     let twin = Config::six(1).hostile(Plant::TwinTenure, 2);
     let uncredited = cycles::discover([twin].into_iter()).unwrap_err();
     assert!(
@@ -2076,11 +2086,18 @@ fn an_entry_is_credited_only_by_its_required_outcome_and_an_equal_replay_and_eac
         armed.starts_with(&format!("1 runs failed: root 1: unrun [{HOSTILE}]")),
         "{armed}"
     );
+    let another = |_: &Config, _: &super::Recording| run(&Config::six(2));
+    let replayed = cycles::discover_by([Config::six(1)].into_iter(), another).unwrap_err();
+    assert!(
+        replayed.starts_with("1 runs failed: root 1: cycles root 1 replayed to Ok("),
+        "{replayed}"
+    );
     // The first passing run goes through the boundary controls, which a run with no boundary sample cannot carry.
     assert_eq!(
         cycles::discover([Config::six(1)].into_iter()),
         Err("the boundary controls need a report with a boundary sample".to_owned())
     );
+    println!("fleet: scheduled sweeps credit-and-refusals root 1: pass");
 }
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");

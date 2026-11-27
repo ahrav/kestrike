@@ -473,7 +473,7 @@ line only when its credit and its count of required situations equal the
 table's, and a closing line only when it stands once and its totals agree
 with the run lines. A scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
-required sites as gaps, as the record's limits state; the named counts of
+required sites covered and lists no gap, as the row's census witness states; the named counts of
 the situations line and of the drawn kinds are each at least 1 and are
 judged by their sums.
 
@@ -499,7 +499,15 @@ failure, takes an alternative there. The lane's
 shards, on roots 1 to 8: each run's root draws 16 rounds of legal fault
 episodes, and before each round and after the last the fleet samples every
 serving tenure's transient counts and judges its storage tables with the
-conservation judge. The
+conservation judge. A crash round fires at an offset it draws into its span,
+and each span runs a background GET, FILL and INVALIDATE workload on the
+serving tenures, so a crash can drop an owner that holds a GET or an
+INVALIDATE. The crash-window census reads each crash's window from the
+production owners it drops and requires both of its host-loss sites
+covered over the eight roots. The draw holds the kinds `cycles::Kinds::DRAWN`
+names. A kind held out of it runs only when a configuration names it: a fast
+test draws each such kind and asserts its episodes, and the frozen
+open-finding case runs one of them. The
 `search-nightly` lane's `fleet-scheduled-roots` row runs the further roots
 and replays, and on root 1 the crash, store-result, restart and takeover
 cells and the planted controls that the fast tier leaves out. These runs are unpowered

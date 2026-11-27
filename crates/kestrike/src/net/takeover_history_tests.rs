@@ -1329,17 +1329,44 @@ impl<'w> Serving<'w> {
         world: &mut World,
         n: u8,
         version: crate::storage::CacheVersion,
-        mut step: impl FnMut(&mut Self),
+        step: impl FnMut(&mut Self),
     ) -> bool {
-        let label = first(n);
-        let payload = content(n, label);
         let (metadata, body) = (METADATA as usize, BODY as usize);
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
-        let Ok(mut fill) = reserved else {
+        let Ok(fill) = reserved else {
             return false;
         };
+        self.stream(world, n, fill, step)
+    }
+
+    /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
+    /// as on a shard with no free fill record.
+    fn try_fill(&mut self, world: &mut World, n: u8) -> bool {
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let key = object_key(n);
+        let reserved =
+            crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
+        reserved.is_some_and(|fill| {
+            self.stream(world, n, fill, |serving| {
+                serving.step();
+            })
+        })
+    }
+
+    /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
+    /// between its writes, and publishes it when every write completed, which records the tenure's publication.
+    /// `step` polls the owner once. Returns whether it published.
+    fn stream(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+        mut step: impl FnMut(&mut Self),
+    ) -> bool {
+        let label = first(n);
+        let payload = content(n, label);
         let mut taken = 0;
         for _ in 0..400 {
             if self.owner.fill_progress(&fill).is_ready() {

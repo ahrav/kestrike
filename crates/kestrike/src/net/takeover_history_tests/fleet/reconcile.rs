@@ -1582,6 +1582,14 @@ impl Fleet<'_> {
         }
     }
 
+    /// A drawn crash of reconciler `r`: its loop drops as at a crash-table cell, and the crash counts in the log.
+    pub(super) fn crash_reconciler(&mut self, r: usize) {
+        if self.reconcilers[r].status == Status::Running {
+            self.drop_loop(r);
+            self.cycles.reconciler_crashes += 1;
+        }
+    }
+
     pub(super) fn drop_loop(&mut self, r: usize) {
         let until = self.round + RESTART_ROUNDS;
         let actor = &mut self.reconcilers[r];

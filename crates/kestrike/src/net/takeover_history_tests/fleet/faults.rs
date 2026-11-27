@@ -108,6 +108,9 @@ pub(crate) enum Action {
     /// first shard-record read for a stale read arm, and on its second shard-record read, a restart's step-1 read
     /// after its role read, for `Arm::Unavailable`.
     RestartArm(Arm),
+    /// The reconciler at this index crashes: its zone loop is dropped and it restarts after
+    /// [`RESTART_ROUNDS`](super::reconcile::RESTART_ROUNDS) under a new loop incarnation.
+    ReconcilerCrash(usize),
     /// The planned handoff of the shard at this cell index: its serving owner withdraws for a planned exit and the
     /// transfer to its named standby commits (`Fleet::hand_off`). With `ended`, the standby's attach ends after the
     /// transfer's reads and before its write, so the committed record names an ended target.
@@ -149,6 +152,7 @@ pub(crate) enum Kind {
     Delay,
     Partition,
     Isolation,
+    ReconcilerCrash,
     StoreArm,
     StoreOutage,
     /// A stall, a loss or a control-plane impairment of one volume.
@@ -239,6 +243,7 @@ impl Kind {
             | Action::Rerun(_)
             | Action::KeepCommand(_) => Self::Volume,
             Action::Release(_) => Self::OperatorRelease,
+            Action::ReconcilerCrash(_) => Self::ReconcilerCrash,
             Action::Handoff { .. } => Self::Handoff,
             Action::ForgeReport => Self::Telemetry,
         }
@@ -377,6 +382,7 @@ pub(crate) enum Effect {
     KeepCommand(usize),
     /// The zone's control plane goes down when `true` and comes back when `false`.
     Plane(u16, bool),
+    ReconcilerCrash(usize),
     /// The planned handoff of the cell at the index; `true` ends the target's attach inside the transfer.
     Handoff(usize, bool),
     /// The next report of the host at the index reaches its zone loop with its tag altered.
@@ -828,6 +834,7 @@ impl Faults {
             Action::Impair(at) => vec![Effect::Impair(*at, on)],
             Action::Release(at) if on => vec![Effect::Release(*at)],
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],
+            Action::ReconcilerCrash(r) if on => vec![Effect::ReconcilerCrash(*r)],
             Action::KeepCommand(at) if on => vec![Effect::KeepCommand(*at)],
             Action::Handoff { at, ended } if on => vec![Effect::Handoff(*at, *ended)],
             Action::ForgeReport if on => scope.map(Effect::ForgeReport).collect(),
@@ -842,6 +849,7 @@ impl Faults {
             | Action::LoseVolume(_)
             | Action::Release(_)
             | Action::Rerun(_)
+            | Action::ReconcilerCrash(_)
             | Action::KeepCommand(_)
             | Action::Handoff { .. } => Vec::new(),
         }

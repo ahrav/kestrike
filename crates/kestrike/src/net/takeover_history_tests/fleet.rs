@@ -1350,7 +1350,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v54-frozen";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v55-kinds";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2837,8 +2837,11 @@ impl Cell {
                     covered |= (entries.iter().flatten()).any(|(of, _)| *of == key);
                 }
             }
+            // The history holds the INVALIDATE of an object the world knows; the drawn cycles' fresh keys, which no
+            // FILL published, leave no object to judge.
+            let known = self.world.objects.iter().any(|object| object.n == n);
             let mut excluded = Vec::new();
-            if covered || saturated {
+            if (covered || saturated) && known {
                 excluded.push(n);
             }
             if saturated {
@@ -2923,6 +2926,8 @@ enum Purpose {
     Sweep,
     /// A GET of the serving phase of an owner-fault scenario (`degraded::ServingLog`).
     Degraded,
+    /// A GET of the drawn cycles' background workload (`cycles::Work`).
+    Background,
 }
 
 struct Flight {
@@ -3872,6 +3877,8 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_acks(live);
         }
+        self.background_acks(live);
+        self.background(live);
         if !self.hosts.is_empty() {
             self.crash_handed(live);
             self.end_transferred(live);
@@ -3895,6 +3902,12 @@ impl<'c> Fleet<'c> {
             self.window = false;
         }
         for mut flight in std::mem::take(&mut self.flights) {
+            // A background GET whose tenure dropped settles interrupted, with no outcome.
+            let dropped = (live[flight.at].as_ref()).is_none_or(|s| s.tenure != flight.tenure);
+            if flight.purpose == Purpose::Background && dropped {
+                self.cycles.work.interrupted += 1;
+                continue;
+            }
             let serving = live[flight.at].as_mut().expect("a flight's shard serves");
             collect(&mut serving.client, flight.id, &mut flight.bytes);
             let Some(outcome) = serving.client.outcome(flight.id) else {
@@ -4010,6 +4023,7 @@ impl<'c> Fleet<'c> {
         match purpose {
             Purpose::Sweep => self.swept += u32::from(served),
             Purpose::Degraded => self.served(at, (served, missing)),
+            Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
                 self.neighbours.push(Settled {
                     at,
@@ -4096,6 +4110,13 @@ impl<'c> Fleet<'c> {
     fn drain(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
         self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
             !fleet.flights.is_empty()
+        })
+    }
+
+    /// [`Fleet::drain`] of every GET but the drawn cycles' background ones.
+    fn drain_foreground(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
+        self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
+            (fleet.flights.iter()).any(|flight| flight.purpose != Purpose::Background)
         })
     }
 

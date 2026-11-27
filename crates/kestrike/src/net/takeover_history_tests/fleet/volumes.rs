@@ -208,6 +208,9 @@ pub(crate) struct VolumeLog {
     /// The shards whose volume stalled, and those whose volume the injector marked lost.
     pub(crate) stalled: Vec<u32>,
     pub(crate) lost: Vec<u32>,
+    /// Each stall's shard and the versions its shard record held when the stall began, in stall order: the stall's
+    /// window opens at the next version.
+    pub(crate) stall_versions: Vec<(u32, usize)>,
     /// Status rows that newly named `VolumeImpaired` for a shard.
     pub(crate) retained: u32,
     /// Replacement receipts a decide call first read held.
@@ -353,7 +356,11 @@ impl Fleet<'_> {
                     self.set_condition(at, lost);
                 }
             }
-            _ => self.volumes.stalled.push(shard.get()),
+            _ => {
+                self.volumes.stalled.push(shard.get());
+                let versions = self.store.0.borrow().versions(&Key::Shard(shard)).len();
+                self.volumes.stall_versions.push((shard.get(), versions));
+            }
         }
         self.crashes += 1;
         let member = self.cells[at].holder;
