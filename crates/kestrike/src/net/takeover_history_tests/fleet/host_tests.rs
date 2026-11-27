@@ -3746,12 +3746,15 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
 }
 
 /// A drawn loss, pause or isolation is a fault its standbys take over, so its target owns a shard when the round
-/// is drawn. Up to a script's first such round every shard has its boot owner, and on each of 64 roots that round
-/// targets a boot owner.
+/// is drawn. Before a script's first such round a shard changes owner only when an unknown restart reply hands the
+/// owner's shards to their standbys, or when an unknown takeover reply's loss hands them over; the test replays
+/// those hand-overs from the boot placement, and on each of 64 roots the first such round targets a host that owns
+/// a shard at that round. Some of the roots hand a shard over before that round.
 #[test]
 fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
     use super::cycles::Kind;
     use super::topology::Topology;
+    let mut handed_over = 0;
     for root in 1..=64 {
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
@@ -3759,16 +3762,35 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
         let (_, rounds) =
             super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
         let handed = |kind: Kind| matches!(kind, Kind::Loss | Kind::Pause | Kind::Isolation);
-        let Some(&(kind, target)) = rounds.iter().find(|(kind, _)| handed(*kind)) else {
+        let Some(first) = rounds.iter().position(|(kind, _)| handed(*kind)) else {
             continue;
         };
-        let mut owners = topology.placements.iter().map(|p| p.owner as u64);
+        let (kind, target) = rounds[first];
+        let mut owner: Vec<u64> = topology.placements.iter().map(|p| p.owner as u64).collect();
+        let mut standby: Vec<Option<u64>> = (topology.placements.iter())
+            .map(|p| Some(p.standby as u64))
+            .collect();
+        for &(earlier, member) in &rounds[..first] {
+            if !matches!(earlier, Kind::RestartUnknown | Kind::LossUnknown) {
+                continue;
+            }
+            for at in 0..owner.len() {
+                if earlier == Kind::LossUnknown && standby[at] == Some(member) {
+                    standby[at] = None;
+                }
+                if owner[at] == member {
+                    owner[at] = standby[at].take().expect("a known standby");
+                    handed_over += 1;
+                }
+            }
+        }
         assert!(
-            owners.any(|owner| owner == target),
-            "root {root}: {} of member {target}, which owns no shard",
+            owner.contains(&target),
+            "root {root}: {} of member {target}, which owns no shard at round {first}",
             kind.name()
         );
     }
+    assert!(handed_over > 0, "no root hands a shard over first");
 }
 
 /// A drawn volume loss leaves its zone's hosts and volumes out of every later round, and lands on a shard whose boot
@@ -7172,6 +7194,184 @@ fn the_settle_gate_waits_for_every_queued_refused_and_running_return() {
         starts(&mut zone),
         "a repair scenario's returns gate no phase"
     );
+}
+
+/// A drawn-cycles boundary samples the fleet at rest (`Fleet::rested`), and a takeover witness the host loop has yet
+/// to hand a standby's period keeps it from rest: on a fleet with every episode healed, a witness delivered to cell
+/// 0's standby and the same witness held for the stalled period each hold the boundary, and the fleet rests again
+/// once the witness leaves the inbox.
+#[test]
+fn a_takeover_witness_the_host_loop_still_holds_keeps_the_cycle_boundary_unsampled() {
+    let config = Config::large(1);
+    let mut fleet = settle_ready(&config);
+    assert!(fleet.rested(), "a healed fleet");
+    let before = fleet.record_now(0);
+    let witness = crate::failover::detect::host::Revalidated {
+        shard: before.shard,
+        target: crate::failover::retire::Target::of(&before),
+        until_us: u64::MAX,
+    };
+    let member = fleet.cells[0].placement.standby;
+    fleet.deliver(member, before.active, witness, 0);
+    assert!(!fleet.rested(), "a queued witness");
+    let entry = fleet.nominated.pop_front().expect("the queued witness");
+    fleet.held_witness = Some((entry, 0));
+    assert!(!fleet.rested(), "a held witness");
+    fleet.held_witness = None;
+    assert!(fleet.rested(), "an empty inbox");
+}
+
+/// A drawn span's background workload waits for the boundary before the span's round, as the round's episode does:
+/// with the hosts started and span 0's work round reached, the workload runs nothing while boundary 0 is unsampled,
+/// and runs span 0 once the boundary is sampled.
+#[test]
+fn a_spans_background_work_waits_for_the_boundary_before_its_round() {
+    use super::cycles::{FIRST_ROUND, WORK_ROUND};
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut spans = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        assert_eq!(fleet.cycles.sampled, 0);
+        fleet.round = fleet.host_start + FIRST_ROUND + WORK_ROUND;
+        fleet.background(live);
+        spans.push(fleet.cycles.work.spans);
+        fleet.cycles.sampled = 1;
+        fleet.background(live);
+        spans.push(fleet.cycles.work.spans);
+        // The run ends here: its report would judge a workload the test ran out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(spans, [0, 1], "span 0's work before and after boundary 0");
+}
+
+/// A crash set after its span's work round keeps its distance from the workload when the boundary before the span is
+/// sampled late: with boundary 0 sampled 200 rounds after span 0's round, an episode set for `OFFSETS[1]` waits for
+/// span 0's workload and fires `OFFSETS[1] - WORK_ROUND` rounds after it, and an episode set for the span's first
+/// round fires at the sample.
+#[test]
+fn a_crash_set_after_the_work_round_waits_for_a_late_spans_workload() {
+    use super::cycles::{FIRST_ROUND, OFFSETS, WORK_ROUND};
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut fires = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        let crash = FIRST_ROUND + OFFSETS[1];
+        fleet.round = fleet.host_start + FIRST_ROUND + 200;
+        fires.push(fleet.bounded(FIRST_ROUND) || fleet.bounded(crash));
+        fleet.cycles.sampled = 1;
+        fires.push(fleet.bounded(FIRST_ROUND));
+        fires.push(fleet.bounded(crash));
+        fleet.background(live);
+        assert_eq!(fleet.cycles.work.spans, 1, "span 0's workload");
+        fleet.round += OFFSETS[1] - WORK_ROUND - 1;
+        fires.push(fleet.bounded(crash));
+        fleet.round += 1;
+        fires.push(fleet.bounded(crash));
+        // The run ends here: its report would judge a workload the test ran out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(fires, [false, true, false, false, true]);
+}
+
+/// A boundary waits for every episode of the drawn rounds before it, a volume loss's release on its own clock
+/// included: on the first of roots 1 to 8 that draws a volume loss, with the loss's round fired but for the release
+/// and the next boundary's round reached, the boundary is not sampled, and it is sampled once the release fired.
+#[test]
+fn a_boundary_waits_for_the_release_of_the_volume_loss_before_it() {
+    use super::cycles::{FIRST_ROUND, Kind, SPAN_ROUNDS};
+    let episodes_before = |root: u64| {
+        let config = Config::large(root);
+        let mut draws = Draws::record(config.root);
+        let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+        let kinds = &fleet.cycles.kinds;
+        let span = kinds
+            .iter()
+            .position(|(kind, _)| *kind == Kind::VolumeLoss)?;
+        let before: usize = kinds[..span].iter().map(|(kind, _)| kind.episodes()).sum();
+        Some((root, span, before))
+    };
+    let drawn = (1..=8).find_map(episodes_before);
+    let (root, span, before) = drawn.expect("a root that draws a volume loss");
+    let config = Config::large(root);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut sampled = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        // The impairment and the loss are the round's first two episodes and the release its third.
+        let release = before + 2;
+        for fired in &mut fleet.faults.fired[..release] {
+            *fired = Some((0, true));
+        }
+        fleet.cycles.sampled = span as u32 + 1;
+        fleet.round = fleet.host_start + FIRST_ROUND + (span as u64 + 1) * SPAN_ROUNDS;
+        assert!(fleet.rested(), "a fleet at rest");
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        fleet.faults.fired[release] = Some((0, true));
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        // The run ends here: its report would judge boundaries the test sampled out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(sampled, [span as u32 + 1, span as u32 + 2]);
+}
+
+/// The background-workload witness needs, in every drawn span, an INVALIDATE held on each tenure the span admits: a
+/// workload that ran each span at its round, admitted one tenure a span and held one INVALIDATE over the whole run,
+/// in span 0, reads unworked. The spans' holds sum to the run's held count: a hold in every span beside a run count
+/// of one reads unworked, and the same spans with the run count of their sum read worked. A span's workload runs at
+/// the later of its work round and its boundary's round: a workload 200 rounds after its work round reads unworked
+/// beside a boundary sampled before the span's round and worked beside a boundary sampled in the workload's round.
+#[test]
+fn a_workload_whose_spans_did_no_work_fails_the_background_witness() {
+    use super::cycles::{FIRST_ROUND, ROUNDS, SPAN_ROUNDS, WORK_ROUND, Work, worked};
+    let start = 10;
+    let first = |span: u64| start + FIRST_ROUND + span * SPAN_ROUNDS;
+    let mut work = Work {
+        spans: ROUNDS as u32,
+        gets: 1,
+        fills: 1,
+        held: 1,
+        ran: (0..ROUNDS as u64)
+            .map(|span| (first(span) + WORK_ROUND, start))
+            .collect(),
+        bounded: (0..ROUNDS as u64).map(|span| first(span) - 1).collect(),
+        by_span: vec![[1, 0]; ROUNDS],
+        ..Work::default()
+    };
+    work.by_span[0] = [1, 1];
+    assert!(!worked(&work), "{work:?}");
+    work.by_span = vec![[1, 1]; ROUNDS];
+    assert!(!worked(&work), "{work:?}");
+    work.held = ROUNDS as u32;
+    assert!(worked(&work), "{work:?}");
+    work.ran[1].0 += 200;
+    assert!(!worked(&work), "{work:?}");
+    work.bounded[1] = work.ran[1].0;
+    assert!(worked(&work), "{work:?}");
 }
 
 /// A background GET whose tenure dropped before its outcome counts interrupted. Bytes its client surfaced join the

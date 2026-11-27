@@ -771,6 +771,12 @@ pub(crate) struct Work {
     pub(crate) acknowledged: u32,
     /// Each span's round, counted from the first round, and the first host round when it ran.
     pub(crate) ran: Vec<(u64, u64)>,
+    /// The round, counted from the first round, at which the boundary before each span's round was sampled, in span
+    /// order.
+    pub(crate) bounded: Vec<u64>,
+    /// Each span's opened, stepping tenures whose cell [`Fleet::holds_in`] admits, and the INVALIDATEs the span
+    /// held, in span order.
+    pub(crate) by_span: Vec<[u32; 2]>,
 }
 
 /// What the drawn link delays held over the run: the host rounds in which a delay was in force on some pair of hosts,
@@ -930,12 +936,14 @@ impl Fleet<'_> {
         world.events.push(read);
     }
 
-    /// The background workload of one drawn span, [`WORK_ROUND`] rounds after the span's first host round: each
-    /// tenure whose serving duties are open, whose host steps and whose cell [`Fleet::holds_in`] admits sends a GET of
-    /// a checkpoint object outside its acknowledged INVALIDATEs and holds an INVALIDATE: of the span's fresh object after
-    /// a FILL of it, which a cell publishes in one span of every [`FILL_SPANS`] when its storage grants the fill, and
-    /// of a second fresh key otherwise. An INVALIDATE counts as held when the owner's held count rose. The duties
-    /// acknowledge it on a later turn ([`Fleet::background_acks`]); a crash before that drops it held.
+    /// The background workload of one drawn span, [`WORK_ROUND`] rounds after the span's first host round once the
+    /// boundary before the span's round is sampled, the gate the round's episode waits on ([`Fleet::bounded`]): each
+    /// tenure whose serving duties are open, whose host steps and whose cell [`Fleet::holds_in`] admits holds an
+    /// INVALIDATE: of the span's fresh object after a FILL of it, which a cell publishes in one span of every
+    /// [`FILL_SPANS`] when its storage grants the fill, and of a second fresh key otherwise. Such a tenure whose client
+    /// holds no GET in flight also sends a GET of a checkpoint object outside its acknowledged INVALIDATEs, when one
+    /// remains. An INVALIDATE counts as held when the owner's held count rose. The duties acknowledge it on a later
+    /// turn ([`Fleet::background_acks`]); a crash before that drops it held.
     pub(super) fn background(&mut self, live: &mut Live<'_>) {
         // The span clock counts from the first host round, so the workload waits for the hosts to start.
         if self.config.scenario != Scenario::Cycles || self.hosts.is_empty() {
@@ -943,11 +951,13 @@ impl Fleet<'_> {
         }
         let span = self.cycles.work.spans as u64;
         let since = self.round - self.host_start;
-        if span >= ROUNDS as u64 || since < FIRST_ROUND + span * SPAN_ROUNDS + WORK_ROUND {
+        let due = FIRST_ROUND + span * SPAN_ROUNDS + WORK_ROUND;
+        if span >= ROUNDS as u64 || since < due || u64::from(self.cycles.sampled) <= span {
             return;
         }
         self.cycles.work.spans += 1;
         self.cycles.work.ran.push((self.round, self.host_start));
+        self.cycles.work.by_span.push([0, 0]);
         let (fill, invalidate) = background_objects(span as usize);
         for at in 0..self.cells.len() {
             let opened = live[at].as_ref().is_some_and(|serving| {
@@ -960,6 +970,9 @@ impl Fleet<'_> {
             let tenure = live[at].as_ref().expect("an opened tenure").tenure;
             // A FILL goes where the INVALIDATE of its object follows, in one span of every `FILL_SPANS` a cell.
             let holds = self.holds_in(span as usize, at);
+            if holds && let Some(counts) = self.cycles.work.by_span.last_mut() {
+                counts[0] += 1;
+            }
             let turn = span as usize % FILL_SPANS == at % FILL_SPANS;
             let submitted = self.page_counts(at);
             let serving = live[at].as_mut().expect("an opened tenure");
@@ -978,6 +991,9 @@ impl Fleet<'_> {
                 self.cells[at].unsettled.push((invalidate, page, tenure));
                 self.cycles.holds.push((at, invalidate, tenure, submitted));
                 self.cycles.work.held += 1;
+                if let Some(counts) = self.cycles.work.by_span.last_mut() {
+                    counts[1] += 1;
+                }
             }
             let idle = self.flights.iter().all(|flight| flight.at != at);
             let invalidated = &self.cells[at].invalidated;
@@ -1081,7 +1097,16 @@ impl Fleet<'_> {
             return Ok(());
         }
         let since = self.round - self.host_start;
-        if since + 1 < FIRST_ROUND + next as u64 * SPAN_ROUNDS {
+        let round = FIRST_ROUND + next as u64 * SPAN_ROUNDS;
+        if since + 1 < round {
+            return Ok(());
+        }
+        // Every episode of the drawn rounds before this boundary fires first: a late boundary moves a crash drawn
+        // after the workload past this boundary's round (`Fleet::bounded`), and a volume loss's release fires on its
+        // own clock after the loss.
+        let kinds = self.cycles.kinds.iter().take(next);
+        let before: usize = kinds.map(|(kind, _)| kind.episodes()).sum();
+        if self.faults.fired.iter().take(before).any(Option::is_none) {
             return Ok(());
         }
         // A boundary samples the fleet at rest. Until then the host loop heals the fired episodes and runs the queued
@@ -1098,24 +1123,36 @@ impl Fleet<'_> {
     }
 
     /// Whether the fleet is at rest: every fired episode has healed, every bring-up has risen, and the host loop holds
-    /// no restart of a named owner or of a returned host and no next incarnation of an owner process. Such a process
-    /// reads its shard's records when it runs, so an episode that fired ahead of it would sample that shard as
-    /// untouched and then see the read.
-    fn rested(&self) -> bool {
+    /// no restart of a named owner or of a returned host, no next incarnation of an owner process and no takeover
+    /// witness, queued or held, for a standby's period. Such a process or period reads its shard's records when it
+    /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read.
+    pub(super) fn rested(&self) -> bool {
         self.faults.healed()
             && self.rises.is_empty()
             && self.restarts.is_empty()
             && self.returns.is_empty()
             && self.reruns.is_empty()
             && self.refused.is_empty()
+            && self.nominated.is_empty()
+            && self.held_witness.is_none()
     }
 
     /// Whether an episode set for round `at` may fire: in a drawn-cycles run, once the boundary before its round is
-    /// sampled.
+    /// sampled, and for an episode set after its span's [`WORK_ROUND`], once the span's workload ran as many rounds
+    /// ago as `at` follows the work round. A boundary sampled at its round runs the workload at the work round, so the
+    /// episode fires at `at`; a boundary sampled late moves the workload and the episode by the same rounds.
     pub(super) fn bounded(&self, at: u64) -> bool {
-        self.config.scenario != Scenario::Cycles
-            || at < FIRST_ROUND
-            || u64::from(self.cycles.sampled) > (at - FIRST_ROUND) / SPAN_ROUNDS
+        if self.config.scenario != Scenario::Cycles || at < FIRST_ROUND {
+            return true;
+        }
+        let (span, offset) = (
+            (at - FIRST_ROUND) / SPAN_ROUNDS,
+            (at - FIRST_ROUND) % SPAN_ROUNDS,
+        );
+        let ran = self.cycles.work.ran.get(span as usize);
+        u64::from(self.cycles.sampled) > span
+            && (offset <= WORK_ROUND
+                || ran.is_some_and(|&(ran, _)| self.round >= ran + offset - WORK_ROUND))
     }
 
     pub(super) fn last_boundary(&mut self, live: &Live<'_>) {
@@ -1133,6 +1170,9 @@ impl Fleet<'_> {
             .filter(|fired| fired.is_some())
             .count();
         self.cycles.fired_at.push(fired);
+        if (round as usize) < ROUNDS {
+            self.cycles.work.bounded.push(self.round);
+        }
         for at in 0..self.cells.len() {
             let Some(serving) = live.get(at).and_then(Option::as_ref) else {
                 let shard = self.cells[at].placement.shard.get();
@@ -1235,15 +1275,24 @@ pub(crate) fn errored(report: &Report) -> bool {
     !drawn || report.volumes.errored > 0
 }
 
-/// Whether the background workload ran in every drawn span, each at its span's [`WORK_ROUND`] once the hosts had
-/// started, and sent a GET, published a FILL and held an INVALIDATE.
+/// Whether the background workload ran in every drawn span once the hosts had started, each inside its span at the
+/// later of the span's [`WORK_ROUND`] and the round at which the boundary before the span's round was sampled; held
+/// an INVALIDATE on every tenure of each span that [`Fleet::holds_in`] admits, the spans' holds summing to the run's;
+/// and sent a GET, published a FILL and held an INVALIDATE over the run. A span whose round crashed or lost every
+/// admitted tenure before its workload ([`OFFSETS`]) admits none and holds none.
 pub(crate) fn worked(work: &Work) -> bool {
-    let scheduled = (work.ran.iter().enumerate()).all(|(span, &(round, start))| {
-        start > 0 && round == start + FIRST_ROUND + span as u64 * SPAN_ROUNDS + WORK_ROUND
+    let mut rounds = work.ran.iter().zip(&work.bounded).enumerate();
+    let scheduled = rounds.all(|(span, (&(round, start), &bounded))| {
+        let first = start + FIRST_ROUND + span as u64 * SPAN_ROUNDS;
+        start > 0 && round == bounded.max(first + WORK_ROUND) && round < first + SPAN_ROUNDS
     });
     work.spans as usize == ROUNDS
         && work.ran.len() == ROUNDS
+        && work.bounded.len() == ROUNDS
         && scheduled
+        && work.by_span.len() == ROUNDS
+        && (work.by_span.iter()).all(|&[holding, held]| held == holding)
+        && (work.by_span.iter()).map(|&[_, held]| held).sum::<u32>() == work.held
         && work.gets > 0
         && work.fills > 0
         && work.held > 0
@@ -1806,8 +1855,12 @@ pub(crate) fn reconciled_discovery(
 /// `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`. Six controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
 /// count, a duplicate `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its
 /// round's episode fired, a report short of one shard of the shape with that shard's boundary entries, and a report
-/// whose first episodes of rounds one and two fired in each other's places. A workload that held no INVALIDATE or ran in one span fewer reads
-/// `Unrun(CYCLE_WORK)`. A census that credits the persistence site while no crash window held an INVALIDATE, and a
+/// whose first episodes of rounds one and two fired in each other's places. Ten workloads read `Unrun(CYCLE_WORK)`:
+/// one that held no INVALIDATE in any span, sent no GET or published no FILL, one that ran in one span fewer, one
+/// short of its last boundary's round, one that ran a span before the hosts started, a round before its work round or
+/// a round after it beside a boundary sampled at its round, one whose span held no INVALIDATE on a tenure it admits,
+/// and one whose held count is above its spans' sum.
+/// A census that credits the persistence site while no crash window held an INVALIDATE, and a
 /// crash with no window, read `Unrun(CYCLE_WINDOWS)`. A receipt cleared for a shard whose volume loss the run did not
 /// draw reads `Unrun(CYCLE_LOSSES)`.
 ///
@@ -1868,13 +1921,48 @@ fn controls(report: &Report) -> Result<(), String> {
             whole(&|report| report.verdicts.untouched = Verdict::Unrun("a planted reason")),
             CYCLE_UNTOUCHED,
         ),
-        (whole(&|report| report.cycles.work.held = 0), CYCLE_WORK),
+        // A workload that held no INVALIDATE in any span, whose spans admit no tenure and sum to its held count.
+        (
+            whole(&|report| {
+                report.cycles.work.held = 0;
+                report.cycles.work.by_span.fill([0, 0]);
+            }),
+            CYCLE_WORK,
+        ),
         (whole(&|report| report.cycles.work.spans -= 1), CYCLE_WORK),
+        // A workload short of its last boundary's round.
+        (
+            whole(&|report| {
+                report.cycles.work.bounded.pop();
+            }),
+            CYCLE_WORK,
+        ),
         // A span whose workload ran before the hosts started, as the boot's turns would run it, and a workload that
         // sent no GET or published no FILL.
         (whole(&|report| report.cycles.work.ran[0].1 = 0), CYCLE_WORK),
+        // A span whose workload ran before its span's work round, and one whose workload ran a round after the later
+        // of its work round and its boundary's round.
+        (
+            whole(&|report| report.cycles.work.ran[0].0 -= 1),
+            CYCLE_WORK,
+        ),
+        (
+            whole(&|report| report.cycles.work.ran[0].0 += 1),
+            CYCLE_WORK,
+        ),
         (whole(&|report| report.cycles.work.gets = 0), CYCLE_WORK),
         (whole(&|report| report.cycles.work.fills = 0), CYCLE_WORK),
+        // A span that held no INVALIDATE on a tenure it admits, beside spans whose totals stay positive, and a run
+        // whose held count is above its spans' sum.
+        (
+            whole(&|report| {
+                let mut spans = report.cycles.work.by_span.iter_mut();
+                let holding = spans.find(|counts| counts[0] > 0);
+                holding.expect("a span that admits a tenure")[1] = 0;
+            }),
+            CYCLE_WORK,
+        ),
+        (whole(&|report| report.cycles.work.held += 1), CYCLE_WORK),
         (
             whole(&|report| {
                 let log = &mut report.cycles;

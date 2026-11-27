@@ -25,7 +25,9 @@
 //! tenure's admitted operations the stamp is of the one submitted first.
 //! Invariant: acknowledged coverage precedes a successor tenure's admission.
 
-use crate::failover::records::{CoveragePage, EventKind, Host, Record, ShardRecord, VolumeRecord};
+use crate::failover::records::{
+    CoveragePage, EventKind, Host, Record, RecordedPair, ShardRecord, VolumeRecord,
+};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::status::Blocker;
 use crate::oracle::Tenure;
@@ -133,16 +135,20 @@ pub(crate) struct ZoneLog {
     /// Each `End` step the down zone's loop planned during the outage, by shard and host, with its round and whether
     /// the zone host hold held on that tick.
     pub(crate) end_ticks: Vec<(u32, u64, u64, bool)>,
-    /// The leftover entries counted by both `dropped` and `detached` whose latest entry the volume record marks gone
-    /// by the run's end ([`Fleet::reclaims`]).
+    /// The leftover entries counted by both `dropped` and `detached` whose latest entry in the volume record is a
+    /// `Gone` event by the run's end ([`Fleet::reclaims`]).
     pub(crate) reclaimed: usize,
     /// Of the leftover entries, those whose host held a pair in the volume record when the outage closed and holds
-    /// none by the run's end, and those whose instance the zone double logged a detach for after the return
-    /// ([`Fleet::reclaims`]).
+    /// none by the run's end after the serving duties' committed drops removed each of those pairs from that record,
+    /// and those whose instance the zone double logged a detach for after the return ([`Fleet::reclaims`]).
     pub(crate) dropped: usize,
     pub(crate) detached: usize,
     /// The zone double's request log length at the return.
     pub(crate) events_at_return: usize,
+    /// Each leftover entry's active volume record at the return, the count of pairs the serving duties' committed
+    /// drops removed from it by then and the pairs of the entry's host it held then, in [`ZoneLog::leftover`]'s
+    /// order.
+    pub(crate) drops_at_return: Vec<Option<(Key, usize, Vec<RecordedPair>)>>,
 }
 
 /// Whether `after` differs from `before` in one entry alone, which moves from `Attach` to `Ended` for a host outside
@@ -363,6 +369,13 @@ impl Fleet<'_> {
         self.plant_return_pair_drop();
         self.paired_at_return = (self.zone_log.leftover.iter())
             .map(|&(shard, host)| self.leftover_pair(shard, host) == Some(true))
+            .collect();
+        self.zone_log.drops_at_return = (self.zone_log.leftover.iter())
+            .map(|&(shard, host)| {
+                let key = self.volume_key(shard)?;
+                let held = self.leftover_pairs(&key, host)?;
+                Some((key, self.duty_dropped(&key).len(), held))
+            })
             .collect();
         for (zone, commits) in outage.censuses {
             if self.census_commits(zone) != commits {
@@ -699,14 +712,35 @@ impl Fleet<'_> {
 }
 
 impl Fleet<'_> {
-    /// Whether the active volume record of shard `shard` holds a pair of host `host`, when the store holds the record.
-    fn leftover_pair(&self, shard: u32, host: u64) -> Option<bool> {
+    /// The key of shard `shard`'s active volume record.
+    pub(super) fn volume_key(&self, shard: u32) -> Option<Key> {
         let at = (0..self.cells.len()).find(|&at| self.cells[at].placement.shard.get() == shard)?;
-        let key = Key::Volume(self.record_now(at).active);
+        Some(Key::Volume(self.record_now(at).active))
+    }
+
+    /// Each pair the serving duties' committed drops of ended pairs removed from the record of `key` so far, in
+    /// commit order.
+    fn duty_dropped(&self, key: &Key) -> Vec<RecordedPair> {
+        let drops = self.duty_drops.borrow();
+        drops
+            .get(key)
+            .map(|drops| drops.1.clone())
+            .unwrap_or_default()
+    }
+
+    /// The pairs of host `host` in the volume record of `key`, when the store holds the record.
+    fn leftover_pairs(&self, key: &Key, host: u64) -> Option<Vec<RecordedPair>> {
         let store = self.store.0.borrow();
         let volume =
-            VolumeRecord::decode(&store.current(&key)?.value).expect("a stored volume record");
-        Some(volume.pairs.iter().any(|pair| pair.host.get() == host))
+            VolumeRecord::decode(&store.current(key)?.value).expect("a stored volume record");
+        let held = volume.pairs.iter().filter(|pair| pair.host.get() == host);
+        Some(held.copied().collect())
+    }
+
+    /// Whether the active volume record of shard `shard` holds a pair of host `host`, when the store holds the record.
+    fn leftover_pair(&self, shard: u32, host: u64) -> Option<bool> {
+        let held = self.leftover_pairs(&self.volume_key(shard)?, host)?;
+        Some(!held.is_empty())
     }
 
     /// As the outage closes, [`Plant::ReturnPairDrop`] drops the first leftover entry's pair with one exact-version
@@ -736,9 +770,10 @@ impl Fleet<'_> {
     }
 
     /// What happened after the return to each leftover entry: whether its host held a pair in the active volume
-    /// record when the outage closed and holds none by the run's end, whether the zone double logged a detach of its
-    /// host's instance after the return, and whether the record's latest entry of its host is gone, each by the run's
-    /// end and in [`ZoneLog::leftover`]'s order.
+    /// record when the outage closed, holds none by the run's end, and the serving duties' drops of ended pairs that
+    /// committed after the return removed each pair the record held of its host at the return; whether the zone
+    /// double logged a detach of its host's instance after the return; and whether the record's latest entry of its
+    /// host is a `Gone` event, each by the run's end and in [`ZoneLog::leftover`]'s order.
     pub(super) fn reclaims(&self) -> Vec<[bool; 3]> {
         use crate::failover::zone_loop::tests::world::Event;
         let Some(zone) = (self.zone_log.down.first())
@@ -773,8 +808,14 @@ impl Fleet<'_> {
             let host = Host::new(host).expect("a host");
             let gone = volume
                 .latest(host)
-                .is_none_or(|(_, event)| event.kind == EventKind::Gone);
-            let unpaired = paired && volume.pairs.iter().all(|pair| pair.host != host);
+                .is_some_and(|(_, event)| event.kind == EventKind::Gone);
+            let key = Key::Volume(record.active);
+            let at_return = self.zone_log.drops_at_return.get(nth).cloned().flatten();
+            let dropped = at_return.is_some_and(|(of, then, held)| {
+                let removed = self.duty_dropped(&key).split_off(then);
+                of == key && !held.is_empty() && held.iter().all(|pair| removed.contains(pair))
+            });
+            let unpaired = paired && dropped && volume.pairs.iter().all(|pair| pair.host != host);
             let instance = (self.topology.members.iter())
                 .find(|of| of.host == host)
                 .map(|of| of.instance);

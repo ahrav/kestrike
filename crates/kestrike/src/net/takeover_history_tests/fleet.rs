@@ -79,7 +79,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::failover::evidence::Pair;
-use crate::failover::records::{Host, Record, ShardRecord, VolumeRecord};
+use crate::failover::records::{Host, Record, RecordedPair, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, Stored};
 use crate::failover::route::HighWater;
 use crate::failover::serving::State;
@@ -1385,7 +1385,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v59-witnesses";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v60-cycles";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4821,7 +4821,7 @@ impl<'c> Fleet<'c> {
                 continue;
             };
             // A volume-record write that is no drop of ended pairs counts with the shard-record and page writes.
-            let dropped = drops.get(&key).copied().unwrap_or(0);
+            let dropped = drops.get(&key).map_or(0, |drops| drops.0);
             let read = match key {
                 Key::Volume(_) => &mut views.volume,
                 Key::Shard(_) => &mut views.shard,
@@ -5583,8 +5583,10 @@ fn duties_acknowledged(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
-/// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key.
-pub(crate) type DutyDrops = std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, u64>>>;
+/// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key: their
+/// count, and each recorded pair the committed ones removed, in commit order.
+pub(crate) type DutyDrops =
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, Vec<RecordedPair>)>>>;
 
 /// Whether `written` is an owner's drop of ended pairs from the volume record `read`: both decode, and `written` is
 /// `read` with one recorded pair or more removed, each pinning an `Ended` entry of `read`, and nothing else changed,
@@ -5603,6 +5605,17 @@ fn drops_ended_pairs(read: &[u8], written: &[u8]) -> bool {
         ..read.clone()
     };
     removed > 0 && ended.count() == removed && rest == written
+}
+
+/// Each recorded pair of the volume record `read` that the volume record `written` lacks, in `read`'s order; none
+/// when either fails to decode.
+fn removed_pairs(read: &[u8], written: &[u8]) -> Vec<RecordedPair> {
+    let (Ok(read), Ok(written)) = (VolumeRecord::decode(read), VolumeRecord::decode(written))
+    else {
+        return Vec::new();
+    };
+    let removed = (read.pairs.iter()).filter(|recorded| !written.pairs.contains(recorded));
+    removed.copied().collect()
 }
 
 /// Each serving-duty write whose reply was unknown, by key, with whether its value differs from the value at the
@@ -5650,7 +5663,7 @@ pub(crate) const OTHER_NAMESPACE: crate::failover::records::Namespace =
 /// Counts each read and each write it forwards in `counts`, by key: the store of a tenure's serving duties and of a
 /// standby wait's view period, which aims no stale read. Each exact write of a volume record that drops ended pairs
 /// from the committed version its condition names ([`drops_ended_pairs`]) also counts in `drops`, whether it commits
-/// or loses that version to a later write. Each
+/// or loses that version to a later write, and one that commits adds each pair it removed. Each
 /// write whose reply is unknown joins `unknowns`. While `stale` aims at a shard and a record kind, the next read of
 /// such a record of the shard that returns a value returns the record as [`Stale`] names it, clears the aim and marks
 /// the stale read served: an earlier version once two committed versions or more stand, or the current version under
@@ -5733,8 +5746,9 @@ impl Store for DutyCounted {
         };
         let (Write::Create(value) | Write::Exact { value, .. }) = write;
         let read = (conditioned.as_deref()).filter(|_| matches!(key, Key::Volume(_)));
-        if read.is_some_and(|read| drops_ended_pairs(read, value)) {
-            *self.drops.borrow_mut().entry(*key).or_default() += 1;
+        let drop = read.filter(|read| drops_ended_pairs(read, value));
+        if drop.is_some() {
+            self.drops.borrow_mut().entry(*key).or_default().0 += 1;
         }
         waves::end_before_transfer(&self.ends, &self.inner, key, write);
         if handoff_faults::dead(&self.fault, self.cell) {
@@ -5753,6 +5767,13 @@ impl Store for DutyCounted {
             handoff_faults::Act::Answer(outcome) => outcome,
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
+        // The handoff hook acts on shard records alone, so a volume record's outcome is the shared store's own.
+        if let Some(read) = drop
+            && matches!(outcome, Outcome::Committed(_))
+        {
+            let removed = removed_pairs(read, value);
+            (self.drops.borrow_mut().entry(*key).or_default().1).extend(removed);
+        }
         if outcome == Outcome::Unknown {
             let changed = conditioned.as_ref() != Some(value);
             self.unknowns.borrow_mut().push((*key, changed));

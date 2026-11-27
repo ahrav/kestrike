@@ -1414,6 +1414,213 @@ fn control_a_pair_gone_before_the_owners_poll_fails_the_pair_drop_witness() {
     );
 }
 
+/// The rounds since the hosts started within which the unplanted zone-paused run on root 1 returns its zone and
+/// drops, detaches and marks gone H0's three leftover entries, as
+/// [`a_leftover_entry_deleted_from_its_record_counts_no_reclaim`] asserts.
+const RETURN_HORIZON: u64 = 700;
+
+/// What a serving duty's store writes to a leftover entry's active volume record before another writer's rewrite.
+#[derive(Clone, Copy)]
+enum DutyWrite {
+    None,
+    /// The other writer commits the record unchanged, and the duty's drop of the host's ended pairs, conditioned on
+    /// the version before that commit, is refused.
+    RefusedDrop,
+    /// The other writer adds a second ended entry of the host with a pair of its own, and the duty's drop of that
+    /// pair alone commits.
+    DropOfASecondPair,
+}
+
+/// The report of a zone-paused run on root 1 under `plant`, whose fleet, once its host loop ends or stalls under
+/// [`RETURN_HORIZON`], rewrites each leftover entry's active volume record by `rewrite` of the record and the entry's
+/// host, after the duty store's write `duty` names. Each rewrite is one exact-version write straight to the shared
+/// store, a writer that is no serving duty.
+fn rewritten_after_the_host_loop(
+    plant: Option<Plant>,
+    duty: DutyWrite,
+    rewrite: fn(&mut crate::failover::records::VolumeRecord, crate::failover::records::Host),
+) -> Report {
+    use crate::failover::records::{
+        AttachmentEvent, EventKind, Host, RecordedPair, VolumeRecord, attachment_key,
+    };
+    use crate::storage::store::{Outcome, Store, Write};
+    let config = match plant {
+        Some(plant) => Config::zone_paused(1).hostile(plant, 0),
+        None => Config::zone_paused(1),
+    };
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let _inline = Inline::set();
+    let report = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.horizon = RETURN_HORIZON;
+        match fleet.run_hosts(live, slots) {
+            Ok(()) | Err(Stopped::Stalled(_)) => {}
+            Err(other) => return Err(other),
+        }
+        for (shard, host) in fleet.zone_log.leftover.clone() {
+            let key = fleet
+                .volume_key(shard)
+                .expect("a down cell's volume record");
+            let host = Host::new(host).expect("a host");
+            let current = |fleet: &Fleet<'_>| {
+                let item = fleet.store.0.borrow().current(&key).cloned();
+                let item = item.expect("a stored volume record");
+                let volume = VolumeRecord::decode(&item.value).expect("a stored volume record");
+                (item.version, volume)
+            };
+            let commit = |fleet: &Fleet<'_>, expect, volume: &VolumeRecord| {
+                let value = volume.encode();
+                let outcome = Store::write(
+                    &mut fleet.store.clone(),
+                    &key,
+                    &Write::Exact { expect, value },
+                );
+                assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+            };
+            let (version, read) = current(fleet);
+            match duty {
+                DutyWrite::None => {}
+                DutyWrite::RefusedDrop => {
+                    commit(fleet, version, &read);
+                    let mut dropped = read.clone();
+                    dropped.pairs.retain(|pair| pair.host != host);
+                    let drop = Write::Exact {
+                        expect: version,
+                        value: dropped.encode(),
+                    };
+                    let outcome = Store::write(&mut fleet.duty_store(), &key, &drop);
+                    assert!(matches!(outcome, Outcome::NotCommitted(_)), "{outcome:?}");
+                }
+                DutyWrite::DropOfASecondPair => {
+                    let held = (read.pairs.iter()).find(|pair| pair.host == host);
+                    let held = *held.expect("the leftover entry's pair");
+                    let ended = read.events.iter().find(|event| event.seq == held.attach);
+                    let ended = *ended.expect("the pair's ended entry");
+                    assert_eq!(ended.kind, EventKind::Ended);
+                    let mut second = held;
+                    second.attach = read.next;
+                    second.pair.exhid =
+                        crate::failover::identity::Exhid::new([0xEE; 16]).expect("an EXHID");
+                    second.pair.key = attachment_key(read.next).expect("the entry's key");
+                    let mut both = read.clone();
+                    both.events.push(AttachmentEvent {
+                        seq: read.next,
+                        ..ended
+                    });
+                    both.next += 1;
+                    both.pairs.push(second);
+                    commit(fleet, version, &both);
+                    let (version, both) = current(fleet);
+                    let mut dropped = both.clone();
+                    dropped.pairs.retain(|pair: &RecordedPair| *pair != second);
+                    let drop = Write::Exact {
+                        expect: version,
+                        value: dropped.encode(),
+                    };
+                    let outcome = Store::write(&mut fleet.duty_store(), &key, &drop);
+                    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+                }
+            }
+            let (version, mut volume) = current(fleet);
+            rewrite(&mut volume, host);
+            commit(fleet, version, &volume);
+        }
+        Ok(())
+    });
+    report.expect("the fleet's report")
+}
+
+/// The pair-drop witness's third control: with no control plane the serving duties drop no pair inside the rounds
+/// the unplanted run drops all three in, and after the host loop a writer that is no serving duty removes each of
+/// H0's three pairs. The witness credits a pair only after a
+/// serving duty's drop of ended pairs from its record, so it counts no drop and the report fails it by name.
+#[test]
+fn control_pairs_a_writer_other_than_the_duties_removes_fail_the_pair_drop_witness() {
+    let report = rewritten_after_the_host_loop(
+        Some(Plant::ListingWithheld),
+        DutyWrite::None,
+        |volume, host| {
+            volume.pairs.retain(|pair| pair.host != host);
+        },
+    );
+    assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!((zones.leftover.len(), zones.detached), (3, 0));
+    assert_eq!(zones.dropped, 0, "{}", report.summary());
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness leftover-pairs-dropped missing"),
+        "{}",
+        report.summary()
+    );
+}
+
+/// The pair-drop witness's fourth control: with no control plane the serving duties commit no drop, and after the
+/// host loop a serving duty's drop of each of H0's ended pairs loses its version to another writer's commit, and that
+/// writer then removes the pair. The witness credits a pair only to a serving duty's committed drop that removed it,
+/// so it counts no drop and the report fails it by name.
+#[test]
+fn control_pairs_a_writer_removes_after_a_duties_refused_drop_fail_the_pair_drop_witness() {
+    let report = rewritten_after_the_host_loop(
+        Some(Plant::ListingWithheld),
+        DutyWrite::RefusedDrop,
+        |volume, host| {
+            volume.pairs.retain(|pair| pair.host != host);
+        },
+    );
+    assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!((zones.leftover.len(), zones.detached), (3, 0));
+    assert_eq!(zones.dropped, 0, "{}", report.summary());
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness leftover-pairs-dropped missing"),
+        "{}",
+        report.summary()
+    );
+}
+
+/// The pair-drop witness's fifth control: with no control plane the serving duties drop none of H0's three pairs.
+/// After the host loop each record takes a second ended entry of H0 with a pair of its own, a serving duty's drop of
+/// that second pair commits, and a writer that is no serving duty removes the pair the record held at the return.
+/// The witness credits an entry only when the duties' committed drops removed every pair its host held at the return,
+/// so it counts no drop and the report fails it by name.
+#[test]
+fn control_pairs_a_writer_removes_beside_a_duties_drop_of_another_pair_fail_the_pair_drop_witness()
+{
+    let report = rewritten_after_the_host_loop(
+        Some(Plant::ListingWithheld),
+        DutyWrite::DropOfASecondPair,
+        |volume, host| volume.pairs.retain(|pair| pair.host != host),
+    );
+    assert!(report.planted);
+    let zones = &report.zones;
+    assert_eq!((zones.leftover.len(), zones.detached), (3, 0));
+    assert_eq!(zones.dropped, 0, "{}", report.summary());
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness leftover-pairs-dropped missing"),
+        "{}",
+        report.summary()
+    );
+}
+
+/// A leftover entry is reclaimed when its record's latest entry of its host is a `Gone` event. After the unplanted
+/// run's reclaims a writer deletes every entry of H0 from each of the three records, so no record holds a `Gone`
+/// event of H0 and no entry counts reclaimed, while the pairs stay dropped and the instances detached.
+#[test]
+fn a_leftover_entry_deleted_from_its_record_counts_no_reclaim() {
+    let report = rewritten_after_the_host_loop(None, DutyWrite::None, |volume, host| {
+        volume.events.retain(|event| event.host != host);
+    });
+    let zones = &report.zones;
+    assert_eq!(
+        (zones.leftover.len(), zones.dropped, zones.detached),
+        (3, 3, 3)
+    );
+    assert_eq!(zones.reclaimed, 0, "{}", report.summary());
+}
+
 /// The restart queue of root 15's drawn zone loss: H0, H2 and H4 of zone 1 stop and return, five of
 /// their eight queued restarts run, and H2 stops again while its cell 4 still waits. Its second return queues each
 /// of its cells once, and a stopped host's queued restart leaves the queue until that return.
