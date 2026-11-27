@@ -108,32 +108,6 @@ pub const KNOWN: &[Row] = &[
         obligation: 5,
         rule: "an attach wrote a root generation at or below one the root slots held",
     },
-    // A write submit that the device refuses, for an upload of a peer below
-    // its write-command share, leaves the lending on. The defect has two
-    // sites, and a history declares this row's violation at each: the pin
-    // through `PutCore::receive_wait`, and
-    // `lw3-waiter-submit-refused-inside-fragment` through
-    // `PutCore::receive`. Of the listed histories, those two alone have the
-    // device refuse a submit.
-    Row {
-        issue: 334,
-        class: Bug::Correctness,
-        pin: "lw1-waiter-submit-refused-twice",
-        profiles: &[],
-        obligation: 6,
-        rule: "a write command went to a peer at its share while a peer below its share waited",
-    },
-    // A receive refused for an empty buffer pool, for an upload of a peer
-    // below its write-command share, leaves the lending on. Of the listed
-    // histories, the pin alone has a receive refused for an empty pool.
-    Row {
-        issue: 335,
-        class: Bug::Correctness,
-        pin: "lw2-waiter-receive-finds-no-buffer",
-        profiles: &[],
-        obligation: 6,
-        rule: "a write command went to a peer at its share while a peer below its share waited",
-    },
 ];
 
 /// The index in `table` of the row that explains the suspect key `key` of

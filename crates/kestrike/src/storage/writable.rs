@@ -252,8 +252,6 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     extent: Extent,
     /// The write set and its staged buffers, from the first `receive` on.
     staging: Option<Staging<'a>>,
-    /// Whether the last `receive` returned `Ok` after a submit it made was refused for the call's budget.
-    budget_refused: bool,
     /// Whether the last `receive` returned `Ok` after a submit it made was refused, for the call's budget or by the volume.
     submit_refused: bool,
 }
@@ -558,7 +556,6 @@ fn revalidated<'s, 'a, P: Platform>(
                 object,
                 extent,
                 staging: None,
-                budget_refused: false,
                 submit_refused: false,
             })
         }
@@ -816,11 +813,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             .unwrap_or(0)
     }
 
-    /// Whether the last [`receive`](Self::receive) or [`receive_verified`](Self::receive_verified) returned `Ok` after a submit it made was refused for its budget, so a segment waits staged for a call with budget.
-    pub fn budget_refused(&self) -> bool {
-        self.budget_refused
-    }
-
     /// Whether the last [`receive`](Self::receive) or [`receive_verified`](Self::receive_verified) returned `Ok` after a submit it made was refused, for its budget or by the volume, so a segment waits staged for the next call, which retries it with or without new bytes.
     pub fn submit_refused(&self) -> bool {
         self.submit_refused
@@ -893,7 +885,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 let crc = volume.crc();
                 crc.from_zero(checksum, &crc.zero_run(input.len() as u64))
             });
-        self.budget_refused = false;
         self.submit_refused = false;
         if !volume.serves(self.storage) {
             return Err(ReceiveError::ForeignVolume);
@@ -1024,7 +1015,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             taken += count;
             // A refusal leaves its segment staged; the next call retries it before taking a byte.
             if at + count as u64 == end
-                && let Err(refusal) = flush(
+                && flush(
                     staging,
                     &mut self.reservation,
                     &self.record,
@@ -1033,8 +1024,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     received + count as u64,
                     budget,
                 )
+                .is_err()
             {
-                self.budget_refused = matches!(refusal, ReceiveError::Budget(_));
                 self.submit_refused = true;
                 break;
             }

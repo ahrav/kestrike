@@ -149,7 +149,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d39a54da9d11371a221acbf70c801a8bb065c78c591da7d4ecdd0353d4847f99"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d28ce20a93a3b40c4467e2405853c5fcac6978e5d74f5d94044497044c770a0d"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "ba01354523c25688e5162953924acf052d5638f9b23a16f80946391321cd6fb4"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY."
     },
@@ -167,8 +167,8 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "84e5ce04ce40a3b8354af445ce87cc1c3778a29ac4fe7b46b6695fd02f5ff0bd"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "470f0972b3ccdb579699d0ec055daa39c3261e4e7c3bf998079cf7f2492e7292"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "34b37dc4c5b838201c1ba71c639b83f3b9e0e7f76469ae5dab4f4823797af697"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"}
       ],
@@ -559,7 +559,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Submission => \"accepted-submission\","},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "7b5c5b0261bb1eec9d66ff8a15cd2648773213cf8011dbf58da08f9ed11e9506"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "470f0972b3ccdb579699d0ec055daa39c3261e4e7c3bf998079cf7f2492e7292"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "daf6ac0b56cdbae2dab190e00b5f547e6fb198e01ff9b756c7546c6c3b4a147e"}
       ],
       "note": "Abstraction: the issuer's durable write is atomic with issue. `Storage::begin_fill` grants the attempt its serial under the gate (`grant`, which refuses past the last serial and advances the next one), `WritableFill::receive_piece`, which `receive` and `receive_verified` enter, submits the record's segments and `Volume::write_at` submits each write under the tenure's session, the model's queued write of a new generation. The code's serial is volatile and restarts with each storage; uniqueness across a death comes from the session, persisted once per tenure by the restart, so a record's identity is its allocation, session and version, which the model's persisted last generation stands for."
