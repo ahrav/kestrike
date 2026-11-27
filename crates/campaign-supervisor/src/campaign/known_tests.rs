@@ -145,8 +145,7 @@ fn a_loss_in_a_warm_load_sibling_stays_a_new_suspect() {
 
 /// Each of these rows pins the one history that runs its defect's trigger.
 /// The sibling named beside it judges the same rule where the trigger is
-/// absent: `k9-promise-after-close` keeps no placement across the close,
-/// `ss2-peer-read-beside-three-commands` submits the peer's read at once,
+/// absent: `ss2-peer-read-beside-three-commands` submits the peer's read at once,
 /// `rs1-wide-unit-without-pass` publishes no checkpoint,
 /// `lw1-waiter-submit-accepted` has the device accept every submit, and
 /// `lw2-waiter-fragments-one-turn-later` refuses no receive for a buffer.
@@ -155,8 +154,7 @@ fn a_loss_in_a_warm_load_sibling_stays_a_new_suspect() {
 /// the row's obligation and rule.
 #[test]
 fn a_violation_in_a_sibling_without_the_trigger_stays_a_new_suspect() {
-    const SIBLINGS: [(u32, &[&str]); 5] = [
-        (298, &["k9-promise-after-close"]),
+    const SIBLINGS: [(u32, &[&str]); 4] = [
         (299, &["ss2-peer-read-beside-three-commands"]),
         (329, &["rs1-wide-unit-without-pass"]),
         (334, &["lw1-waiter-submit-accepted"]),

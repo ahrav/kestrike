@@ -6318,6 +6318,169 @@ fn a_prepare_that_placed_an_extent_and_then_finds_no_run_waits() {
     });
 }
 
+/// The additional-key claims `P_index` the shards of `storage` report.
+fn reserved_keys(storage: &Storage<TestPlatform>) -> usize {
+    (0..1 << 10)
+        .filter_map(|shard| storage.shard_report(crate::index::ShardIndex(shard)))
+        .map(|report| report.reserved)
+        .sum()
+}
+
+/// Begins a fill of key 2 on `storage` and promises its object of three
+/// extents, with no extent placed.
+fn promised(storage: &Storage<TestPlatform>) -> crate::storage::PlacingFill<'_, TestPlatform> {
+    let (metadata_len, body_len) = THREE_EXTENT_LENGTHS;
+    let lengths = (Some(metadata_len as usize), Some(body_len as usize));
+    let crate::storage::Decision::Admit(admitted) = storage.decide_admission(lengths.0, lengths.1)
+    else {
+        panic!("the caps admit the object");
+    };
+    assert_eq!(admitted.extents(), 3);
+    let placing = storage
+        .begin_fill(
+            &key(2),
+            crate::storage::CacheVersion(0),
+            3,
+            &mut WorkBudget::new(1 << 10),
+        )
+        .unwrap()
+        .promise_storage(
+            admitted,
+            lengths.0,
+            lengths.1,
+            &mut WorkBudget::new(1 << 20),
+        )
+        .unwrap();
+    assert_eq!(placing.placed(), 0);
+    placing
+}
+
+/// Where a closed owner answered a placement promised before its close.
+#[derive(Debug, PartialEq, Eq)]
+enum Answered {
+    /// The placement call refused, with no extent placed.
+    Placement(crate::storage::FillReserveError),
+    /// The placement call completed the placement and the shard hold
+    /// answered; a granted fill is aborted.
+    Hold(Result<(), crate::storage::FillReserveError>),
+}
+
+/// Runs `call`, a placement call, on `placing` with a funded budget; when it
+/// completes the placement, takes the shard hold. Asserts that a refused call
+/// leaves the escrowed charge as it stood, read before the abort refunds it,
+/// and that the additional-key claims stand as they were before the call.
+fn answered_after_close<'s>(
+    storage: &'s Storage<TestPlatform>,
+    mut placing: crate::storage::PlacingFill<'s, TestPlatform>,
+    call: fn(
+        &mut crate::storage::PlacingFill<'s, TestPlatform>,
+        &mut WorkBudget,
+    ) -> Result<bool, crate::storage::FillReserveError>,
+) -> Answered {
+    let claims = reserved_keys(storage);
+    let escrowed = storage.pool_report().unwrap().escrow_units;
+    let mut budget = WorkBudget::new(1 << 20);
+    let answer = match call(&mut placing, &mut budget) {
+        Ok(true) => Answered::Hold(
+            placing
+                .reserve_storage(3, &mut budget)
+                .map(crate::storage::WritableFill::abort),
+        ),
+        Ok(false) => panic!("a funded call places every extent or refuses"),
+        Err(refusal) => {
+            assert_eq!(placing.placed(), 0, "a refused call places nothing");
+            assert_eq!(
+                storage.pool_report().unwrap().escrow_units,
+                escrowed,
+                "a refused call leaves the escrowed charge as it stood: {refusal:?}"
+            );
+            placing.abort();
+            Answered::Placement(refusal)
+        }
+    };
+    assert_eq!(
+        reserved_keys(storage),
+        claims,
+        "the closed owner's answer keeps no additional-key claim: {answer:?}"
+    );
+    answer
+}
+
+/// A placement promised before `Owner::close` places no extent after it: a
+/// call short of one extent's steps refuses `BudgetExhausted` with nothing
+/// placed, as on an open owner, and a funded `place` refuses `Closed` with
+/// nothing placed and the additional-key claims and the escrowed charge as
+/// they stood.
+#[test]
+fn a_placement_promised_before_the_owner_closes_is_refused_closed_by_place() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        let mut placing = promised(scene.storage);
+        let charge = escrow(&scene);
+        assert!(charge > 0);
+        let _ = scene.owner.close(scene.turn * 100);
+        let short = placing.place_steps() - 1;
+        assert_eq!(
+            placing.place(&mut WorkBudget::new(short)),
+            Err(crate::storage::FillReserveError::BudgetExhausted)
+        );
+        assert_eq!(placing.placed(), 0);
+        assert_eq!(escrow(&scene), charge);
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::place),
+            Answered::Placement(crate::storage::FillReserveError::Closed)
+        );
+    });
+}
+
+/// A placement that waits for a free run when `Owner::close` runs is refused
+/// `Closed` by the `retry` that finds a run after it. While no run holds its
+/// extent the retry still refuses `PayloadFull`, the proven no-run refusal
+/// that precedes the gate; once three pins return and runs form, the retry
+/// refuses `Closed` with nothing placed and the additional-key claims and the
+/// escrowed charge as they stood.
+#[test]
+fn a_waiting_placement_is_refused_closed_by_retry_once_runs_form_after_the_owner_closes() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        let mut placing = promised(scene.storage);
+        assert_eq!(
+            placing.place(&mut WorkBudget::new(1 << 20)),
+            Err(crate::storage::FillReserveError::PayloadFull)
+        );
+        assert!(placing.waiting());
+        let _ = scene.owner.close(scene.turn * 100);
+        assert_eq!(
+            placing.retry(&mut WorkBudget::new(1 << 20)),
+            Err(crate::storage::FillReserveError::PayloadFull)
+        );
+        assert_eq!(placing.placed(), 0);
+        for pin in pins.drain(..3) {
+            pin.cancel().unwrap();
+        }
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::retry),
+            Answered::Placement(crate::storage::FillReserveError::Closed)
+        );
+        drop(pins);
+    });
+}
+
+/// A placement completed before `Owner::close` is refused its shard hold
+/// after it: `reserve_storage` refuses `Closed` with the additional-key
+/// claims as they stood.
+#[test]
+fn a_placement_completed_before_the_owner_closes_is_refused_closed_by_its_shard_hold() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        let mut placing = promised(scene.storage);
+        assert_eq!(placing.place(&mut WorkBudget::new(1 << 20)), Ok(true));
+        let _ = scene.owner.close(scene.turn * 100);
+        assert_eq!(
+            answered_after_close(scene.storage, placing, crate::storage::PlacingFill::place),
+            Answered::Hold(Err(crate::storage::FillReserveError::Closed))
+        );
+    });
+}
+
 /// Fragmentation held past the deadline ends the wait with storage pressure
 /// on the first polls at the deadline, counted once in the total, the payload
 /// part and `failed_other`, with the escrow refunded once and the waiter

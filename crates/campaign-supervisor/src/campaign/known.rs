@@ -74,18 +74,6 @@ pub struct Row {
 /// A row leaves `KNOWN` when its issue closes or when the fix that flips
 /// its pin to a pass merges.
 pub const KNOWN: &[Row] = &[
-    // A placement promised before the owner's close is granted its shard
-    // hold after it, since the hold reads the storage's cutoff and the
-    // owner's close leaves that cutoff open. The pin alone keeps a
-    // placement across the owner's close.
-    Row {
-        issue: 298,
-        class: Bug::Correctness,
-        pin: "k9-placement-across-close",
-        profiles: &[],
-        obligation: 2,
-        rule: "a fill admitted after the cache closed",
-    },
     // With a read share of one command, the command a device terminal frees
     // goes to a GET admitted in the same owner turn, so a read that already
     // waits stays unsubmitted while the demand lasts. The pin alone admits
