@@ -1560,7 +1560,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
     use super::hosts::Unknown;
     /// A scenario's name, the root it runs on and the check that runs it on a root.
     type Check = (&'static str, u64, fn(u64));
-    let checks: [Check; 65] = [
+    let checks: [Check; 71] = [
         (
             "settle",
             2,
@@ -1809,6 +1809,32 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         ("declared-three-control", 1, |root| {
             let rule = "a detector nominated while three declarations stood";
             host_tests::the_three_declarations_case_fails_without_the_brake_on(root, rule)
+        }),
+        (
+            "isolated-old-owner",
+            2,
+            super::successive_tests::isolated_on,
+        ),
+        (
+            "old-host-returns",
+            2,
+            super::successive_tests::returning_on,
+        ),
+        ("successor-stopped-before-preempt", 2, |root| {
+            super::successive_tests::stopped_on(root, false)
+        }),
+        ("successor-stopped-after-preempt", 2, |root| {
+            super::successive_tests::stopped_on(root, true)
+        }),
+        (
+            "third-host-recovery",
+            2,
+            super::successive_tests::third_host_on,
+        ),
+        ("successive-controls", 1, |root| {
+            let rule = "two competing writes of a shard record won: its owner changed at a version whose attempt is not above the version before it, a version's attempt is below the version before it, or a shard has other than one record history";
+            assert_eq!(super::oracles::SUCCESSIVE_TWO_WINNERS, rule);
+            super::successive_tests::successive_controls_on(root)
         }),
     ];
     for (name, root, check) in checks {

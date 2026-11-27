@@ -116,6 +116,7 @@ pub(crate) mod owners;
 pub(crate) mod plane;
 pub(crate) mod reconcile;
 pub(crate) mod restarting;
+pub(crate) mod successive;
 pub(crate) mod topology;
 pub(crate) mod volumes;
 pub(crate) mod waves;
@@ -138,6 +139,8 @@ mod repair_tests;
 mod restarting_tests;
 #[cfg(test)]
 mod serving_tests;
+#[cfg(test)]
+mod successive_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -327,11 +330,11 @@ pub(crate) enum Plant {
     /// its loop. The plant ignores the profile's index.
     ListingStorm,
     /// Inside reconciler 0's store window, loop 0's store reads its census `degraded::STORM` more times each tick.
-    /// In a restart or takeover cell, each owner-process incarnation inside its host's store window reads
+    /// In a restart, takeover or successive cell, each owner-process incarnation inside its host's store window reads
     /// its shard record `degraded::STORM` more times through its own reach. The plant ignores the profile's index.
     RequestStorm,
     /// In the first recovery window after reconciler 0's store window heals, loop 0's store reads its census
-    /// `degraded::STORM` more times each tick. In a restart or takeover cell, each owner-process
+    /// `degraded::STORM` more times each tick. In a restart, takeover or successive cell, each owner-process
     /// incarnation in the first recovery window of its host's store window reads its shard record `degraded::STORM`
     /// more times through its own reach. The plant ignores the profile's index.
     HealBurst,
@@ -353,10 +356,24 @@ pub(crate) enum Plant {
     /// While a zone's control plane is down, its loop's effect boundary takes one attach call on each tick the loop
     /// actuates. The plant ignores the profile's index.
     OutageCall,
-    /// After each owner-process incarnation, a restart or a takeover, of a restart or takeover cell that
+    /// After each owner-process incarnation, a restart or a takeover, of a restart, takeover or successive cell that
     /// ended refused or unread, the volume's reservation table logs one more Report; under store latency, the
     /// bring-up of the tenure an incarnation returned starts at once. The plant ignores the profile's index.
     DeviceAhead,
+    /// In a successive cell, once a write above s2's boot attempt committed, the store commits the competing write
+    /// of the other host through its `DoubleWin` arm (`Fleet::successive_round`). The plant ignores the profile's
+    /// index.
+    DoubleWinner,
+    /// In the isolated-owner cell, each deposed tenure's device completes the commands of its FILL and INVALIDATE
+    /// after its successor's preempt with no Reservation Conflict. The plant ignores the profile's index.
+    StaleDeviceEffect,
+    /// In the isolated-owner cell, the volume's reservation table takes each deposed tenure's registration back as
+    /// holder before the tenure's FILL and INVALIDATE, as a preempt that kept it would. The plant ignores the profile's
+    /// index.
+    SkippedPreempt,
+    /// In a stopped-successor cell, the fleet records an activation of the tenure the stopped takeover would have
+    /// returned, on the successor's host. The plant ignores the profile's index.
+    InterruptedActivation,
     /// The zone loops' deploy gates skip the APART rule of `failover::rollout::room` (the gate's own both-in-flight
     /// plant). The plant ignores the profile's index.
     BothInFlight,
@@ -384,7 +401,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 63] = [
+    pub(crate) const ALL: [Self; 67] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -440,6 +457,10 @@ impl Plant {
         Self::AckUnknown,
         Self::OutageCall,
         Self::DeviceAhead,
+        Self::DoubleWinner,
+        Self::StaleDeviceEffect,
+        Self::SkippedPreempt,
+        Self::InterruptedActivation,
         Self::BothInFlight,
         Self::RequestDropped,
         Self::UnrestartedHealthy,
@@ -508,6 +529,10 @@ impl Plant {
             Self::AckUnknown => 37,
             Self::OutageCall => 38,
             Self::DeviceAhead => 39,
+            Self::DoubleWinner => 46,
+            Self::StaleDeviceEffect => 47,
+            Self::SkippedPreempt => 48,
+            Self::InterruptedActivation => 49,
             Self::BothInFlight => 60,
             Self::RequestDropped => 61,
             Self::UnrestartedHealthy => 62,
@@ -912,6 +937,19 @@ impl Config {
         }
     }
 
+    /// Successive owners of s2's retained volume, as `cell` scripts them, on `small`; the third-host cell runs one
+    /// reconciler.
+    pub(crate) fn successive(root: u64, cell: successive::Cell) -> Self {
+        let scenario = Scenario::Successive(cell);
+        match cell.repairs() {
+            true => Self::repair(root, scenario),
+            false => Self {
+                scenario,
+                ..Self::small(root)
+            },
+        }
+    }
+
     pub(crate) fn takeover(root: u64, cell: restarting::Takeover) -> Self {
         Self {
             scenario: Scenario::Takeover(cell),
@@ -1201,7 +1239,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v48-kilo";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v49-successors";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3252,6 +3290,9 @@ impl<'c> Fleet<'c> {
         }
         if fleet.config.scenario.duty_faulted() {
             members.push(fleet.cells[hosts::DUTY_CELL].placement.owner);
+        }
+        if fleet.config.scenario.returns() {
+            members.extend(fleet.cells.iter().map(|cell| cell.placement.owner));
         }
         assert_eq!(
             members.len(),
@@ -5420,7 +5461,8 @@ pub(crate) const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
 
 /// The runs the worker's fleet report case runs, replays and prints a digest of, in its own process and in two fresh
 /// ones, on every pull request and push: each pin costs that path four runs with their replays. One restart cell and
-/// one takeover cell stand here for the owner-path cells; [`REPLAYED`] holds the other six.
+/// one takeover cell stand here for the owner-path cells; [`REPLAYED`] holds the other six and the five
+/// successive-owner cells.
 /// The deploy wave and the planned handoff stand here on root 2: the gate, the deploy phase, the request sink and the
 /// duties' planned exit run in no other pinned run.
 pub(crate) const PINNED: [Pinned; 10] = [
@@ -5446,7 +5488,7 @@ pub(crate) const PINNED: [Pinned; 10] = [
 
 /// The owner-path cells that the scheduled tier's pinned check runs, replays and runs again to one digest in one
 /// process, beside the pins of its root ([`pinned_runs`] with a root).
-pub(crate) const REPLAYED: [Pinned; 6] = [
+pub(crate) const REPLAYED: [Pinned; 11] = [
     (
         "restart-outage",
         |root| Config::restart(root, restarting::Cell::Outage),
@@ -5475,6 +5517,31 @@ pub(crate) const REPLAYED: [Pinned; 6] = [
     (
         "takeover-cas-unknown-committed",
         |root| Config::takeover(root, restarting::Takeover::Unknown { commit: true }),
+        2,
+    ),
+    (
+        "isolated-old-owner",
+        |root| Config::successive(root, successive::Cell::Isolated),
+        2,
+    ),
+    (
+        "old-host-returns",
+        |root| Config::successive(root, successive::Cell::Returning),
+        2,
+    ),
+    (
+        "successor-stopped-before-preempt",
+        |root| Config::successive(root, successive::Cell::Interrupted { preempted: false }),
+        2,
+    ),
+    (
+        "successor-stopped-after-preempt",
+        |root| Config::successive(root, successive::Cell::Interrupted { preempted: true }),
+        2,
+    ),
+    (
+        "third-host-recovery",
+        |root| Config::successive(root, successive::Cell::ThirdHost),
         2,
     ),
 ];
@@ -5509,7 +5576,7 @@ pub(crate) fn pins(only: Option<u64>) -> impl Iterator<Item = Pinned> {
 }
 
 /// Runs each run of [`pins`] through `first` and replays it, and returns one digest line per run. The fast tier runs
-/// root 1, the scheduled tier root 2 with the six cells of [`REPLAYED`], and the worker every row of [`PINNED`].
+/// root 1, the scheduled tier root 2 with the eleven cells of [`REPLAYED`], and the worker every row of [`PINNED`].
 ///
 /// # Errors
 ///

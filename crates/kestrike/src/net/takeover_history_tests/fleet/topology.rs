@@ -130,6 +130,39 @@ impl Placing {
 }
 
 impl Shape {
+    /// The placement a fixed layout gives shard `i`, as [`Topology::draw`] builds it: the shard's number and volume
+    /// by its index, and the zone and members the layout seeds as its owner and standby. `None` for a drawn layout
+    /// and past the shape's last shard.
+    pub(crate) fn seeded(&self, i: usize) -> Option<Placement> {
+        self.placing.counts()?;
+        if i >= self.shards as usize {
+            return None;
+        }
+        let (zone, (owner, standby)) = self.placing.fixed(i);
+        let number = i as u32 + 1;
+        Some(Placement {
+            shard: Shard::new(number)?,
+            zone,
+            volume: VolumeId::new(&format!("vol-0f{number:015x}"))?,
+            owner,
+            standby,
+        })
+    }
+
+    /// The host of member `member`, as [`Topology::draw`] numbers the members: zone by zone, each zone's hosts in
+    /// order from 1 above a thousand times the zone. `None` past the shape's last member.
+    pub(crate) fn host_of(&self, member: usize) -> Option<Host> {
+        let mut first = 0usize;
+        for zone in 1..=self.zones {
+            let hosts = self.placing.zone_hosts(self, zone) as usize;
+            if member < first + hosts {
+                return Host::new(u64::from(zone) * 1000 + (member - first) as u64 + 1);
+            }
+            first += hosts;
+        }
+        None
+    }
+
     /// The hosts of every zone together.
     pub(crate) fn members(&self) -> u32 {
         let hosts = (1..=self.zones).map(|zone| self.placing.zone_hosts(self, zone));

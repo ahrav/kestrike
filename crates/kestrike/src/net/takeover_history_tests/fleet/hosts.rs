@@ -46,7 +46,7 @@ pub(crate) const REPORT_ROUNDS: u64 = 10;
 pub(crate) const TAIL_ROUNDS: u64 = 60;
 pub(super) const HORIZON_ROUNDS: u64 = 4_000;
 pub(crate) const HANDOFF_GRACE_ROUNDS: u64 = 100;
-const PAUSE_ROUNDS: u64 = 240;
+pub(super) const PAUSE_ROUNDS: u64 = 240;
 const DETECT_HOSTS: usize = 12;
 /// The attachment slots of every fleet instance.
 const ATTACH_SLOTS: u64 = 64;
@@ -240,6 +240,8 @@ pub(crate) enum Scenario {
     /// H0 crashes once every owner acknowledged its workload, and H5's takeover of s2 meets the cell's store fault
     /// (`restarting::Takeover`).
     Takeover(super::restarting::Takeover),
+    /// Successive owners of s2's retained volume, as the cell (`successive::Cell`) scripts them.
+    Successive(super::successive::Cell),
 }
 
 /// What a wave scenario adds to the plain wave.
@@ -419,6 +421,7 @@ impl Scenario {
             Self::ServingUnknown => 45,
             Self::Restart(_) => 46,
             Self::Takeover(_) => 47,
+            Self::Successive(_) => 48,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -429,6 +432,7 @@ impl Scenario {
             Self::HandoffFault(fault) => fault.code(),
             Self::Restart(cell) => cell.code(),
             Self::Takeover(cell) => cell.code(),
+            Self::Successive(cell) => cell.code(),
             _ => 0,
         };
         [code, cell]
@@ -440,6 +444,9 @@ impl Scenario {
 
     /// Whether reconciler actors run.
     pub(crate) fn repairs(self) -> bool {
+        if let Self::Successive(cell) = self {
+            return cell.repairs();
+        }
         !matches!(
             self,
             Self::Restarts
@@ -460,6 +467,13 @@ impl Scenario {
                 | Self::Restart(_)
                 | Self::Takeover(_)
         )
+    }
+
+    pub(crate) fn successive_cell(self) -> Option<super::successive::Cell> {
+        match self {
+            Self::Successive(cell) => Some(cell),
+            _ => None,
+        }
     }
 
     pub(crate) fn takeover_cell(self) -> Option<super::restarting::Takeover> {
@@ -543,9 +557,17 @@ impl Scenario {
         };
         // The faulted boot tenure of a store-result scenario reruns on its host once its duties end at their exit.
         let rerun = u32::from(self.duty_faulted());
+        // A returning host restarts each shard it held on a slot of its own, beside the tenure its crash dropped.
+        let returned = if self.returns() { shape.shards } else { 0 };
         (shape.shards.saturating_mul(2))
             .saturating_add(repair)
             .saturating_add(rerun)
+            .saturating_add(returned)
+    }
+
+    /// Whether the scenario's crashed owner returns to restart its shards, which takes one more slot per shard.
+    pub(crate) fn returns(self) -> bool {
+        self == Self::Successive(super::successive::Cell::Returning)
     }
 
     /// Whether the tenures' serving duties take planned requests: built with a capture policy, a link and the
@@ -647,6 +669,9 @@ impl Scenario {
             | Self::OwnerPause
             | Self::OwnerIsolation => verdict != "settle or blocker",
             Self::Restart(_) | Self::Takeover(_) => {
+                !matches!(verdict, "settle or blocker" | "untouched shards")
+            }
+            Self::Successive(cell) if !cell.repairs() => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
             Self::Settle
@@ -767,6 +792,7 @@ impl Scenario {
             }
             Self::Restart(cell) => restart_script(cell),
             Self::Takeover(cell) => takeover_script(cell),
+            Self::Successive(cell) => super::successive::script(cell),
             Self::ZoneLoss => vec![zone(Trigger::When(booted))],
             Self::ZoneImpaired => {
                 let impair = |at| Episode {
@@ -1018,7 +1044,7 @@ fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
 
 /// H5, the standby of [`TAKEN`]'s shard, whose takeover a takeover cell faults.
 pub(crate) const TAKER: usize = 5;
-/// The cell of the shard H5 takes over from H0 in a takeover cell, H0's third shard.
+/// The cell of the shard H5 takes over from H0 in a takeover cell: s2, H0's third shard, whose shard number is 3.
 pub(crate) const TAKEN: usize = 2;
 
 fn takeover_script(cell: super::restarting::Takeover) -> Vec<Episode> {
@@ -1055,7 +1081,7 @@ fn restart_healed(fleet: &Fleet<'_>) -> bool {
     healed.is_some_and(|healed| fleet.round - fleet.host_start >= healed)
 }
 
-fn acknowledged_on_h0(fleet: &Fleet<'_>) -> bool {
+pub(super) fn acknowledged_on_h0(fleet: &Fleet<'_>) -> bool {
     let mut owned = fleet
         .cells
         .iter()
@@ -1542,6 +1568,13 @@ pub(crate) const UNKNOWN_TAKEOVER_CAS: &str = "witness unknown-takeover-cas miss
 pub(crate) const TAKEOVER_LINEAGE: &str = "witness lineage-restart-after-unknown-cas missing";
 pub(crate) const TAKEOVER_STANDBY: &str = "witness standby-wait-after-lost-cas missing";
 pub(crate) const FIRST_TAKEOVER_REQUEST: &str = "witness first-takeover-request missing";
+pub(crate) const DEPOSED_OFFERED: &str = "witness deposed-offered missing";
+pub(crate) const RESERVATION_CONFLICT: &str = "witness reservation-conflict missing";
+pub(crate) const RETURN_BEFORE_COMMIT: &str = "witness return-before-commit missing";
+pub(crate) const RETURN_AFTER_COMMIT: &str = "witness return-after-commit missing";
+pub(crate) const STOPPED_BEFORE_PREEMPT: &str = "witness successor-stopped-before-preempt missing";
+pub(crate) const STOPPED_AFTER_PREEMPT: &str = "witness successor-stopped-after-preempt missing";
+pub(crate) const THIRD_HOST: &str = "witness third-host missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -2286,6 +2319,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         }
         Scenario::Restart(cell) => super::oracles::restart_witnesses(report, cell),
         Scenario::Takeover(cell) => super::oracles::takeover_witnesses(report, cell),
+        Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
     };
     if let Some(failed) = super::oracles::degraded(report) {
         return failed;
@@ -4049,6 +4083,7 @@ impl<'c> Fleet<'c> {
         // owner, and the period's CAS-BEFORE-DEVICE assertion fails.
         let early = self.config.planted_at(Plant::EarlyDevice, at);
         self.planted |= early;
+        self.successive_arm(at, member);
         let ground = slots.take(member);
         let start = self.restart_start((at, member), true);
         // The period's client reaches the store as the host's owner process for the cell does. It keeps the records
@@ -4133,6 +4168,7 @@ impl<'c> Fleet<'c> {
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);
+                self.successive_stopped(at, member, pair);
                 let start = self.restart_start((at, member), false);
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
@@ -4249,6 +4285,7 @@ impl<'c> Fleet<'c> {
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
             self.deposed.push((at, self.cells[at].holder));
+            self.successive_deposed(live, at);
         }
         let serving_own = self.serves_own(live, member);
         self.log.loads_beside_service += u32::from(serving_own);

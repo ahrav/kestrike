@@ -1,10 +1,10 @@
-//! The owner-process incarnations of the restart and takeover cells. A restart cell ([`Cell`]) crashes H3
+//! The owner-process incarnations of the restart, takeover and successive cells. A restart cell ([`Cell`]) crashes H3
 //! and faults the store requests of its owner process while it restarts s3: an outage, latency, a bump whose reply is
 //! unknown and whose write committed or was lost, or a store-kill arm. A takeover cell ([`Takeover`]) crashes H0 and
 //! faults H5's takeover of H0's third shard the same ways. Each run of a host's owner process for a shard, a restart
 //! or a takeover, sends its store requests through the host's owner actor ([`owner_actor`]), and [`RestartLog`] holds
 //! one [`Incarnation`] for each run: the requests it sent by key, the reservation commands it logged and how it
-//! ended. `oracles::restart_verdict` and `oracles::takeover_verdict` judge that log.
+//! ended. `oracles::restart_verdict`, `oracles::takeover_verdict` and `oracles::successive_verdict` judge that log.
 
 use crate::failover::report::{RecoveryCheck, RecoveryRefusal, RecoveryStatus, StoreClass};
 use crate::failover::retire::Target;
@@ -222,7 +222,7 @@ impl Ending {
     }
 }
 
-/// One run of a host's owner process for a shard in a restart or takeover cell: whether it ran as a
+/// One run of a host's owner process for a shard in a restart, takeover or successive cell: whether it ran as a
 /// takeover, the round since the hosts started at which it began, its shard and host, `from`, the shard record's
 /// attempt count before the run, the requests the owner actor sent on each key during it, the reservation commands the
 /// volume's table logged during it, and how it ended.
@@ -372,10 +372,14 @@ impl Closed {
 }
 
 impl Fleet<'_> {
-    /// Whether the run logs its owner-process incarnations: a restart or takeover cell.
+    /// Whether the run logs its owner-process incarnations: a restart, takeover or successive cell.
     pub(super) fn restarting(&self) -> bool {
         let scenario = self.config.scenario;
-        scenario.restart_cell().is_some() || scenario.takeover_cell().is_some()
+        let cells = [
+            scenario.restart_cell().is_some(),
+            scenario.takeover_cell().is_some(),
+        ];
+        cells.contains(&true) || scenario.successive_cell().is_some()
     }
 
     /// The store client of `member`'s owner process for cell `at`: [`Fleet::owner_store`] over the host's watermark
@@ -444,8 +448,8 @@ impl Fleet<'_> {
         sent.filter(|(_, sent)| *sent != Sent::default()).collect()
     }
 
-    /// Begins the log of an incarnation of `member`'s owner process for cell `at`, `None` outside a restart or
-    /// takeover cell. It clears the owner actor's latency charge, so the charge read after the
+    /// Begins the log of an incarnation of `member`'s owner process for cell `at`, `None` outside a restart,
+    /// takeover or successive cell. It clears the owner actor's latency charge, so the charge read after the
     /// incarnation is of its own requests, and samples the actor's counts, the reservation log's length and the
     /// shard record's attempt and page counts.
     pub(super) fn restart_start(
@@ -650,7 +654,7 @@ impl Fleet<'_> {
         }
     }
 
-    /// The request-storm and heal-burst plants of a restart or takeover cell: an owner-process
+    /// The request-storm and heal-burst plants of a restart, takeover or successive cell: an owner-process
     /// incarnation, a restart or a takeover, inside its host's store window, or in that window's first recovery
     /// window, reads its shard record [`STORM`](super::degraded::STORM) more times through its own reach.
     fn restart_storm(&mut self, at: usize, member: usize) {

@@ -1319,8 +1319,9 @@ fn window_verdict(
 }
 
 /// The dependency-fault judgments of a run, in order. A request count above [`COUNT_CEILING`] fails [`UNCOUNTED`]
-/// ([`ranged`]), and so does a window or control-plane outage that closes before it fired ([`unclosed`]). Then a restart or takeover cell's judgment of its owner-process incarnations
-/// ([`restart_verdict`], [`takeover_verdict`]), which runs in a cell with no store window too, over the whole run.
+/// ([`ranged`]), and so does a window or control-plane outage that closes before it fired ([`unclosed`]). Then a
+/// restart, takeover or successive cell's judgment of its owner-process incarnations ([`restart_verdict`],
+/// [`takeover_verdict`], [`successive_verdict`]), which runs in a cell with no store window too, over the whole run.
 /// Then, in a run with a control-plane or store window: a control-plane window of a zone its script fires no outage
 /// for, by [`UNSCRIPTED`] ([`unscripted_plane`]); each control-plane window's contract and listing bound
 /// (`plane_verdict`); each store window's request bounds for the reconcilers it faults (`window_verdict`); each
@@ -1330,13 +1331,14 @@ fn window_verdict(
 /// does not count, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an enrolled standby,
 /// by [`UNRECOVERED`]. The request bound is one request per intended operation of each tick, read from the
 /// reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run that is
-/// neither a restart nor a takeover cell and has no window; `hosts::expected` tells the two apart by the scenario's
+/// neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two apart by the scenario's
 /// witnesses.
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
     }
-    if let Some(failed) = restart_verdict(report).or_else(|| takeover_verdict(report)) {
+    let failed = restart_verdict(report).or_else(|| takeover_verdict(report));
+    if let Some(failed) = failed.or_else(|| successive_verdict(report)) {
         return Some(failed);
     }
     let log = &report.degraded;
@@ -3377,4 +3379,830 @@ pub(crate) fn takeover_witnesses(
         }
     }
     witnesses
+}
+
+pub(crate) const SUCCESSIVE_TWO_WINNERS: &str = "two competing writes of a shard record won: its owner changed at a version whose attempt is not above the version before it, a version's attempt is below the version before it, or a shard has other than one record history";
+pub(crate) const SUCCESSIVE_DEPOSED_ACK: &str =
+    "a deposed tenure published a FILL or acknowledged an INVALIDATE after its successor's preempt";
+pub(crate) const SUCCESSIVE_STALE: &str =
+    "a deposed tenure's device command after its successor's preempt changed the volume's media";
+pub(crate) const SUCCESSIVE_LOSER: &str = "an incarnation of a host other than the last owner the shard record names logged a reservation command or returned a tenure after the old host's crash";
+pub(crate) const SUCCESSIVE_INTERRUPTED: &str = "the shard activated a tenure other than the one its successor's next incarnation returned, or that incarnation did not bump the takeover's record once through its arm's commands";
+pub(crate) const SUCCESSIVE_STOPPED: &str = "a stopped takeover ended other than refused at its cell's check, logged reservation commands other than those through the one its device failed, or its next incarnation found other records or another table than those commands left";
+pub(crate) const SUCCESSIVE_COLD: &str = "a successor recovered s2 other than warm, or on a generation or volume other than its boot owner's";
+pub(crate) const SUCCESSIVE_MINTED: &str = "an incarnation returned a tenure of s2 that s2 did not activate, that no version of its record names or that no bump of a record naming its host by that incarnation through its arm's commands produced, s2's record ends at another target than the last one returned, s2 activated a tenure after its boot tenure that no incarnation returned or activated one twice, or s2 did not activate its seeded boot tenure once and first";
+pub(crate) const SUCCESSIVE_SEEDED: &str = "a shard row of a successive cell holds another placement than its layout gives its index, or another owner or standby host than the layout gives the seeded members";
+pub(crate) const SUCCESSIVE_BOUND: &str = "an owner process of a successive cell sent more requests of a record in one incarnation than its intended operations, its store actor sent a request outside an incarnation, or an incarnation names another host than its store actor's";
+
+/// The reservation commands of a takeover whose device failed after its compare-and-swap, through the failed one:
+/// the lineage preempt, or with `preempted` the Report after it.
+pub(crate) fn stopped_commands(preempted: bool) -> &'static [&'static str] {
+    match preempted {
+        false => &["report", "register", "lineage"],
+        true => &["report", "register", "lineage", "report"],
+    }
+}
+
+/// The reservation commands of the incarnation that follows a stopped takeover on its host: the restart's lineage
+/// arm when the takeover stopped at its preempt, or with `preempted` the restart's own preempt, between both Reports.
+pub(crate) fn resumed_commands(preempted: bool) -> &'static [&'static str] {
+    match preempted {
+        false => &["report", "lineage", "report"],
+        true => &["report", "preempt", "report"],
+    }
+}
+
+/// The boot tenure of s2 and its host ([`seeded_boot_of`]).
+pub(crate) fn seeded_boot(report: &super::Report) -> Option<(Tenure, u64)> {
+    seeded_boot_of(report, super::hosts::TAKEN as u32 + 1)
+}
+
+/// The boot tenure of shard number `shard` and its host, from the first version of the shard's record history: the
+/// seeded record's owner, the host the configured shape gives the member the shard's placement seeds as its owner
+/// (`Shape::host_of`), serves one attempt above it. `None` in a report with no history of the shard or whose first
+/// version names another owner.
+pub(crate) fn seeded_boot_of(report: &super::Report, shard: u32) -> Option<(Tenure, u64)> {
+    let histories = report.evidence.histories.iter();
+    let (_, versions) = histories.into_iter().find(|(at, _)| at.get() == shard)?;
+    let mut cells = report.shards.iter();
+    let cell = cells.find(|cell| cell.placement.shard.get() == shard)?;
+    let owner = report.config.shape.host_of(cell.placement.owner)?;
+    let seed = versions.first().filter(|seed| seed.owner == owner)?;
+    let boot = Tenure {
+        g: seed.generation.get(),
+        a: 2 * (u64::from(seed.attempts) + 1),
+    };
+    Some((boot, seed.owner.get()))
+}
+
+/// The tenure and target `of` returned by one bump of its shard record: it logged `commands`, wrote the shard record
+/// once after at least one counted read of it, left it one attempt above the count it read, and returned a target
+/// of its own host at that attempt and the tenure that target names. `None` for every other incarnation.
+fn bumped_once(
+    of: &super::restarting::Incarnation,
+    commands: &[&str],
+) -> Option<(Tenure, crate::failover::retire::Target)> {
+    // The rows of the incarnation's own shard record: at least one counted read, and one write.
+    let record = (of.sent.iter()).filter(
+        |(key, _)| matches!(key, crate::storage::store::Key::Shard(at) if at.get() == of.shard),
+    );
+    let (read, writes) = record.fold((false, 0u64), |(read, writes), (_, sent)| {
+        (read || sent.reads > 0, writes.saturating_add(sent.writes))
+    });
+    let target = of.returned?;
+    let above = of.from.checked_add(1)?;
+    let bumped = read
+        && of.to == above
+        && target.attempts == above
+        && target.owner.get() == of.host
+        && writes == 1
+        && of.commands == commands;
+    match of.ending {
+        super::restarting::Ending::Tenure { tenure, .. }
+            if bumped && tenure == super::owners::tenure_at(target) =>
+        {
+            Some((tenure, target))
+        }
+        _ => None,
+    }
+}
+
+/// The judgment of a successive cell (`successive::Cell`), `None` in every other scenario. In order: each shard row
+/// holds the placement its fixed layout gives its index (`Shape::seeded`) and the hosts the configured shape gives
+/// the seeded owner and standby, by [`SUCCESSIVE_SEEDED`]; in every placed shard's one record history, which holds a
+/// version and versions of that shard alone, an owner change raises the attempt and no version's attempt lies below
+/// the version before it, by [`SUCCESSIVE_TWO_WINNERS`]; in the isolated-owner cell no deposed tenure published its
+/// FILL or acknowledged its INVALIDATE, by [`SUCCESSIVE_DEPOSED_ACK`], and none changed the volume's media, by
+/// [`SUCCESSIVE_STALE`]; in the returning cell every incarnation after H0's crash of a host other than the last owner
+/// its shard record names logged no reservation command and acquired no tenure, whether its bring-up opened a
+/// session, opened none or the fleet dropped it, by [`SUCCESSIVE_LOSER`]; in a stopped-successor cell the stopped
+/// takeover logged the commands through its failed one and no other, and its next incarnation found the takeover's
+/// record and the table those commands left, by [`SUCCESSIVE_STOPPED`], and s2 activated, after its boot tenure, the
+/// one tenure the successor's next incarnation returned, by [`SUCCESSIVE_INTERRUPTED`]; the tenures the incarnations
+/// of s2 returned are the tenures s2 activated after its boot tenure, each on its incarnation's host, each activated
+/// once and none with the boot tenure's generation and attempt, every incarnation that acquired a tenure logged the
+/// target it returned, which a version of s2's record names and one bump of the record by that incarnation produced
+/// (`wrote_record`, one attempt above the count it read, a version naming its host owner for a restart and standby
+/// for a takeover, under its own host, with the reservation commands of its arm), a served tenure being that
+/// target's, s2's record ends at the last target returned, and s2 activated its seeded boot tenure once and first,
+/// the tenure of the seeded record under the owner its placement seeds ([`seeded_boot_of`]), by
+/// [`SUCCESSIVE_MINTED`]; every recovery of s2 after its boot tenure swept its whole retained set under the boot
+/// record's generation and volume, the volume of s2's placement, by [`SUCCESSIVE_COLD`]; and every owner actor's
+/// requests over the whole run lie inside its logged incarnations, each within its intended operations
+/// (`restart_span` over the whole run), the restart that follows a takeover stopped after its preempt read the volume
+/// record and the shard record within its own-preempt arm's counts, and every incarnation names the host of its store
+/// actor, the host the configured shape gives that actor's member (`Shape::host_of`), by [`SUCCESSIVE_BOUND`]. The
+/// whole-run bound fails a row that counts more stopped requests than requests, and [`degraded`] fails a count above
+/// [`COUNT_CEILING`] before this judgment sums a row.
+///
+/// [`SUCCESSIVE_STOPPED`] requires one takeover of s2 that returned no tenure, reads the one found state the run
+/// logged and requires the stopped takeover to end refused at its cell's check, the preempt or the Report after it,
+/// with no store class and no held tenure. It checks the takeover's shard, and the found record is a version of s2's
+/// record history, whose versions are records of s2, that names the takeover's host owner one attempt above the
+/// record the takeover read, with no standby, and the takeover wrote it: it read the volume record and the shard
+/// record, wrote the shard record once (`wrote_record`) and left the found record's attempt count. The takeover's own
+/// pair is the one the volume record enrolls for its host, the record enrolls the boot owner under another pair on
+/// either side of the preempt, and the other pair before preemption is that one. Before preemption, the takeover pair
+/// and one other pair are registered, and the other pair holds the reservation. After preemption, the takeover pair
+/// is the sole registrant and holder. [`SUCCESSIVE_INTERRUPTED`] reads the shard's next incarnation as the
+/// successor's when it runs on the stopped takeover's host, and requires s2's one later activation to be that
+/// incarnation's tenure on that host. That incarnation sent its volume-record requests to the found record's active
+/// volume alone, read the found record's attempt count, wrote the shard record once, left it one attempt higher,
+/// returned a tenure of that attempt with a target of the found record's generation and owner, and logged
+/// [`resumed_commands`]; the stopped-successor witness requires it to be a restart. The boot tenure is
+/// [`seeded_boot`]'s. [`SUCCESSIVE_COLD`] judges every recovery other than the boot tenure's, and also requires a
+/// recovery of the same tenure and host for every activation of s2 other than the boot tenure's, one for each and no
+/// other. Each recovery it judges is of the boot tenure's generation, and every incarnation of s2 that acquired a
+/// tenure sent its volume-record requests, at least one, to the seeded record's active volume alone. The next
+/// incarnation's bump is [`bumped_once`]'s.
+pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
+    use super::restarting::Ending;
+    use super::successive::Cell;
+    let cell = report.config.scenario.successive_cell()?;
+    let restarts = &report.degraded.restarts;
+    // Each shard row holds the placement its fixed layout gives the shard at its index (shard, zone, volume and
+    // the members seeded as owner and standby) and the hosts the configured shape gives those members. The rules
+    // below read the seeded owner, standby and volume from these rows.
+    let shape = &report.config.shape;
+    let unseeded = report.shards.iter().enumerate().find(|(at, cell)| {
+        let placed = shape.seeded(*at);
+        let hosts = placed.and_then(|placed| {
+            Some((shape.host_of(placed.owner)?, shape.host_of(placed.standby)?))
+        });
+        placed != Some(cell.placement) || hosts != Some((cell.owner, cell.standby))
+    });
+    if let Some((at, cell)) = unseeded {
+        let row = format!(
+            "row {at}: owner {} standby {}",
+            cell.owner.get(),
+            cell.standby.get()
+        );
+        return Some(fail(SUCCESSIVE_SEEDED, row));
+    }
+    // One history holds every version of a shard's record, so adjacent versions are every pair of successive
+    // writes, and every placed shard has its history.
+    let mut shards = BTreeSet::new();
+    let doubled = (report.evidence.histories.iter()).find(|(shard, _)| !shards.insert(shard.get()));
+    if let Some((shard, _)) = doubled {
+        let at = format!("shard {} has two histories", shard.get());
+        return Some(fail(SUCCESSIVE_TWO_WINNERS, at));
+    }
+    let placed: BTreeSet<u32> = (report.shards.iter())
+        .map(|cell| cell.placement.shard.get())
+        .collect();
+    // A history that holds no version is no history of its shard.
+    let shards: BTreeSet<u32> = (report.evidence.histories.iter())
+        .filter(|(_, versions)| !versions.is_empty())
+        .map(|(shard, _)| shard.get())
+        .collect();
+    if shards != placed {
+        let at = format!("histories of shards {shards:?}, placements of {placed:?}");
+        return Some(fail(SUCCESSIVE_TWO_WINNERS, at));
+    }
+    for (shard, versions) in &report.evidence.histories {
+        // Each version is a record of the shard its history is filed under.
+        if let Some(other) = versions.iter().find(|version| version.shard != *shard) {
+            let at = format!(
+                "the history of shard {} holds a version of shard {}",
+                shard.get(),
+                other.shard.get()
+            );
+            return Some(fail(SUCCESSIVE_TWO_WINNERS, at));
+        }
+        // An owner change raises the attempt count, and no version's count lies below the version before it.
+        let raced = versions.windows(2).find(|pair| {
+            let changed = pair[0].owner != pair[1].owner;
+            pair[1].attempts < pair[0].attempts || (changed && pair[1].attempts == pair[0].attempts)
+        });
+        if let Some(pair) = raced {
+            let at = format!(
+                "shard {} attempt {} to {}",
+                shard.get(),
+                pair[0].attempts,
+                pair[1].attempts
+            );
+            return Some(fail(SUCCESSIVE_TWO_WINNERS, at));
+        }
+    }
+    let log = &report.degraded.successive;
+    if cell == Cell::Isolated {
+        let acknowledged = log
+            .deposed
+            .iter()
+            .find(|of| of.published || of.acknowledged);
+        if let Some(of) = acknowledged {
+            return Some(fail(
+                SUCCESSIVE_DEPOSED_ACK,
+                format!("shard {} {:?}", of.shard, of.tenure),
+            ));
+        }
+        if let Some(of) = log.deposed.iter().find(|of| of.changed) {
+            return Some(fail(
+                SUCCESSIVE_STALE,
+                format!("shard {} {:?}", of.shard, of.tenure),
+            ));
+        }
+    }
+    let shard = super::hosts::TAKEN as u32 + 1;
+    let incarnations = &report.degraded.restarts.incarnations;
+    // An incarnation acquired a tenure when its ending says so, whether its bring-up opened a session, opened none
+    // or the fleet dropped the tenure, or when it logged a returned target.
+    let acquired = |of: &super::restarting::Incarnation| {
+        let ended = matches!(
+            of.ending,
+            Ending::Tenure { .. } | Ending::Unopened | Ending::Discarded
+        );
+        ended || of.returned.is_some()
+    };
+    // Whether every volume-record request of `of`, at least one, went to the record of volume `active`. A row that
+    // counts no read and no write is no request.
+    let on_volume = |of: &super::restarting::Incarnation,
+                     active: crate::failover::records::VolumeId| {
+        let mut volumes = (of.sent.iter())
+            .filter(|(_, sent)| sent.reads > 0 || sent.writes > 0)
+            .filter_map(|(key, _)| match key {
+                crate::storage::store::Key::Volume(volume) => Some(*volume),
+                _ => None,
+            })
+            .peekable();
+        volumes.peek().is_some() && volumes.all(|volume| volume == active)
+    };
+    let last_owner = |of: u32| {
+        let versions = report
+            .evidence
+            .histories
+            .iter()
+            .find(|(at, _)| at.get() == of);
+        versions
+            .and_then(|(_, versions)| versions.last())
+            .map(|record| record.owner.get())
+    };
+    if cell == Cell::Returning {
+        // Every restart and takeover the log holds ran after H0's crash, the cell's first episode, so the rule
+        // judges each one.
+        let lost = incarnations.iter().find(|of| {
+            let other = last_owner(of.shard).is_some_and(|owner| owner != of.host);
+            other && (!of.commands.is_empty() || acquired(of))
+        });
+        if let Some(of) = lost {
+            let at = format!(
+                "round {} shard {} host {}: {:?}",
+                of.round, of.shard, of.host, of.commands
+            );
+            return Some(fail(SUCCESSIVE_LOSER, at));
+        }
+    }
+    let activated: Vec<_> = (report.evidence.activations.iter())
+        .filter(|(of, ..)| of.get() == shard)
+        .map(|(_, tenure, host)| (*tenure, host.get()))
+        .collect();
+    // The boot tenure is the seeded record's, whatever the order of the report's activations and recoveries.
+    let boot = seeded_boot(report);
+    if boot.is_none() {
+        // The cell rules below read s2's activations against its boot tenure, which the seeded record gives under
+        // the owner the placement seeds.
+        let at = format!("shard {shard}: no seeded record of the placement's owner");
+        return Some(fail(SUCCESSIVE_MINTED, at));
+    }
+    let later: Vec<_> = (activated.iter().copied())
+        .filter(|of| Some(*of) != boot)
+        .collect();
+    let versions = report
+        .evidence
+        .histories
+        .iter()
+        .find(|(at, _)| at.get() == shard);
+    let old = report.shards[super::hosts::TAKEN].owner.get();
+    if let Cell::Interrupted { preempted } = cell {
+        // One takeover of s2 stops in the cell: a second takeover that returned no tenure fails the rule.
+        let stops: Vec<usize> = (incarnations.iter().enumerate())
+            .filter(|(_, of)| {
+                of.shard == shard && of.takeover && !matches!(of.ending, Ending::Tenure { .. })
+            })
+            .map(|(at, _)| at)
+            .collect();
+        if stops.len() > 1 {
+            return Some(fail(SUCCESSIVE_STOPPED, format!("stopped at {stops:?}")));
+        }
+        let stopped = stops.first().copied();
+        let through = stopped_commands(preempted);
+        let refused = Ending::Refused {
+            check: Some(match preempted {
+                false => crate::failover::report::RecoveryCheck::Preempt,
+                true => crate::failover::report::RecoveryCheck::SecondReport,
+            }),
+            store: None,
+            held: None,
+        };
+        if let Some(of) = stopped
+            .map(|at| &incarnations[at])
+            .filter(|of| of.commands != through || of.ending != refused)
+        {
+            return Some(fail(
+                SUCCESSIVE_STOPPED,
+                format!("round {}: {:?} {:?}", of.round, of.commands, of.ending),
+            ));
+        }
+        // One takeover stops in the run, so one reading of the state its next incarnation finds.
+        let found = match &log.found[..] {
+            [found] => Some(found),
+            _ => None,
+        };
+        let left = stopped.zip(found).is_some_and(|(at, found)| {
+            let of = &incarnations[at];
+            // The found record is a committed version of s2's record, the one the takeover wrote: the takeover
+            // read the volume record and the shard record, wrote the shard record once and left the found
+            // record's attempt count.
+            let committed = versions.is_some_and(|(_, versions)| versions.contains(&found.record));
+            let swapped = wrote_record(of) && of.to == found.record.attempts;
+            let named = found.shard == of.shard
+                && committed
+                && swapped
+                && found.record.owner.get() == of.host
+                && of.from.checked_add(1) == Some(found.record.attempts)
+                && found.record.standby.is_none();
+            // The table's pairs are the ones the volume record enrolls for the takeover's host and for the boot
+            // owner.
+            let enrolled = |host: u64| {
+                let mut pairs = found.enrolled.iter();
+                pairs.find(|(of, _)| *of == host).map(|(_, pair)| *pair)
+            };
+            let own = Some(found.own);
+            let predecessor = enrolled(old);
+            let alone = found.registered == [found.own] && found.holder == own;
+            let beside = found.registered.len() == 2
+                && found.registered.contains(&found.own)
+                && predecessor.is_some_and(|pair| found.registered.contains(&pair))
+                && predecessor != own
+                && found.holder == predecessor;
+            // The volume record enrolls the boot owner under a pair of its own on either side of the preempt.
+            let apart = predecessor.is_some() && predecessor != own;
+            let tabled =
+                own == enrolled(of.host) && apart && if preempted { alone } else { beside };
+            named && found.commands == through && tabled
+        });
+        if stopped.is_some() && !left {
+            let found = format!("found {:?}", log.found);
+            return Some(fail(SUCCESSIVE_STOPPED, found));
+        }
+        // The next incarnation on the successor's host read the takeover's record and bumped it once through the
+        // commands of its arm, under that record's generation.
+        let returned = stopped.zip(found).and_then(|(at, found)| {
+            let successor = incarnations[at].host;
+            let next = incarnations[at + 1..].iter().find(|of| of.shard == shard)?;
+            let (tenure, target) = bumped_once(next, resumed_commands(preempted))?;
+            let read = next.host == successor
+                && on_volume(next, found.record.active)
+                && next.from == found.record.attempts
+                && target.generation == found.record.generation;
+            read.then_some((tenure, successor))
+        });
+        let only = returned.is_some_and(|own| later == [own]);
+        if !only {
+            return Some(fail(SUCCESSIVE_INTERRUPTED, format!("{activated:?}")));
+        }
+        // After the preempt the next incarnation takes its own preempt, the arm `restart_intended` bounds at four
+        // reads of the volume record and two of the shard record. The stopped takeover's tenure never activated,
+        // so the whole-run bound below reads this incarnation as a lineage restart and allows it five of each.
+        const OWN_PREEMPT: (u64, u64) = (4, 2);
+        let next =
+            stopped.and_then(|at| incarnations[at + 1..].iter().find(|of| of.shard == shard));
+        let over = next.filter(|_| preempted).is_some_and(|next| {
+            let reads = |volume: bool| {
+                let rows = next.sent.iter().filter(|(key, _)| match key {
+                    crate::storage::store::Key::Volume(_) => volume,
+                    crate::storage::store::Key::Shard(of) => !volume && of.get() == shard,
+                    _ => false,
+                });
+                rows.fold(0u64, |sum, (_, sent)| sum.saturating_add(sent.reads))
+            };
+            reads(true) > OWN_PREEMPT.0 || reads(false) > OWN_PREEMPT.1
+        });
+        if over {
+            let at = format!(
+                "the restart after the preempt: {:?}",
+                next.map(|of| &of.sent)
+            );
+            return Some(fail(SUCCESSIVE_BOUND, at));
+        }
+    }
+    // The tenures the incarnations of s2 returned are the tenures s2 activated after its boot tenure, each on its
+    // incarnation's host.
+    let keyed = |of: &(Tenure, u64)| (of.0.g, of.0.a, of.1);
+    // A tenure whose bring-up opened no session, or that the fleet dropped, counts by its returned target.
+    let mut returned: Vec<_> = (incarnations.iter())
+        .filter(|of| of.shard == shard)
+        .filter_map(|of| match of.ending {
+            Ending::Tenure { tenure, .. } => Some((tenure, of.host)),
+            _ => (of.returned).map(|target| (super::owners::tenure_at(target), of.host)),
+        })
+        .collect();
+    returned.sort_unstable_by_key(keyed);
+    let mut activated = later.clone();
+    activated.sort_unstable_by_key(keyed);
+    // An incarnation that acquired a tenure logged the target it returned, a version of s2's record names that
+    // target's generation, owner and attempt count, the incarnation produced it under its own host by one write
+    // of the shard record after a read of the volume record and of the shard record, one attempt above the count
+    // it read, a version that names its host in its role, and logged the reservation commands of its arm, and a
+    // tenure it served is that target's.
+    let bumped = |of: &super::restarting::Incarnation, target: crate::failover::retire::Target| {
+        // A takeover that serves logs its lineage preempt between both Reports after its registration, and a
+        // restart the lineage arm or its own preempt between both Reports.
+        let arm = match of.takeover {
+            true => of.commands == stopped_commands(true),
+            false => [false, true]
+                .iter()
+                .any(|own| of.commands == resumed_commands(*own)),
+        };
+        let own = target.owner.get() == of.host && target.attempts == of.to;
+        // The record it read, the last version at the count it read, names its host in the role it ran in, the
+        // owner for a restart and the standby for a takeover, under the returned target's generation.
+        let read = versions.and_then(|(_, versions)| {
+            let mut read = versions
+                .iter()
+                .filter(|version| version.attempts == of.from);
+            read.next_back()
+        });
+        let admitted = read.is_some_and(|read| {
+            let named = match of.takeover {
+                true => read.standby,
+                false => Some(read.owner),
+            };
+            named.map(|host| host.get()) == Some(of.host) && read.generation == target.generation
+        });
+        wrote_record(of) && of.from.checked_add(1) == Some(of.to) && own && arm && admitted
+    };
+    let written = |target: crate::failover::retire::Target| {
+        versions.is_some_and(|(_, versions)| {
+            let mut targets = versions.iter().map(crate::failover::retire::Target::of);
+            targets.any(|of| of == target)
+        })
+    };
+    let targetless = (incarnations.iter())
+        .filter(|of| of.shard == shard && acquired(of))
+        .find(|of| match (&of.ending, of.returned) {
+            (Ending::Tenure { tenure, .. }, Some(target)) => {
+                *tenure != super::owners::tenure_at(target)
+                    || !written(target)
+                    || !bumped(of, target)
+            }
+            (_, returned) => !returned.is_some_and(|target| written(target) && bumped(of, target)),
+        });
+    if let Some(of) = targetless {
+        let at = format!("round {}: {:?} {:?}", of.round, of.ending, of.returned);
+        return Some(fail(SUCCESSIVE_MINTED, at));
+    }
+    // s2's record ends at the target the last incarnation that acquired a tenure returned: no write raised it
+    // after that bump.
+    let mut acquiring = (incarnations.iter()).filter(|of| of.shard == shard && acquired(of));
+    let last = acquiring.next_back().and_then(|of| of.returned);
+    let ended = versions
+        .and_then(|(_, versions)| versions.last())
+        .map(crate::failover::retire::Target::of);
+    if last.is_some() && last != ended {
+        let at = format!("returned {last:?}, the record ends at {ended:?}");
+        return Some(fail(SUCCESSIVE_MINTED, at));
+    }
+    // s2 activated its seeded boot tenure once, on the seeded owner.
+    let all = report.evidence.activations.iter();
+    let booted = all
+        .filter(|(of, tenure, host)| of.get() == shard && Some((*tenure, host.get())) == boot)
+        .count();
+    // Each tenure s2 activated after its boot tenure it activated once, whatever host the activation names.
+    let mut tenures = BTreeSet::new();
+    let twice = (activated.iter()).any(|(tenure, _)| !tenures.insert((tenure.g, tenure.a)));
+    // The boot tenure's activation is s2's first.
+    let mut of_shard = (report.evidence.activations.iter()).filter(|(of, ..)| of.get() == shard);
+    let first = of_shard
+        .next()
+        .map(|(_, tenure, host)| (*tenure, host.get()));
+    // The boot tenure's generation and attempt are of no later activation, whatever host it names.
+    let reused =
+        (activated.iter()).any(|(tenure, _)| boot.is_some_and(|(boot, _)| *tenure == boot));
+    if returned != activated || twice || reused || booted != 1 || first != boot {
+        let at = format!("returned {returned:?} activated {activated:?} boot {booted}");
+        return Some(fail(SUCCESSIVE_MINTED, at));
+    }
+    // s2's seeded record names the volume of s2's placement, and no version leaves its generation or volume.
+    let placed = report.shards[super::hosts::TAKEN].placement.volume;
+    let moved = versions.is_some_and(|(_, versions)| {
+        let seeded = versions.first().is_some_and(|seed| seed.active == placed);
+        let kept = versions.windows(2).all(|pair| {
+            pair[0].generation == pair[1].generation && pair[0].active == pair[1].active
+        });
+        !(seeded && kept)
+    });
+    let recoveries = &report.shards[super::hosts::TAKEN].recoveries;
+    // Every recovery other than the boot tenure's swept its whole retained set.
+    let cold = recoveries.iter().find(|of| {
+        let warm = (of.sweep).is_some_and(|(found, kept)| found == kept && found > 0);
+        let under = boot.is_some_and(|(tenure, _)| of.tenure.g == tenure.g);
+        Some((of.tenure, of.host.get())) != boot && !(warm && under)
+    });
+    // The recoveries other than the boot tenure's are those of s2's later activations, one for each, in any order.
+    let mut recovered: Vec<_> = (recoveries.iter())
+        .map(|of| (of.tenure, of.host.get()))
+        .filter(|of| Some(*of) != boot)
+        .collect();
+    recovered.sort_unstable_by_key(keyed);
+    let unrecovered = recovered != activated;
+    // Every incarnation of s2 that acquired a tenure read the record of the seeded record's active volume and of
+    // no other volume.
+    let seeded = versions.and_then(|(_, versions)| versions.first());
+    let strayed = incarnations.iter().find(|of| {
+        of.shard == shard && acquired(of) && seeded.is_some_and(|seed| !on_volume(of, seed.active))
+    });
+    if moved || cold.is_some() || unrecovered || strayed.is_some() {
+        let at = format!(
+            "shard {shard} moved {moved} {:?} recovered {recovered:?} of {activated:?} strayed {:?}",
+            cold.map(|of| (of.tenure, of.sweep)),
+            strayed.map(|of| of.round)
+        );
+        return Some(fail(SUCCESSIVE_COLD, at));
+    }
+    // Every owner actor's requests over the whole run lie inside its logged incarnations, each within its intended
+    // operations, as the restart and takeover cells are bounded.
+    // Each owner actor is one member's process, and its incarnations name that member's host, the host the
+    // configured shape gives the member.
+    let shape = &report.config.shape;
+    let renamed = (incarnations.iter()).find(|of| {
+        let member = of.actor.checked_sub(super::restarting::OWNER_ACTORS);
+        let host = member.and_then(|member| shape.host_of(member as usize));
+        host.map(|host| host.get()) != Some(of.host)
+    });
+    if let Some(of) = renamed {
+        let at = format!("round {}: actor {} on host {}", of.round, of.actor, of.host);
+        return Some(fail(SUCCESSIVE_BOUND, at));
+    }
+    let logged = incarnations.iter().map(|of| of.actor);
+    let counted = restarts.totals.iter().map(|((actor, _), _)| *actor);
+    let actors: BTreeSet<u32> = logged.chain(counted).collect();
+    (actors.into_iter()).find_map(|actor| {
+        restart_span(
+            report,
+            (actor, false),
+            &whole_run(restarts),
+            SUCCESSIVE_BOUND,
+        )
+    })
+}
+
+/// The witnesses of a successive cell: in the isolated-owner cell, one deposed tenure offered a FILL and an
+/// INVALIDATE for each of H0's three shards, each of them its shard's boot tenure ([`seeded_boot_of`]), deposed by a
+/// takeover that served through its lineage preempt by one bump ([`bumped_once`]) to a target a version of the
+/// shard's record names, and whose tenure the shard activated on its host, and the first of them alone holding its
+/// INVALIDATE, unacknowledged, and every deposed tenure that held none met a command its device completed with
+/// Reservation Conflict (`reservation-conflict`); in the returning cell, a restart of H0 for s2 that returned a
+/// tenure by one bump through its preempt ([`bumped_once`]), for a shard whose standby's takeover, on the seeded
+/// standby's host, ended before it in the log, refused by the store outage of H5's owner process inside that window,
+/// an outage window, with at least one request, every request stopped and no reservation command, and followed by a
+/// takeover of that standby for the shard that read the attempt count the restart's bump left, sent a request and
+/// returned no tenure, and a restart of H0 for every shard another host took over, and every restart of H0 that
+/// returned no tenure, waiting as an unnamed host (`Ending::Unnamed`) with no command, after a read of the volume
+/// record and of its shard's record, whose last version and whose version at the count the wait read name H0 in no
+/// role, and at the attempt count that a takeover of its shard on another host left when it returned its tenure by
+/// one bump through the lineage preempt ([`bumped_once`]), the target the shard's record ends at; in a
+/// stopped-successor cell, a takeover refused at its stopped command after its compare-and-swap, with a restart on
+/// its host that returned a tenure as s2's next incarnation in the log; and in the third-host cell, s2's activations
+/// in order: its boot tenure, then the tenure of each of two takeovers that served by one bump through the lineage
+/// preempt ([`bumped_once`]), on that takeover's host, the first the seeded standby's, on three hosts in all, the
+/// second takeover no earlier than the round the script's crash of the first successor's host fired.
+pub(crate) fn successive_witnesses(
+    report: &super::Report,
+    cell: super::successive::Cell,
+) -> Vec<(bool, &'static str)> {
+    use super::hosts::{
+        DEPOSED_OFFERED, RESERVATION_CONFLICT, RETURN_AFTER_COMMIT, RETURN_BEFORE_COMMIT,
+        STOPPED_AFTER_PREEMPT, STOPPED_BEFORE_PREEMPT, THIRD_HOST,
+    };
+    use super::restarting::Ending;
+    use super::successive::Cell;
+    let log = &report.degraded.successive;
+    let incarnations = &report.degraded.restarts.incarnations;
+    let shard = super::hosts::TAKEN as u32 + 1;
+    let tenure = |of: &super::restarting::Incarnation| matches!(of.ending, Ending::Tenure { .. });
+    let old = report.shards[super::hosts::TAKEN].owner.get();
+    // Whether a version of shard `shard`'s record names `target`'s generation, owner and attempt count.
+    let written = |shard: u32, target: crate::failover::retire::Target| {
+        let mut histories = report.evidence.histories.iter();
+        let versions = histories.find(|(at, _)| at.get() == shard);
+        versions.is_some_and(|(_, versions)| {
+            let mut targets = versions.iter().map(crate::failover::retire::Target::of);
+            targets.any(|of| of == target)
+        })
+    };
+    match cell {
+        Cell::Isolated => {
+            // One observation for each of H0's three shards, each of the shard's boot tenure.
+            let shards: BTreeSet<u32> = log.deposed.iter().map(|of| of.shard).collect();
+            let boots = log.deposed.iter().all(|of| {
+                seeded_boot_of(report, of.shard).is_some_and(|(tenure, _)| tenure == of.tenure)
+            });
+            // Each observed shard's takeover served through its lineage preempt, between both Reports (the
+            // commands of a takeover stopped at its second Report), by one write of the shard record, a version
+            // of the shard's record names the target it returned, and the shard activated that target's tenure on
+            // its host.
+            let fenced = log.deposed.iter().all(|of| {
+                incarnations.iter().any(|taken| {
+                    let served = bumped_once(taken, stopped_commands(true));
+                    let mut activations = report.evidence.activations.iter();
+                    taken.shard == of.shard
+                        && taken.takeover
+                        && served.is_some_and(|(tenure, target)| {
+                            let activated = activations.any(|(at, activated, host)| {
+                                at.get() == of.shard
+                                    && *activated == tenure
+                                    && host.get() == taken.host
+                            });
+                            activated && written(of.shard, target)
+                        })
+                })
+            });
+            let once =
+                log.deposed.len() == 3 && shards == BTreeSet::from([1, 2, 3]) && boots && fenced;
+            // Each deposed tenure that offered its FILL first, holding no INVALIDATE, met Reservation Conflict.
+            let mut offered = log.deposed.iter().filter(|of| !of.held).peekable();
+            let conflicted = offered.peek().is_some() && offered.all(|of| of.conflicted > 0);
+            // The first deposed tenure alone holds its INVALIDATE, unacknowledged; the others offered their FILL
+            // first.
+            let mut deposed = log.deposed.iter();
+            let held = deposed.next().is_some_and(|of| of.held && !of.acknowledged)
+                && deposed.all(|of| !of.held);
+            vec![
+                (once && held, DEPOSED_OFFERED),
+                (conflicted, RESERVATION_CONFLICT),
+            ]
+        }
+        Cell::Returning => {
+            // The takeover the store outage of H5's owner process refused before its compare-and-swap: it ran inside
+            // that window, an outage window, under H5's owner actor, the outage stopped every request it sent, and it
+            // ended refused with no check, no store class, no held tenure and no reservation command.
+            let actor = super::restarting::owner_actor(super::hosts::TAKER);
+            let standby = report.shards[super::hosts::TAKEN].standby.get();
+            let window = (report.degraded.windows.iter()).find(|window| {
+                window.reach.holds(actor) && window.action == super::faults::Action::Outage
+            });
+            let rounds = window
+                .and_then(|window| window.during())
+                .map(|(rounds, _)| rounds);
+            let unswapped = Ending::Refused {
+                check: None,
+                store: None,
+                held: None,
+            };
+            let outage = |of: &super::restarting::Incarnation| {
+                let inside = rounds
+                    .as_ref()
+                    .is_some_and(|rounds| rounds.contains(&of.round));
+                // The outage stopped every request of every row, and one row counts a request. Each count is
+                // read alone, so counts whose sum overflows are no stopped request.
+                let stopped = (of.sent.iter())
+                    .all(|(_, sent)| sent.reads.checked_add(sent.writes) == Some(sent.stopped));
+                let requested = (of.sent.iter()).any(|(_, sent)| sent.reads > 0 || sent.writes > 0);
+                let sent = requested && stopped;
+                let silent = of.commands.is_empty() && of.ending == unswapped;
+                let taker = of.takeover && of.actor == actor && of.host == standby;
+                taker && inside && sent && silent
+            };
+            // The log holds the incarnations in the order their recoveries returned: the refused takeover stands
+            // before the restart.
+            let before = incarnations.iter().enumerate().any(|(at, restart)| {
+                let refused = (incarnations[..at].iter())
+                    .any(|of| of.shard == restart.shard && of.round <= restart.round && outage(of));
+                // H0's restart returned its tenure by one bump through its own preempt, between both Reports; the
+                // minted and cold rules judge that s2 activated that tenure on H0 under its boot generation.
+                let bumped = bumped_once(restart, resumed_commands(true));
+                // After the restart's bump H5 took s2 over again: a takeover that read the attempt count the bump
+                // left, sent a request and returned no tenure, which the loser rule judges.
+                let lost = incarnations.iter().any(|of| {
+                    let requested =
+                        (of.sent.iter()).any(|(_, sent)| sent.reads > 0 || sent.writes > 0);
+                    let taker = of.takeover && of.host == standby;
+                    let after = of.from == restart.to && of.round >= restart.round;
+                    of.shard == restart.shard && taker && after && !tenure(of) && requested
+                });
+                let own = restart.shard == shard && restart.host == old && !restart.takeover;
+                own && bumped.is_some() && refused && lost
+            });
+            // Every restart of H0 that returned no tenure waits as an unnamed host with no command, and H0 so
+            // restarted every shard another host took over: the shards whose placement seeds H0 as owner and
+            // whose record history ends with another owner and names H0 in no role. Each wait read the volume
+            // record and its shard's record, the role read that found H0 unnamed.
+            let waited: Vec<_> = (incarnations.iter())
+                .filter(|of| of.host == old && !of.takeover && !tenure(of))
+                .collect();
+            let restarted: BTreeSet<u32> = waited.iter().map(|of| of.shard).collect();
+            let taken: BTreeSet<u32> = (report.shards.iter())
+                .filter(|cell| cell.owner.get() == old)
+                .map(|cell| cell.placement.shard.get())
+                .filter(|shard| {
+                    let mut histories = report.evidence.histories.iter();
+                    let versions = histories.find(|(at, _)| at.get() == *shard);
+                    let last = versions.and_then(|(_, versions)| versions.last());
+                    // The record ends naming H0 in no role.
+                    last.is_some_and(|last| {
+                        let standby = last.standby.map(|host| host.get());
+                        last.owner.get() != old && standby != Some(old)
+                    })
+                })
+                .collect();
+            // Each wait read the attempt count that a takeover of its shard on another host left when it returned
+            // its tenure by one bump through the lineage preempt, and the shard's record ends at that takeover's
+            // target.
+            let ended = |shard: u32| {
+                let mut histories = report.evidence.histories.iter();
+                let versions = histories.find(|(at, _)| at.get() == shard);
+                versions
+                    .and_then(|(_, versions)| versions.last())
+                    .map(crate::failover::retire::Target::of)
+            };
+            let after = !taken.is_empty()
+                && restarted == taken
+                && (waited.iter()).all(|of| {
+                    let committed = incarnations.iter().any(|taker| {
+                        let served = bumped_once(taker, stopped_commands(true));
+                        let bound =
+                            served.is_some_and(|(_, target)| Some(target) == ended(of.shard));
+                        let read = taker.to == of.from && taker.round <= of.round;
+                        taker.shard == of.shard && taker.takeover && taker.host != old && bound && read
+                    });
+                    let read = |record: &dyn Fn(&crate::storage::store::Key) -> bool| {
+                        (of.sent.iter()).any(|(key, sent)| record(key) && sent.reads > 0)
+                    };
+                    let role = read(&|key| matches!(key, crate::storage::store::Key::Volume(_)))
+                        && read(&|key| {
+                            matches!(key, crate::storage::store::Key::Shard(at) if at.get() == of.shard)
+                        });
+                    // The record the wait read, the last version at the count it read, names H0 in no role.
+                    let mut histories = report.evidence.histories.iter();
+                    let versions = histories.find(|(at, _)| at.get() == of.shard);
+                    let found = versions.and_then(|(_, versions)| {
+                        let mut found = versions.iter().filter(|version| version.attempts == of.from);
+                        found.next_back()
+                    });
+                    let unnamed = found.is_some_and(|found| {
+                        let standby = found.standby.map(|host| host.get());
+                        found.owner.get() != old && standby != Some(old)
+                    });
+                    let waits = of.ending == Ending::Unnamed && of.commands.is_empty();
+                    committed && role && unnamed && waits
+                });
+            vec![(before, RETURN_BEFORE_COMMIT), (after, RETURN_AFTER_COMMIT)]
+        }
+        Cell::Interrupted { preempted } => {
+            let stopped = stopped_commands(preempted);
+            let at = incarnations.iter().position(|of| {
+                of.shard == shard && of.takeover && !tenure(of) && of.commands == stopped
+            });
+            // s2's next incarnation in the log is a restart on the stopped takeover's host that returned a tenure.
+            // It runs inline in the stopped takeover's period, and the log holds it where its bring-up started
+            // (`Fleet::restart_rising`), right after the stopped takeover.
+            let next = at.and_then(|at| {
+                let mut later = incarnations[at + 1..].iter();
+                let next = later.find(|of| of.shard == shard)?;
+                Some((incarnations[at].host, next))
+            });
+            let served = next
+                .is_some_and(|(host, next)| next.host == host && !next.takeover && tenure(next));
+            let witness = match preempted {
+                false => STOPPED_BEFORE_PREEMPT,
+                true => STOPPED_AFTER_PREEMPT,
+            };
+            vec![(served, witness)]
+        }
+        Cell::ThirdHost => {
+            // s2's activations in order: its boot tenure, then the tenure of each takeover that served, on that
+            // takeover's host, the first of them the seeded standby's; three hosts in all.
+            let activated: Vec<(Tenure, u64)> = (report.evidence.activations.iter())
+                .filter(|(of, ..)| of.get() == shard)
+                .map(|(_, tenure, host)| (*tenure, host.get()))
+                .collect();
+            let taken: Vec<(Tenure, u64)> = (incarnations.iter())
+                .filter(|of| of.shard == shard && of.takeover)
+                .filter_map(|of| {
+                    bumped_once(of, stopped_commands(true)).map(|(tenure, _)| (tenure, of.host))
+                })
+                .collect();
+            let standby = report.shards[super::hosts::TAKEN].standby.get();
+            let distinct: BTreeSet<u64> = activated.iter().map(|(_, host)| *host).collect();
+            let succession = activated.first().copied() == seeded_boot(report)
+                && activated.get(1..) == Some(&taken[..])
+                && taken.first().is_some_and(|(_, host)| *host == standby);
+            // The script's second episode, the crash of the first successor's host, fired no later than the round
+            // of the second takeover.
+            let mut serving = (incarnations.iter()).filter(|of| {
+                let served = bumped_once(of, stopped_commands(true));
+                of.shard == shard && of.takeover && served.is_some()
+            });
+            let second = serving.nth(1).map(|of| of.round);
+            let crashed = report.hosts.fired.get(1).copied().flatten();
+            let lost = crashed
+                .zip(second)
+                .is_some_and(|(crashed, second)| crashed <= second);
+            vec![(
+                succession && taken.len() == 2 && distinct.len() == 3 && lost,
+                THIRD_HOST,
+            )]
+        }
+    }
 }

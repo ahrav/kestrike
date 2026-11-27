@@ -404,7 +404,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "wave-halted",
         ],
         PlaneOutage | StoreOutage | StoreLatency | EnrollOutage | ServingOutage
-        | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) => {
+        | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) | Successive(_) => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)

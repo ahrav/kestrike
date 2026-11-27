@@ -242,8 +242,10 @@ pub(crate) struct DegradedLog {
     pub(crate) down: BTreeSet<u16>,
     /// The serving phase of an owner-fault scenario.
     pub(crate) serving: ServingLog,
-    /// The owner-process incarnations of a restart or takeover cell.
+    /// The owner-process incarnations of a restart, takeover or successive cell.
     pub(crate) restarts: super::restarting::RestartLog,
+    /// The deposed tenures and stopped successors of a successive cell.
+    pub(crate) successive: super::successive::SuccessiveLog,
 }
 
 /// The rounds between two GETs of the serving phase to one shard.
@@ -712,6 +714,7 @@ impl Fleet<'_> {
     pub(super) fn degraded_round(&mut self) {
         let since = self.round - self.host_start;
         self.faults.round(since);
+        self.successive_round();
         for at in 0..self.degraded.planes.len() {
             let plane = &self.degraded.planes[at];
             let (Some(healed), Some(to), None) = (plane.healed, plane.to, &plane.first) else {

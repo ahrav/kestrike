@@ -2430,7 +2430,8 @@ class LaneCancellation(unittest.TestCase):
                                 "fleet-zone-repair-and-host-scenarios-pass-on-their-second-root",
                                 "fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots",
                                 "fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three",
-                                "dependency-fault-scenarios-pass-on-their-scheduled-roots"]),
+                                "dependency-fault-scenarios-pass-on-their-scheduled-roots",
+                                "successive-owner-scenarios-pass-on-their-scheduled-roots"]),
         }
         for lane, (command, title, obligations) in expected.items():
             with self.subTest(lane=lane):

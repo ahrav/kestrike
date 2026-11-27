@@ -274,6 +274,8 @@ fn scenarios() -> Vec<(String, Config)> {
     all.extend(restarts.map(|cell| (cell.name().to_owned(), Config::restart(1, cell))));
     let takeovers = super::restarting::Takeover::ALL.into_iter();
     all.extend(takeovers.map(|cell| (cell.name().to_owned(), Config::takeover(1, cell))));
+    let successive = super::successive::Cell::ALL.into_iter();
+    all.extend(successive.map(|cell| (cell.name().to_owned(), Config::successive(1, cell))));
     all
 }
 
@@ -321,7 +323,7 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
 /// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), and
 /// prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the
-/// dependency-fault scenarios, which state no set, read not judged. The fleet verdict over all of them reads
+/// dependency-fault scenarios and the owner-path cells, which state no set, read not judged. The fleet verdict over all of them reads
 /// incomplete, and over the scenarios that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
 /// against its set widened by `volume-lost` reads that row missing, and a settle under a census cap of five read
 /// through `Report::alarms` under the clean settle's configuration, whose set is empty, reads its two census rows
@@ -375,7 +377,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (121, 1, 17));
+    assert_eq!((passed.len(), not_run, not_judged), (121, 1, 22));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";
