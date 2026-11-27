@@ -592,6 +592,13 @@ impl Faults {
         })
     }
 
+    /// Whether every episode that fired with a heal has healed.
+    pub(crate) fn healed(&self) -> bool {
+        (self.episodes.iter().zip(&self.fired)).all(|(episode, fired)| {
+            fired.is_none_or(|(_, healed)| healed || episode.heal.is_none())
+        })
+    }
+
     pub(crate) fn last_change(&self) -> Option<u64> {
         (self.episodes.iter().zip(&self.fired))
             .filter_map(|(episode, fired)| {

@@ -491,7 +491,7 @@ def check_row(row, fuzz):
         return f"row {name} needs regular expressions for its witnesses and bound"
     if row["kind"] == "search" and "bound" not in row:
         return f"search row {name} needs a bound"
-    if "members" not in row and "member" not in row and row["kind"] != "cohort":
+    if "members" not in row and "member" not in row and row["kind"] != "cohort" and name not in FLEET_JUDGES:
         return None if witnesses else f"row {name} needs a witness or members"
     member = compiled(row.get("member"))
     if not names_list(row.get("members")) or not row["members"]:
@@ -500,7 +500,7 @@ def check_row(row, fuzz):
         return f"row {name} needs a member expression with one group"
     if "seeds" in row and not positive(row["seeds"]):
         return f"row {name} needs positive seeds"
-    return None
+    return check_fleet_table(row) if name == "fleet-scenarios" else None
 
 
 def check_qualified(inventory):
@@ -850,6 +850,157 @@ def judge_selection(inventory, lane, crate, target, selection, among_ignored, li
     return report, {target: (set(selection), set())}
 
 
+# A count of the fleet rows' lines has at most nine digits, so each converts to an integer. A run line's credit holds no
+# `;`, so its pattern meets one credit a line and reads the line in time linear in its length.
+FLEET_SCENARIO_LINE = "fleet: scenario "
+FLEET_SCENARIO = re.compile(r"^fleet: scenario ([a-z0-9-]+) root ([0-9]{1,9}) profile (\S+): (.*); credit ([^;]*); "
+                            r"situations ([0-9]{1,9}) of ([0-9]{1,9}); identity [0-9a-f]{16}$")
+FLEET_SCENARIO_COUNT = "fleet: scenarios: "
+FLEET_SCENARIO_TOTALS = re.compile(r"^fleet: scenarios: ([0-9]{1,9}) legal runs passed and ([0-9]{1,9}) hostile runs ended in their required "
+                                   r"outcome on roots ([0-9]{1,9}) to ([0-9]{1,9}), ")
+FLEET_SITUATIONS = "fleet: situations reached: "
+FLEET_CYCLE_LINE = "fleet: cycles root "
+FLEET_CYCLE = re.compile(r"^fleet: cycles root [0-9]+ profile legal: (.*); credit pass; situations [0-9]+ of [0-9]+; identity [0-9a-f]{16}$")
+FLEET_CYCLE_CENSUS_LINE = "fleet: cycles census: "
+FLEET_CYCLE_CENSUS = re.compile(r"^fleet: cycles census: covered ([0-9]{1,9}) gap ([0-9]{1,9}) undecided [0-9]+ not-required [0-9]+; "
+                                r"gaps (\[.*\])$")
+FLEET_CYCLE_COMPOSED = "fleet: cycles composed: "
+FLEET_CYCLE_COUNT = "fleet: cycles: "
+FLEET_CYCLE_TOTALS = re.compile(r"^fleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,9}) rounds passed and replayed; .*; "
+                                r"untouched shards passed in ([0-9]{1,9}) runs; ")
+# The crash-window census's required sites, as its gap list names them: the host-or-device class's persistence and
+# response sites.
+FLEET_CYCLE_SITES = ("HostOrDevice/qualified-persistence", "HostOrDevice/external-response-observation")
+
+
+def closing_line(lines, start, reasons):
+    """The one line that starts with `start`, or None; a second such line is a reason, so the line a judge reads is
+    the line the row's witness matched."""
+    found = [line for line in lines if line.startswith(start)]
+    if len(found) > 1:
+        reasons.append(f"{len(found)} lines start with {start!r}")
+    return found[0] if len(found) == 1 else None
+
+
+def counts_of(line, prefix):
+    """The counts of a `prefix` line of `name N` items, or None when an item has no count."""
+    items = line[len(prefix):].split(", ")
+    found = [re.fullmatch(r"[a-z0-9-]+ ([0-9]{1,9})", item) for item in items]
+    return [int(item.group(1)) for item in found if item] if all(found) else None
+
+
+def count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def check_fleet_table(row):
+    """Return why the fleet-scenarios row's tables of judged verdicts and hostile outcomes break their schema or name
+    other scenarios than the row's members, or None."""
+    groups, hostile = row.get("judged"), row.get("hostile")
+    good = isinstance(groups, list) and groups and all(
+        isinstance(group, dict) and names_list(group.get("verdicts")) and names_list(group.get("scenarios"))
+        and count(group.get("situations")) for group in groups)
+    names = [name for group in groups for name in group["scenarios"]] if good else []
+    good = good and len(names) == len(set(names)) and isinstance(hostile, dict) and hostile and not set(hostile) & set(names)
+    good = good and set(names) | set(hostile) == {member.rsplit(" root ", 1)[0] for member in row["members"]}
+    good = good and all(isinstance(outcome, dict) and isinstance(outcome.get("profile"), str) and outcome["profile"] != "legal"
+                        and isinstance(outcome.get("credit"), str) and outcome["credit"]
+                        and count(outcome.get("situations")) for outcome in hostile.values())
+    return None if good else (f"row {row['id']} needs a judged table of unique scenarios and the hostile outcomes and situation counts "
+                              "of other scenarios, the two holding exactly the scenarios its members name")
+
+
+def judge_fleet_scenarios(row, lines):
+    """The reasons the fleet catalog's run lines disagree with the row's table or with their closing totals: each legal
+    run judges its scenario's verdicts, in their order, and reaches every situation it requires; each hostile run of
+    each listed scenario, once a root, ends under its profile in exactly its credit and reaches its count of
+    situations; every scenario line has the run line's form; the count line counts the legal and hostile lines, the
+    situations line sums the situations the lines reached, and each of the two stands once."""
+    judged = {name: (group["verdicts"], group["situations"]) for group in row["judged"] for name in group["scenarios"]}
+    reasons, runs, hostile, reached = [], Counter(), Counter(), 0
+    for found in filter(None, map(FLEET_SCENARIO.match, lines)):
+        name, root, profile, verdicts, credit, hit, required = found.groups()
+        run, hit, required = f"{name} root {root}", int(hit), int(required)
+        reached += hit
+        runs[profile == "legal"] += 1
+        if profile == "legal":
+            want = judged.get(name)
+            names = [verdict.removesuffix(" pass") for verdict in verdicts.split("; ")]
+            if want is None:
+                reasons.append(f"{run} is no legal scenario of the row")
+            elif (names, required) != (want[0], want[1]):
+                reasons.append(f"{run} judges {names} of {required} situations, the row {want[0]} of {want[1]}")
+        else:
+            hostile[(name, int(root))] += 1
+            want = row["hostile"].get(name)
+            if want is None or profile != want["profile"] or credit != want["credit"]:
+                reasons.append(f"{run} ends in credit {credit} under {profile}, not its required outcome")
+            elif required != want["situations"]:
+                reasons.append(f"{run} requires {required} situations, the row {want['situations']}")
+        if hit != required:
+            reasons.append(f"{run} reached {hit} of {required} situations")
+    unread = sum(1 for line in lines if line.startswith(FLEET_SCENARIO_LINE) and not FLEET_SCENARIO.match(line))
+    if unread:
+        reasons.append(f"{unread} scenario lines are outside the run line's form")
+    totals = FLEET_SCENARIO_TOTALS.match(closing_line(lines, FLEET_SCENARIO_COUNT, reasons) or "")
+    if totals:
+        legal, hostiles, first, last = map(int, totals.groups())
+        if (legal, hostiles) != (runs[True], runs[False]):
+            reasons.append(f"the count line names {legal} legal and {hostiles} hostile runs, the lines {runs[True]} and {runs[False]}")
+        # Each hostile scenario stands once on each root of the range: every hostile line names a scenario of the table
+        # and a root of the range once, and the lines number the scenarios times the roots.
+        stray = sorted(run for run, count in hostile.items()
+                       if count != 1 or run[0] not in row["hostile"] or not first <= run[1] <= last)
+        wanted = len(row["hostile"]) * (last - first + 1)
+        if stray or len(hostile) != wanted:
+            reasons.append(f"{len(hostile)} hostile runs, {stray[:8]} among those repeated or outside roots {first} to {last}, "
+                           f"where the row's hostile scenarios need {wanted}")
+    situations = closing_line(lines, FLEET_SITUATIONS, reasons)
+    counted = counts_of(situations, FLEET_SITUATIONS) if situations else None
+    if situations and (counted is None or sum(counted) != reached):
+        reasons.append(f"the situations line counts {counted and sum(counted)}, the lines reached {reached}")
+    return reasons
+
+
+def judge_fleet_cycles(row, lines):
+    """The reasons the drawn cycles' lines disagree: every root line has the form of a passing legal run, the totals
+    line counts the runs and the runs whose untouched-shards check passed, the composed kinds sum to one a round of
+    every run, the crash census places each required site as covered or gap and names each gap's site once, and each
+    of the three closing lines stands once."""
+    del row
+    judged = [found.group(1) for found in map(FLEET_CYCLE.match, lines) if found]
+    untouched = sum("untouched shards pass" in verdicts.split("; ") for verdicts in judged)
+    reasons = []
+    unread = sum(1 for line in lines if line.startswith(FLEET_CYCLE_LINE) and not FLEET_CYCLE.match(line))
+    if unread:
+        reasons.append(f"{unread} cycles lines are outside the form of a passing legal run")
+    totals = FLEET_CYCLE_TOTALS.match(closing_line(lines, FLEET_CYCLE_COUNT, reasons) or "")
+    composed = closing_line(lines, FLEET_CYCLE_COMPOSED, reasons)
+    if totals:
+        runs, rounds, passed = map(int, totals.groups())
+        if (runs, passed) != (len(judged), untouched):
+            reasons.append(f"the totals line names {runs} runs and {passed} untouched passes, the lines {len(judged)} and {untouched}")
+        counted = counts_of(composed, FLEET_CYCLE_COMPOSED) if composed else None
+        if composed and (counted is None or sum(counted) != runs * rounds):
+            reasons.append(f"the composed kinds count {counted and sum(counted)} rounds, {runs} runs of {rounds} rounds")
+    census = FLEET_CYCLE_CENSUS.match(closing_line(lines, FLEET_CYCLE_CENSUS_LINE, reasons) or "")
+    if census:
+        covered, gap = int(census.group(1)), int(census.group(2))
+        # A list the decoder refuses, nested past its depth or holding a number past the integer limit included, names no gap.
+        try:
+            gaps = json.loads(census.group(3))
+        except (ValueError, RecursionError):
+            gaps = None
+        # The gap list names `gap` of the required sites, each once.
+        listed = isinstance(gaps, list) and len(gaps) == gap == sum(site in gaps for site in FLEET_CYCLE_SITES)
+        if covered + gap != len(FLEET_CYCLE_SITES) or not listed:
+            reasons.append(f"the census places {covered} covered and {gap} gap of {len(FLEET_CYCLE_SITES)} sites and lists gaps {gaps}")
+    return reasons
+
+
+FLEET_JUDGES = {"fleet-scenarios": judge_fleet_scenarios, "fleet-cycles": judge_fleet_cycles}
+
+
 def custom_harnesses(crate):
     """The `[[test]]` targets of `crate`'s committed manifest that declare `harness = false`: each runs the crate's
     own harness, which runs its cases one at a time and prints only each case's outcome line between its cases."""
@@ -938,6 +1089,8 @@ def judge_rows(declared, text, summaries):
                                 ("repeated", {name for name, count in named.items() if count > 1})):
                 if names:
                     reasons.append(f"{verb} members {sorted(names)}")
+        if row["id"] in FLEET_JUDGES:
+            reasons += FLEET_JUDGES[row["id"]](row, lines)
         verdicts.append({"id": row["id"], "kind": row["kind"], "credited": not reasons, "reasons": reasons})
     return verdicts
 

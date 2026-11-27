@@ -447,6 +447,69 @@ differing replay of any of its runs may be unlisted, so no suspect of that
 profile gives a catch. Classify each such suspect by
 [the class table](#classify-every-result) before you report it.
 
+## The fleet world
+
+`net::takeover_history_tests::fleet` runs several shards on several hosts
+over the production host agent, owner processes, serving duties and zone
+loop, with doubles for the store, the devices and the control plane. A
+scenario is a fault script and the outcome it requires, and
+`fleet::catalog` lists every scenario and cell of the build with that
+outcome. A legal scenario requires credit `pass`: every fleet check the
+scenario judges passes and every witness `hosts::expected` names is reached.
+A hostile scenario runs under a profile whose episodes break a premise of the
+fleet's rules; its line names that profile, and it never counts as a legal
+pass. A new scenario takes a catalog entry in `catalog::catalog`, a root-1
+test on the fast tier and its members in the `fleet-scenarios` row of
+`scripts/test-inventory.json`, with the verdicts it judges and the count of
+situations it requires in the row's `judged` table, or, for a hostile
+entry, its profile, its credit and the count of situations it requires in
+the row's `hostile` table beside its alternative of the member expression;
+the catalog is kept by hand, so a
+scenario with no entry runs in no scheduled member. The lane's judge
+(`judge_fleet_scenarios` and `judge_fleet_cycles` in
+`scripts/select-tests.py`) credits a member line only when it names those
+verdicts in their order with every required situation reached, a hostile
+line only when its credit and its count of required situations equal the
+table's, and a closing line only when it stands once and its totals agree
+with the run lines. A scenario line or a cycles root line outside the form
+the judge reads blocks its row. The cycles' census is credited only when it reads both
+required sites as gaps, as the record's limits state; the named counts of
+the situations line and of the drawn kinds are each at least 1 and are
+judged by their sums.
+
+The fast tier runs root 1 of the scenarios, cells and planted controls that
+its tests select, and the scheduled rows alone run the others, among them
+`zone-paused` with its three zone-rule controls in `fleet-scheduled-roots`
+and the drawn cycles in the `fleet-cycles` row. `zone-paused`'s held-ends,
+pair-drop and detach witnesses keep their four controls on the fast tier.
+Its serving duties poll with the
+control plane the fleet publishes from its zone doubles before each round's
+duties run. The fleet reaches the pair drop, the detach and the gone mark
+after a zone's return: its loops run a detach settle time of 21 rounds, and
+the zone loop's own tests judge the gone mark under the floor of 120 s. The
+`long-run` lane's `fleet-scenarios` row runs every catalog entry on roots 1
+to 16, replays each run from its identity and tape to an equal report,
+counts the runs that reached each situation the scenarios require, and has
+two fresh worker processes print the root-1 digest of every entry. Every run
+is a member of that row: its member expression accepts a legal entry's line
+with credit `pass` and a hostile entry's line with its required outcome, so
+a new hostile entry, or an entry frozen as a finding with its required
+failure, takes an alternative there. The lane's
+`fleet-cycles` row runs `Config::large`, two zones of six hosts and 16
+shards, on roots 1 to 8: each run's root draws 16 rounds of legal fault
+episodes, and before each round and after the last the fleet samples every
+serving tenure's transient counts and judges its storage tables with the
+conservation judge. The
+`search-nightly` lane's `fleet-scheduled-roots` row runs the further roots
+and replays, and on root 1 the crash, store-result, restart and takeover
+cells and the planted controls that the fast tier leaves out. These runs are unpowered
+discovery. To triage a scheduled failure, rerun the enclosing worker case by exact
+name on the same build, or a temporary test that calls `fleet::run` on the
+failing entry's configuration for that root: the same report lines, ending
+in its `report` hash, reproduce it, and other lines are a harness defect to
+fix first. Classify the finding as this guide states, then
+freeze the failing configuration by hand as a named fast-tier test.
+
 ## Triage a fuzz finding
 
 `campaign fuzz` stores the first failure of each key as `failures/ID/`

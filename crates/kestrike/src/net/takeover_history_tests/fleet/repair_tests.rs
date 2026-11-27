@@ -565,6 +565,30 @@ fn a_retired_park_that_sent_its_statuses_fails_the_unpublished_park_check() {
     assert!(published.is_some_and(|rounds| rounds > 0), "{published:?}");
 }
 
+#[test]
+fn the_catalogs_foreign_entry_is_met_by_its_flip_request_failure_only_with_its_witness() {
+    let mut catalog = super::catalog::catalog().into_iter();
+    let entry = catalog.find(|entry| entry.name == "foreign");
+    let entry = entry.expect("the catalog's foreign entry");
+    let mut report = run(&entry.on(1)).expect("a run inside the limits");
+    assert!(entry.met(&report), "{}", report.summary());
+    let retirement = Blocker::RetirementRequested;
+    (report.recon.blockers).retain(|(_, _, blocker, _)| *blocker != retirement);
+    assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RETIREMENT));
+    assert!(!entry.met(&report), "{}", report.summary());
+}
+
+/// The catalog's zone-paused entry is met on root 1 by its required outcome, a legal pass with every witness reached.
+#[test]
+fn the_catalogs_zone_paused_entry_is_met_by_its_required_outcome() {
+    let mut catalog = super::catalog::catalog().into_iter();
+    let entry = catalog.find(|entry| entry.name == "zone-paused");
+    let entry = entry.expect("the catalog's zone-paused entry");
+    let report = run(&entry.on(1)).expect("a run inside the limits");
+    assert!(entry.met(&report), "{}", report.summary());
+}
+
 /// Two reconcilers after H0's loss: reconciler 1's actuation inside reconciler 0's census read of its first
 /// reservation makes 0's exact-version census write lose its version condition; reconciler 1's designation over a
 /// survey a round old is refused by TICK-ORDER before any effect; each shard takes at most one designation, and the

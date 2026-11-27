@@ -1212,11 +1212,13 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         requests: None,
         down: true,
         refused: 0,
+        sent: [0; 3],
     };
     assert_eq!(down.create("token", layout), Err(CreateError::Unknown));
     assert_eq!(down.attach(volume, instance(2)), AttachReply::Unknown);
     assert_eq!(down.detach(Witness::Ended(&ended)), DetachReply::Unknown);
     assert_eq!(down.refused, 3);
+    assert_eq!(down.sent, [1, 1, 1], "a refused request counts as sent");
     assert_eq!(mutating(&double), before);
     {
         let held = effects.borrow();
@@ -1229,9 +1231,10 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         requests: None,
         down: false,
         refused: 0,
+        sent: [0; 3],
     };
     assert_eq!(up.attach(volume, instance(2)), AttachReply::Accepted);
-    assert_eq!(up.refused, 0);
+    assert_eq!((up.refused, up.sent), (0, [0, 1, 0]));
     {
         let held = effects.borrow();
         assert!(
@@ -1247,10 +1250,11 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         requests: None,
         down: false,
         refused: 0,
+        sent: [0; 3],
     };
     assert!(up.create("token", layout).is_ok());
     assert_eq!(up.detach(Witness::Ended(&ended)), DetachReply::Accepted);
-    assert_eq!(up.refused, 0);
+    assert_eq!((up.refused, up.sent), (0, [1, 0, 1]));
     let ids = vec![instance(2).as_str().to_owned()];
     assert_eq!(mutating(&double), (2, 1, ids));
 }

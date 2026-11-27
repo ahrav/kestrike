@@ -242,7 +242,16 @@ pub(crate) enum Scenario {
     Takeover(super::restarting::Takeover),
     /// Successive owners of s2's retained volume, as the cell (`successive::Cell`) scripts them.
     Successive(super::successive::Cell),
+    /// Sixteen rounds of fault episodes on `large` that the run's root draws from the legal profile (`cycles`).
+    Cycles,
+    /// H0 of `az` pauses for [`PAUSE_ROUNDS`] rounds, its three shards taken over by their standbys, and resumes with
+    /// its deposed tenures withdrawn; once it has run for [`RESUMED_ROUNDS`] rounds, every host of zone 1 stops for
+    /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
+    ZonePaused,
 }
+
+/// The rounds H0 of [`Scenario::ZonePaused`] runs after its pause heals before its zone stops.
+pub(crate) const RESUMED_ROUNDS: u64 = 200;
 
 /// What a wave scenario adds to the plain wave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,6 +431,8 @@ impl Scenario {
             Self::Restart(_) => 46,
             Self::Takeover(_) => 47,
             Self::Successive(_) => 48,
+            Self::Cycles => 80,
+            Self::ZonePaused => 81,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -505,21 +516,24 @@ impl Scenario {
         }
     }
 
-    /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az`
-    /// layout, the two-reconciler scenario two reconcilers, and a script that names hosts or cells by index the
-    /// layout containing those hosts or cells. An enrollment or replacement crash-table scenario
-    /// needs one reconciler: `Fleet::aim` arms a cell only for reconciler 0.
+    /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az` and
+    /// `large` layouts, the two-reconciler scenario two reconcilers, and a script that names hosts or cells by index
+    /// the layout it indexes, `tiny` for an enrollment crash cell and a replacement crash cell, `az` for a zone script,
+    /// `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles and `small` for every
+    /// other host or reconciler script. A crash-table scenario, of enrollment or of replacement, needs one reconciler:
+    /// `Fleet::aim` arms a cell only for reconciler 0.
     /// A hosted scenario needs at most `DETECT_HOSTS` hosts a zone, the placement bound `watch_bounds` gives each
     /// host's detector.
     pub(crate) fn admits(self, shape: &super::Shape) -> Result<(), super::bounds::Refused> {
         use super::bounds::Refused;
         use super::topology::Placing;
-        if self.repairs() && shape.zones != 1 && shape.placing != Placing::Az {
+        let zoned = matches!(shape.placing, Placing::Az | Placing::Large);
+        if self.repairs() && shape.zones != 1 && !zoned {
             return Err(Refused::Zones(shape.zones));
         }
         let reconcilers = match self {
             Self::Racing => Some(2),
-            Self::Crash(_) | Self::Replace(_) => Some(1),
+            Self::Crash(_) | Self::Replace(_) | Self::Cycles => Some(1),
             _ => None,
         };
         if reconcilers.is_some_and(|count| shape.reconcilers != count) {
@@ -535,9 +549,11 @@ impl Scenario {
             Self::ZoneLoss
             | Self::ZoneImpaired
             | Self::ZoneDeposed
+            | Self::ZonePaused
             | Self::Wave { .. }
             | Self::WaveCase(_) => Some(Placing::Az),
             Self::PartitionLossAt | Self::PartitionRepairAt => Some(Placing::Trio),
+            Self::Cycles => Some(Placing::Large),
             _ => Some(Placing::Small),
         };
         match layout {
@@ -686,6 +702,7 @@ impl Scenario {
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
+            Self::Cycles => !matches!(verdict, "fence before admission" | "untouched shards"),
             Self::Wave { .. } | Self::WaveCase(_) => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
@@ -793,6 +810,8 @@ impl Scenario {
             Self::Restart(cell) => restart_script(cell),
             Self::Takeover(cell) => takeover_script(cell),
             Self::Successive(cell) => super::successive::script(cell),
+            // `Fleet::seeded` draws the script from the run's root.
+            Self::Cycles => Vec::new(),
             Self::ZoneLoss => vec![zone(Trigger::When(booted))],
             Self::ZoneImpaired => {
                 let impair = |at| Episode {
@@ -811,6 +830,15 @@ impl Scenario {
                     ..crash(vec![FAULTED], Trigger::When(booted))
                 },
                 zone(Trigger::When(s3_taken_over)),
+            ],
+            Self::ZonePaused => vec![
+                Episode {
+                    trigger: Trigger::When(booted),
+                    scope: vec![0],
+                    action: Action::Pause,
+                    heal: Some(PAUSE_ROUNDS),
+                },
+                zone(Trigger::When(h0_resumed)),
             ],
             Self::HostLoss
             | Self::StoreUnknown(_)
@@ -966,6 +994,13 @@ fn s5_decided(fleet: &Fleet<'_>, refusals: u32) -> bool {
     let lost = u32::from(fleet.hosts[4].up == Up::Down);
     let sent = fleet.losses.iter().all(|loss| loss.episode.due.is_empty());
     sent && (fleet.recon.refused_full >= refusals || listed && lost + 1 >= refusals)
+}
+
+/// H0 has run for [`RESUMED_ROUNDS`] rounds since its pause healed, and every open loss has sent its drawn GETs.
+fn h0_resumed(fleet: &Fleet<'_>) -> bool {
+    let sent = fleet.losses.iter().all(|loss| loss.episode.due.is_empty());
+    let resumed = fleet.resumed.iter().find(|(member, _)| *member == 0);
+    sent && resumed.is_some_and(|&(_, at)| fleet.round >= at + RESUMED_ROUNDS)
 }
 
 /// H0 holds s3 with its takeover's tenure swept, and every open loss has sent its drawn GETs.
@@ -1444,8 +1479,7 @@ pub(crate) const FENCE_CHECKED: &str = "witness fence-before-admission checked m
 pub(crate) const AZ_IMPAIRED: &str = "witness az-volumes-retained missing";
 pub(crate) const AZ_DEPOSED: &str = "witness az-deposed missing";
 pub(crate) const AZ_ACKNOWLEDGED: &str = "witness az-acknowledged missing";
-pub(crate) const DOWN_ZONE_WRITE: &str =
-    "a shard record, volume record or receipt of a zone with every host stopped was written";
+pub(crate) const DOWN_ZONE_WRITE: &str = "a zone with every host stopped took a shard-record or receipt commit, a volume-record commit other than one non-role entry's end, or a create, attach or detach request";
 pub(crate) const OTHER_ZONE: &str =
     "a zone loss changed another zone's shard record, volume record, census or tenure";
 pub(crate) const DEPOSED_SERVED: &str = "a deposed host served after its zone returned";
@@ -1460,15 +1494,20 @@ pub(crate) const PARKED_DEVICE: &str =
     "a restart that refused its ended attach issued a reservation command";
 pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 
-/// The outcomes every zone scenario requires of its [`ZoneLog`](super::zones::ZoneLog): the outage wrote nothing for
-/// the down zone and called no provider, changed nothing in another zone, each returning owner's tenure is one
-/// attempt above the shard record its restart read and served its whole retained set, and no restart of a host
-/// whose record named another owner returned a session.
+/// The outcomes every zone scenario requires of its [`ZoneLog`](super::zones::ZoneLog): each commit the down zone
+/// takes during the outage ends one non-role entry of a volume record, and its provider calls and its create, attach
+/// and detach requests stay at their counts; every other zone keeps its records, censuses and tenures; each
+/// returning owner's tenure is one attempt above the shard record its restart read and served its whole retained
+/// set; and each restart of a host whose record named another owner is refused.
 fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
     use super::Verdict;
     let zones = &report.zones;
-    if zones.down_writes + zones.down_calls > 0 {
-        let at = format!("{} writes, {} calls", zones.down_writes, zones.down_calls);
+    let requests: u32 = zones.down_requests.iter().sum();
+    if zones.down_writes + zones.down_calls + requests as usize > 0 {
+        let at = format!(
+            "{} writes, {} provider calls, {:?} requests",
+            zones.down_writes, zones.down_calls, zones.down_requests
+        );
         return Some(Verdict::Fail(DOWN_ZONE_WRITE, at));
     }
     if !zones.other_moved.is_empty() || !zones.other_censuses.is_empty() {
@@ -1584,6 +1623,14 @@ pub(crate) const RETURN_AFTER_COMMIT: &str = "witness return-after-commit missin
 pub(crate) const STOPPED_BEFORE_PREEMPT: &str = "witness successor-stopped-before-preempt missing";
 pub(crate) const STOPPED_AFTER_PREEMPT: &str = "witness successor-stopped-after-preempt missing";
 pub(crate) const THIRD_HOST: &str = "witness third-host missing";
+pub(crate) const CYCLE_ROUNDS: &str = "witness drawn-rounds-fired missing";
+pub(crate) const CYCLE_BOUNDARIES: &str = "witness every-boundary-sampled missing";
+pub(crate) const CYCLE_UNREAD: &str = "witness boundary-tables-read missing";
+pub(crate) const CYCLE_UNTOUCHED: &str = "witness untouched-shard-requests missing";
+pub(crate) const LEFTOVER_ENDS: &str = "witness leftover-entries-ended missing";
+pub(crate) const HELD_ENDS: &str = "witness ends-under-zone-hold missing";
+pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing";
+pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
 pub(crate) const RERUN_AFTER_REFUSED_READ: &str = "witness rerun-after-refused-read missing";
 pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
@@ -1658,14 +1705,7 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
     Some(super::Verdict::Fail(DUTY_EXIT, at))
 }
 
-/// The scenario's required outcome and witnesses, in order: `Fail` for the first required outcome of the host and
-/// repair rules the run broke; then the first failed dependency-fault judgment (`oracles::degraded`), which judges
-/// a restart, takeover or successive cell before the run's control-plane and store windows; then `Unrun` for the
-/// first witness the run did not reach. Each dependency-fault scenario's witnesses come from the function of its
-/// judgment: `oracles::plane_witnesses`, `store_outage_witnesses`, `store_latency_witnesses`,
-/// `enroll_outage_witnesses`, `serving_witnesses`, `restart_witnesses`, `takeover_witnesses` and
-/// `successive_witnesses`.
-pub(crate) fn expected(report: &super::Report) -> super::Verdict {
+fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::Verdict> {
     use super::Verdict;
     let log = &report.hosts;
     let taken: Vec<(u32, u64)> = (log.takeovers.iter())
@@ -1687,14 +1727,14 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         });
         if let Some(pair) = unnamed {
             let at = format!("shard {} on host {}", shard.get(), pair[1].owner.get());
-            return Verdict::Fail(UNNAMED_SUCCESSOR, at);
+            return Err(Verdict::Fail(UNNAMED_SUCCESSOR, at));
         }
     }
     if let Some((shard, attached)) = (report.evidence.attached.iter())
         .find(|(_, attached)| *attached > crate::failover::records::MAX_ATTACHED)
     {
         let at = format!("shard {} holds {attached}", shard.get());
-        return Verdict::Fail(OVER_ATTACHED, at);
+        return Err(Verdict::Fail(OVER_ATTACHED, at));
     }
     let evidence = &report.evidence;
     let cap = crate::failover::records::MAX_ATTACHED;
@@ -1702,40 +1742,46 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         super::oracles::over_attached(&evidence.volume_histories, cap)
     {
         let at = format!("volume {} version {version} holds {live}", volume.as_str());
-        return Verdict::Fail(OVER_ATTACHED, at);
+        return Err(Verdict::Fail(OVER_ATTACHED, at));
     }
     let reads = evidence.pair_reads.iter();
     let unbound =
         reads.map(|read| super::oracles::pairs_committed(&evidence.volume_histories, read));
     if let Some(failed) = unbound.into_iter().find(|verdict| !verdict.passed()) {
-        return failed;
+        return Err(failed);
     }
     if report.recon.unordered > 0 {
         let at = format!("{} requests", report.recon.unordered);
-        return Verdict::Fail(UNRECORDED_ATTACH, at);
+        return Err(Verdict::Fail(UNRECORDED_ATTACH, at));
     }
     if config_provisions(report) {
         let at = format!("{} create calls", report.volumes.calls);
-        return Verdict::Fail(PROVISIONED, at);
+        return Err(Verdict::Fail(PROVISIONED, at));
     }
     if let Some((writes, calls)) = report.recon.breach.or(report.recon.after_settle)
         && writes + calls > 0
     {
         let at = format!("{writes} writes, {calls} calls");
-        return Verdict::Fail(FIXPOINT, at);
+        return Err(Verdict::Fail(FIXPOINT, at));
     }
     if report.recon.rewrites > 0 {
-        return Verdict::Fail(REWRITE, format!("{} writes", report.recon.rewrites));
+        return Err(Verdict::Fail(
+            REWRITE,
+            format!("{} writes", report.recon.rewrites),
+        ));
     }
     if log.unpublished_waits > 0 {
         let at = format!("{} periods", log.unpublished_waits);
-        return Verdict::Fail(WAIT_UNPUBLISHED, at);
+        return Err(Verdict::Fail(WAIT_UNPUBLISHED, at));
     }
     if log.unwithdrawn > 0 {
-        return Verdict::Fail(UNWITHDRAWN, format!("{} tenures", log.unwithdrawn));
+        return Err(Verdict::Fail(
+            UNWITHDRAWN,
+            format!("{} tenures", log.unwithdrawn),
+        ));
     }
     if log.stale_hits > 0 {
-        return Verdict::Fail(STALE_HIT, format!("{} GETs", log.stale_hits));
+        return Err(Verdict::Fail(STALE_HIT, format!("{} GETs", log.stale_hits)));
     }
     for (shard, versions) in &report.evidence.histories {
         // A tenure under a capture policy names each checkpoint it publishes, so in a planned scenario a version may
@@ -1756,11 +1802,14 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             seeded.any(|record| record.checkpoint != seed.checkpoint && !published(record))
         });
         if changed {
-            return Verdict::Fail(CHECKPOINT, format!("shard {}", shard.get()));
+            return Err(Verdict::Fail(CHECKPOINT, format!("shard {}", shard.get())));
         }
     }
     if log.refused > 0 {
-        return Verdict::Fail(REFUSED_INPUT, format!("{} refused", log.refused));
+        return Err(Verdict::Fail(
+            REFUSED_INPUT,
+            format!("{} refused", log.refused),
+        ));
     }
     let ended = crate::host::Exit::Refused(crate::host::Refusal::Restart(
         crate::failover::restart::Check::Local(crate::failover::restart::Local::Ended),
@@ -1772,11 +1821,11 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             "shard {} host {}: {:?}",
             park.shard, park.host, park.commands
         );
-        return Verdict::Fail(PARKED_DEVICE, at);
+        return Err(Verdict::Fail(PARKED_DEVICE, at));
     }
     if let Some((round, host, shard)) = log.parked_published.first() {
         let at = format!("shard {shard} host {host} round {round}");
-        return Verdict::Fail(PARKED_STATUS, at);
+        return Err(Verdict::Fail(PARKED_STATUS, at));
     }
     let config = report.config;
     let scenario = config.scenario;
@@ -1786,7 +1835,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     );
     if silent && (!taken.is_empty() || log.nominations > 0) {
         let at = format!("{} nominations, {} takeovers", log.nominations, taken.len());
-        return Verdict::Fail(SUSPECT_TAKEOVER, at);
+        return Err(Verdict::Fail(SUSPECT_TAKEOVER, at));
     }
     let recon = &report.recon;
     if let Some(faulted) = &report.duties.faulted {
@@ -1799,7 +1848,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
                 "shard {shard} exits {:?} recoveries {}",
                 report.duties.exits, faulted.recoveries
             );
-            return Verdict::Fail(DUTY_RERUN, at);
+            return Err(Verdict::Fail(DUTY_RERUN, at));
         }
         // Over a regressed coverage read the tenure acknowledges nothing; otherwise it acknowledges after a commit.
         let page_regressed = scenario == Scenario::PageRegressed;
@@ -1810,7 +1859,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
                 "shard {shard} page commits {} at hold, {acknowledged_at} at ack",
                 faulted.held_at
             );
-            return Verdict::Fail(ACK_BEFORE_COMMIT, at);
+            return Err(Verdict::Fail(ACK_BEFORE_COMMIT, at));
         }
     }
     if scenario == Scenario::PartitionRepairAt {
@@ -1824,7 +1873,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         };
         if early {
             let at = format!("first nomination at round {:?}", recon.first_nomination);
-            return Verdict::Fail(SUSPECT_TAKEOVER, at);
+            return Err(Verdict::Fail(SUSPECT_TAKEOVER, at));
         }
     }
     let census_versions = report.evidence.censuses.len();
@@ -1835,7 +1884,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             "{} designations, {census_versions} census versions",
             recon.designations.len()
         );
-        return Verdict::Fail(SILENT_MOVED, at);
+        return Err(Verdict::Fail(SILENT_MOVED, at));
     }
     let standby_only = match scenario {
         Scenario::StandbyLoss | Scenario::StandbySilent => true,
@@ -1844,7 +1893,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     };
     if standby_only && !taken.is_empty() {
         let at = format!("{} takeovers", taken.len());
-        return Verdict::Fail(STANDBY_LOSS_TAKEOVER, at);
+        return Err(Verdict::Fail(STANDBY_LOSS_TAKEOVER, at));
     }
     let after_loss = |repair| {
         let designated = recon.designations.iter();
@@ -1876,7 +1925,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     };
     if let Some(&shard) = volumes.stalled.iter().find(|&&shard| moved(shard) > 1) {
         let at = format!("shard {shard} moved {} times", moved(shard));
-        return Verdict::Fail(MOVED_TWICE, at);
+        return Err(Verdict::Fail(MOVED_TWICE, at));
     }
     // A waiting phase holds no device: a standby wait that ended `Exit::Fault` held one.
     if let Some(shard) = (report.shards.iter()).position(|shard| {
@@ -1885,7 +1934,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             .iter()
             .any(|exit| exit.starts_with("Fault"))
     }) {
-        return Verdict::Fail(WAIT_DEVICE, format!("shard {}", shard + 1));
+        return Err(Verdict::Fail(WAIT_DEVICE, format!("shard {}", shard + 1)));
     }
     if let Some(shard) = (report.shards.iter()).find(|shard| !shard.unmodeled_waits.is_empty()) {
         let at = format!(
@@ -1893,24 +1942,33 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             shard.placement.shard.get(),
             shard.unmodeled_waits
         );
-        return Verdict::Fail(WAIT_UNMODELED, at);
+        return Err(Verdict::Fail(WAIT_UNMODELED, at));
     }
     if let Some((shard, tenure, _)) = report.duties.torn.iter().find(|(.., shut)| !shut) {
-        return Verdict::Fail(TORN_KEPT, format!("shard {shard} tenure {tenure:?}"));
+        return Err(Verdict::Fail(
+            TORN_KEPT,
+            format!("shard {shard} tenure {tenure:?}"),
+        ));
     }
     if log.unslotted > 0 {
-        return Verdict::Fail(UNSLOTTED, format!("{} reruns", log.unslotted));
+        return Err(Verdict::Fail(
+            UNSLOTTED,
+            format!("{} reruns", log.unslotted),
+        ));
     }
     if log.rerun_displaced > 0 {
         let at = format!("{} reruns", log.rerun_displaced);
-        return Verdict::Fail(RERUN_DISPLACED, at);
+        return Err(Verdict::Fail(RERUN_DISPLACED, at));
     }
     if log.lapsed_acted > 0 {
-        return Verdict::Fail(LAPSED_ACTED, format!("{} periods", log.lapsed_acted));
+        return Err(Verdict::Fail(
+            LAPSED_ACTED,
+            format!("{} periods", log.lapsed_acted),
+        ));
     }
     // The run-wide checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
     if scenario.repairs() && recon.premise_failed {
-        return Verdict::Unrun(PROBER_PREMISE);
+        return Err(Verdict::Unrun(PROBER_PREMISE));
     }
     // The host health rule: in a stall scenario only a shard of a stalled volume, or of a host the script lost, may
     // change hands; a held process makes its host unhealthy only for a shard that names a standby elsewhere.
@@ -1928,11 +1986,11 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     };
     if stall_only && let Some(shard) = shards.filter(healthy).find(|&shard| moved(shard) > 0) {
         let at = format!("shard {shard} moved {} times", moved(shard));
-        return Verdict::Fail(HEALTHY_MOVED, at);
+        return Err(Verdict::Fail(HEALTHY_MOVED, at));
     }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
-        return Verdict::Fail(SECOND_VOLUME, at);
+        return Err(Verdict::Fail(SECOND_VOLUME, at));
     }
     let unprovided = report.evidence.receipts.iter().flatten().find(|receipt| {
         let Phase::Created(volume) = receipt.phase else {
@@ -1942,14 +2000,14 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     });
     if let Some(receipt) = unprovided {
         let at = format!("shard {}", receipt.request.shard.get());
-        return Verdict::Fail(UNPROVIDED, at);
+        return Err(Verdict::Fail(UNPROVIDED, at));
     }
     if let Some(failed) = super::waves::checked(report) {
-        return failed;
+        return Err(failed);
     }
     if volumes.calls_at_release.is_some_and(|calls| calls > 0) {
         let at = format!("{:?} calls", volumes.calls_at_release);
-        return Verdict::Fail(CREATE_BEFORE_RELEASE, at);
+        return Err(Verdict::Fail(CREATE_BEFORE_RELEASE, at));
     }
     // A crash cell whose flip landed strands the volume the flip displaced, the lost shard's first active volume.
     // A completed replacement retires the volume it displaces.
@@ -1961,7 +2019,10 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     };
     let stranded = (volumes.stranded.iter()).find(|&&volume| Some(volume) != displaced);
     if let Some(volume) = stranded {
-        return Verdict::Fail(STRANDED, format!("volume {}", volume.as_str()));
+        return Err(Verdict::Fail(
+            STRANDED,
+            format!("volume {}", volume.as_str()),
+        ));
     }
     let stalled_moves = volumes.stalled.first().map(|&shard| moved(shard));
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
@@ -1992,7 +2053,10 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         (volumes.cold.len() == 1, COLD_START),
     ];
     if let Some(failed) = zone_outcome(report) {
-        return failed;
+        return Err(failed);
+    }
+    if let Some(failed) = super::cycles::broken(report) {
+        return Err(failed);
     }
     let zones = &report.zones;
     let down = super::topology::Placing::SMALL.len();
@@ -2201,6 +2265,32 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             witnesses.extend(returned);
             witnesses
         }
+        Scenario::ZonePaused => {
+            let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
+            let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
+            // Each committed end has one planned `End` tick of its shard and host, and the hold held on every tick.
+            let mut planned: Vec<(u32, u64)> = (zones.end_ticks.iter())
+                .map(|&(shard, host, ..)| (shard, host))
+                .collect();
+            planned.sort_unstable();
+            let mut committed = zones.down_ends.clone();
+            committed.sort_unstable();
+            let held = !planned.is_empty()
+                && planned == committed
+                && zones.end_ticks.iter().all(|tick| tick.3);
+            let exact = !ends.is_empty() && ends == leftover && zones.down_ends.len() == ends.len();
+            let every = |count: usize| count > 0 && count == zones.leftover.len();
+            let mut witnesses = vec![
+                (zones.returned, AZ_DOWN),
+                (log.withdrawals.len() >= 3, WITHDRAWN),
+                (exact, LEFTOVER_ENDS),
+                (held, HELD_ENDS),
+                (every(zones.dropped), LEFTOVER_DROPS),
+                (every(zones.detached), LEFTOVER_DETACHES),
+            ];
+            witnesses.extend(returned);
+            witnesses
+        }
         Scenario::ZoneDeposed => {
             let mut witnesses = vec![(zones.returned, AZ_DOWN)];
             witnesses.extend(returned);
@@ -2339,14 +2429,30 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         Scenario::Restart(cell) => super::oracles::restart_witnesses(report, cell),
         Scenario::Takeover(cell) => super::oracles::takeover_witnesses(report, cell),
         Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
+        Scenario::Cycles => super::cycles::witnesses(report),
     };
     if let Some(failed) = super::oracles::degraded(report) {
-        return failed;
+        return Err(failed);
     }
-    match witnesses.into_iter().find(|(reached, _)| !reached) {
-        Some((_, missing)) => Verdict::Unrun(missing),
-        None => Verdict::Pass,
+    Ok(witnesses)
+}
+
+/// The required outcome of a host scenario: the first broken outcome, then the first missing witness its scenario
+/// names, as `Unrun`, and `Pass` when every witness was reached.
+pub(crate) fn expected(report: &super::Report) -> super::Verdict {
+    match outcome(report) {
+        Err(broken) => broken,
+        Ok(witnesses) => match witnesses.into_iter().find(|(reached, _)| !reached) {
+            Some((_, missing)) => super::Verdict::Unrun(missing),
+            None => super::Verdict::Pass,
+        },
     }
+}
+
+/// The situations a host scenario requires, each with whether the run reached it: the witnesses its required
+/// outcome names, empty when an outcome broke first.
+pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
+    outcome(report).unwrap_or_default()
 }
 
 fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
@@ -2611,6 +2717,7 @@ impl<'c> Fleet<'c> {
             self.zones = (zones.iter())
                 .map(|&zone| super::reconcile::zone_double(self, zone))
                 .collect();
+            self.zone_requests = vec![[0; 3]; self.zones.len()];
             let cap = usize::from(self.config.shape.cap);
             let reconcilers = usize::from(self.config.shape.reconcilers);
             let per_zone = (zones.iter()).flat_map(|&zone| std::iter::repeat_n(zone, reconcilers));
@@ -3314,7 +3421,7 @@ impl<'c> Fleet<'c> {
         let effects = {
             let fleet: &Fleet<'_> = self;
             faults.step(since, |trigger: &Trigger| match *trigger {
-                Trigger::AtTime(at) => since >= at,
+                Trigger::AtTime(at) => since >= at && fleet.bounded(at),
                 Trigger::After(Pattern::Nominated, n) => log.0 >= n,
                 Trigger::After(Pattern::TakeOver, n) => log.1 >= n,
                 Trigger::When(predicate) => predicate(fleet),
@@ -3386,6 +3493,7 @@ impl<'c> Fleet<'c> {
                 Effect::Crash(member) if self.hosts[member].up == Up::Down => {}
                 Effect::Crash(member) => {
                     crashed = true;
+                    self.crash_window(member);
                     lost.extend(self.lose_host(live, member, Up::Down)?);
                 }
                 Effect::Return(member) => {
@@ -3645,6 +3753,7 @@ impl<'c> Fleet<'c> {
             self.free_unparked(slots);
             self.open_handoff_window(live)?;
             self.step_rises(live)?;
+            self.boundary(live)?;
             self.episodes(live, slots)?;
             if let Some(refusal) = self.draw_refusal.take() {
                 return Err(Stopped::Choice(refusal));
@@ -3735,7 +3844,7 @@ impl<'c> Fleet<'c> {
                     break;
                 }
             }
-            if since > self.horizon {
+            if since > super::cycles::horizon(self.config.scenario, self.horizon) {
                 // A standby that still waits to take its shard again, with no witness for `RESEND_WINDOWS` rounds,
                 // names the stall.
                 return Err(match self.unsent() {
@@ -3754,6 +3863,7 @@ impl<'c> Fleet<'c> {
             return Err(Stopped::Choice(refusal));
         }
         self.close_losses(live, true);
+        self.last_boundary(live);
         Ok(())
     }
 

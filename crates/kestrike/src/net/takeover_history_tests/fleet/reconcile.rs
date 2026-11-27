@@ -642,6 +642,9 @@ pub(crate) struct Effects<'a> {
     pub(crate) down: bool,
     /// The calls the outage failed.
     pub(crate) refused: u32,
+    /// The create, attach and detach requests the loop sent through these effects, whatever their reply: a dead
+    /// incarnation's and those the control plane's outage refused included.
+    pub(crate) sent: [u32; 3],
 }
 
 impl Effects<'_> {
@@ -680,6 +683,7 @@ impl ControlPlane for Effects<'_> {
 
 impl Provider for Effects<'_> {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.sent[0] += 1;
         match self.call(None) {
             None => Err(CreateError::Unknown),
             Some(_) => Provider::create(self.zone, token, layout),
@@ -692,6 +696,7 @@ impl Attacher for Effects<'_> {
     /// double logs it and checks its order whether or not it lands.
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         use crate::failover::zone_loop::tests::world::AttachFault;
+        self.sent[1] += 1;
         let listed =
             |zone: &mut ZoneDouble| ControlPlane::attachments(zone, &volume).map_or(0, |l| l.len());
         let arm = match self.call(Some(volume)) {
@@ -714,6 +719,7 @@ impl Attacher for Effects<'_> {
     }
 
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        self.sent[2] += 1;
         match self.call(None) {
             None => DetachReply::Unknown,
             Some(_) => Attacher::detach(self.zone, witness),
@@ -1356,7 +1362,7 @@ impl Fleet<'_> {
     }
 
     /// The index of `zone`'s double among the fleet's zone doubles.
-    fn double_at(&self, zone: Zone) -> usize {
+    pub(super) fn double_at(&self, zone: Zone) -> usize {
         let at = (self.zones.iter()).position(|double| double.zone == zone);
         at.expect("a repairing fleet's zone double")
     }
@@ -1452,15 +1458,41 @@ impl Fleet<'_> {
         let requests = self.sink();
         let down = self.plane_down(zone);
         let planted = self.outage_call(zone);
-        let (outcomes, refused) = {
+        let ends: Vec<(u32, u64)> = (survey.plan.steps.iter())
+            .filter_map(|step| match step {
+                crate::failover::zone_loop::plan::Step::End { shard, host } => {
+                    Some((shard.get(), host.get()))
+                }
+                _ => None,
+            })
+            .collect();
+        let held = survey.status.holds.zone_host;
+        let detach = self.plant_down_detach(zone);
+        let (outcomes, refused, sent) = {
             let (actors, zones) = (&mut self.reconcilers, &mut self.zones);
             let zone_loop = actors[r].zone_loop.as_mut().expect("an open loop");
+            let mut early = [0; 3];
+            if let Some(witness) = &detach {
+                // The planted detach is refused at the boundary, as a request of a dead incarnation or of a zone
+                // whose plane is down is, and never reaches the double.
+                let mut refusing = Effects {
+                    zone: &mut zones[at],
+                    effects: effects.clone(),
+                    requests: None,
+                    down: true,
+                    refused: 0,
+                    sent: [0; 3],
+                };
+                let _ = refusing.detach(Witness::Ended(witness));
+                early = refusing.sent;
+            }
             let mut calls = Effects {
                 zone: &mut zones[at],
                 effects: effects.clone(),
                 requests,
                 down,
                 refused: 0,
+                sent: early,
             };
             if let Some((volume, instance)) = planted {
                 let _ = calls.attach(volume, instance);
@@ -1492,8 +1524,13 @@ impl Fleet<'_> {
                 }),
                 None => zone_loop.actuate(&gate, &survey, now, &mut calls),
             };
-            (outcomes, calls.refused)
+            (outcomes, calls.refused, calls.sent)
         };
+        self.planted |= detach.is_some();
+        for (kind, count) in sent.into_iter().enumerate() {
+            self.zone_requests[at][kind] += count;
+        }
+        self.down_ends(zone, &ends, held);
         self.planted |= planted.is_some();
         let complete = survey.status.complete;
         self.plane_tick(zone, refused, (complete.instances, complete.volumes));
@@ -1677,6 +1714,12 @@ impl Fleet<'_> {
     }
 
     fn plant_survey(&mut self, survey: &mut Survey) {
+        if self.config.planted(Plant::DetachWithheld) && self.zone_log.returned {
+            let detaching = |step: &Step| matches!(step, Step::Detach { .. });
+            let before = survey.plan.steps.len();
+            survey.plan.steps.retain(|step| !detaching(step));
+            self.planted |= survey.plan.steps.len() < before;
+        }
         let super::Profile::Hostile(Plant::DropNeed, at) = self.config.profile else {
             return;
         };

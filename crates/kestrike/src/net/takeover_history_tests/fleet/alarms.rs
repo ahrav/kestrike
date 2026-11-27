@@ -287,7 +287,7 @@ const ZONE_LOST: &[&str] = &[
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
 /// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
-/// duties or an owner process) have no expected set here. A one-zone repair scenario other than the settle, the full
+/// duties or an owner process), the drawn cycles and the paused zone have no expected set here. A one-zone repair scenario other than the settle, the full
 /// census and the standby-target scenario has none under a census cap below its shard count, and the full census,
 /// the standby-target scenario and every two-zone scenario have none under a cap other than their fixture's.
 ///
@@ -404,7 +404,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "wave-halted",
         ],
         PlaneOutage | StoreOutage | StoreLatency | EnrollOutage | ServingOutage
-        | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) | Successive(_) => {
+        | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) | Successive(_) | Cycles
+        | ZonePaused => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)

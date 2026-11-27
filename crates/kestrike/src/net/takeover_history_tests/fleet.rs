@@ -25,8 +25,8 @@
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
 //! duties' record views and, in a host scenario, their standby's wait, at most two record reads and no write a view
 //! period, and `census` fleet oracle F4 in a reconciler scenario.
-//! A run on the `az` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's fence commits
-//! precede its first admitted operation.
+//! A run on the `az` or the `large` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's
+//! fence commits precede its first admitted operation.
 //!
 //! Every placement, recovery order and neighbour GET is a recorded decision, and so is the order of two reconcilers in
 //! a round; the zone loop ranks its own candidate hosts. A replay refuses a decision whose candidates differ. Each
@@ -105,6 +105,16 @@ use super::{
 pub(crate) mod actors;
 pub(crate) mod alarms;
 pub(crate) mod bounds;
+#[allow(
+    dead_code,
+    reason = "the simulation worker's scheduled cases call the catalog"
+)]
+pub(crate) mod catalog;
+#[allow(
+    dead_code,
+    reason = "the simulation worker's scheduled case runs the fault rounds"
+)]
+pub(crate) mod cycles;
 pub(crate) mod degraded;
 pub(crate) mod draws;
 pub(crate) mod faults;
@@ -124,6 +134,7 @@ pub(crate) mod zones;
 
 #[cfg(test)]
 mod alarm_tests;
+#[cfg(test)]
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
@@ -151,7 +162,7 @@ mod wave_tests;
 mod zone_tests;
 
 use self::draws::{Draws, Refusal, Tag};
-use self::faults::{Faults, Hostile};
+use self::faults::{Faults, Hostile, Reach};
 use self::hosts::{HostActor, HostLog, Loss, Scenario};
 use self::oracles::{HostUse, Judged, Retention, Settle, Volumes, Watched};
 use self::reconcile::{ReconLog, ReconcilerActor};
@@ -411,10 +422,31 @@ pub(crate) enum Plant {
     /// fence writes never reached the store would leave them (`Fleet::drop_fence`). The plant ignores the profile's
     /// index.
     DroppedFence,
+    /// When a zone's outage opens, the first down cell's volume record ends its owner's live entry. The plant ignores
+    /// the profile's index.
+    RoleEnd,
+    /// When a zone's outage opens, the first down cell's volume record drops its first recorded pair. The plant
+    /// ignores the profile's index.
+    DownPairDrop,
+    /// While a zone's outage is open, its loop's effect boundary takes one detach request for the first down cell's
+    /// owner. The plant ignores the profile's index.
+    DownDetach,
+    /// In [`Scenario::ZonePaused`], the serving duties are built with no control plane. The plant ignores the
+    /// profile's index.
+    ListingWithheld,
+    /// In [`Scenario::ZonePaused`], after the zone's return its loop actuates every survey without its `Detach`
+    /// steps. The plant ignores the profile's index.
+    DetachWithheld,
+    /// When a zone's outage opens, the plant ends one leftover live entry of a down cell's volume record with one
+    /// exact-version write, ahead of every tick of the zone's loop. The plant ignores the profile's index.
+    LeftoverEnd,
+    /// When a zone's outage closes, the plant drops one leftover entry's pair with one exact-version write, ahead of
+    /// every poll of a returning owner. The plant ignores the profile's index.
+    ReturnPairDrop,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 70] = [
+    pub(crate) const ALL: [Self; 77] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -485,6 +517,13 @@ impl Plant {
         Self::DroppedRerun,
         Self::DroppedNomination,
         Self::DroppedFence,
+        Self::RoleEnd,
+        Self::DownPairDrop,
+        Self::DownDetach,
+        Self::ListingWithheld,
+        Self::DetachWithheld,
+        Self::LeftoverEnd,
+        Self::ReturnPairDrop,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -560,6 +599,13 @@ impl Plant {
             Self::DroppedRerun => 27,
             Self::DroppedNomination => 28,
             Self::DroppedFence => 29,
+            Self::RoleEnd => 80,
+            Self::DownPairDrop => 81,
+            Self::DownDetach => 82,
+            Self::ListingWithheld => 83,
+            Self::DetachWithheld => 84,
+            Self::LeftoverEnd => 85,
+            Self::ReturnPairDrop => 86,
         }
     }
 }
@@ -711,6 +757,28 @@ impl Config {
         }
     }
 
+    /// The `large` layout of [`Placing::Large`] with 16 objects per shard, one reconciler per zone and a census cap of
+    /// eight per zone, under the drawn fault rounds of [`Scenario::Cycles`].
+    pub(crate) fn large(root: u64) -> Self {
+        let shape = Shape {
+            zones: 2,
+            partitions: 4,
+            hosts: 6,
+            shards: 16,
+            objects: 16,
+            reconcilers: 1,
+            placing: Placing::Large,
+            cap: 8,
+            roles_max: ROLES_MAX,
+            share_bytes: SHARE_BYTES,
+        };
+        Self {
+            shape,
+            scenario: Scenario::Cycles,
+            ..Self::six(root)
+        }
+    }
+
     /// `az` with no fault.
     pub(crate) fn az_settle(root: u64) -> Self {
         Self::az(root, Scenario::Settle)
@@ -741,23 +809,42 @@ impl Config {
         Self::az(root, Scenario::ZoneImpaired)
     }
 
+    /// `az` where H0 pauses and its standbys take its shards over, and every host of zone 1 then stops and returns.
+    pub(crate) fn zone_paused(root: u64) -> Self {
+        Self::az(root, Scenario::ZonePaused)
+    }
+
     /// `az` where H3 crashes, H0 takes s3 over, and every host of zone 1 then stops and returns.
     pub(crate) fn zone_deposed(root: u64) -> Self {
         Self::az(root, Scenario::ZoneDeposed)
     }
 
-    /// The tenure slots the run allocates: one per owner and standby role, and in a host scenario two more per owned
-    /// shard on `az` or [`REPAIR_SLOTS`] per host when reconcilers run.
+    /// The tenure slots the run allocates: [`cycles::SLOTS_PER_HOST`] per member under `Scenario::Cycles`, four per
+    /// shard and two per member under `Scenario::ZonePaused`, and otherwise one per owner and standby role, and in a
+    /// host scenario two more per owned shard on a two-zone layout or [`REPAIR_SLOTS`] per host when reconcilers run.
     pub(crate) fn slots(&self) -> u32 {
+        if self.scenario == Scenario::Cycles {
+            let members = self.shape.members() as usize;
+            return (members * cycles::SLOTS_PER_HOST) as u32;
+        }
+        if self.scenario == Scenario::ZonePaused {
+            let members = self.shape.members();
+            return self
+                .shape
+                .shards
+                .saturating_mul(4)
+                .saturating_add(members * 2);
+        }
         match self.scenario.hosted() && self.zoned() {
             true => self.shape.shards.saturating_mul(4),
             false => self.scenario.tenures(&self.shape),
         }
     }
 
-    /// Whether the run holds two zones in the `az` layout, where the fleet judges the fence-before-admission check.
+    /// Whether the run holds two zones, in the `az` or the `large` layout, where the fleet judges the
+    /// fence-before-admission check.
     pub(crate) fn zoned(&self) -> bool {
-        self.shape.placing == Placing::Az
+        matches!(self.shape.placing, Placing::Az | Placing::Large)
     }
 
     /// `small` with one reconciler actor under `scenario`.
@@ -1258,7 +1345,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v51-fence";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v52-attach";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1349,7 +1436,7 @@ pub(crate) struct Verdicts {
     pub(crate) untouched: Verdict,
     /// Fleet oracle F4, in a run whose reconciler actors write the census.
     pub(crate) census: Option<Verdict>,
-    /// The fence-before-admission check, in a run on the `az` layout.
+    /// The fence-before-admission check, in a run on the `az` or the `large` layout.
     pub(crate) fenced: Option<Verdict>,
 }
 
@@ -1401,6 +1488,7 @@ pub(crate) struct Report {
     pub(crate) zones: zones::ZoneLog,
     pub(crate) degraded: degraded::DegradedLog,
     pub(crate) duties: DutyLog,
+    pub(crate) cycles: cycles::CycleLog,
     /// What the deploy waves did, empty outside a wave scenario.
     pub(crate) waves: waves::WaveLog,
     /// Every sealed report and status the run received, which the alarm oracle reads.
@@ -1486,9 +1574,9 @@ pub(crate) struct Evidence {
     /// run ends.
     pub(crate) censuses: Vec<usize>,
     pub(crate) census_entries: usize,
-    /// The fence of every committed version of each coverage page, in a run on the `az` layout and in the two
-    /// successive cells that offer a deposed tenure, and each tenure's first admitted operation, in a run on the `az`
-    /// layout.
+    /// The fence of every committed version of each coverage page, in a run on the `az` or the `large` layout and in
+    /// the two successive cells that offer a deposed tenure, and each tenure's first admitted operation, in a run on
+    /// the `az` or the `large` layout.
     pub(crate) fences: Vec<oracles::PageFences>,
     pub(crate) admissions: Vec<oracles::Admission>,
     /// Each shard's settle state when the run ended.
@@ -1757,7 +1845,7 @@ impl Report {
         if self.config.zoned() {
             let zones = &self.zones;
             lines.push(format!(
-                "fleet: {id} zones down {:?} returned {} unplaced {:?} impaired {:?} down-writes {} down-releases {} down-calls {} other-moved {:?} other-censuses {:?} restarts {:?} deposed {:?} acknowledged {} fence-writes {} settled-in {:?} admissions {}",
+                "fleet: {id} zones down {:?} returned {} unplaced {:?} impaired {:?} down-writes {} down-releases {} down-calls {} down-requests {:?} leftover {:?} down-ends {:?} end-ticks {:?} reclaimed {} other-moved {:?} other-censuses {:?} restarts {:?} deposed {:?} acknowledged {} fence-writes {} settled-in {:?} admissions {}",
                 zones.down,
                 zones.returned,
                 zones.unplaced,
@@ -1765,6 +1853,11 @@ impl Report {
                 zones.down_writes,
                 zones.down_releases,
                 zones.down_calls,
+                zones.down_requests,
+                zones.leftover,
+                zones.down_ends,
+                zones.end_ticks,
+                zones.reclaimed,
                 zones.other_moved,
                 zones.other_censuses,
                 zones.restarts,
@@ -1774,6 +1867,13 @@ impl Report {
                 zones.settled_in,
                 self.evidence.admissions.len(),
             ));
+            if self.config.scenario == Scenario::ZonePaused {
+                let last = lines.last_mut().expect("the zones line");
+                last.push_str(&format!(
+                    " dropped {} detached {}",
+                    zones.dropped, zones.detached
+                ));
+            }
         }
         let degraded = &self.degraded;
         let restarts = &degraded.restarts;
@@ -1839,6 +1939,9 @@ impl Report {
                     .collect::<Vec<_>>(),
                 restarts.boots,
             ));
+        }
+        if self.config.scenario == Scenario::Cycles {
+            lines.push(format!("fleet: {id} {}", self.cycles.line()));
         }
         for shard in &self.shards {
             lines.push(format!(
@@ -2949,11 +3052,14 @@ struct Fleet<'c> {
     outage: Option<zones::Outage>,
     /// The round the stopped zone's hosts returned in.
     returned_at: Option<u64>,
+    /// Whether each leftover entry's host held a pair in its volume record when the outage closed, in
+    /// [`zones::ZoneLog::leftover`]'s order.
+    paired_at_return: Vec<bool>,
     /// Each cell a stopped host held when it stopped, with that host, until the host returns.
     held_at_stop: Vec<(usize, usize)>,
     /// The restarts due to returned hosts, as cell and host, in ascending order.
     returns: Vec<(usize, usize)>,
-    /// Each tenure's first admitted operation, in a run on the `az` layout.
+    /// Each tenure's first admitted operation, in a run on the `az` or the `large` layout.
     admissions: Vec<oracles::Admission>,
     degraded: degraded::DegradedLog,
     /// The reads and the writes of every tenure's serving duties, by key.
@@ -3017,6 +3123,11 @@ struct Fleet<'c> {
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
+    cycles: cycles::CycleLog,
+    /// Each zone double's create, attach and detach requests the zone loop sent, in double order.
+    zone_requests: Vec<[u32; 3]>,
+    /// Whether the planted detach of [`Plant::DownDetach`] was sent.
+    down_detached: bool,
     /// The cells whose tenures' serving duties run under [`capture_policy`]: each such tenure publishes a checkpoint
     /// of its own at its open, and its World records that capture as a cut of its own ([`World::note_capture`]).
     capturing: Vec<usize>,
@@ -3080,7 +3191,7 @@ impl<'w> Slots<'w> {
     fn take(&mut self, member: usize) -> (&'w Grounds, &'w Pools<'w>) {
         let at = (0..self.members.len())
             .find(|&at| !self.used[at] && self.members[at] == member)
-            .expect("a free tenure slot of the host");
+            .unwrap_or_else(|| panic!("a free tenure slot of the host {member}"));
         self.used[at] = true;
         (&self.grounds[at], &self.pools[at])
     }
@@ -3206,6 +3317,7 @@ impl<'c> Fleet<'c> {
             zone_log: Default::default(),
             outage: None,
             returned_at: None,
+            paired_at_return: Vec::new(),
             held_at_stop: Vec::new(),
             returns: Vec::new(),
             admissions: Vec::new(),
@@ -3240,9 +3352,26 @@ impl<'c> Fleet<'c> {
             unparked: Vec::new(),
             waves: waves::Waves::start(),
             grace_us: None,
+            cycles: cycles::CycleLog::default(),
+            zone_requests: Vec::new(),
+            down_detached: false,
             alarms: Default::default(),
             sealers: Default::default(),
         };
+        if config.scenario == Scenario::Cycles {
+            let (episodes, kinds) = cycles::draw(&fleet.topology, draws)?;
+            fleet.cycles.script = (episodes.iter())
+                .map(|episode| (episode.action.clone(), Reach::of(episode), episode.heal))
+                .collect();
+            fleet.faults = Faults::new(episodes, members);
+            let admitted = fleet.faults.admit(config.profile).is_ok()
+                && fleet.faults.admit_planes(config.shape.zones).is_ok();
+            assert!(
+                admitted,
+                "the drawn rounds hold legal kinds and one outage a plane"
+            );
+            fleet.cycles.kinds = kinds;
+        }
         fleet.plant_unhealed();
         fleet.seeded_volumes = fleet.commits(|key| matches!(key, Key::Volume(_)));
         Ok(fleet)
@@ -3304,10 +3433,21 @@ impl<'c> Fleet<'c> {
         let mut members: Vec<usize> = (fleet.cells.iter())
             .flat_map(|cell| [cell.placement.owner, cell.placement.standby])
             .collect();
-        if fleet.config.zoned() {
+        if fleet.config.scenario == Scenario::Cycles {
+            let hosts = fleet.topology.members.len();
+            members = (0..hosts)
+                .flat_map(|member| [member; cycles::SLOTS_PER_HOST])
+                .collect();
+        } else if fleet.config.zoned() {
             // Two more slots per owned shard bring `az` to 32 tenure slots.
             let owners = fleet.cells.iter().map(|cell| cell.placement.owner);
             members.extend(owners.flat_map(|owner| [owner; 2]));
+            if fleet.config.scenario == Scenario::ZonePaused {
+                // The paused host's standbys take its shards over, and every host restarts the shards it holds on its
+                // zone's return: two more slots per host.
+                let hosts = fleet.topology.members.len();
+                members.extend((0..hosts).flat_map(|member| [member; 2]));
+            }
         } else if fleet.config.scenario.repairs() {
             let hosts = fleet.topology.members.len();
             members.extend((0..hosts).flat_map(|member| [member; REPAIR_SLOTS]));
@@ -4173,7 +4313,8 @@ impl<'c> Fleet<'c> {
         let holder = self.topology.members[cell.holder];
         let holder = holder_on(cell.placement.volume, holder.host, holder.instance);
         serving.duties = Some(Box::new(self.duties_of(at, serving, holder)));
-        self.planted |= self.config.planted_at(Plant::Unlisted, at);
+        self.planted |= self.config.planted_at(Plant::Unlisted, at)
+            || self.config.planted(Plant::ListingWithheld);
         self.arm_duties(at, tenure);
         let serving = live[at].as_mut().expect("the recovered tenure");
         serving.client.session(serving.turn * ROUND_US);
@@ -4382,8 +4523,10 @@ impl<'c> Fleet<'c> {
         let bounds = super::suffix_bounds();
         self.publish_listings();
         let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
-        let plane = (!self.config.planted_at(Plant::Unlisted, at))
-            .then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
+        let unlisted = self.config.planted_at(Plant::Unlisted, at)
+            || self.config.planted(Plant::ListingWithheld);
+        let plane =
+            (!unlisted).then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
         let duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
@@ -4690,6 +4833,13 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let mut zones = self.zone_log.clone();
+        let reclaims = self.reclaims();
+        let count = |kind: usize| reclaims.iter().filter(|reclaim| reclaim[kind]).count();
+        zones.dropped = count(0);
+        zones.detached = count(1);
+        zones.reclaimed = (reclaims.iter())
+            .filter(|reclaim| reclaim.iter().all(|&done| done))
+            .count();
         zones.fence_writes = (zones.restarts.iter())
             .filter_map(|(shard, _, tenure, _)| {
                 let (_, pages) = fences.iter().find(|(of, _)| of.get() == *shard)?;
@@ -4887,6 +5037,7 @@ impl<'c> Fleet<'c> {
                     listings: self.listings.calls(),
                 }
             },
+            cycles: self.cycles.clone(),
             waves: self.waves.log(),
             alarm_log: self.alarms.clone(),
         }

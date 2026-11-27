@@ -545,7 +545,7 @@ impl Fleet<'_> {
         taken.filter(|attempt| attempt.refused.is_none()).count() as u32
     }
 
-    fn events(&self, zone: Zone) -> Vec<Event> {
+    pub(super) fn events(&self, zone: Zone) -> Vec<Event> {
         let double = self.zones.iter().find(|double| double.zone == zone);
         double.map_or_else(Vec::new, |double| double.events())
     }

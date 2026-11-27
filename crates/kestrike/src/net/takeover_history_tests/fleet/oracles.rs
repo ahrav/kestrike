@@ -970,14 +970,31 @@ fn unclosed(report: &super::Report) -> Option<Verdict> {
     Some(fail(UNCOUNTED, at))
 }
 
-/// The failure of a run whose control-plane windows are not its script's: each names the zone of a plane-outage
-/// episode of the scenario's script (`Scenario::episodes`), and no two name one episode's zone.
-fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
+/// The episodes of the run's script as the dependency-fault judgments read them, each with its action, its store
+/// reach and its heal: the scenario's script (`Scenario::episodes`), and under `Scenario::Cycles` the rounds the
+/// run's root drew (`cycles::CycleLog::script`).
+fn scripted(
+    report: &super::Report,
+) -> Vec<(super::faults::Action, super::faults::Reach, Option<u64>)> {
+    if report.config.scenario == super::hosts::Scenario::Cycles {
+        return report.cycles.script.clone();
+    }
     let planted = report.config.planted(super::Plant::NoCrashEpisode);
-    let script = report.config.scenario.episodes(planted);
+    let script = report.config.scenario.episodes(planted).into_iter();
+    let read = |episode: super::faults::Episode| {
+        let reach = super::faults::Reach::of(&episode);
+        (episode.action, reach, episode.heal)
+    };
+    script.map(read).collect()
+}
+
+/// The failure of a run whose control-plane windows are not its script's: each names the zone of a plane-outage
+/// episode of the run's script ([`scripted`]), and no two name one episode's zone.
+fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
+    let script = scripted(report);
     let mut zones: Vec<u16> = (script.iter())
-        .filter_map(|episode| match episode.action {
-            super::faults::Action::PlaneOutage(zone) => Some(zone),
+        .filter_map(|(action, ..)| match action {
+            super::faults::Action::PlaneOutage(zone) => Some(*zone),
             _ => None,
         })
         .collect();
@@ -991,27 +1008,22 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
     None
 }
 
-/// The failure of a run whose store windows are not its script's: each names an episode of the scenario's script
-/// and holds that episode's action and reach, an outage, latency or unknown-reply window that healed did so its
-/// episode's rounds after it fired, and no two name one episode. The serving judgment reads its own
+/// The failure of a run whose store windows are not its script's: each names an episode of the run's script
+/// ([`scripted`]) and holds that episode's action and reach, an outage, latency or unknown-reply window that healed
+/// did so its episode's rounds after it fired, and no two name one episode. The serving judgment reads its own
 /// window against its scenario first (`owner_verdict`).
 fn unscripted_window(report: &super::Report) -> Option<Verdict> {
-    let planted = report.config.planted(super::Plant::NoCrashEpisode);
-    let script = report.config.scenario.episodes(planted);
+    let script = scripted(report);
     let mut fired = BTreeSet::new();
     for window in &report.degraded.windows {
         let episode = script.get(window.episode);
         // A store window on the store's clock heals its episode's rounds after it fired.
-        let timed = |episode: &super::faults::Episode| match window.healed() {
-            Some(healed) if window.action.store_window() => {
-                episode.heal == Some(healed - window.fired)
-            }
+        let timed = |heal: &Option<u64>| match window.healed() {
+            Some(healed) if window.action.store_window() => *heal == Some(healed - window.fired),
             _ => true,
         };
-        let scripted = episode.is_some_and(|episode| {
-            episode.action == window.action
-                && super::faults::Reach::of(episode) == window.reach
-                && timed(episode)
+        let scripted = episode.is_some_and(|(action, reach, heal)| {
+            *action == window.action && *reach == window.reach && timed(heal)
         });
         if !scripted || !fired.insert(window.episode) {
             let at = format!("{:?} fired {}", window.action, window.fired);
@@ -4338,6 +4350,7 @@ pub(crate) fn successive_witnesses(
     }
 }
 
+pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
 pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
 pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
 

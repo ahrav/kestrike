@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from collections import Counter
@@ -81,6 +82,101 @@ X86_HMAC = "x86_64 avx512f=true avx512bw=true vpclmulqdq=true"
 # The run identities of the warm-cycle seeds 1 to 16, as the long-run case prints them.
 WARM_CYCLE_IDENTITIES = ["f437f622cbdab38c", "c0ddcf29cfa9ccf5", "cd4a8ecb45591738", "f5d0e913be2b17c5", "f9a96b18bdbc8885", "3c389ac1bd5232f8", "1f78180355903527", "61195ea60eea35dd", "e6d55169e934cd4b", "e254a05032eb110f", "1b65f768eea78011", "a7e8571646ff0d0f", "e54340cc524948a3", "fb7ab2d68c9c6af8", "88753fc9e1f4d728", "2de7dfcabcea0290"]
 SLOT_REUSE_IDENTITIES = ["9f73e8a4174670b8", "2eb9a2d95cd8b653", "627f4eee90d30434", "f3d618f882832f57", "7b470cb45f657604", "4ef8c7f33c92e693", "4423bb6fc94b545d", "606fb58a89cccff3", "d6287e173ee6500e", "9089cbdc6c434b82", "7a2c58732c836eed", "b124dba9b8cc5003", "8498278e23e247f7", "a0529f2e9fea1df9", "e404933ae5655daf", "a423cbfbe0581788"]
+# The situations the fleet scenario catalog's runs reach, as its long-run case names them.
+FLEET_SITUATIONS = (
+    "attach-deferred", "attach-reclaimed", "az-acknowledged", "az-deposed", "az-down", "az-restarts",
+    "az-volumes-retained", "census-at-cap", "census-lists-every-shard", "census-write-refused-condition",
+    "cold-start", "crash-cell", "deposed-fenced", "deposed-offered", "designated-host-recovered",
+    "device-failure-hold", "displaced-volume-stranded", "duty-acknowledged", "duty-store-fault",
+    "ends-under-zone-hold", "fault-healed", "fence-before-admission-checked", "first-owner-request",
+    "first-recovery-request", "first-restart-request", "first-takeover-request", "five-designations", "flips",
+    "fresh-host-designated", "fresh-hosts", "handoff-committed", "held-object-missed", "held-page-write-stopped",
+    "hit-during-store-fault", "hit-during-store-outage", "hold-latched", "hold-latched-at-create", "hold-released",
+    "host-losses", "latency-deferred-ack", "latency-deferred-tick", "leftover-entries-ended",
+    "leftover-instances-detached", "leftover-pairs-dropped", "lineage-restart-after-unknown-cas",
+    "load-while-serving-own-shard", "partition-lost", "plane-outage-tick", "quorum-unreachable",
+    "rebumped-after-unknown", "redesignated-attached-host", "reenrolled", "refused-full",
+    "regression-alarm-reported", "regression-rerun", "regression-withdrawn", "repair-demand", "repaired-after-heal",
+    "rerun-after-refused-read", "rerun-after-refused-records", "reservation-conflict", "restart-after-heal",
+    "restart-after-stall", "restart-deferred", "restart-refused-in-store-fault", "restart-regressed",
+    "retaken-after-repeated-nomination", "retirement-requested", "return-after-commit", "return-before-commit",
+    "second-reconciler-after-loss", "self-suspect-blockers", "silent-past-the-window",
+    "slot-moved-inside-designation", "stale-designation-refused", "stall-with-no-takeover", "standby-past-target",
+    "standby-replaced", "standby-takeover-after-held-restart", "standby-wait-after-lost-cas",
+    "store-unavailable-blocker", "successor-stopped-after-preempt", "successor-stopped-before-preempt",
+    "takeover-after-heal", "takeover-deferred", "takeover-during-plane-outage", "takeover-hosts",
+    "takeover-refused-in-store-outage", "takeovers", "takeovers-of-stalled-shard", "target-lineage-served",
+    "target-parked", "third-host", "ticks-after-settle", "two-loads-on-one-host", "unknown-page-commit",
+    "unknown-page-reread", "unknown-store-result-reported", "unknown-takeover-cas", "veto",
+    "volume-impaired-blocker", "volume-lost", "volume-stalled", "warm-after-stall", "withdrawn",
+)
+FLEET_SCENARIOS_ROW = next(row for row in INVENTORY["qualified"]["long-run"]["rows"] if row["id"] == "fleet-scenarios")
+FLEET_JUDGED = {name: group for group in FLEET_SCENARIOS_ROW["judged"] for name in group["scenarios"]}
+# The outcome a run line of each hostile catalog entry carries, from its profile to its reached situations: the verdicts
+# its run judges, and the credit and the count of situations the row's hostile table declares.
+FLEET_FLIP = "FAIL [a recovery requested a flip with no volume lost] at 1 requests"
+FLEET_HOSTILE = {
+    name: f"profile {outcome['profile']}: one owner per tenure pass; "
+          + (f"volume kept {FLEET_FLIP}; untouched shards unrun [no request reached an untouched shard during a recovery]"
+             if name == "foreign" else "volume kept pass")
+          + f"; credit {outcome['credit']}; situations {outcome['situations']} of {outcome['situations']}"
+    for name, outcome in FLEET_SCENARIOS_ROW["hostile"].items()
+}
+# The zone rule's failure as a run line carries it.
+FLEET_ZONE_WRITE = ("FAIL [a zone with every host stopped took a shard-record or receipt commit, a volume-record commit other than "
+                    "one non-role entry's end, or a create, attach or detach request] at 3 writes, 0 provider calls, [0, 0, 0] requests")
+# Every run the catalog's long-run case prints: the row's members, and each hostile entry on roots 1 to 16.
+FLEET_SCENARIO_KEYS = list(dict.fromkeys([
+    *FLEET_SCENARIOS_ROW["members"],
+    *(f"{name} root {root}" for name in FLEET_HOSTILE for root in range(1, 17)),
+]))
+
+
+def fleet_reach(key):
+    """The count of situations the run of `key` requires, as the row's tables declare it."""
+    name = key.rsplit(" root ", 1)[0]
+    return (FLEET_SCENARIOS_ROW["hostile"].get(name) or FLEET_JUDGED[name])["situations"]
+
+
+def fleet_scenario_line(key):
+    """The run line of `key`: a hostile entry's declared outcome, or a legal pass of its scenario's judged verdicts,
+    with every required situation reached."""
+    name = key.rsplit(" root ", 1)[0]
+    if name in FLEET_HOSTILE:
+        outcome = FLEET_HOSTILE[name]
+    else:
+        verdicts = "; ".join(f"{verdict} pass" for verdict in FLEET_JUDGED[name]["verdicts"])
+        outcome = f"profile legal: {verdicts}; credit pass; situations {fleet_reach(key)} of {fleet_reach(key)}"
+    return f"fleet: scenario {key} {outcome}; identity {'f1' * 8}"
+
+
+# The fault kinds the fleet's drawn cycles compose, as the long-run case names them.
+FLEET_CYCLE_KINDS = ("host-restart", "host-loss", "host-pause", "host-isolation", "device-stall", "reconciler-store-outage",
+                     "reconciler-store-latency", "duty-store-outage", "duty-store-latency", "control-plane-outage", "zone-loss")
+# The fault kinds the fleet's drawn cycles compose, as the long-run case names them, with their counts over the eight roots;
+# they sum to one kind a round, 16 rounds a root.
+FLEET_CYCLE_COUNTS = (10, 14, 6, 10, 16, 16, 12, 9, 14, 13, 8)
+
+
+def fleet_row(inventory, name):
+    """The long-run lane's row `name` of `inventory`."""
+    return next(row for row in inventory["qualified"]["long-run"]["rows"] if row["id"] == name)
+
+
+def fleet_scenario_lines():
+    """The catalog's lines on a passing run: every run line and the closing lines, whose count line counts the legal and
+    hostile run lines and whose situations line sums the situations they reached."""
+    hostile = sum(key.rsplit(" root ", 1)[0] in FLEET_HOSTILE for key in FLEET_SCENARIO_KEYS)
+    first = sum(map(fleet_reach, FLEET_SCENARIO_KEYS)) - 16 * (len(FLEET_SITUATIONS) - 1)
+    return [
+        *map(fleet_scenario_line, FLEET_SCENARIO_KEYS),
+        f"fleet: scenarios: {len(FLEET_SCENARIO_KEYS) - hostile} legal runs passed and {hostile} hostile runs ended in their required "
+        "outcome on roots 1 to 16, each replayed to an equal report",
+        "fleet: situations reached: " + ", ".join(f"{name} {16 if at else first}" for at, name in enumerate(FLEET_SITUATIONS)),
+        "fleet: 121 scenario digests of root 1 reported alike by two fresh processes",
+    ]
+
+
 # Each row's lines as the worker and the search print them on a passing run.
 ROW_LINES = {
     "worker-campaigns": [
@@ -221,6 +317,18 @@ ROW_LINES = {
           for hosts, shards in ((6, 6), (4, 8)) for root in range(1, 17)),
         "fleet: roots: 32 runs passed, 0 takeovers, settle at most 19 of 64 rounds",
     ],
+    "fleet-scenarios": fleet_scenario_lines(),
+    "fleet-cycles": [
+        *(f"fleet: cycles root {root} profile legal: one owner per tenure pass; volume kept pass; retained set pass; settle or "
+          f"blocker pass; host share pass; untouched shards "
+          f"{'pass' if root == 8 else 'unrun [a request to an untouched shard was not served before the recovering session was active]'}; "
+          f"census cap pass; fence before admission pass; credit pass; situations 4 of 4; identity {'f1' * 8}" for root in range(1, 9)),
+        'fleet: cycles census: covered 0 gap 2 undecided 8 not-required 30; gaps ["HostOrDevice/qualified-persistence", '
+        '"HostOrDevice/external-response-observation"]',
+        "fleet: cycles composed: " + ", ".join(f"{kind} {FLEET_CYCLE_COUNTS[at]}" for at, kind in enumerate(FLEET_CYCLE_KINDS)),
+        "fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples 2153 conserved; crashes 72; owner changes 80; "
+        "untouched shards passed in 1 runs; boundary controls failed by name",
+    ],
     "fleet-scheduled-roots": [
         *(f"fleet: scheduled volume {check}: pass"
           for check in ("no-fault root 2", "impaired root 2", "impaired-brief root 2", "stall root 2", "shared-stall root 2",
@@ -285,6 +393,8 @@ ROW_LINES = {
           for check in ("restarts-six root 2", "restarts-six root 3", "host-loss root 2", "host-loss-replay root 3",
                         "repair-replay root 1", "impaired-replay root 1", "hostile-profiles root 1")),
         "fleet: scheduled roots-and-replays: 7 checks passed",
+        *(f"fleet: scheduled zone-rule {check} root 1: pass"
+          for check in ("paused", "control role-end", "control pair-drop", "control detach")),
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"
           for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "record-namespace", "settle", "forged", "reconciler-namespace", "reconciler-regressed", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "quorum-loss", "unknown-bump", "partition-repair", "partition-repair-at", "census-full", "past-target", "attach-survivor", "attach-closed", "foreign", "foreign-attach", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed",
                            "impaired", "impaired-brief", "stall", "lost-alone", "correlated", "correlated-late",
@@ -1508,6 +1618,13 @@ class SelectTests(unittest.TestCase):
         code, report = self.qualified(lane, output=self.qualified_output(lane, **kwargs))
         return code, report, {row["id"]: row["reasons"] for row in report["rows"] if not row["credited"]}
 
+    def blocked_in_row(self, lane, row_id, others, lines):
+        """`blocked` over `others` and `lines`, with each of `lines` printed by a case of row `row_id`, as that row's
+        tests print every line its judge reads, a line that none of the row's patterns matches included."""
+        own = ROW_LINES[row_id] + [line for line in lines if line not in ROW_LINES[row_id]]
+        with unittest.mock.patch.dict(ROW_LINES, {row_id: own}):
+            return self.blocked(lane, lines=others + lines)
+
     def test_every_qualified_test_row_has_exactly_one_witness_fixture(self):
         rows = {
             row["id"] for lane in INVENTORY["qualified"].values() if "target" in lane
@@ -1574,6 +1691,25 @@ class SelectTests(unittest.TestCase):
             "an isa lane naming a feature twice": lambda inv: inv[q]["isa-aarch64"]["features"].append("sha2"),
             "an isa lane with a search row": lambda inv: inv[q]["isa-x86-64"]["rows"][0].update(kind="search", bound="^x$"),
             "an isa row in a search lane": lambda inv: inv[q]["search"]["rows"][0].update(kind="isa"),
+            "a fleet-scenarios row without members or tables": lambda inv: [
+                fleet_row(inv, "fleet-scenarios").pop(key) for key in ("member", "members", "judged", "hostile")],
+            "a fleet-scenarios row without members": lambda inv: [
+                fleet_row(inv, "fleet-scenarios").pop(key) for key in ("member", "members")],
+            "a fleet-scenarios row without its judged table": lambda inv: fleet_row(inv, "fleet-scenarios").pop("judged"),
+            "a fleet-scenarios row without its hostile table": lambda inv: fleet_row(inv, "fleet-scenarios").pop("hostile"),
+            "a judged scenario that no member names": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0]["scenarios"].append(
+                "restarts-wide"),
+            "a hostile scenario that no member names": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"].update(
+                {"foreign-wide": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 1}}),
+            "a member scenario in neither table": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"].pop("foreign"),
+            "a hostile entry without its situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].pop(
+                "situations"),
+            "a hostile entry with a boolean situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["hostile"]["foreign"].update(
+                situations=True),
+            "a judged group with a boolean situation count": lambda inv: fleet_row(inv, "fleet-scenarios")["judged"][0].update(
+                situations=False),
+            "a fleet-cycles row without members": lambda inv: [
+                fleet_row(inv, "fleet-cycles").pop(key) for key in ("member", "members")],
         }
         for name, edit in edits.items():
             with self.subTest(edit=name):
@@ -1918,7 +2054,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 322)
+        self.assertEqual(len(scheduled), 326)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -1953,6 +2089,232 @@ class SelectTests(unittest.TestCase):
                 code, report, blocked = self.blocked("search-nightly", lines=others + lines)
                 self.assertEqual((code, blocked), (4, {"fleet-scheduled-roots": [reason]}), report)
 
+    def test_a_missing_fleet_scenario_root_or_situation_blocks_only_its_row(self):
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "fleet-scenarios" for line in ROW_LINES[row["id"]]]
+        scenarios = ROW_LINES["fleet-scenarios"]
+        self.assertEqual(len(scenarios), 1840 + 80 + 3)
+        code, report, blocked = self.blocked("long-run", lines=others + scenarios)
+        self.assertEqual((code, blocked), (0, {}), report)
+        situations = next(line for line in scenarios if line.startswith("fleet: situations reached: "))
+        stall = next(line for line in scenarios if " stall root 3 " in line)
+        self.assertIn("situations 3 of 3", stall)
+        count = next(line for line in scenarios if line.startswith("fleet: scenarios: "))
+        reached = sum(int(item.rsplit(" ", 1)[1]) for item in situations.split(": ", 2)[2].split(", "))
+        first_root_alone = [line for line in scenarios if " profile hostile:" not in line or " root 1 profile " in line]
+        self.assertEqual(len(scenarios) - len(first_root_alone), 75)
+        hostile_reach = sum(outcome["situations"] for outcome in FLEET_SCENARIOS_ROW["hostile"].values())
+        racing = next(line for line in scenarios if " racing root 9 " in line)
+        foreign = next(line for line in scenarios if " foreign root 2 " in line)
+        racing_reach = next(group["situations"] for group in FLEET_SCENARIOS_ROW["judged"] if "racing" in group["scenarios"])
+        self.assertIn(f"situations {racing_reach} of {racing_reach}", racing)
+        regressed = next(line for line in scenarios if " record-regressed root 2 " in line)
+        held = FLEET_SCENARIOS_ROW["hostile"]["record-regressed"]["situations"]
+        self.assertIn(f"situations {held} of {held}", regressed)
+        first = int(situations.split(": ", 2)[2].split(", ")[0].rsplit(" ", 1)[1])
+        self.assertGreater(first, held)
+        unreached = {regressed: regressed.replace(f"situations {held} of {held}", "situations 0 of 0"),
+                     situations: situations.replace(f"attach-deferred {first},", f"attach-deferred {first - held},")}
+        self.assertTrue(all(old != new for old, new in unreached.items()))
+
+        unrun, flip = "credit unrun [a hostile profile earns no credit]", f"credit {FLEET_FLIP}"
+        self.assertEqual(FLEET_SCENARIOS_ROW["hostile"]["foreign"]["credit"], FLEET_FLIP)
+        paused = FLEET_JUDGED["zone-paused"]["situations"]
+
+        def edited(at, old, new):
+            lines = [line.replace(old, new, 1) if at in line else line for line in scenarios]
+            self.assertNotEqual(lines, scenarios)
+            return lines
+
+        def cut(line):
+            """A run line cut to its scenario and root."""
+            return line.split(" profile ")[0] if line.startswith("fleet: scenario ") else line
+
+        # The judge reads the situations line's counts by their sum: a reach moved between two names is credited.
+        moved = situations.replace(", veto 16,", ", veto 15,").replace(", withdrawn 16", ", withdrawn 17")
+        self.assertEqual(len(moved), len(situations))
+        self.assertNotEqual(moved, situations)
+        code, report, blocked = self.blocked("long-run", lines=others + [moved if line is situations else line for line in scenarios])
+        self.assertEqual((code, blocked), (0, {}), report)
+        # The judge reads a run line in time linear in its length: a line of 40000 credits, 360000 characters, is refused
+        # at once, where a pattern that tried each credit against the rest of the line would take minutes.
+        started = time.monotonic()
+        code, report, blocked = self.blocked("long-run", lines=others + scenarios + [
+            "fleet: scenario racing root 9 profile legal: " + "; credit " * 40000 + "pass"])
+        self.assertEqual((code, list(blocked)), (4, ["fleet-scenarios"]), report)
+        self.assertIn("1 scenario lines are outside the run line's form", blocked["fleet-scenarios"])
+        self.assertLess(time.monotonic() - started, 30)
+        for name, lines, reason in (
+            ("a skipped hostile run", [line for line in scenarios if " foreign root 5 " not in line], None),
+            ("a renamed hostile scenario", [line.replace(" page-regressed root ", " other-regressed root ") for line in scenarios], None),
+            ("an undeclared hostile run", scenarios + [fleet_scenario_line("page-regressed root 2").replace("page-", "other-")], None),
+            ("a repeated hostile run", scenarios + [fleet_scenario_line("foreign root 2")], None),
+            ("a hostile run that passes", edited(" record-regressed root 9 ", unrun, "credit pass"), None),
+            ("a store-kill run that fails a verdict",
+             edited(" page-regressed root 2 ", "volume kept pass", "volume kept FAIL [a rule] at 1"), None),
+            ("a store-kill run short of a situation", edited(" page-regressed root 2 ", "situations 4 of 4", "situations 3 of 4"), None),
+            ("a store-kill run with two credits", edited(" restart-lost-write root 3 ", unrun, f"credit pass; {unrun}"), None),
+            ("a foreign run under the hostile credit", edited(" foreign root 2 ", flip, unrun), None),
+            ("a foreign run that keeps its volume", edited(" foreign root 3 ", f"volume kept {FLEET_FLIP}", "volume kept pass"), None),
+            ("a foreign run short of its witness", edited(" foreign root 3 ", "situations 1 of 1", "situations 0 of 1"), None),
+            ("a hostile scenario under the legal profile", edited(" page-regressed root 4 ", FLEET_HOSTILE["page-regressed"],
+                                                                 "profile legal: volume kept pass; credit pass; situations 1 of 1"), None),
+            ("a zone-paused run that fails the zone rule",
+             edited(" zone-paused root 4 ", f"credit pass; situations {paused} of {paused}", f"credit {FLEET_ZONE_WRITE}; situations 0 of 0"),
+             None),
+            ("a skipped zone-paused run", [line for line in scenarios if " zone-paused root 6 " not in line], None),
+            ("a verdict after the credit",
+             edited(" settle root 2 ", "credit pass; ", "credit pass; volume kept FAIL [a rule] at 1; "), None),
+            ("a run line cut to its key", [cut(line) if " settle root 2 " in line else line for line in scenarios], None),
+            ("a hostile run line cut to its key", [cut(line) if " foreign root 3 " in line else line for line in scenarios], None),
+            ("every run line cut to its key", [cut(line) for line in scenarios], None),
+            ("a skipped root", [line for line in scenarios if " host-loss root 7 " not in line], None),
+            ("a skipped scenario", [line for line in scenarios if " zone-deposed root " not in line], None),
+            ("a failed verdict", edited(" stall root 3 ", "volume kept pass", "volume kept FAIL [a rule] at 1"), None),
+            ("an unrun credit", edited(" racing root 9 ", "credit pass", "credit unrun [witness takeovers missing]"), None),
+            ("a hostile profile", edited(" settle root 2 ", "profile legal", "profile hostile:store-kill"), None),
+            ("an unreached situation", edited(situations, ", veto 16,", ", veto 0,"), None),
+            ("a short legal count", edited("fleet: scenarios: ", "1840 legal runs", "1839 legal runs"), None),
+            ("no fresh processes", [line for line in scenarios if "reported alike by two fresh processes" not in line], None),
+            ("a verdict removed", edited(" stall root 3 ", "volume kept pass; ", ""),
+             "stall root 3 judges ['one owner per tenure', 'retained set', 'settle or blocker', 'host share', 'untouched shards'] of 3 "
+             "situations, the row ['one owner per tenure', 'volume kept', 'retained set', 'settle or blocker', 'host share', "
+             "'untouched shards'] of 3"),
+            ("another scenario's verdict", edited(" stall root 3 ", "untouched shards pass", "census cap pass"), None),
+            ("fewer situations reached than required", edited(" stall root 3 ", "situations 3 of 3", "situations 2 of 3"),
+             "stall root 3 reached 2 of 3 situations"),
+            ("fewer situations required than the scenario's", edited(" stall root 3 ", "situations 3 of 3", "situations 2 of 2"), None),
+            ("a situations line that disagrees with its lines", edited(situations, "veto 16", "veto 17"), None),
+            ("a hostile credit with words after its outcome",
+             edited(" record-regressed root 2 ", "credit unrun [a hostile profile earns no credit]",
+                    "credit unrun [a hostile profile earns no credit] and a pass"), None),
+            ("a hostile failure with words after its place",
+             edited(" foreign root 2 ", flip, f"{flip} and a pass"), None),
+            ("a hostile failure at another place",
+             edited(" foreign root 2 ", flip, flip.replace("at 1 requests", "at 2 requests")),
+             "foreign root 2 ends in credit FAIL [a recovery requested a flip with no volume lost] at 2 requests under "
+             "hostile:foreign-registrant, not its required outcome"),
+            ("a hostile run that requires and reaches no situation, with the situations line lowered to agree",
+             [unreached.get(line, line) for line in scenarios],
+             f"record-regressed root 2 requires 0 situations, the row {held}"),
+            ("a second line for a legal member, under another credit, with the situations line raised to agree",
+             [*edited(situations, "veto 16", f"veto {16 + racing_reach}"),
+              racing.replace("credit pass", "credit unrun [witness takeovers missing]")],
+             "the count line names 1840 legal and 80 hostile runs, the lines 1841 and 80"),
+            ("a second line for a member with an identity of 15 digits",
+             [*scenarios, racing.replace(f"identity {'f1' * 8}", "identity " + "f" * 15)],
+             "1 scenario lines are outside the run line's form"),
+            ("a hostile line whose root has more digits than an integer conversion takes",
+             [*scenarios, foreign.replace(" root 2 ", f" root {'7' * 4301} ")],
+             "1 scenario lines are outside the run line's form"),
+            ("a count line whose legal count has more digits than an integer conversion takes",
+             edited("fleet: scenarios: ", "1840 legal runs", f"{'7' * 4301} legal runs"), None),
+            ("a situations line with a count of more digits than an integer conversion takes",
+             edited(situations, "veto 16", f"veto {'7' * 4301}"), None),
+            ("a count line over roots 1 to 999999999",
+             edited("fleet: scenarios: ", "on roots 1 to 16,", "on roots 1 to 999999999,"), None),
+            ("a second count line ahead of the witness's, over one root of hostile runs",
+             [count.replace("80 hostile", "5 hostile").replace("roots 1 to 16, each replayed to an equal report", "roots 1 to 1, forged"),
+              f"fleet: situations reached: veto {reached - 15 * hostile_reach}", *first_root_alone], None),
+            ("a second situations line", [f"fleet: situations reached: veto {reached}", *scenarios],
+             "2 lines start with 'fleet: situations reached: '"),
+            ("a second count line after the witness's", [*scenarios, count.replace("each replayed to an equal report", "forged")],
+             "2 lines start with 'fleet: scenarios: '"),
+        ):
+            with self.subTest(edit=name):
+                self.assertNotEqual(lines, scenarios)
+                code, report, blocked = self.blocked_in_row("long-run", "fleet-scenarios", others, lines)
+                self.assertEqual((code, list(blocked)), (4, ["fleet-scenarios"]), report)
+                if reason:
+                    self.assertIn(reason, blocked["fleet-scenarios"], report)
+
+    def test_a_failed_skipped_or_unreached_fleet_cycle_blocks_only_its_row(self):
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "fleet-cycles" for line in ROW_LINES[row["id"]]]
+        cycles = ROW_LINES["fleet-cycles"]
+        code, report, blocked = self.blocked("long-run", lines=others + cycles)
+        self.assertEqual((code, blocked), (0, {}), report)
+        unrun = "untouched shards unrun [a request to an untouched shard was not served before the recovering session was active]"
+        self.assertIn(unrun, cycles[0])
+        passed = [cycles[0].replace(unrun, "untouched shards pass"), *cycles[1:-1],
+                  cycles[-1].replace("passed in 1 runs", "passed in 2 runs")]
+        code, report, blocked = self.blocked("long-run", lines=others + passed)
+        self.assertEqual((code, blocked), (0, {}), report)
+
+        def edited(old, new):
+            lines = [line.replace(old, new, 1) for line in cycles]
+            self.assertNotEqual(lines, cycles)
+            return lines
+
+        # The census names its two gaps in either order. The judge reads the counts of the situations line and of the
+        # composed line by their sums, so a count moved between two names of a line, each still at least 1, is credited.
+        census_was = ('covered 0 gap 2 undecided 8 not-required 30; gaps ["HostOrDevice/qualified-persistence", '
+                      '"HostOrDevice/external-response-observation"]')
+        for name, lines in (
+            ("the two gaps in the other order", edited(census_was, 'covered 0 gap 2 undecided 8 not-required 30; gaps '
+                                                       '["HostOrDevice/external-response-observation", "HostOrDevice/qualified-persistence"]')),
+            ("a round moved from one drawn kind to another", edited("host-restart 10, host-loss 14", "host-restart 9, host-loss 15")),
+        ):
+            with self.subTest(credited=name):
+                code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
+                self.assertEqual((code, blocked), (0, {}), report)
+
+        for name, lines in (
+            ("a skipped root", cycles[1:]),
+            ("a failed oracle", [cycles[2].replace("host share pass", "host share FAIL [a rule] at 1"), *cycles[:2], *cycles[3:]]),
+            ("an inconclusive credit", [cycles[3].replace("credit pass", "credit inconclusive [why]"), *cycles[:3], *cycles[4:]]),
+            ("another unrun check", [cycles[4].replace("census cap pass", "census cap unrun [why]"), *cycles[:4], *cycles[5:]]),
+            ("a kind never drawn", edited("zone-loss 8", "zone-loss 0")),
+            ("an undecided census", edited("undecided 8", "undecided 9")),
+            ("no owner change", edited("owner changes 80", "owner changes 0")),
+            ("untouched shards never judged", [*cycles[:7], cycles[7].replace("untouched shards pass", unrun), *cycles[8:-1],
+                                              cycles[-1].replace("passed in 1 runs", "passed in 0 runs")]),
+            ("no boundary control", edited("; boundary controls failed by name", "")),
+            ("an untouched total that disagrees with its lines", edited("passed in 1 runs", "passed in 2 runs")),
+            ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9")),
+            ("a census that places a third site", edited("covered 0 gap 2", "covered 1 gap 2")),
+            ("a census that lists one gap of two", edited('["HostOrDevice/qualified-persistence", ', '[')),
+            ("a census that lists one gap twice", edited('"HostOrDevice/external-response-observation"',
+                                                        '"HostOrDevice/qualified-persistence"')),
+            ("a census that lists a gap at no required site", edited('"HostOrDevice/external-response-observation"',
+                                                                    '"HostOrDevice/decode"')),
+            ("a second line for a root under another credit", [*cycles, cycles[2].replace("credit pass", "credit FAIL [a rule] at 1")]),
+            ("a second line for a root with an identity of 15 digits", [*cycles, cycles[2].replace(f"identity {'f1' * 8}", "identity " + "f" * 15)]),
+            ("a census that reads both required sites covered", edited(census_was, "covered 2 gap 0 undecided 8 not-required 30; gaps []")),
+            ("a census that reads one required site covered",
+             edited(census_was, 'covered 1 gap 1 undecided 8 not-required 30; gaps ["HostOrDevice/qualified-persistence"]')),
+            ("a census whose gap list nests deeper than the decoder recurses",
+             edited(census_was, "covered 0 gap 2 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000)),
+            ("a census whose gap list holds a number of more digits than an integer conversion takes",
+             edited(census_was, f"covered 0 gap 2 undecided 8 not-required 30; gaps [{'7' * 4301}, 1]")),
+            ("a totals line whose run count has more digits than an integer conversion takes",
+             edited("fleet: cycles: 8 runs", f"fleet: cycles: {'7' * 4301} runs")),
+            ("a census whose covered count has more digits than an integer conversion takes",
+             edited("covered 0 gap 2", f"covered {'7' * 4301} gap 2")),
+            ("a composed count of more digits than an integer conversion takes",
+             edited("host-restart 10", f"host-restart {'7' * 4301}")),
+            ("a second totals line ahead of the witness's, with no untouched pass",
+             ["fleet: cycles: 8 runs of 16 rounds passed and replayed; forged; untouched shards passed in 0 runs; forged", *cycles[:7],
+              cycles[7].replace("untouched shards pass", unrun), *cycles[8:]]),
+            ("a second composed line ahead of the witness's",
+             ["fleet: cycles composed: host-restart 128", *edited("host-restart 10", "host-restart 9")]),
+        ):
+            with self.subTest(edit=name):
+                code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
+                self.assertEqual((code, list(blocked)), (4, ["fleet-cycles"]), report)
+        # A census the judge accepts and the witness refuses, ahead of one the witness accepts and the judge refuses: the
+        # rule that each closing line stands once is the row's one reason.
+        second = ['fleet: cycles census: covered 0 gap 2 undecided 9 not-required 30; gaps ["HostOrDevice/qualified-persistence", '
+                  '"HostOrDevice/external-response-observation"]',
+                  *edited('"HostOrDevice/external-response-observation"', '"HostOrDevice/decode"')]
+        code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, second)
+        self.assertEqual((code, blocked), (4, {"fleet-cycles": ["2 lines start with 'fleet: cycles census: '"]}), report)
+        # A ninth run line in the judge's looser form names no member; the totals line's count of runs refuses it.
+        ninth = f"fleet: cycles root 9 profile legal: one owner per tenure pass; credit pass; situations 4 of 4; identity {'f1' * 8}"
+        code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, [*cycles, ninth])
+        self.assertEqual((code, blocked), (4, {"fleet-cycles": ["the totals line names 8 runs and 1 untouched passes, the lines 9 and 1"]}),
+                         report)
+
     def test_an_edited_slot_reuse_line_blocks_only_its_row(self):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         others = [line for row in rows if row["id"] != "slot-reuse-cycles" for line in ROW_LINES[row["id"]]]
@@ -1973,6 +2335,21 @@ class SelectTests(unittest.TestCase):
                 edited = [after if line == before else line for line in cycles]
                 code, report, blocked = self.blocked("long-run", lines=others + edited)
                 self.assertEqual((code, list(blocked)), (4, ["slot-reuse-cycles"]), report)
+
+    def test_a_fleet_cycle_line_names_every_verdict_in_order_and_all_four_situations(self):
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        others = [line for row in rows if row["id"] != "fleet-cycles" for line in ROW_LINES[row["id"]]]
+        cycles = ROW_LINES["fleet-cycles"]
+        for name, old, new in (
+            ("fewer situations reached", "situations 4 of 4", "situations 3 of 4"),
+            ("a verdict removed", "census cap pass; ", ""),
+            ("verdicts out of order", "volume kept pass; retained set pass", "retained set pass; volume kept pass"),
+        ):
+            with self.subTest(edit=name):
+                self.assertIn(old, cycles[1])
+                lines = [cycles[1].replace(old, new), cycles[0], *cycles[2:]]
+                code, report, blocked = self.blocked("long-run", lines=others + lines)
+                self.assertEqual((code, list(blocked)), (4, ["fleet-cycles"]), report)
 
     def test_a_missing_or_repeated_witness_blocks_its_row(self):
         lines = [line for row in INVENTORY["qualified"]["campaigns"]["rows"] for line in ROW_LINES[row["id"]]]

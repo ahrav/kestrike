@@ -2878,3 +2878,106 @@ fn the_stuck_clocks_of_a_shard_that_leaves_the_directory_are_dropped_and_outlast
     cell.zone.stuck(&survey.observation, cell.now_us);
     assert_eq!(clocks(&cell), (0, 0));
 }
+
+/// Loses every host of a six-host zone after shard 1's standby is designated and a third host's entry is attached,
+/// and ticks until the third host's entry is ended. Returns the cell, the third host and the surveys from the loss
+/// on. `enrolls` says whether the third host enrolls a pair before the loss. No tenure drops a pair after it: every
+/// host that holds one has stopped.
+fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<Outcome>)>) {
+    let mut cell = Cell::new(6, 1);
+    cell.drops = false;
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let record = cell.shard(1);
+    let roles = [record.owner, record.standby.unwrap()];
+    let third = (1..=6).map(host).find(|h| !roles.contains(h)).unwrap();
+    if !enrolls {
+        cell.unenrolled.push(third.get());
+    }
+    record_entry(&cell, third);
+    cell.fixture.world.attach(volume(1), instance(third.get()));
+    cell.tick();
+    let held = cell.volume(1);
+    assert!(held.live(third).is_some());
+    assert_eq!(held.enrolled(third).is_some(), enrolls);
+    for n in 1..=6 {
+        cell.lose(n);
+    }
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        let ticked = cell.tick();
+        seen.push(ticked);
+        if cell.volume(1).ended(third) {
+            return (cell, third, seen);
+        }
+    }
+    panic!("the third host's entry was not ended within 60 ticks");
+}
+
+/// Whether `survey` reads every host of its zone `Lost` or `Unknown` and plans under the zone host hold.
+fn zone_held(survey: &Survey) -> bool {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let view = survey.observation.zone.as_ref().unwrap();
+    let bad = |verdict| matches!(verdict, HostEvidence::Lost | HostEvidence::Unknown);
+    survey.plan.holds.zone_host && view.hosts.iter().all(|held| bad(held.verdict))
+}
+
+/// Under the zone host hold, with every host of the zone reading `Lost` or `Unknown`, the loop ends an unenrolled
+/// non-role entry (`Zone::ends`), and on a later tick, still under the hold, `Zone::unwinds` plans its `Detach` and
+/// the loop sends that request into the zone. The hold blocks the recording of a new attach.
+#[test]
+fn under_the_zone_host_hold_an_unenrolled_non_role_entry_is_ended_and_its_detach_is_sent() {
+    let (mut cell, third, mut seen) = zone_lost_with_a_third_entry(false);
+    let ending = |step: &Step| matches!(*step, Step::End { host, .. } if host == third);
+    let (survey, outcomes) = seen.last().unwrap();
+    assert!(zone_held(survey), "{:?}", survey.plan.holds);
+    assert!(survey.plan.steps.iter().any(ending));
+    assert_eq!(outcome_of(outcomes, ending).reclaim, Some(Reclaim::Ended));
+    assert!(detaches(&cell).is_empty());
+    let detaching = |step: &Step| matches!(*step, Step::Detach { host, .. } if host == third);
+    for _ in 0..10 {
+        seen.push(cell.tick());
+        if !detaches(&cell).is_empty() {
+            break;
+        }
+    }
+    let (survey, outcomes) = seen.last().unwrap();
+    assert!(zone_held(survey), "{:?}", survey.plan.holds);
+    assert!(
+        survey.plan.steps.iter().any(detaching),
+        "{:?}",
+        survey.plan.steps
+    );
+    let sent = outcome_of(outcomes, detaching);
+    assert_eq!(sent.reclaim, Some(Reclaim::DetachRequested), "{sent:?}");
+    assert_eq!(detaches(&cell), [instance(third.get())]);
+    clean(&cell);
+}
+
+/// Under the zone host hold, the loop ends an entry whose pair stays recorded, and `Zone::unwinds` holds its
+/// `Detach` until a tenure drops the pair. A stopped zone retains the pair, so the entry stays attached.
+#[test]
+fn under_the_zone_host_hold_an_ended_entry_whose_pair_is_recorded_takes_no_detach() {
+    let (mut cell, third, mut seen) = zone_lost_with_a_third_entry(true);
+    let ending = |step: &Step| matches!(*step, Step::End { host, .. } if host == third);
+    let (survey, outcomes) = seen.last().unwrap();
+    assert!(zone_held(survey), "{:?}", survey.plan.holds);
+    assert_eq!(outcome_of(outcomes, ending).reclaim, Some(Reclaim::Ended));
+    let from = seen.len() - 1;
+    for _ in 0..30 {
+        seen.push(cell.tick());
+    }
+    let unwinding = |step: &Step| matches!(*step, Step::Detach { host, .. } | Step::ReleaseAttach { host, .. } if host == third);
+    for (survey, _) in &seen[from..] {
+        assert!(zone_held(survey), "{:?}", survey.plan.holds);
+        assert!(
+            !survey.plan.steps.iter().any(unwinding),
+            "{:?}",
+            survey.plan.steps
+        );
+    }
+    let held = cell.volume(1);
+    let (seq, _) = held.latest(third).unwrap();
+    assert!(held.pinned(third, seq).is_some());
+    assert!(detaches(&cell).is_empty());
+    clean(&cell);
+}

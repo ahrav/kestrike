@@ -3641,6 +3641,55 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
 }
 
+/// A drawn loss, pause or isolation is a fault its standbys take over, so its target owns a shard when the round
+/// is drawn. Up to a script's first such round every shard has its boot owner, and on each of 64 roots that round
+/// targets a boot owner.
+#[test]
+fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
+    use super::cycles::Kind;
+    use super::topology::Topology;
+    for root in 1..=64 {
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+        let (_, rounds) = super::cycles::draw(&topology, &mut draws).expect("a drawn script");
+        let handed = |kind: Kind| matches!(kind, Kind::Loss | Kind::Pause | Kind::Isolation);
+        let Some(&(kind, target)) = rounds.iter().find(|(kind, _)| handed(*kind)) else {
+            continue;
+        };
+        let mut owners = topology.placements.iter().map(|p| p.owner as u64);
+        assert!(
+            owners.any(|owner| owner == target),
+            "root {root}: {} of member {target}, which owns no shard",
+            kind.name()
+        );
+    }
+}
+
+/// Each return of a shard acknowledges an INVALIDATE of an object of its own. H3, the owner of s3 alone, crashes and
+/// returns two rounds later, twice, before a suspicion both times. Each returning tenure serves and acknowledges one
+/// FILL and one INVALIDATE, and no takeover starts.
+#[test]
+fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
+    let mut script = Scenario::HostLoss.episodes(false);
+    script[0].scope = vec![3];
+    script[0].heal = Some(2);
+    script.push(Episode {
+        trigger: Trigger::AtTime(40),
+        ..script[0].clone()
+    });
+    let report = scripted(&Config::host_loss(1), script);
+    assert!(
+        report.hosts.takeovers.is_empty(),
+        "{:?}",
+        report.hosts.takeovers
+    );
+    let returned: Vec<(u32, u64)> = (report.zones.restarts.iter())
+        .map(|&(shard, host, ..)| (shard, host))
+        .collect();
+    assert_eq!(returned, [(4, H3), (4, H3)]);
+    assert_eq!(report.zones.acknowledged, 2, "{}", report.summary());
+}
+
 /// Under `Config::host_loss`'s 4 MiB share the limiter admits every charge of the same two takeovers, so each
 /// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. The check
 /// is unrun over no load.

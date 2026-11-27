@@ -437,14 +437,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_67_
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 51, 52, 53,
             54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100, 101, 102, 103,
             104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49, 60, 61, 62, 63,
-            64, 65, 66, 67, 27, 28, 29
+            64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 71);
+    assert_eq!(identities.len(), 78);
 }
 
 #[test]
@@ -1915,13 +1915,19 @@ fn a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep() 
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");
 
-/// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
-/// member list or a member that is not a string panics.
-pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
+/// `inventory_row` panics if qualified lane `lane` lacks a row with `id`.
+fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
     let inventory: serde_json::Value = serde_json::from_str(INVENTORY).expect("the inventory");
     let rows = inventory["qualified"][lane]["rows"].as_array();
     let row = (rows.expect("the lane's rows").iter()).find(|row| row["id"] == id);
-    let members = row.expect("the row")["members"].as_array();
+    row.expect("the row").clone()
+}
+
+/// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
+/// member list or a member that is not a string panics.
+pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
+    let row = inventory_row(lane, id);
+    let members = row["members"].as_array();
     (members.expect("the row's members").iter())
         .map(|member| member.as_str().expect("a member").to_owned())
         .collect()
@@ -1945,6 +1951,21 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
         })
         .collect();
     assert_eq!(members("long-run", "fleet-roots"), swept);
+    let catalog = super::catalog::catalog();
+    let scenarios: Vec<String> = (catalog.iter())
+        .flat_map(|entry| ROOTS.map(move |root| format!("{} root {root}", entry.name)))
+        .collect();
+    assert_eq!(members("long-run", "fleet-scenarios"), scenarios);
+    // The `fleet-scenarios` member expression accepts a pass for names outside its exclusion list, so the list must
+    // contain exactly the catalog names whose required outcome is other than `Pass`.
+    let row = inventory_row("long-run", "fleet-scenarios");
+    let member = row["member"].as_str().expect("the member expression");
+    let excluded = (member.split_once("(?!(?:")).and_then(|(_, rest)| rest.split_once(") root )"));
+    let excluded: Vec<&str> = excluded.expect("the exclusion").0.split('|').collect();
+    let unpassed =
+        (catalog.iter()).filter(|entry| entry.required != super::catalog::Required::Pass);
+    let unpassed: Vec<&str> = unpassed.map(|entry| entry.name.as_str()).collect();
+    assert_eq!(excluded, unpassed);
 }
 
 /// The held-INVALIDATE settle's directed rows on a seeded cell: for each committed page
