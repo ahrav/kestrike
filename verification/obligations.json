@@ -2693,8 +2693,8 @@
     {
       "id": "tick-cursor-moves-only-on-a-call-that-serves",
       "property": "blotter issue 966 u10-tick-every-live-ready-read-is-served-within-bounded-roomy-calls",
-      "transition": "each poll_storage call on a volume whose output alternates between one spare slot and exactly two, with continuous short reads reissued on the slot that completes, a read past its deadline, waiting reads under a one-slot read share, and a lost volume; and each poll_storage call with output room on a volume whose live reads have their commands held at the device, beside a due periodic Report that the serving clock defers over a driver with reservation limits, and beside a staged metadata command whose submit an expired serving window blocks",
-      "invariant": "a call with fewer than two spare output slots pushes no event, applies no terminal and leaves the cursor; a call with room and nothing to do leaves the cursor; a call that serves advances it by one, the call after a proven stop with a live read included; so every ready read delivers a Done within read_ops calls with room, a read past its deadline ends TimedOut within that bound, every waiting read submits within read_ops calls with room in slot order from the cursor, stopping at the first submit refused as full, and every live read of a lost volume ends Lost within ceil(live / (room - 1)) calls with room, live calls at two spare slots",
+      "transition": "each poll_storage call on a volume whose output alternates between one spare slot and exactly two, with continuous short reads reissued on the slot that completes, a read past its deadline, waiting reads under a one-slot read share, and a lost volume; and each poll_storage call with output room on a volume whose live reads have their commands held at the device, beside a due periodic Report that the serving clock defers over a driver with reservation limits, and beside a staged metadata command whose submit an expired serving window blocks; each read or grant_read call that falls between an owner turn's terminals and its tick while another read waits for a command of the read share; and each tick that finds every command of the read share held while a read waits",
+      "invariant": "a call with fewer than two spare output slots pushes no event, applies no terminal and leaves the cursor; a call with room and nothing to do leaves the cursor; a call that serves advances it by one, the call after a proven stop with a live read included; so every ready read delivers a Done within read_ops calls with room, a read past its deadline ends TimedOut within that bound, every waiting read submits within read_ops calls with room in slot order from the cursor, stopping at the first submit refused as full, and every live read of a lost volume ends Lost within ceil(live / (room - 1)) calls with room, live calls at two spare slots; a read whose submit found every command of the read share held, or which a tick left waiting with no submit, waits for the share until a submit of it finds the share with room, and while such a read waits, a read's first submit and a grant's submit join the waiting set and submit nothing in their own call, and a kept grant's next command and a hand-off's command ahead join it in the tick's scan, so a command a terminal freed goes to the first waiting read from the cursor in that call's waiting pass, ahead of no read that waits for the share; a waiting read whose own submit found the share with room delays no first submit and no grant until a tick finds every command of the share held, which makes every waiting read wait for the share, so later reads pass such a read only until the share is next full",
       "job": "workspace",
       "tests": [
         "storage::volume::cursor_tests::alternating_output_room_serves_each_slot_within_read_ops_calls_with_room",
@@ -2706,7 +2706,24 @@
         "storage::volume::volume_tests::each_tick_serves_operations_from_a_cursor_that_moves_only_on_a_call_that_serves",
         "storage::volume::volume_tests::an_output_with_fewer_than_two_spare_slots_takes_no_terminal",
         "storage::volume::cursor_tests::idle_calls_with_a_deferred_report_due_leave_the_cursor",
-        "storage::volume::cursor_tests::idle_calls_with_a_metadata_command_that_stays_staged_leave_the_cursor"
+        "storage::volume::cursor_tests::idle_calls_with_a_metadata_command_that_stays_staged_leave_the_cursor",
+        "net::read_share_tests::a_waiting_read_takes_the_one_command_before_a_read_admitted_later",
+        "net::read_share_tests::shares_above_one_under_eight_read_operations_serve_every_key",
+        "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_waiting_read",
+        "storage::volume::read_share_tests::a_grant_after_the_share_frees_waits_behind_a_waiting_read",
+        "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_grant_that_found_it_full",
+        "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_command_ahead_that_found_it_full",
+        "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_tick_submit_that_found_it_full",
+        "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_hand_off_submit_that_found_it_full",
+        "storage::volume::read_share_tests::a_hand_off_retry_that_found_the_share_with_room_defers_no_newcomer",
+        "storage::volume::read_share_tests::a_read_admitted_after_a_spent_submit_burst_waits_behind_the_read_the_burst_left_waiting",
+        "storage::volume::read_share_tests::a_waiting_read_refused_with_room_in_the_share_submits_while_a_read_is_admitted_at_each_freed_command",
+        "storage::volume::read_share_tests::a_read_first_refused_with_room_in_the_share_submits_while_a_read_is_admitted_at_each_freed_command",
+        "storage::volume::read_share_tests::a_kept_grant_in_the_scan_waits_behind_a_read_that_waits_for_the_share",
+        "storage::volume::read_share_tests::a_hand_off_s_command_ahead_waits_behind_a_read_that_waits_for_the_share",
+        "storage::volume::read_share_tests::a_deferred_kept_grant_submits_in_its_call_when_the_share_has_room_for_both",
+        "storage::volume::volume_tests::the_waiting_set_keeps_its_share_subset_under_every_operation",
+        "storage::sequence_read_tests::a_read_waiting_for_its_locator_defers_no_newcomer"
       ],
       "controls": [
         {"test": "storage::volume::cursor_tests::negative_control_a_cursor_moved_by_each_call_without_room_starves_slot_0", "violation": "slot 0 starved: no Done in the 2 calls with room through call 2"},

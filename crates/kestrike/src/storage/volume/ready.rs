@@ -34,6 +34,12 @@ impl SlotSet {
         self.members != 0
     }
 
+    /// Whether `slot` is a member; `slot` is below the count the set was built with.
+    #[inline]
+    fn contains(&self, slot: u32) -> bool {
+        (self.words[slot as usize / 64] >> (slot % 64)) & 1 != 0
+    }
+
     #[cfg(test)]
     pub(super) fn members(&self) -> u32 {
         self.members
@@ -59,5 +65,96 @@ impl SlotSet {
             }
             word = self.words[index];
         }
+    }
+}
+
+/// The waiting set: the reads that hold a kept grant for a command still to submit, with the subset that waits for a command of the read share.
+/// A read joins that subset when its submit found every command of the share held or waited behind a member of the subset, when a tick left it waiting with no submit, and when a tick finds every command of the share held; it leaves the subset when it leaves the set or a later submit of it found the share with room.
+/// The other members' last submit found the share with room and waits for their sequence locator, a response buffer, the table or the device queue; a read's first submit and a grant's submit wait behind the subset alone.
+pub(super) struct WaitingSet {
+    members: SlotSet,
+    share: SlotSet,
+}
+
+impl WaitingSet {
+    /// Bytes a set over `count` slots allocates.
+    pub(super) fn metadata_bytes(count: u32) -> usize {
+        2usize.saturating_mul(SlotSet::metadata_bytes(count))
+    }
+
+    pub(super) fn new(count: u32) -> Self {
+        Self {
+            members: SlotSet::new(count),
+            share: SlotSet::new(count),
+        }
+    }
+
+    /// Adds `slot`, in the share subset when it joins and with its mark unchanged when it is a member already, or removes it and its mark; a removal from an empty set returns at once.
+    #[inline]
+    pub(super) fn set(&mut self, slot: u32, member: bool) {
+        if member {
+            if !self.members.contains(slot) {
+                self.members.set(slot, true);
+                self.share.set(slot, true);
+            }
+        } else if self.members.any() {
+            self.members.set(slot, false);
+            if self.share.any() {
+                self.share.set(slot, false);
+            }
+        }
+    }
+
+    /// Adds `slot`, in the share subset when `share` is true and outside it otherwise.
+    #[inline]
+    pub(super) fn wait(&mut self, slot: u32, share: bool) {
+        self.members.set(slot, true);
+        self.share.set(slot, share);
+    }
+
+    /// Moves `slot` out of the share subset, leaving its membership unchanged.
+    #[inline]
+    pub(super) fn unshare(&mut self, slot: u32) {
+        if self.share.any() {
+            self.share.set(slot, false);
+        }
+    }
+
+    /// Moves every member into the share subset; a set whose members are all in it is left as it is.
+    #[inline]
+    pub(super) fn share_all(&mut self) {
+        if self.share.members != self.members.members {
+            self.share.words.copy_from_slice(&self.members.words);
+            self.share.members = self.members.members;
+        }
+    }
+
+    /// Whether any slot is a member.
+    #[inline]
+    pub(super) fn any(&self) -> bool {
+        self.members.any()
+    }
+
+    /// Whether a member waits for a command of the read share.
+    #[inline]
+    pub(super) fn share(&self) -> bool {
+        self.share.any()
+    }
+
+    /// Whether a member other than `slot` waits for a command of the read share; `slot` is below the count the set was built with.
+    #[inline]
+    pub(super) fn share_other(&self, slot: u32) -> bool {
+        self.share.any() && self.share.members > u32::from(self.share.contains(slot))
+    }
+
+    /// The lowest member in `from..end`, as [`SlotSet::next`] finds it.
+    #[inline]
+    pub(super) fn next(&self, from: u32, end: u32) -> Option<u32> {
+        self.members.next(from, end)
+    }
+
+    #[cfg(test)]
+    pub(super) fn members(&self) -> u32 {
+        self.members.members
     }
 }

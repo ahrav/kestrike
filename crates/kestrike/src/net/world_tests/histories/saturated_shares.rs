@@ -55,9 +55,11 @@
 //!   GET, issues its next GET, sends it to the owner's end of the link, and ends the hold on the held
 //!   read with its completion posted, so one owner turn applies the terminal and admits the GET. The
 //!   turn frees the command in `poll_terminals` and admits the GET in `receive_batch`, before the
-//!   volume's tick, and the new read takes the command at its first submit while the peer's read
-//!   waits; the peer's GET ends at its deadline without its bytes and the judge fails RULE. A cache
-//!   that keeps the freed command for the waiting read passes. No event runs inside a trade, so no
+//!   volume's tick; the new read's first submit joins the waiting set while the peer's read waits,
+//!   the tick gives the freed command to the peer's read, and the peer's GET completes exactly
+//!   within the bound. A cache that gives the freed command to the new read keeps the peer's read
+//!   waiting while the trades last, the peer's GET ends at its deadline without its bytes, and the
+//!   judge fails RULE. No event runs inside a trade, so no
 //!   owner turn falls between the terminal and the GET under any root. The premise TRADED records
 //!   that ordering from state each build has: when the step released a read, a further datagram of
 //!   the GET client was due at the owner's end of the link, and none of the traded GETs ended
@@ -106,13 +108,14 @@
 //!   the first byte of the first GET it judges before the world's read check, and the run fails
 //!   through COMPLETE_MISREAD under `Obligation::Bytes`.
 //! - In the `ss2-one-command-trader-read-corrupted-at-exit` control, the pin's trade step, once the
-//!   peer's GET is late, changes the first byte of the first traded GET the client holds decided,
+//!   trades stopped, changes the first byte of the first traded GET the client holds decided,
 //!   before the world's read check, and the run fails through COMPLETE_MISREAD under
 //!   `Obligation::Bytes`, ahead of RULE, the peer's verdict there. The GET the last trade released
-//!   may still be undecided when the trades stop, which depends on the root, so the step is due
-//!   once the client holds a traded GET decided or four trade paces passed after the peer's bound,
-//!   and the control declares the premise EXIT_DECIDED, read from the client's outcomes: a run
-//!   where the client holds no traded GET decided by then ends unsuccessful under it.
+//!   may still be undecided when the trades stop, which depends on the root, so from then the step
+//!   ends the device's holds at each step until the client holds a traded GET decided or four trade
+//!   paces passed after the peer's bound, and the control declares the premise EXIT_DECIDED, read
+//!   from the client's outcomes: a run where the client holds no traded GET decided by then ends
+//!   unsuccessful under it.
 //! - `ss2-one-command-trader-read-as-undecided-at-exit` falsifies EXIT_DECIDED: the exit control's
 //!   trade step runs once the wait ended and reads every traded GET as undecided, and the run ends
 //!   unsuccessful.
@@ -655,12 +658,17 @@ fn trade_sending(
 /// posts its completion. The GET client issues no further GET, so the
 /// command the terminal frees has no taker other than the waiting read.
 fn release_untraded(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    end_holds(world);
+    1
+}
+
+/// The device releases all held reads, posts their completions, and disables read holding for subsequent reads.
+fn end_holds(world: &mut Mixed<'_, '_, '_>) {
     world.history.hold_reads = false;
     for token in std::mem::take(&mut world.history.held) {
         world.scene.control.release(token);
         world.scene.control.post(token);
     }
-    1
 }
 
 fn trade(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -717,14 +725,10 @@ fn exit_waited(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 }
 
 /// The exit control's trade is due as [`trade_due`] gives until the trades
-/// stop, and from then once the client holds a traded GET decided or the
-/// wait ended: the GET the last trade released may still be undecided when
-/// the trades stop.
+/// stop, and at every step from then: the GET the last trade released may
+/// still be undecided when the trades stop.
 fn exit_trade_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
-    if trades_stopped(world, now) {
-        return first_decided(world).is_some() || exit_waited(world, now);
-    }
-    trade_due(world, now)
+    trades_stopped(world, now) || trade_due(world, now)
 }
 
 /// The falsifier's trade is due as [`trade_due`] gives until the trades
@@ -739,17 +743,25 @@ fn exit_trade_waited(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// The exit control's trade: once the trades stopped, the step changes the
 /// first byte of the traded GET `decided` gives, before the world's read
 /// check. `decided` takes the index in `history.ids` of the first traded
-/// GET the client holds decided. The premise EXIT_DECIDED forms when
-/// `decided` gives one, and a run where it gives none ends unsuccessful
-/// under it.
+/// GET the client holds decided. After trades stop, the step releases held
+/// reads and returns `STAY` while `decided` returns `None` and the wait
+/// remains open. A `Some(index)` result satisfies EXIT_DECIDED, and the run
+/// ends with `Unsuccessful` if `decided` returns `None` when the exit wait
+/// expires.
 fn trade_exit_altering(
     world: &mut Mixed<'_, '_, '_>,
     now: u64,
     decided: impl Fn(Option<usize>) -> Option<usize>,
 ) -> u64 {
     let decided = decided(first_decided(world));
-    if trades_stopped(world, now) && premised(world, decided.is_some(), EXIT_DECIDED) == 0 {
-        return 0;
+    if trades_stopped(world, now) {
+        if decided.is_none() && !exit_waited(world, now) {
+            end_holds(world);
+            return STAY;
+        }
+        if premised(world, decided.is_some(), EXIT_DECIDED) == 0 {
+            return 0;
+        }
     }
     trade_sending(
         world,
@@ -1103,7 +1115,7 @@ pub(super) const WAITING_READS: [History; 19] = [
             "ss2-peer-read-waits-for-one-command",
             &WAITING,
             WAITING_WITNESSES,
-            Expect::Violation(Obligation::Progress, RULE),
+            Expect::Pass,
         ),
         WAITING_PREMISE,
     )),

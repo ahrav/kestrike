@@ -25,7 +25,7 @@ use super::super::record::{
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
-use super::ready::SlotSet;
+use super::ready::{SlotSet, WaitingSet};
 use super::{
     AttachError, ControlRefusal, MAX_READ_AHEAD, RawRead, ReadEvent, ReadOp, ReadRefusal,
     ReadStatus, TickConfig, TickReport, Volume, VolumeConfig, WriteSet,
@@ -99,6 +99,22 @@ pub(super) fn storage_reading_ahead(read_ops: u32) -> Storage<TestPlatform> {
     let record = RecordConfig { chunk_len: CHUNK };
     let units = (largest_units(record, BODY_CAP) + 1).max(VOLUME_FLOOR);
     storage_on(units * IO_UNIT, (read_ops, read_ops, 1), record, BODY_CAP).expect("valid")
+}
+
+/// The default storage with `read_ops` read records and a read share of `read_commands` table slots, whose reads hold a second command ahead of their current one.
+pub(super) fn storage_shared_reading_ahead(
+    read_ops: u32,
+    read_commands: u32,
+) -> Storage<TestPlatform> {
+    let record = RecordConfig { chunk_len: CHUNK };
+    let units = (largest_units(record, BODY_CAP) + 1).max(VOLUME_FLOOR);
+    storage_on(
+        units * IO_UNIT,
+        (read_ops, read_commands, 1),
+        record,
+        BODY_CAP,
+    )
+    .expect("valid")
 }
 
 /// A storage whose reads may hold `ahead` commands ahead of their current one, with bodies up to twelve chunks, so a record spans more commands than a read holds.
@@ -2279,6 +2295,67 @@ fn the_ready_set_counts_its_members_and_finds_the_lowest_in_any_range() {
             }
         }
         assert_eq!(ready.next(0, count), None, "count {count}");
+    }
+}
+
+#[test]
+fn the_waiting_set_keeps_its_share_subset_under_every_operation() {
+    let mut rng = SplitMix64::new(43);
+    for count in [1u32, 5, 64, 65, 130] {
+        let mut waiting = WaitingSet::new(count);
+        let mut members = vec![false; count as usize];
+        let mut share = vec![false; count as usize];
+        for step in 0..600 {
+            let slot = rng.below(u64::from(count)) as u32;
+            let at = slot as usize;
+            match rng.below(6) {
+                0 => {
+                    waiting.set(slot, true);
+                    share[at] |= !members[at];
+                    members[at] = true;
+                }
+                1 => {
+                    waiting.set(slot, false);
+                    (members[at], share[at]) = (false, false);
+                }
+                2 | 3 => {
+                    let marked = rng.below(2) == 0;
+                    waiting.wait(slot, marked);
+                    (members[at], share[at]) = (true, marked);
+                }
+                4 => {
+                    waiting.unshare(slot);
+                    share[at] = false;
+                }
+                _ => {
+                    waiting.share_all();
+                    share.clone_from(&members);
+                }
+            }
+            let marked = share.iter().filter(|&&marked| marked).count();
+            assert_eq!(
+                waiting.members() as usize,
+                members.iter().filter(|&&member| member).count(),
+                "count {count} step {step}"
+            );
+            assert_eq!(
+                waiting.any(),
+                members.contains(&true),
+                "count {count} step {step}"
+            );
+            assert_eq!(waiting.share(), marked != 0, "count {count} step {step}");
+            let probe = rng.below(u64::from(count)) as u32;
+            assert_eq!(
+                waiting.share_other(probe),
+                marked > usize::from(share[probe as usize]),
+                "count {count} step {step}"
+            );
+            assert_eq!(
+                waiting.next(0, count),
+                (0..count).find(|&slot| members[slot as usize]),
+                "count {count} step {step}"
+            );
+        }
     }
 }
 

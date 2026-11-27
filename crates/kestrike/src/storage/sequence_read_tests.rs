@@ -546,6 +546,117 @@ fn a_busy_gate_at_a_boundary_holds_only_its_own_read() {
     drop(objects);
 }
 
+/// A read that waits at a busy gate for its next extent's locator waits for
+/// no command of the read share, so while it waits a read admitted later
+/// of a direct extent submits its first command in its own call and a grant of another read
+/// submits that read's next command in the grant's call; once both are
+/// cancelled and the gate frees, the held read completes with its exact
+/// bytes.
+#[test]
+fn a_read_waiting_for_its_locator_defers_no_newcomer() {
+    let storage = storage_of(0, 3);
+    let buffers = arena();
+    let mut device = Device::new(&storage, &buffers);
+    let objects: Vec<_> = (0..2)
+        .map(|_| published(&storage, &device.control, 2, 0, None))
+        .collect();
+    let mut owner: ExtentReservation<'_, TestPlatform> =
+        storage.reserve(Some(0), Some(LAST), &mut budget()).unwrap();
+    owner.mark_written();
+    let completed = owner
+        .complete([0x5a; 32], u64::MAX, &mut budget())
+        .ok()
+        .unwrap();
+    let (direct, direct_lease) = completed.handoff(&mut budget()).ok().unwrap();
+    let boundary = device
+        .volume
+        .read(objects[0].lease.duplicate(), u64::MAX)
+        .unwrap();
+    let inside = device
+        .volume
+        .read(objects[1].lease.duplicate(), u64::MAX)
+        .unwrap();
+    let mut out = Vec::with_capacity(16);
+    let (mut bytes, mut delivered) = (Vec::new(), false);
+    for round in 0.. {
+        if bytes.len() >= EXTENT_PAYLOAD as usize && delivered {
+            break;
+        }
+        assert!(round < 256, "the first extent stalled at {}", bytes.len());
+        step(&mut device.volume, &device.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } if op == boundary => {
+                    bytes.extend_from_slice(chunk.bytes());
+                    if bytes.len() < EXTENT_PAYLOAD as usize {
+                        let _ = device.volume.grant_read(boundary);
+                    }
+                }
+                ReadEvent::Chunk { .. } => delivered = true,
+                ReadEvent::Done { status, .. } => panic!("no read ends: {status:?}"),
+            }
+        }
+    }
+    let held = storage.live_pool().unwrap().lock().unwrap();
+    let before = device.volume.report();
+    assert_eq!(device.volume.grant_read(boundary), Ok(Grant::Added));
+    step(&mut device.volume, &device.control, &mut out);
+    assert!(out.is_empty(), "the held read waits for the gate");
+    assert_eq!(
+        device.volume.report().reads_submitted,
+        before.reads_submitted,
+        "the held read submits nothing while the gate is busy"
+    );
+    let newcomer = device
+        .volume
+        .read(direct_lease.duplicate(), u64::MAX)
+        .unwrap();
+    let report = device.volume.report();
+    assert_eq!(
+        (report.reads_submitted, report.reads_waited),
+        (before.reads_submitted + 1, before.reads_waited),
+        "the newcomer's first command submits in its own call"
+    );
+    assert_eq!(device.volume.grant_read(inside), Ok(Grant::Added));
+    assert_eq!(
+        device.volume.report().reads_submitted,
+        before.reads_submitted + 2,
+        "the grant submits the inside read's next command in its call"
+    );
+    let mut ended = Vec::new();
+    for op in [inside, newcomer] {
+        device.volume.cancel_read(op).unwrap();
+    }
+    for _ in 0..64 {
+        if ended.len() == 2 {
+            break;
+        }
+        step(&mut device.volume, &device.control, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Done { op, status, .. } if op != boundary => ended.push((op, status)),
+                _ => panic!("the held read delivers nothing"),
+            }
+        }
+    }
+    ended.sort_by_key(|(op, _)| op.slot);
+    assert_eq!(
+        ended,
+        [
+            (inside, ReadStatus::Cancelled),
+            (newcomer, ReadStatus::Cancelled)
+        ],
+        "both other reads end cancelled"
+    );
+    drop(held);
+    let rest = read_through(&mut device, boundary, EXTENT_PAYLOAD, (u64::MAX, 0));
+    assert_eq!(rest.status, ReadStatus::Complete);
+    bytes.extend_from_slice(&rest.bytes);
+    assert!(bytes == objects[0].payload, "exact bytes");
+    settle(&mut device.volume, &device.control);
+    drop((objects, direct, direct_lease));
+}
+
 /// A command ahead into the second extent that the device queue refuses
 /// keeps the locator it read, so its retry submits while the pool gate is
 /// held and the first extent's current command is still on the device.

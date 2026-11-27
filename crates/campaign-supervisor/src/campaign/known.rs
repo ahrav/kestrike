@@ -74,18 +74,6 @@ pub struct Row {
 /// A row leaves `KNOWN` when its issue closes or when the fix that flips
 /// its pin to a pass merges.
 pub const KNOWN: &[Row] = &[
-    // With a read share of one command, the command a device terminal frees
-    // goes to a GET admitted in the same owner turn, so a read that already
-    // waits stays unsubmitted while the demand lasts. The pin alone admits
-    // a GET in the turn that frees the command of a one-command read share.
-    Row {
-        issue: 299,
-        class: Bug::Correctness,
-        pin: "ss2-peer-read-waits-for-one-command",
-        profiles: &[],
-        obligation: 6,
-        rule: "an eligible peer's GET starved behind a saturated share",
-    },
     // On a device whose persistence unit is above 4096 bytes, two
     // checkpoints in two slots overwrite both root blocks, and an attach
     // under a lower session formats the media where it must refuse. The

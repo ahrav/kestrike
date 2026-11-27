@@ -195,8 +195,20 @@ pub(crate) fn storage_warm_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatf
 /// [`storage_shaped_as`] whose volume keeps one read command, so a read
 /// that holds it leaves every other read of the volume waiting.
 pub(crate) fn storage_reading_one_command(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, chunk_len, 0, 64), 4, shape);
-    config.volume.read_commands = 1;
+    storage_with_read_share(shape, chunk_len, 4, 1)
+}
+
+/// [`storage_shaped_as`] with `read_ops` read operation records, of which
+/// at most `read_commands` hold a device command at once; the others wait
+/// for a command to free.
+pub(crate) fn storage_with_read_share(
+    shape: Shape,
+    chunk_len: u32,
+    read_ops: u32,
+    read_commands: u32,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, chunk_len, 0, 64), read_ops, shape);
+    config.volume.read_commands = read_commands;
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }
 

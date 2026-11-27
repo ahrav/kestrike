@@ -4742,11 +4742,6 @@ mod tests {
                 "an eligible peer's GET starved behind a saturated share",
             ),
             (
-                "ss2-peer-read-waits-for-one-command",
-                Progress,
-                "an eligible peer's GET starved behind a saturated share",
-            ),
-            (
                 "ss2-three-commands-peer-late",
                 Progress,
                 "an eligible peer's GET starved behind a saturated share",
