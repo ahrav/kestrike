@@ -313,12 +313,14 @@ const WORLD: &[&str] = &[
 
 /// The oracle's texts that a scripted history's own step also raises: the
 /// key-operation histories', the two isolation controls', the late
-/// BEGIN's, the covered version's, the prepared manifest's and the known-result
-/// incident histories'.
+/// BEGIN's, the covered version's, the prepared manifest's, the known-result
+/// incident histories' and the incident histories of a PUT frame that names
+/// another key.
 const HISTORY_SHARED: &[&str] = &[
     "the owner filled after the attempt's authority",
     "a hit of a version an acknowledged invalidation covered",
     "the owner prepared another manifest",
+    "the rows of one attempt name two keys",
     "a fill admitted after the cache closed",
     "a lookup answered after the cache closed",
     "a fill revoked by an invalidation or a tenure change published",
