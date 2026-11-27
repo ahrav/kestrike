@@ -36,7 +36,7 @@ fn bump(fixture: &Fixture, n: u32) {
 
 /// The held restart's entry for a restart that read `read`.
 fn held(read: &ShardRecord) -> VolumeEntry {
-    let status = crate::host::agent::tests::held_final(read, 7);
+    let status = crate::host::agent::tests::held_final(read, crate::host::link::tests::run(7));
     status.entry.expect("the held restart's entry")
 }
 

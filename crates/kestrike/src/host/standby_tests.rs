@@ -30,6 +30,7 @@ use crate::failover::takeover::tests::{
     instance_of, rewrite, shard_record, stored_b, stored_c, successor_record, taken, volume_now,
     with_c, with_c_and_b,
 };
+use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, ZeroClock, arena_with, bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -260,7 +261,7 @@ fn stood(
             nominations: || pending.take(),
             now: || run.now.get(),
             status: &link.status,
-            pid: 7,
+            run: crate::host::link::tests::run(7),
             window_us: run.window_us,
         },
     );
@@ -1160,7 +1161,12 @@ fn c_agent(store: &Shared) -> super::Agent {
 /// message the agent addresses to C's process delivered to `link`. Returns the nominations delivered.
 fn c_window(agent: &mut super::Agent, link: &super::Link, now: u64) -> usize {
     use crate::failover::report::Phase;
-    let statuses = [super::Status::idle(shard(), volume_id(), 7, Phase::Standby)];
+    let statuses = [super::Status::idle(
+        shard(),
+        volume_id(),
+        run(7),
+        Phase::Standby,
+    )];
     c_window_over(agent, link, now, &statuses)
 }
 
@@ -1507,7 +1513,7 @@ fn c_standing(store: &Shared) -> super::Status {
     super::Status {
         target: Some(Target::of(&shard_now(store))),
         entry: Some(entry),
-        ..super::Status::idle(shard(), volume_id(), 7, Phase::Standby)
+        ..super::Status::idle(shard(), volume_id(), run(7), Phase::Standby)
     }
 }
 
@@ -1875,7 +1881,7 @@ fn a_standby_entry_reads_unrecorded_for_an_attach_bound_to_another_instance() {
     attach.unwrap().instance = Some(instance_of(c_host()));
     let role = |instance| {
         let holder = holder_on(volume_id(), c_host(), instance);
-        let status = super::recover::standing((&holder, shard(), 7), &volume, &record);
+        let status = super::recover::standing((&holder, shard(), run(7)), &volume, &record);
         status.entry.and_then(|entry| entry.role)
     };
     assert_eq!(role(instance_of(c_host())), Some(RecordedRole::Standby));

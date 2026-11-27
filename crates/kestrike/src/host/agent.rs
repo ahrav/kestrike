@@ -26,10 +26,10 @@
 //!   host probes, which all vote in [`PROBER_CLASS`]. A healthy bit with stalled counters reads as a gray failure,
 //!   which still needs votes of a second observer class, so host probes alone do not nominate it.
 //! - MONOTONE-PROGRESS: the heartbeat's device and request counts are the host's totals since the agent started,
-//!   each status adding its increase over the last one of the same process and tenure, so a tenure that restarts
-//!   its counts or a status that goes stale lowers neither. The agent keeps that last status's counts per volume
-//!   for as long as it runs, so a process whose status row a sync dropped adds only its increase when it publishes
-//!   again.
+//!   each status adding its increase over the last one of the same incarnation and tenure, so a tenure that
+//!   restarts its counts or a status that goes stale lowers neither. The agent keeps that last status's counts per
+//!   volume for as long as it runs, so a process whose status row a sync dropped adds only its increase when it
+//!   publishes again.
 //! - PROBE-OUTSIDE-PARTITION: the agent sends each request of [`Watch::probes`] once, sealed under its probe key with
 //!   its boot nonce, to at most [`MAX_PROBERS`] hosts of the last sync's placement outside the suspect's partition
 //!   that hold a probe key, one per partition before a second of any, the order within and across partitions
@@ -73,20 +73,23 @@
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The latch clears on a later status of
-//!   the volume that passes the replay checks, a new incarnation's `Starting` status included (STARTING-ORDER in
-//!   [`super`]); on a sync that lists no record of the shard, or lists one at or past the status's target unless it
-//!   names this host owner of the volume at the target or one attempt above it; and with the agent, which keeps it
-//!   in memory only. The agent judges a final status against its last sync alone. A final status that arrives
+//!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
+//!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
+//!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
+//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone. A final status that arrives
 //!   while the last sync is such a sync sets no latch, so that sync and the final status leave no latch in either
 //!   order. A final status that arrives after a lagging sync of a record older than its target latches, also where
 //!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
 //!   a latched volume's status for as long as the latch stands.
-//!   A `Starting` status names the volume's newest process and the process whose status it replaced, until a
-//!   `Closing` status of the newest process or a final held status the agent takes ends the record, or the agent
-//!   keeps no status of the volume. The agent drops a final status of the replaced process, which a successor's
-//!   `Starting` status followed. A final status of any other process latches: the newest process's, or a later
-//!   one's whose `Starting` status the cell lost before a take. The status carries no tenure, so it gives no
-//!   heartbeat entry and no progress credit, and HOST-HEALTH reads its process held.
+//!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
+//!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
+//!   HOST-HEALTH reads its process held.
+//! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
+//!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
+//!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
+//!   arrives after its successor's then leaves the successor's row and latch, whatever the two processes' ids. The
+//!   replay checks compare a status with its volume's baseline of the same incarnation alone. An agent that
+//!   restarts holds no incarnation, so the first status it takes of a volume sets the order.
 //! - REPORTS-CONFER-NO-AUTHORITY: the agent holds no store client and no device handle. A report, a probe reading
 //!   and a heartbeat change the detector's evidence and the values the agent returns.
 
@@ -94,7 +97,7 @@ use std::collections::BTreeMap;
 
 use super::duties::STATUS_US;
 use super::gate::HostGate;
-use super::link::{Inbound, Status};
+use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
@@ -264,18 +267,22 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
-/// The counts of the last status of a volume's process that added to the progress totals.
+/// The counts of the last status of a volume's incarnation that added to the progress totals.
 #[derive(Debug, Clone, Copy)]
 struct Baseline {
     volume: VolumeId,
-    pid: u32,
+    incarnation: Incarnation,
     tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     io: u64,
     completions: u64,
 }
 
-/// A serving process's volume, process id and tenure.
-type Peered = (VolumeId, u32, Option<(ShardGeneration, ActivatedEpoch)>);
+/// A serving process's volume, incarnation and tenure.
+type Peered = (
+    VolumeId,
+    Incarnation,
+    Option<(ShardGeneration, ActivatedEpoch)>,
+);
 
 #[derive(Debug, Clone, Copy)]
 struct Acked {
@@ -324,13 +331,13 @@ pub struct Agent {
     beat_at: u64,
     kept: Vec<Kept>,
     /// Device commands and answered requests the host's processes completed since this agent started, summed
-    /// from each status's increase over the last one of the same process and tenure.
+    /// from each status's increase over the last one of the same incarnation and tenure.
     progress: (u64, u64),
-    /// One baseline per volume whose process reported to this agent, replaced by a later process or tenure of the
-    /// volume and kept while the agent runs.
+    /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
+    /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
     peer_read_at: Option<u64>,
-    /// The fresh serving processes sent the current peer read time, each by its volume, process id and tenure, so a
+    /// The fresh serving processes sent the current peer read time, each by its volume, incarnation and tenure, so a
     /// process that restarts on the same volume, or a process that opens another tenure, is sent it again.
     peered: Vec<Peered>,
     /// The storage [`Agent::peer`] lists a turn's serving processes in before the list becomes `peered`.
@@ -349,9 +356,9 @@ pub struct Agent {
     /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
     /// under HELD-RESTART-LATCH.
     latched: Vec<Status>,
-    /// For each volume, the process of its last `Starting` status and the process whose status that one replaced,
-    /// the volume's newest incarnation and its predecessor.
-    started: Vec<(VolumeId, u32, Option<u32>)>,
+    /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
+    /// (INCARNATION-ORDER).
+    newest: Vec<(VolumeId, Incarnation)>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
@@ -425,7 +432,7 @@ impl Agent {
             writer,
             build,
             latched: Vec::new(),
-            started: Vec::new(),
+            newest: Vec::new(),
             synced: None,
         })
     }
@@ -737,49 +744,16 @@ impl Agent {
             && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_some())
     }
 
-    /// HELD-RESTART-LATCH for one received status that passed the replay checks: a final held status latches,
-    /// replacing its volume's latch, unless it comes from the process the volume's last `Starting` status replaced;
-    /// every other status of the volume, a `Starting` one included, clears the volume's latch. A `Starting` status
-    /// of a new process records it as the volume's newest, beside the process of the status the agent keeps for the
-    /// volume, which it replaces. A `Closing` status of the newest process or a final held status the agent takes
-    /// ends the record, since the volume's newest process has then ended. A final held status that no record of the
-    /// last sync supports ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared
-    /// it; before the first sync every final held status the agent takes latches. Returns `false` for a final status
-    /// of the replaced process, which the agent drops. `receive` calls this before it replaces the volume's kept
-    /// status.
-    fn latch(&mut self, status: &Status) -> bool {
-        let volume = status.volume;
-        let at = (self.latched.iter()).position(|held| held.volume == volume);
-        let record = (self.started.iter()).position(|&(started, ..)| started == volume);
-        let final_held = Self::final_held(status);
-        if final_held && record.is_some_and(|at| self.started[at].2 == Some(status.pid)) {
-            return false;
-        }
-        match record {
-            Some(at) if status.phase == Phase::Starting && self.started[at].1 == status.pid => {}
-            _ if status.phase == Phase::Starting => {
-                let kept = (self.statuses.iter()).find(|kept| kept.status.volume == volume);
-                let earlier = [
-                    kept.map(|kept| kept.status.pid),
-                    record.map(|at| self.started[at].1),
-                ];
-                let replaced = earlier.into_iter().flatten().find(|&pid| pid != status.pid);
-                let next = (volume, status.pid, replaced);
-                match record {
-                    Some(at) => self.started[at] = next,
-                    None => self.started.push(next),
-                }
-            }
-            Some(at)
-                if final_held
-                    || (status.phase == Phase::Closing && self.started[at].1 == status.pid) =>
-            {
-                self.started.swap_remove(at);
-            }
-            _ => {}
-        }
+    /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
+    /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
+    /// included, clears the volume's latch. A final held status that no record of the last sync supports
+    /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
+    /// sync every final held status the agent takes latches. `receive` calls this before it replaces the volume's
+    /// kept status.
+    fn latch(&mut self, status: &Status) {
+        let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
-        let latches = final_held && self.synced.as_ref().is_none_or(stands);
+        let latches = Self::final_held(status) && self.synced.as_ref().is_none_or(stands);
         match (latches, at) {
             (true, Some(at)) => self.latched[at] = *status,
             (true, None) => self.latched.push(*status),
@@ -788,7 +762,6 @@ impl Agent {
             }
             (false, None) => {}
         }
-        true
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -811,20 +784,34 @@ impl Agent {
                 at: now,
                 published_after: self.turned_at,
             };
+            // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
+            let newest = (self.newest.iter()).position(|&(volume, _)| volume == status.volume);
+            let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
+            #[cfg(test)]
+            let older = older && !tests::unordered(older);
+            if older {
+                continue;
+            }
             let baseline = (self.baselines.iter()).position(|kept| kept.volume == status.volume);
-            let previous = baseline.map(|at| self.baselines[at]);
-            // A status of an earlier tenure than the volume's baseline, or a same-tenure sample whose counts fell, is
-            // a replay or a reordering: it changes neither the row, the baseline nor the progress totals.
+            let previous = baseline
+                .map(|at| self.baselines[at])
+                .filter(|last| last.incarnation == status.incarnation);
+            // A status of an earlier tenure than its incarnation's baseline, or a same-tenure sample whose counts
+            // fell, is a replay or a reordering: it changes neither the row, the baseline nor the progress totals.
             let earlier = previous.is_some_and(|last| {
                 matches!((last.tenure, status.tenure), (Some(kept), Some(new)) if new < kept)
             });
-            let same =
-                previous.filter(|last| last.pid == status.pid && last.tenure == status.tenure);
+            let same = previous.filter(|last| last.tenure == status.tenure);
             let fell = same
                 .is_some_and(|last| status.io < last.io || status.completions < last.completions);
-            if earlier || fell || !self.latch(status) {
+            if earlier || fell {
                 continue;
             }
+            match newest {
+                Some(at) => self.newest[at].1 = status.incarnation,
+                None => self.newest.push((status.volume, status.incarnation)),
+            }
+            self.latch(status);
             // A status without a tenure counts no tenure's progress, so it leaves the baseline and the totals to the
             // last tenure's status: a replay of that status then reads as the same sample.
             let tenured = status.tenure.is_some();
@@ -835,7 +822,7 @@ impl Agent {
                     (self.progress.1).saturating_add(status.completions - completions);
                 let next = Baseline {
                     volume: status.volume,
-                    pid: status.pid,
+                    incarnation: status.incarnation,
                     tenure: status.tenure,
                     io: status.io,
                     completions: status.completions,
@@ -905,10 +892,6 @@ impl Agent {
                 || latched.iter().any(|held| held.volume == kept.status.volume)
                 || now.saturating_sub(kept.at) <= grace
         });
-        // The newest-process record of a volume lasts while the agent keeps a status of that volume.
-        let statuses = &self.statuses;
-        (self.started)
-            .retain(|&(volume, ..)| statuses.iter().any(|kept| kept.status.volume == volume));
         // A standby-named role that stays named and unreported keeps its original `since`, so repeated syncs
         // preserve its grace deadline.
         let (before, statuses) = (std::mem::take(&mut self.unreported), &self.statuses);
@@ -1163,7 +1146,7 @@ impl Agent {
     }
 
     /// Sends the detector's peer read time to each fresh serving process not yet sent it, and to every one when the
-    /// read time changes. A process is its status's volume, process id and tenure, and the agent remembers only the
+    /// read time changes. A process is its status's volume, incarnation and tenure, and the agent remembers only the
     /// processes whose fresh status shows them serving.
     fn peer(&mut self, now: u64, messages: &mut Vec<(VolumeId, Inbound)>) {
         let read_at = self.watch.peer_read_at();
@@ -1180,7 +1163,13 @@ impl Agent {
         serving.extend(
             fresh
                 .filter(|kept| kept.status.phase == Phase::Serving)
-                .map(|kept| (kept.status.volume, kept.status.pid, kept.status.tenure)),
+                .map(|kept| {
+                    (
+                        kept.status.volume,
+                        kept.status.incarnation,
+                        kept.status.tenure,
+                    )
+                }),
         );
         for &(volume, ..) in serving
             .iter()

@@ -4485,7 +4485,7 @@ fn an_observation_moves_an_exit_by_its_authority_and_record() {
 #[test]
 fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
-    let held = crate::host::agent::tests::held_final(&read, 7)
+    let held = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
         .entry
         .expect("the held restart's entry");
     assert!(held.held_restart());

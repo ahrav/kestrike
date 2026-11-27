@@ -325,7 +325,7 @@ fn an_owner_entry_decides_only_while_the_owner_report_is_fresh() {
 #[test]
 fn a_held_restart_entry_in_the_owner_s_fresh_report_reads_blocked_under_each_verdict_but_lost() {
     let read = records(1, v3(), vec![]).record;
-    let entry = crate::host::agent::tests::held_final(&read, 7)
+    let entry = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
         .entry
         .unwrap();
     assert!(entry.held_restart());

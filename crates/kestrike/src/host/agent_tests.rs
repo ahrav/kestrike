@@ -20,7 +20,8 @@ use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::sim::host;
-use crate::host::link::{Inbound, Status};
+use crate::host::link::tests::{incarnation, run};
+use crate::host::link::{Inbound, Incarnation, Run, Status};
 use crate::host::{Exit, HostGate};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 use crate::storage::store_tests::record as base_record;
@@ -41,6 +42,7 @@ thread_local! {
     static ANY_HOLD: Cell<bool> = const { Cell::new(false) };
     static FIRED: Cell<bool> = const { Cell::new(false) };
     static FRESH_LATCH: Cell<bool> = const { Cell::new(false) };
+    static UNORDERED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -48,6 +50,13 @@ thread_local! {
 /// silent. An armed mutant returns `quiet`, which turns that reading unhealthy, and then sets [`fired`].
 pub(super) fn any_hold(quiet: bool) -> bool {
     fire(&ANY_HOLD, quiet)
+}
+
+/// The incarnation-order mutant: the agent takes a status of an incarnation below its volume's newest. `older` is
+/// true for such a status. An armed mutant returns `older`, on which the agent takes the status, and then sets
+/// [`fired`].
+pub(super) fn unordered(older: bool) -> bool {
+    fire(&UNORDERED, older)
 }
 
 /// The plant under which a latched held restart seals only while its status is fresh.
@@ -93,6 +102,7 @@ pub(crate) fn armed() -> bool {
         &PUBLISHED_ONLY,
         &ANY_HOLD,
         &FRESH_LATCH,
+        &UNORDERED,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -116,6 +126,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unbound" => &UNBOUND,
         "any-hold" => &ANY_HOLD,
         "fresh-latch" => &FRESH_LATCH,
+        "unordered" => &UNORDERED,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -233,7 +244,7 @@ pub(crate) fn status(shard: u32, phase: Phase) -> Status {
         io: 100 * u64::from(shard),
         completions: 10 * u64::from(shard),
         pending: u64::from(shard),
-        ..Status::idle(Shard::new(shard).unwrap(), volume(shard), shard, phase)
+        ..Status::idle(Shard::new(shard).unwrap(), volume(shard), run(shard), phase)
     }
 }
 
@@ -1215,6 +1226,7 @@ fn a_process_restarted_on_the_same_volume_is_sent_the_peer_read_time_again() {
     assert_eq!(peers(&out), [(serving.volume, read)]);
     let restarted = Status {
         pid: serving.pid + 1,
+        incarnation: incarnation(serving.pid + 1),
         ..serving
     };
     let reopened = Status {
@@ -3150,6 +3162,7 @@ fn a_status_after_its_rows_eviction_adds_only_its_increase() {
     };
     let restarted = Status {
         pid: 9,
+        incarnation: incarnation(9),
         io: 7,
         completions: 1,
         ..serving
@@ -3318,7 +3331,7 @@ fn waiting_status(shard: u32) -> Status {
     Status {
         target: Some(Target::of(&record(shard, 12, Some(OWN)))),
         entry: Some(entry),
-        ..Status::idle(shard_id, volume(shard), shard, Phase::Standby)
+        ..Status::idle(shard_id, volume(shard), run(shard), Phase::Standby)
     }
 }
 
@@ -3422,16 +3435,15 @@ fn a_waiting_standbys_entry_is_sealed_and_an_owner_claim_under_its_status_is_lef
 }
 
 /// A waiting status leaves the volume's progress baseline to the last tenure's status: an owner status at a tenure,
-/// then a `Standby` status of the same volume, then a replay of the owner status add the owner's counts once.
+/// then a `Standby` status of the same volume and incarnation, then a replay of the owner status add the owner's
+/// counts once.
 #[test]
 fn a_waiting_status_leaves_the_owner_baseline_so_a_replay_adds_nothing() {
     let records = [record(1, OWN, Some(11))];
     let owner = status(1, Phase::Serving);
     let mut agent = synced(&records, &[owner]);
-    let waiting = Status {
-        pid: owner.pid + 1,
-        ..waiting_status(1)
-    };
+    let waiting = waiting_status(1);
+    assert_eq!(waiting.run(), owner.run(), "one incarnation");
     for (now, statuses) in [(1, vec![waiting]), (2, vec![owner])] {
         agent.turn(
             now,
@@ -3528,9 +3540,9 @@ pub(crate) fn unknown_bump(read: Target) -> crate::failover::report::RecoveryRef
     })
 }
 
-/// The final status [`held_status`](super::super::recover::held_status) builds for process `pid` of `record`'s
+/// The final status [`held_status`](super::super::recover::held_status) builds for the run `run` of `record`'s
 /// shard whose restart read `record` and held after a bump whose reply is unknown.
-pub(crate) fn held_final(record: &ShardRecord, pid: u32) -> Status {
+pub(crate) fn held_final(record: &ShardRecord, run: Run) -> Status {
     let holder = crate::failover::poll::Holder {
         volume: record.active,
         ..crate::failover::takeover::tests::holder_of(host(OWN))
@@ -3541,7 +3553,7 @@ pub(crate) fn held_final(record: &ShardRecord, pid: u32) -> Status {
         recovery: Target::of(record),
     };
     super::super::recover::held_status(
-        (&holder, record.shard, pid),
+        (&holder, record.shard, run),
         (&exit, Some(unknown_bump(Target::of(record)))),
         recovery,
         5,
@@ -3590,7 +3602,7 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
     let held = Status {
         io: 50,
         completions: 5,
-        ..held_final(&records[0], 7)
+        ..held_final(&records[0], run(7))
     };
     let serving = status(2, Phase::Serving);
     let mut agent = synced(&records, &[held, serving]);
@@ -3627,21 +3639,18 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
 #[test]
 fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status() {
     let records = [record(1, OWN, None)];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let latched = |agent: &mut Agent, now, statuses: &[Status], sync: Option<&[ShardRecord]>| {
         let entries = sealed_entries(agent, now, statuses, sync);
         entries.iter().any(VolumeEntry::held_restart)
     };
     // A later status of the volume.
     let mut agent = synced(&records, &[held]);
-    let serving = Status {
-        volume: held.volume,
-        ..status(1, Phase::Recovering)
-    };
-    assert!(!latched(&mut agent, REPORT_US, &[serving], None));
+    let later = Status::idle(held.shard, held.volume, run(7), Phase::Recovering);
+    assert!(!latched(&mut agent, REPORT_US, &[later], None));
     // A new incarnation's first status, which it publishes before its sequence can bump.
     let mut agent = synced(&records, &[held]);
-    let starting = Status::idle(held.shard, held.volume, 8, Phase::Starting);
+    let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
     assert!(!latched(&mut agent, REPORT_US, &[starting], None));
     // A late final status of the replaced process latches nothing.
     assert!(!latched(&mut agent, 2 * REPORT_US, &[held], None));
@@ -3745,7 +3754,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
 #[test]
 fn a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_current_sync() {
     let records = [record(1, OWN, None)];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let latched = |agent: &mut Agent, now, statuses: &[Status], sync: Option<&[ShardRecord]>| {
         let entries = sealed_entries(agent, now, statuses, sync);
         entries.iter().any(VolumeEntry::held_restart)
@@ -3783,7 +3792,7 @@ fn a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_curre
 #[test]
 fn a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit() {
     let records = [record(1, OWN, Some(11))];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let latched = |agent: &mut Agent, now, sync: &[ShardRecord]| {
         let entries = sealed_entries(agent, now, &[], Some(sync));
         entries.iter().any(VolumeEntry::held_restart)
@@ -3806,15 +3815,15 @@ fn a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit() {
 }
 
 /// The successor rule's accepting side: a process's own `Starting` status lets its final status latch; a successor's
-/// `Starting` status clears the latch and names the successor, whose own final status latches, while the
-/// predecessor's late final status leaves the successor's row and the host's health as they were. A `Closing`
-/// status ends the named process, so a later process that published no `Starting` status still latches.
+/// `Starting` status, of a higher incarnation, clears the latch, and its own final status latches, while the
+/// predecessor's late final status leaves the successor's row and the host's health as they were. After a `Closing`
+/// status, a later incarnation that published no `Starting` status still latches.
 #[test]
 fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_changes_no_row() {
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
-    let held = |pid| held_final(&records[0], pid);
-    let starting = |pid| Status::idle(shard, volume, pid, Phase::Starting);
+    let held = |pid| held_final(&records[0], run(pid));
+    let starting = |pid| Status::idle(shard, volume, run(pid), Phase::Starting);
     let latched = |agent: &mut Agent, now, statuses: &[Status]| {
         let entries = sealed_entries(agent, now, statuses, None);
         entries.iter().any(VolumeEntry::held_restart)
@@ -3847,7 +3856,7 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
         "the successor's own final status"
     );
     let mut agent = synced(&records, &[starting(7)]);
-    let closing = Status::idle(shard, volume, 7, Phase::Closing);
+    let closing = Status::idle(shard, volume, run(7), Phase::Closing);
     assert!(!latched(&mut agent, REPORT_US, &[closing]));
     assert!(
         latched(&mut agent, 2 * REPORT_US, &[held(9)]),
@@ -3856,15 +3865,145 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
     assert!(!agent.healthy(2 * REPORT_US));
 }
 
-/// A process whose `Starting` status the cell lost before a take still latches its final status: the named
-/// process ended with no `Closing` status, alone or with a successor of its own, or the later process published an
-/// ordinary status first. The volume's row and the health bit then read the held process.
+/// The row the agent keeps for `volume`: its run and phase.
+fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
+    (agent.statuses.iter())
+        .find(|kept| kept.status.volume == volume)
+        .map(|kept| (kept.status.run(), kept.status.phase))
+}
+
+/// A predecessor's final held status delivered after a successor that reuses its process id started and served:
+/// `Err` names the first effect of the late status on the successor's row, latch or health bit.
+fn late_final_over_a_reused_pid() -> Result<(), String> {
+    let records = [record(1, OWN, Some(11))];
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let first = Incarnation::next(None, 1).unwrap();
+    let predecessor = (7, first);
+    let successor = (7, Incarnation::next(Some(first), 1).unwrap());
+    let started = [
+        Status::idle(shard, volume, predecessor, Phase::Starting),
+        Status::idle(shard, volume, predecessor, Phase::Recovering),
+    ];
+    let restarted = [
+        Status::idle(shard, volume, successor, Phase::Starting),
+        Status {
+            volume,
+            pid: successor.0,
+            incarnation: successor.1,
+            ..status(1, Phase::Serving)
+        },
+    ];
+    let mut agent = synced(&records, &started);
+    sealed_entries(&mut agent, REPORT_US, &restarted, None);
+    let held = held_final(&records[0], predecessor);
+    let entries = sealed_entries(&mut agent, 2 * REPORT_US, &[held], None);
+    let row = row_of(&agent, volume);
+    if row != Some((successor, Phase::Serving)) {
+        return Err(format!(
+            "the late final status replaced the successor's serving row: {row:?}"
+        ));
+    }
+    if entries.iter().any(VolumeEntry::held_restart) {
+        return Err(format!(
+            "the late final status latched over the successor: {entries:?}"
+        ));
+    }
+    match agent.healthy(2 * REPORT_US) {
+        true => Ok(()),
+        false => Err("the late final status turned the successor's host unhealthy".to_owned()),
+    }
+}
+
+/// A predecessor's `Closing` status with the counts of its last serving sample, delivered after its successor's final
+/// held status: `Err` names the first effect of the late status on the successor's row, latch or health bit.
+fn late_closing_over_a_held_successor() -> Result<(), String> {
+    let records = [record(1, OWN, Some(11))];
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let first = Incarnation::next(None, 1).unwrap();
+    let (predecessor, successor) = ((7, first), (8, Incarnation::next(Some(first), 1).unwrap()));
+    let serving = Status {
+        volume,
+        pid: predecessor.0,
+        incarnation: predecessor.1,
+        ..status(1, Phase::Serving)
+    };
+    let closing = Status {
+        phase: Phase::Closing,
+        ..serving
+    };
+    let started = Status::idle(shard, volume, predecessor, Phase::Starting);
+    let mut agent = synced(&records, &[started, serving]);
+    let starting = Status::idle(shard, volume, successor, Phase::Starting);
+    sealed_entries(&mut agent, REPORT_US, &[starting], None);
+    let held = held_final(&records[0], successor);
+    let entries = sealed_entries(&mut agent, 2 * REPORT_US, &[held], None);
+    assert!(entries.iter().any(VolumeEntry::held_restart), "{entries:?}");
+    let entries = sealed_entries(&mut agent, 3 * REPORT_US, &[closing], None);
+    let row = row_of(&agent, volume);
+    if row != Some((successor, Phase::Held)) {
+        return Err(format!(
+            "the late Closing status replaced the successor's held row: {row:?}"
+        ));
+    }
+    if !entries.iter().any(VolumeEntry::held_restart) {
+        return Err(format!(
+            "the late Closing status erased the successor's diagnostic: {entries:?}"
+        ));
+    }
+    match agent.healthy(3 * REPORT_US) {
+        true => Err("the late Closing status turned the held successor's host healthy".to_owned()),
+        false => Ok(()),
+    }
+}
+
+/// INCARNATION-ORDER over a reused process id: a predecessor's final held status that arrives after a successor with
+/// the same process id started and served is a status of an earlier incarnation. It leaves the successor's serving
+/// row, sets no latch and leaves the health bit.
+#[test]
+fn a_predecessors_late_final_status_leaves_the_serving_row_of_a_successor_with_its_pid() {
+    assert_eq!(late_final_over_a_reused_pid(), Ok(()));
+}
+
+/// INCARNATION-ORDER over a `Closing` status: a predecessor's `Closing` status with the counts of its last serving
+/// sample, delivered after its successor's final held status, is a status of an earlier incarnation. It leaves the
+/// successor's held row, its latch and its diagnostic entry.
+#[test]
+fn a_predecessors_late_closing_status_leaves_the_held_row_and_latch_of_its_successor() {
+    assert_eq!(late_closing_over_a_held_successor(), Ok(()));
+}
+
+/// The control of INCARNATION-ORDER: with the agent taking a status of an incarnation below its volume's newest, each
+/// trace's late status replaces the successor's row, and the plant fires.
+#[test]
+fn the_control_that_takes_an_older_incarnation_s_status_fails_both_late_status_traces() {
+    let replaced = |trace: fn() -> Result<(), String>, row: &str| {
+        let result = planted("unordered", trace);
+        assert!(fired(), "the plant changed no decision");
+        assert!(
+            result.as_ref().is_err_and(|error| error.starts_with(row)),
+            "{result:?}"
+        );
+    };
+    replaced(
+        late_final_over_a_reused_pid,
+        "the late final status replaced the successor's serving row",
+    );
+    replaced(
+        late_closing_over_a_held_successor,
+        "the late Closing status replaced the successor's held row",
+    );
+}
+
+/// A process whose `Starting` status the cell lost before a take still latches its final status, since its
+/// incarnation is above every one the agent took of the volume: the earlier process ended with no `Closing` status,
+/// alone or with a successor of its own, or the later process published an ordinary status first. The volume's row
+/// and the health bit then read the held process.
 #[test]
 fn a_final_status_of_a_later_process_latches_with_no_starting_status_of_its_own() {
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
-    let held = |pid| held_final(&records[0], pid);
-    let starting = |pid| Status::idle(shard, volume, pid, Phase::Starting);
+    let held = |pid| held_final(&records[0], run(pid));
+    let starting = |pid| Status::idle(shard, volume, run(pid), Phase::Starting);
     let latched = |agent: &mut Agent, now, statuses: &[Status]| {
         let entries = sealed_entries(agent, now, statuses, None);
         entries.iter().any(VolumeEntry::held_restart)
@@ -3887,7 +4026,7 @@ fn a_final_status_of_a_later_process_latches_with_no_starting_status_of_its_own(
         "a process later than the newest named one and the one it replaced"
     );
     let mut agent = synced(&records, &[starting(7)]);
-    let recovering = Status::idle(shard, volume, 9, Phase::Recovering);
+    let recovering = Status::idle(shard, volume, run(9), Phase::Recovering);
     assert!(!latched(&mut agent, REPORT_US, &[recovering]));
     assert!(
         latched(&mut agent, 2 * REPORT_US, &[held(9)]),
@@ -3896,15 +4035,16 @@ fn a_final_status_of_a_later_process_latches_with_no_starting_status_of_its_own(
     assert_eq!(row(&agent), Some((9, Phase::Held)));
 }
 
-/// The process whose final status the agent drops is the one whose status the newest `Starting` status replaced: a
-/// repeated `Starting` status of the newest process keeps it, a process's own repeated `Starting` status names no
-/// replaced process, and each new incarnation moves it to the incarnation before.
+/// INCARNATION-ORDER drops every status of an incarnation below the volume's newest: a late final status after a
+/// successor's repeated `Starting` status, and one two incarnations below, changes no row and latches nothing, and an
+/// older incarnation's ordinary status leaves the successor's row; a process's own repeated `Starting` status keeps
+/// its incarnation the newest, so its final status latches.
 #[test]
-fn the_dropped_final_status_is_the_one_of_the_process_the_newest_starting_status_replaced() {
+fn every_status_of_an_incarnation_below_the_volume_s_newest_is_dropped() {
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
-    let held = |pid| held_final(&records[0], pid);
-    let starting = |pid| Status::idle(shard, volume, pid, Phase::Starting);
+    let held = |pid| held_final(&records[0], run(pid));
+    let starting = |pid| Status::idle(shard, volume, run(pid), Phase::Starting);
     let latched = |agent: &mut Agent, now, statuses: &[Status]| {
         let entries = sealed_entries(agent, now, statuses, None);
         entries.iter().any(VolumeEntry::held_restart)
@@ -3931,10 +4071,23 @@ fn the_dropped_final_status_is_the_one_of_the_process_the_newest_starting_status
         !latched(&mut agent, 3 * REPORT_US, &[held(8)]),
         "the process the newest one replaced"
     );
-    assert!(latched(&mut agent, 4 * REPORT_US, &[held(9)]));
+    assert!(
+        !latched(&mut agent, 4 * REPORT_US, &[held(7)]),
+        "two incarnations below the newest"
+    );
+    let recovering = Status::idle(shard, volume, run(8), Phase::Recovering);
+    assert!(!latched(&mut agent, 5 * REPORT_US, &[recovering]));
+    let row = (agent.statuses.iter()).find(|kept| kept.status.volume == volume);
+    assert_eq!(
+        row.map(|kept| (kept.status.run(), kept.status.phase)),
+        Some((run(9), Phase::Starting)),
+        "an older incarnation's ordinary status"
+    );
+    assert!(latched(&mut agent, 6 * REPORT_US, &[held(9)]));
 }
 
-/// A status the replay checks reject, a sample of an earlier tenure, leaves the latch standing.
+/// A status the replay checks reject, a sample of an earlier tenure of the latched status's incarnation, leaves the
+/// latch standing.
 #[test]
 fn a_rejected_replay_leaves_the_held_restart_latch() {
     let records = [record(1, OWN, None)];
@@ -3946,7 +4099,7 @@ fn a_rejected_replay_leaves_the_held_restart_latch() {
         )),
         ..later
     };
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], later.run());
     let mut agent = synced(&records, &[later]);
     let entries = sealed_entries(&mut agent, REPORT_US, &[held], None);
     assert!(entries.iter().any(VolumeEntry::held_restart));
@@ -3958,7 +4111,7 @@ fn a_rejected_replay_leaves_the_held_restart_latch() {
 #[test]
 fn a_latched_held_restart_counts_its_owned_role_missing() {
     let records = [record(1, OWN, None)];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let mut agent = synced(&records, &[held]);
     let out = at(&mut agent, 10 * STALE_US, &[]);
     let report = Reader::default()
@@ -3978,7 +4131,7 @@ fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
         Exit as ExitRequest, ExitOperation, ExitStatus, Recovery, RecoveryCheck, RecoveryKind,
         RecoveryNext, StoreClass,
     };
-    let entry = held_final(&record(1, OWN, None), 7).entry.unwrap();
+    let entry = held_final(&record(1, OWN, None), run(7)).entry.unwrap();
     assert!(entry.held_restart());
     let r = entry.recovery;
     let with = |recovery: Recovery| VolumeEntry { recovery, ..entry };
@@ -4133,7 +4286,7 @@ fn the_hand_over_retries_a_refused_publication_up_to_its_tries() {
 #[test]
 fn a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape() {
     let records = [record(1, OWN, None)];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let entry = held.entry.unwrap();
     let other = Target {
         attempts: records[0].attempts + 1,
@@ -4209,7 +4362,7 @@ fn a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape() {
 #[test]
 fn a_held_restart_s_entry_missed_by_the_first_seal_after_its_hand_over_reaches_the_next() {
     let records = [record(1, OWN, None)];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let mut agent = synced(&records, &[]);
     let out = agent.turn(
         1,
@@ -4232,7 +4385,7 @@ fn a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_ta
     use super::super::link::StatusCell;
     use super::super::recover::hand_over;
     let cell = StatusCell::default();
-    let held = held_final(&record(1, OWN, None), 7);
+    let held = held_final(&record(1, OWN, None), run(7));
     {
         let _held = cell.hold();
         assert_eq!(hand_over(&cell, held, 4), Err(Box::new(held)));
@@ -4266,7 +4419,7 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         recovery: Some(target),
     });
     let built = |exit: &Exit, refusal, recovery| {
-        held_status((&holder, read.shard, 7), (exit, refusal), recovery, 5)
+        held_status((&holder, read.shard, run(7)), (exit, refusal), recovery, 5)
     };
     let status = built(&held, Some(unknown_bump(target)), started).unwrap();
     assert_eq!(
@@ -4310,7 +4463,7 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
 #[test]
 fn the_control_whose_latch_keeps_the_freshness_rule_drops_the_held_restart_s_entry() {
     let records = [record(1, OWN, None)];
-    let held = held_final(&records[0], 7);
+    let held = held_final(&records[0], run(7));
     let entries = planted("fresh-latch", || {
         let mut agent = synced(&records, &[held]);
         sealed_entries(&mut agent, 10 * STALE_US, &[], None)

@@ -402,7 +402,7 @@ impl<'c> Fleet<'c> {
         duties
             .linked(crate::host::duties::Linked {
                 link,
-                pid: (member * 100 + at) as u32,
+                run: super::hosts::run(member, at),
                 status_us: 0,
                 recovery: None,
             })

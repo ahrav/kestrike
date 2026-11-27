@@ -1321,7 +1321,7 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
 #[test]
 fn a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter_series() {
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
-    let entry = crate::host::agent::tests::held_final(&read, 7)
+    let entry = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
         .entry
         .expect("the held restart's entry");
     let catalog = catalog();
@@ -3875,8 +3875,15 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
     let catalog = catalog();
     let record = shard_record();
-    let status =
-        crate::host::recover::standing((&holder_of(c_host()), record.shard, 7), &with_c(), &record);
+    let status = crate::host::recover::standing(
+        (
+            &holder_of(c_host()),
+            record.shard,
+            crate::host::link::tests::run(7),
+        ),
+        &with_c(),
+        &record,
+    );
     let entry = VolumeEntry {
         phase: Some(status.phase),
         ended: status.ended,

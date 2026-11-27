@@ -402,7 +402,7 @@ where
         nominations: || witness.take(),
         now: || read_at,
         status: &status,
-        pid: 0,
+        run: super::hosts::run(0, 0),
         // The fleet's detector window is one round.
         window_us: ROUND_US,
     };

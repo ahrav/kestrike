@@ -979,7 +979,7 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
         |slot| {
             let duties = slot.take().unwrap().linked(super::Linked {
                 link,
-                pid: 7,
+                run: crate::host::link::tests::run(7),
                 status_us: super::tests::TEST_VIEW_US,
                 recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
             });
@@ -3836,7 +3836,7 @@ fn linked_duties_take_each_request_the_inbox_delivered_and_a_forged_one_hides_no
         |slot| {
             let duties = slot.take().unwrap().linked(super::Linked {
                 link,
-                pid: 7,
+                run: crate::host::link::tests::run(7),
                 status_us: super::tests::TEST_VIEW_US,
                 recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
             });

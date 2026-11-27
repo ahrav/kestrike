@@ -25,7 +25,7 @@ use crate::failover::report::Phase as OwnerPhase;
 use crate::failover::report::{self, BuildIdentity, Gauge};
 use crate::host::HostGate;
 use crate::host::agent::{Agent, HostSample, Inputs as AgentInputs, Keys, Synced};
-use crate::host::link::{Inbound, Status as LinkStatus};
+use crate::host::link::{Inbound, Incarnation, Run, Status as LinkStatus};
 use crate::oracle::Tenure;
 use crate::storage::store::sim::{Faulted, MemLog, Shared};
 use crate::storage::store::{Client, Key};
@@ -1215,7 +1215,7 @@ pub(crate) struct HostActor {
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
     /// Each process status the latest turn passed to the agent: its shard, volume, process id and phase.
-    published: Vec<(crate::net::ownership::Shard, VolumeId, u32, OwnerPhase)>,
+    published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
     pub(super) log: MemLog,
@@ -3252,7 +3252,7 @@ impl<'c> Fleet<'c> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
         let flat = self.config.planted_at(Plant::FlatProgress, member);
-        let pid = |at: usize| (member * 100 + at) as u32;
+        let pid = |at: usize| run(member, at);
         let cells = self.cells.len();
         let mut statuses: Vec<LinkStatus> = Vec::new();
         for (slot, serving) in live.iter().enumerate() {
@@ -3355,10 +3355,14 @@ impl<'c> Fleet<'c> {
             let waited = (self.cells[at].published.borrow().iter())
                 .find_map(|&(of, status)| (of == host).then_some(status));
             let status = match waited {
-                Some(status) if status.target == Some(target) => LinkStatus {
-                    pid: pid(at),
-                    ..status
-                },
+                Some(status) if status.target == Some(target) => {
+                    let (pid, incarnation) = pid(at);
+                    LinkStatus {
+                        pid,
+                        incarnation,
+                        ..status
+                    }
+                }
                 _ => LinkStatus {
                     target: Some(target),
                     ..LinkStatus::idle(shard, volume, pid(at), OwnerPhase::Standby)
@@ -3384,7 +3388,7 @@ impl<'c> Fleet<'c> {
             }
         }
         self.hosts[member].published = (statuses.iter())
-            .map(|status| (status.shard, status.volume, status.pid, status.phase))
+            .map(|status| (status.shard, status.volume, status.run(), status.phase))
             .collect();
         let since = self.round - self.host_start;
         let restarts =
@@ -3393,7 +3397,7 @@ impl<'c> Fleet<'c> {
             let shard = self.cells[parked.at].placement.shard;
             let pid = pid(parked.at);
             // The `Withdrawn` that follows the ended wait's last status is the wait's, not the park's.
-            let parks = |status: &&LinkStatus| status.shard == shard && status.pid == pid;
+            let parks = |status: &&LinkStatus| status.shard == shard && status.run() == pid;
             if statuses[..stopped].iter().any(|status| parks(&status)) {
                 let host = self.topology.members[member].host.get();
                 self.log.parked_published.push((since, host, shard.get()));
@@ -3437,7 +3441,7 @@ impl<'c> Fleet<'c> {
             completions: if flat { 0 } else { count },
             pending: u64::from(flat),
             entry,
-            ..LinkStatus::idle(placement.shard, volume, (member * 100 + at) as u32, phase)
+            ..LinkStatus::idle(placement.shard, volume, run(member, at), phase)
         }
     }
 
@@ -4746,4 +4750,14 @@ pub(crate) fn moved_in_stall(
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
     changes.count()
+}
+
+/// The run the fleet starts on `member` for cell `at`: the process id `member * 100 + at` with the incarnation
+/// [`Incarnation::next`] assigns to a volume's first run at the clock reading `pid + 1`. The fleet's runs of one host
+/// and cell keep that identity across their reruns, as they keep the process id, and each host's agent takes their
+/// statuses in the order the fleet publishes them.
+pub(super) fn run(member: usize, at: usize) -> Run {
+    let pid = (member * 100 + at) as u32;
+    let incarnation = Incarnation::next(None, u64::from(pid) + 1);
+    (pid, incarnation.expect("a clock reading of one or more"))
 }

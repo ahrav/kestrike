@@ -29,7 +29,7 @@ use super::exit::{Exit, Refusal, Rerun};
 use super::fencer::{Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
-use super::link::{Status, StatusCell};
+use super::link::{Run, Status, StatusCell};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -407,8 +407,8 @@ pub struct Signals<'w, W, N, T> {
     pub now: T,
     /// The link status cell the owner's phases publish to, which the host agent takes the waiting status from.
     pub status: &'w StatusCell,
-    /// The process id the waiting status names.
-    pub pid: u32,
+    /// The process id and incarnation the waiting status names, as the starter gave them to this run.
+    pub run: Run,
     /// The detector window in microseconds, which is the lifetime of a witness at its mint: the validated
     /// `WatchBounds::detect.h` of the host's agent. The arm bounds each call of `period` by half of it, and by one
     /// microsecond at least, so a witness delivered during a call waits at most that bound for the arm to take it,
@@ -460,21 +460,21 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// STANDBY-PUBLISHES: each view period whose role read returns a waiting role (`Standby`, `Unnamed` or `Retired`)
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
-/// `signals.pid`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no tenure and no
-/// serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live attach that
-/// binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
-/// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable.
-/// The arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
+/// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
+/// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
+/// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
+/// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
+/// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
-/// after a failed role read, it publishes the last successful read's status again once its last accepted
-/// publication is [`STATUS_US`] old or the cell refused it, while that read is less than [`STALE_US`] old, so the
-/// gap between accepted publications is [`STATUS_US`] plus the time of the calls, the role read and the act between
-/// them. The agent dates a status at its arrival, so it can hold a republished read for up to [`STALE_US`] past
-/// that read's last republication. A witness that `signals.nominations` returns between the calls ends the period,
-/// so the arm takes a witness within half a detector window of its delivery, and the role read and the takeover
-/// follow in the other half while the witness is live, where that half covers them (`Signals::window_us`); at most
-/// one role read is added per witness the agent sends. A set stop flag ends the period at the next call.
-/// Publishing adds no store request, no store write and no device command.
+/// after a failed role read, it publishes the last successful read's status again once its last accepted publication is
+/// [`STATUS_US`] old or the cell refused it, while that read is less than [`STALE_US`] old, so the gap between accepted
+/// publications is [`STATUS_US`] plus the time of the calls, the role read and the act between them. The agent dates a
+/// status at its arrival, so it can hold a republished read for up to [`STALE_US`] past that read's last republication.
+/// A witness that `signals.nominations` returns between the calls ends the period, so the arm takes a witness within
+/// half a detector window of its delivery, and the role read and the takeover follow in the other half while the
+/// witness is live, where that half covers them (`Signals::window_us`); at most one role read is added per witness the
+/// agent sends. A set stop flag ends the period at the next call. Publishing adds no store request, no store write and
+/// no device command.
 ///
 /// `local` reads the record `persist` makes durable, replacements during this call included; one owner lock
 /// behind both gives that.
@@ -517,7 +517,7 @@ where
         nominations,
         now,
         status,
-        pid,
+        run,
         window_us,
     } = signals;
     let holder = *inputs.holder();
@@ -554,7 +554,7 @@ where
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
-            let standing = standing((&holder, inputs.shard(), pid), volume, shard);
+            let standing = standing((&holder, inputs.shard(), run), volume, shard);
             publisher.publish(standing, now());
         }
         match read {
@@ -621,7 +621,7 @@ where
 /// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
 /// absent or unavailable.
 pub(crate) fn standing(
-    (holder, shard, pid): (&Holder, Shard, u32),
+    (holder, shard, run): (&Holder, Shard, Run),
     volume: &VolumeRecord,
     record: &ShardRecord,
 ) -> Status {
@@ -642,23 +642,24 @@ pub(crate) fn standing(
     Status {
         target: Some(Target::of(record)),
         entry: Some(entry),
-        ..Status::idle(shard, holder.volume, pid, Phase::Standby)
+        ..Status::idle(shard, holder.volume, run, Phase::Standby)
     }
 }
 
 /// The final status of an incarnation whose restart held after a bump whose reply is unknown (HELD-RESTART), for the
-/// volume of `holder` and process `pid`: phase `Held` with no tenure, `target` the `(g, owner, E)` the restart read,
-/// the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`] names, whose tenure is `(g, 2E)`
-/// and whose recovery part is `recovery` once `refusal` ends its running attempt at `now_us`. The status carries no
-/// tenure, so no heartbeat entry, progress baseline or count derives from it. `None` for every other end: an exit
-/// other than [`Exit::Held`], a hold of another refusal class, no refusal, a `recovery` with no running attempt for
-/// the refusal to end, and a read at `E = 0`.
+/// volume of `holder` and the run `run`, its process id and incarnation: phase `Held` with no tenure, `target` the
+/// `(g, owner, E)` the restart read, the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`]
+/// names, whose tenure is `(g, 2E)` and whose recovery part is `recovery` once `refusal` ends its running attempt at
+/// `now_us`. The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it. `None`
+/// for every other end: an exit other than [`Exit::Held`], a hold of another refusal class, no refusal, a `recovery`
+/// with no running attempt for the refusal to end, and a read at `E = 0`.
 ///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
-/// status.
+/// untaken status in the cell; the status carries `run`'s incarnation, by which the agent drops it once it has taken
+/// a successor's status.
 pub fn held_status(
-    (holder, shard, pid): (&Holder, Shard, u32),
+    (holder, shard, run): (&Holder, Shard, Run),
     (exit, refusal): (&Exit, Option<RecoveryRefusal>),
     mut recovery: RecoveryStatus,
     now_us: u64,
@@ -682,7 +683,7 @@ pub fn held_status(
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),
-        ..Status::idle(shard, holder.volume, pid, Phase::Held)
+        ..Status::idle(shard, holder.volume, run, Phase::Held)
     })
 }
 

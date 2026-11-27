@@ -5201,8 +5201,12 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
     assert_eq!(sent.target, Some(target));
     assert_eq!(sent.entry, published.entry);
     // The whole published status goes out under this process's id.
-    let pid = (standby * 100 + at) as u32;
-    let whole = crate::host::link::Status { pid, ..published };
+    let (pid, incarnation) = super::hosts::run(standby, at);
+    let whole = crate::host::link::Status {
+        pid,
+        incarnation,
+        ..published
+    };
     assert_eq!(*sent, whole);
     assert_eq!(sent.volume, record.active);
     let entry = sent.entry.expect("the production wait's entry");
