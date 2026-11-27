@@ -16,7 +16,7 @@
   "acceptance_sha256": "3c47563d585a840dbc24a28b8c3b67d2a4d0acd89ec76a99b6ad3f9772c12f7e",
   "hardware_profiles_sha256": "6d5e24091344bdd9e3a81bdb561dafe9b8d1a439721185b4ac3cc8516085cb28",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "7449e0f13d60d9b43e35488d770a5dbe816aa7391b4328528c96fac3fd7dce59",
+  "gamedays_sha256": "f4e1c7a7c79ecc90e2efa76bb7662ae9443c472987da1608f12258b21f63bf77",
   "runbooks_sha256": "52b4bfe2623d6e178b652e411bf562b0cad66da9679763d4cd4c895407589c5c",
   "alarms_sha256": null
  },
@@ -87,7 +87,7 @@
   },
   "gamedays": {
    "owner": "#290, which delivers the game-day catalog and its check; #255's deferred scope holds the live game days",
-   "lifts_when": "the game-day catalog is pinned here and each applicable package has a run record that names its catalog digest and meets its declared objective: a package that injects a fault, a rehearsal included, reaches its intended fault, ends in its expected outcome and records its abort conditions and the restoration; a tabletop meets the objective it states",
+   "lifts_when": "the game-day catalog is pinned here and each applicable package has a run record that names its catalog digest and meets its declared objective: a package that injects a fault, a rehearsal included, reaches its intended fault, ends in its expected outcome and records its abort conditions and the restoration; a tabletop meets the objective it states; the objective is met as the package's owning judge, the script its catalog entry names under `judge`, re-derives it from the run's records, and a package whose `judge` is null is never VERIFIED, so this gate stays unlifted until each package that grades an applicable item has its judge; a package whose items all read not applicable with an approver has no run record graded and needs none",
    "lifted": false
   },
   "hardware-multi-shard": {

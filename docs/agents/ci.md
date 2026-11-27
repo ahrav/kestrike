@@ -863,7 +863,26 @@ naming both verdicts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
-the record's verdict as its producer attests it. Each grade read
+the record's verdict as its producer attests it, and a package with no owning
+judge is never VERIFIED. Each entry of `verification/readiness/gamedays.json`
+names its owning judge under `judge`: the script whose rules re-derive the
+package's result from its run records, `scripts/gameday-judge.py` for GD-2 and
+null for every other package today. `check` refuses a catalog whose `judge`
+differs from the script `GAMEDAY_JUDGES` in `scripts/readiness.py` fixes, and
+the script refuses to load unless `GAMEDAY_JUDGES` names a package exactly
+where `GAMEDAY_CONFIRMS` holds the function that confirms its run record by
+the judge's rerun. A run record reads VERIFIED only through that function, so
+a package gains a judge in the field and in the grader's rerun together. A run
+record of a package whose `judge` is null that would read VERIFIED after aging
+reads UNVERIFIED instead, marked `unjudged` in the receipt and in the class
+cells that cite it, with a reason naming the producer's verdict ("GD-14 reads
+MET, unjudged: ..."); its other grades stand. An unjudged item is unresolved,
+so it holds the verdict at NOT READY on a floor item and needs an accepted
+exception elsewhere, and a lifted `gamedays` gate is contradicted until every
+package that grades an applicable item has its judge. A package whose items
+all read not applicable with an approver has no run record graded and needs
+none. The package digest leaves `judge` out, so a package
+that gains a judge stales no run record. Each grade read
 from a run record is marked `run_record_graded`. A reviewer entry names the release
 revision it graded and reads STALE under another. The inputs name each
 runbook's rehearsal record by its file, and `judge` compares the SHA-256 of

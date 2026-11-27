@@ -33,7 +33,7 @@ import sys
 import tempfile
 import types
 import unittest
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -2806,9 +2806,22 @@ class Runbooks(unittest.TestCase):
         # that is read as `decoded` for another character of it.
         for text in (b"See scripts/hit-\tgate.py.\n", b"See scripts/\x0chit-gate.py.\n",
                      b"```\ncat scripts/\thit-gate.py\n```\n", b"See 50% of scripts/hit-\tgate.py.\n",
-                     b"See scripts/\x01hit-\tgate.py.\n"):
+                     b"See scripts/\x01hit-\tgate.py.\n",
+                     # A character reference for either reads as the white space it decodes to.
+                     b"See scripts/hit-&#9;gate.py.\n", b"See scripts/hit-&Tab;gate.py.\n",
+                     b"See scripts/&#12;hit-gate.py.\n",
+                     # The text on both sides of a tag that runs over a line end is read with the same blanks.
+                     b"See scripts/hit-gate.\t<span\n></span>py.\n", b"See scripts/hit-gate.&#9;<span\n></span>py.\n",
+                     b"See scripts/hit-gate.\x0c<!--\n-->py.\n"):
             with self.subTest(text):
                 self.assertEqual(self.check(cited(text))["runbooks"], {SLUG: "DRAFT"})
+        # A percent escape is no white space: `%09` spells a byte of a path, which the page shows as written in
+        # text and a destination resolves, so it is dropped with the other unseen characters and the name reads
+        # through it.
+        for text, cite in ((b"See scripts/hit-%09gate.py.\n", gate_py),
+                           (b"See https://example.com/scripts/hit-%0Cgate.py.\n", "example.com/scripts/hit-gate.py")):
+            with self.subTest(text):
+                self.refuse(loose(cite), cited(text))
         self.refuse(loose("scripts/acceptance.py", "scripts/hit-gate.py"),
                     cited(b"Both `scripts/hit-gate.py` and `scripts/acceptance.py` judge it.\n"))
         # The one closed anchor that may lead a line in plain text shows nothing, so a path in its `id` is no
@@ -3999,14 +4012,18 @@ class Gamedays(unittest.TestCase):
         digests = {name: g["digest"] for name, g in rd.check(BASE, CTX)["gamedays"].items()}
         self.assertEqual(len(set(digests.values())), 14)
         catalog, fis = CTX["gamedays"], CTX["fis"]
-        gd2 = package(catalog, "GD-2")
+        gd2 = {k: v for k, v in package(catalog, "GD-2").items() if k != "judge"}
         self.assertEqual(digests["GD-2"], mf.canonical({"entry": gd2, "run_rule": catalog["run_rule"], "budgets": {
             b: catalog["budgets"][b] for b in ("origin-load", "re-enrollment-drain")}, "profile": None}))
         pause = fis["profiles"]["fis-pause"]
+        gd8 = {k: v for k, v in package(catalog, "GD-8").items() if k != "judge"}
         self.assertEqual(digests["GD-8"], mf.canonical({
-            "entry": package(catalog, "GD-8"), "run_rule": catalog["run_rule"], "budgets": {}, "profile": {
+            "entry": gd8, "run_rule": catalog["run_rule"], "budgets": {}, "profile": {
                 "row": pause, "eligible_types": fis["eligible_types"][pause["action"]],
                 "production_timeout_io_us": fis["production_timeout_io_us"], "bounds": fis["bounds"]}}))
+        judged_drill = {**package(catalog, "GD-14"), "judge": "scripts/stand-in-judge.py"}
+        self.assertEqual(rd.package_digest(judged_drill, catalog["run_rule"], catalog["budgets"], fis),
+                         digests["GD-14"])
 
         def changed(ctx):
             return {n for n, g in rd.check(BASE, ctx)["gamedays"].items() if g["digest"] != digests[n]}
@@ -4242,6 +4259,16 @@ class Gamedays(unittest.TestCase):
                                  {"class": "automatic"})))
         only = rd.check(BASE, packages(lambda c: package(c, "GD-4").update(guardrail=list(GUARDS))))
         self.assertIn("GD-4", only["gamedays"])
+
+    def test_a_package_names_the_owning_judge_the_grader_reruns_or_none(self):
+        self.assertEqual({e["id"]: e["judge"] for e in CTX["gamedays"]["entries"] if e["judge"]},
+                         {rd.RERUN: "scripts/gameday-judge.py"})
+        for name, judge in (("GD-14", "scripts/gameday-judge.py"), ("GD-14", "scripts/stand-in-judge.py"),
+                            ("GD-2", None), ("GD-2", "scripts/readiness.py")):
+            expected = repr(rd.GAMEDAY_JUDGES.get(name))
+            self.refused(BASE, f"{name} judge is not {expected}, the owning judge GAMEDAY_JUDGES fixes",
+                         packages(lambda c, n=name, j=judge: package(c, n).update(judge=j)))
+        self.refused(BASE, "entries are not", packages(lambda c: package(c, "GD-14").pop("judge")))
 
     def test_a_package_off_its_shape_is_refused(self):
         clause = {"clause": "x", "bound": None, "items": ["census-full-staging"]}
@@ -4630,12 +4657,14 @@ def episode(**changes):
     return value
 
 
-def passing():
+def passing(stand_ins=True):
     """A record, context, inputs file and evidence under which every item passes and every gate is lifted except
     gamedays, monitors and runbooks: the simulation items of an own class row with no source read a simulation
     catalog record, the other items with no machine source become reviewer items, their class rows leave review open,
     the not-applicable reasons carry an approver, and no game-day package is blocked: the index holds the fixture
-    runbook the tabletop names, as a DRAFT entry whose file lies under the fixture root."""
+    runbook the tabletop names, as a DRAFT entry whose file lies under the fixture root. With `stand_ins` each package
+    without an owning judge names STAND_IN as its judge, which `judged` admits, so its run record stands as a judge's
+    confirmed record; without them the catalog names the committed judges."""
     record = copy.deepcopy(BASE)
     for i in record["items"]:
         own = record["classes"].get(i["class"], {}).get("delegated") is None
@@ -4651,6 +4680,8 @@ def passing():
     ctx = budgeted(state(acceptance_gates=[], end_blocked=False, replayed=True, preserved=True, **CLEAR))
     with_index(record, ctx, entry(actions=[]))
     ctx["root"] = Path(FIXTURES.name)
+    for e in ctx["gamedays"]["entries"]:
+        e["judge"] = e["judge"] or (STAND_IN if stand_ins else None)
     for name in rd.GATES:
         if name not in ("gamedays", "monitors", "runbooks"):
             record["gates"][name]["lifted"] = True
@@ -4698,8 +4729,28 @@ def all_lifted(root):
     return record, ctx, inputs, results
 
 
+# The owning judge a package of a `passing()` catalog names in place of a judge no script under scripts/ holds yet.
+STAND_IN = "scripts/stand-in-judge.py"
+
+
+def stand_in_confirms(ev, identity):
+    """The stand-in judge's confirmation of a run record: no refusal and no doubt."""
+    return None, None
+
+
+@contextmanager
+def stand_in_judges(ctx):
+    """GAMEDAY_JUDGES with each package `ctx`'s catalog judges by STAND_IN added, and GAMEDAY_CONFIRMS with
+    `stand_in_confirms` for each, for the run of one judge."""
+    named = {e["id"]: e["judge"] for e in (ctx["gamedays"] or {"entries": []})["entries"] if e["judge"] == STAND_IN}
+    with mock.patch.dict(rd.GAMEDAY_JUDGES, named), mock.patch.dict(
+            rd.GAMEDAY_CONFIRMS, dict.fromkeys(named, stand_in_confirms)):
+        yield
+
+
 def judged(record, ctx, inputs, results):
-    return rd.judge(record, inputs, ctx, Fake(results), "a" * 64, "b" * 64)
+    with stand_in_judges(ctx):
+        return rd.judge(record, inputs, ctx, Fake(results), "a" * 64, "b" * 64)
 
 
 def unaged(record):
@@ -4748,6 +4799,83 @@ class Judge(unittest.TestCase):
         self.assertEqual(receipt["items"]["census-full-staging"]["grade"], "FAILED")
         self.assertEqual(receipt["classes"]["census-full"]["staging"]["grade"], "FAILED")
         self.assertFalse(receipt["ready"])
+
+    def test_a_package_no_script_judges_reads_unjudged_on_its_producers_met_and_never_verified(self):
+        record, ctx, inputs, results = passing(stand_ins=False)
+        receipt = judged(record, ctx, inputs, results)
+        drill = receipt["items"]["paging-route-drill-staging"]
+        self.assertEqual(results["gd-GD-14"]["record"]["verdict"], "MET")
+        self.assertEqual(rd.check(record, ctx)["gamedays"]["GD-14"]["blocked"], [])
+        self.assertEqual((drill["grade"], drill.get("unjudged"), drill["reason"]), (
+            "UNVERIFIED", True, "GD-14 reads MET, unjudged: no script under scripts/ re-derives GD-14's result from "
+                                "its run records, so the producer's verdict is not verified"))
+        unjudged = {i["id"] for i in BASE["items"] if (i["source"] or "").startswith("gameday:")
+                    and i["source"] != f"gameday:{rd.RERUN}"}
+        self.assertEqual({n for n, i in receipt["items"].items() if i.get("unjudged")}, unjudged)
+        self.assertEqual({receipt["items"][n]["grade"] for n in unjudged}, {"UNVERIFIED"})
+        self.assertEqual({receipt["items"][i["id"]]["grade"] for i in BASE["items"]
+                          if i["source"] == f"gameday:{rd.RERUN}"}, {"VERIFIED"})
+        self.assertEqual(receipt["classes"]["census-full"]["staging"],
+                         {"grade": "UNVERIFIED", "citations": ["gameday:GD-9"], "unjudged": ["census-full-staging"]})
+        self.assertEqual(receipt["recommended_verdict"], "NOT READY")
+        self.assertFalse(receipt["ready"])
+        self.assertEqual(judged(*passing())["items"]["paging-route-drill-staging"]["grade"], "VERIFIED")
+
+    def test_an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged(self):
+        record, ctx, inputs, results = passing(stand_ins=False)
+        results["gd-GD-9"] = run_record("GD-9", date="2026-09-01")
+        results["gd-GD-14"] = run_record("GD-14", status="HALTED")
+        receipt = judged(record, ctx, inputs, results)
+        census, drill = receipt["items"]["census-full-staging"], receipt["items"]["paging-route-drill-staging"]
+        self.assertEqual((census["grade"], "unjudged" in census), ("STALE", False))
+        self.assertEqual((drill["grade"], "unjudged" in drill), ("UNVERIFIED", False))
+        self.assertEqual(drill["reason"], "GD-14 reads MET, but the run reads HALTED, not COMPLETED")
+
+    def test_a_package_named_a_judge_that_the_grader_dispatches_no_confirmation_for_still_reads_unjudged(self):
+        record, ctx, inputs, results = passing(stand_ins=False)
+        package(ctx["gamedays"], "GD-14")["judge"] = "scripts/gameday-judge.py"
+        with mock.patch.dict(rd.GAMEDAY_JUDGES, {"GD-14": "scripts/gameday-judge.py"}):
+            self.assertIn("GD-14", rd.check(record, ctx)["gamedays"])
+            receipt = rd.judge(record, inputs, ctx, Fake(results), "a" * 64, "b" * 64)
+        drill = receipt["items"]["paging-route-drill-staging"]
+        self.assertEqual((drill["grade"], drill.get("unjudged")), ("UNVERIFIED", True))
+        self.assertNotIn("rerun", receipt["evidence"]["gamedays"]["GD-14"])
+
+    def test_a_game_day_record_reads_verified_only_through_its_packages_confirming_call(self):
+        record, ctx, inputs, results = passing()
+        refusal = rd.graded("MISSING", "the stand-in judge refuses the record")
+        for confirms, expected in (((None, None), ("VERIFIED", "GD-14 reads MET")),
+                                   ((None, "the stand-in judge read no evidence"),
+                                    ("UNVERIFIED", "GD-14 reads MET, but the stand-in judge read no evidence")),
+                                   ((refusal, None), ("MISSING", "the stand-in judge refuses the record"))):
+            with self.subTest(confirms), stand_in_judges(ctx), mock.patch.dict(
+                    rd.GAMEDAY_CONFIRMS, {"GD-14": lambda ev, identity, confirms=confirms: confirms}):
+                drill = rd.judge(record, inputs, ctx, Fake(results), "a" * 64, "b" * 64)["items"][
+                    "paging-route-drill-staging"]
+                self.assertEqual((drill["grade"], drill["reason"], "unjudged" in drill), (*expected, False))
+        self.assertEqual(set(rd.GAMEDAY_CONFIRMS), set(rd.GAMEDAY_JUDGES))
+
+    def test_a_lifted_gamedays_gate_needs_a_judge_for_each_package_that_grades_an_applicable_item(self):
+        with tempfile.TemporaryDirectory(prefix="readiness-judge-") as temp:
+            record, ctx, inputs, results = all_lifted(Path(temp))
+            package(ctx["gamedays"], "GD-9")["judge"] = None
+            census = next(i for i in record["items"] if i["id"] == "census-full-staging")
+            self.assertIsNone(census["floor"])
+            receipt = judged(record, ctx, inputs, results)
+            item = receipt["items"]["census-full-staging"]
+            self.assertEqual((item["grade"], item.get("unjudged")), ("UNVERIFIED", True))
+            self.assertEqual(receipt["contradicted"], {
+                "gamedays": "gate gamedays is lifted while its items ['census-full-staging'] are unresolved"})
+            self.assertFalse(receipt["ready"])
+            # A package whose items are all approved not applicable has no run record graded, so it needs no judge.
+            census["applicability"] = {"not_applicable": "the release changes no census path",
+                                       "approver": "risk-authority"}
+            receipt = judged(record, ctx, inputs, results)
+            self.assertEqual(receipt["items"]["census-full-staging"]["grade"], "NOT APPLICABLE")
+            self.assertEqual((receipt["contradicted"], receipt["recommended_verdict"], receipt["ready"]),
+                             ({}, "READY", True))
+        for text in (rd.STANDING["gamedays"], BASE["gates"]["gamedays"]["lifts_when"]):
+            self.assertIn("each package that grades an applicable item has", text)
 
     def test_a_lifted_runbooks_gate_with_operator_procedures_ungraded_is_contradicted(self):
         with tempfile.TemporaryDirectory(prefix="readiness-judge-") as temp:
@@ -5063,7 +5191,8 @@ class Judge(unittest.TestCase):
             receipts = []
             for path in (*paths, str(Path(temp) / "absent.json")):
                 inputs["gamedays"][8]["record"] = path
-                receipts.append(rd.judge(record, inputs, ctx, judges, "a" * 64, "b" * 64))
+                with stand_in_judges(ctx):
+                    receipts.append(rd.judge(record, inputs, ctx, judges, "a" * 64, "b" * 64))
             grades = [r["items"]["census-full-staging"]["grade"] for r in receipts]
             self.assertEqual(grades, ["UNVERIFIED"] * 3)
             reads = [r["evidence"]["gamedays"]["GD-9"]["identity"]["read"] for r in receipts]

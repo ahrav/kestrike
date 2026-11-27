@@ -46,7 +46,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-handoff"],
-   "items": ["planned-handoff-staging", "planned-handoff-staging-safety"]
+   "items": ["planned-handoff-staging", "planned-handoff-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-2",
@@ -87,7 +88,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"]
+   "items": ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"],
+   "judge": "scripts/gameday-judge.py"
   },
   {
    "id": "GD-3",
@@ -124,7 +126,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["owner-standby-loss-staging", "owner-standby-loss-staging-safety"]
+   "items": ["owner-standby-loss-staging", "owner-standby-loss-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-4",
@@ -157,7 +160,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["partition-loss-staging", "partition-loss-staging-safety"]
+   "items": ["partition-loss-staging", "partition-loss-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-5",
@@ -196,7 +200,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-zone-hold", "RB-zone-return"],
-   "items": ["az-loss-return-staging", "az-loss-return-staging-safety"]
+   "items": ["az-loss-return-staging", "az-loss-return-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-6",
@@ -228,7 +233,8 @@
     "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-hold-store", "RB-store-degraded", "RB-unknown-write"],
-   "items": ["store-outage-staging", "store-outage-staging-safety"]
+   "items": ["store-outage-staging", "store-outage-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-7",
@@ -269,7 +275,8 @@
     "reconciler-stop-staging",
     "control-plane-outage-staging-safety",
     "reconciler-stop-staging-safety"
-   ]
+   ],
+   "judge": null
   },
   {
    "id": "GD-8",
@@ -310,7 +317,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-hold-device"],
-   "items": ["volume-impairment-hold-staging", "volume-impairment-hold-staging-safety"]
+   "items": ["volume-impairment-hold-staging", "volume-impairment-hold-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-9",
@@ -342,7 +350,8 @@
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-census"],
-   "items": ["census-full-staging"]
+   "items": ["census-full-staging"],
+   "judge": null
   },
   {
    "id": "GD-10",
@@ -377,7 +386,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-attach-slots"],
-   "items": ["attach-slots-exhausted-staging", "attach-slots-exhausted-staging-safety"]
+   "items": ["attach-slots-exhausted-staging", "attach-slots-exhausted-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-11",
@@ -405,7 +415,8 @@
     "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-unknown-write"],
-   "items": ["unknown-write-tabletop"]
+   "items": ["unknown-write-tabletop"],
+   "judge": null
   },
   {
    "id": "GD-12",
@@ -440,7 +451,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-wave"],
-   "items": ["deploy-restart-staging", "wave-halt", "deploy-restart-staging-safety"]
+   "items": ["deploy-restart-staging", "wave-halt", "deploy-restart-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-13",
@@ -476,7 +488,8 @@
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-rollback", "RB-wave"],
-   "items": ["rollback-refusal-staging", "rollback-refusal-staging-safety"]
+   "items": ["rollback-refusal-staging", "rollback-refusal-staging-safety"],
+   "judge": null
   },
   {
    "id": "GD-14",
@@ -506,7 +519,8 @@
     "the pinned runbook index records a `verified_revision` for every runbook a drilled alarm's catalog row names: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
-   "items": ["safety-alarm-routing-staging", "paging-route-drill-staging"]
+   "items": ["safety-alarm-routing-staging", "paging-route-drill-staging"],
+   "judge": null
   }
  ]
 }

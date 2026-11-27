@@ -58,9 +58,11 @@ only where a table of the array `bin` names it by its `path`, or gives a name an
 tracked file alone, a file of `src/bin` whose name starts with a dot is a root only by such a `path`, and a manifest
 that is no TOML, or whose `lib` or `bin` has another type than Cargo reads, makes the file no root. The placement is
 of a manifest Cargo accepts: a part of it that Cargo would refuse leaves its own roots unnamed where this reading
-meets it, and the build, which runs on every head, refuses the manifest. The parser is the first this interpreter can
-import of `tomllib`, `tomli` and the `tomli` pip vendors; an interpreter with none refuses
-the file. The reading does not cover the rest of Cargo's discovery: workspace inheritance,
+meets it, and the workspace build, which runs on every head, refuses a member's manifest; a manifest of a workspace of
+its own that no per-head lane builds (`verification/reach/tool/`, `verification/genmc/packages/kernels/` and its
+`ops/`) is outside this check's sight. The parser is the first this interpreter can import of `tomllib`, `tomli` and
+the `tomli` pip vendors; an interpreter with none refuses the file. The reading does not cover the rest of Cargo's
+discovery: workspace inheritance,
 `autolib`, a `[[bin]]` that takes the package's name with another path, and which file beside a manifest Cargo builds,
 so the last rule above is wider than Cargo's. A module file that a file of its own directory declares with a `#[path =
 "name"]` attribute on a `mod` line is placed by that line, the attribute written directly or under a `cfg_attr` whose
@@ -688,8 +690,9 @@ def manifest_roots(manifest):
     finds binaries unless `autobins` of `package` is false; and a binary is a table of the array `bin` with a `path`,
     or with a `name` and no `path`, which Cargo matches against `src/bin/<name>.rs` and `src/bin/<name>/main.rs`, and
     against `src/main.rs` for the package's own name, and builds where it finds one of them alone. A test, a bench or
-    an example at a path is no binary. The roots are those of a manifest Cargo accepts, and whether Cargo accepts
-    this one is the build's question. A part Cargo would refuse leaves its own roots unnamed where it is read: one
+    an example at a path is no binary. The roots are those of a manifest Cargo accepts: the workspace build, which
+    runs on every head, refuses a member's manifest, and a manifest of a workspace of its own that no per-head lane
+    builds is outside this check's sight. A part Cargo would refuse leaves its own roots unnamed where it is read: one
     that is no TOML gives (False, False, no path, no name); a `lib` that is no table, or whose `path` is no string,
     leaves `src/lib.rs` no root; a `bin` that is no array of tables, or a `path` in it that is no string, leaves no
     path named and no name matched; a name that holds a `/` is no file's name and matches none; a name that two

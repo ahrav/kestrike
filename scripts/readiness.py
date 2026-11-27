@@ -131,8 +131,13 @@ operator step restores it, and `destructive` when state the run changed cannot b
 profile and restores `automatic`, and a package of HOST_STOPS never restores `automatic`), `prerequisites` (as many
 distinct texts as GAMEDAY_PREREQUISITES counts: a missing one carries `TBD - BLOCKS EXECUTION` and a met one stays
 listed without it; a prerequisite names the environment or a capability the runbooks mark blocked, and the access a
-runbook step states for itself is the runbook's), `runbooks` (index ids) and `items` (the items whose source names the
-package). A clause with a bound
+runbook step states for itself is the runbook's), `runbooks` (index ids), `items` (the items whose source names the
+package) and `judge` (the owning judge: the script whose rules re-derive the package's result from its run records,
+which `judge` reruns over a run's evidence, or null when no script under scripts/ does; it equals the script
+GAMEDAY_JUDGES fixes for the package, and GAMEDAY_JUDGES names a package exactly where GAMEDAY_CONFIRMS holds the
+function that confirms its run record by that rerun). A run record reads VERIFIED only through its package's function
+in GAMEDAY_CONFIRMS, so a package with a null `judge` is never VERIFIED: its run record grades at most UNVERIFIED
+marked `unjudged`. A clause with a bound
 grades only items off the floors, so a missed budget is a gap an exception may cover, and each class with a staging
 safety floor item keeps its simulation safety item on the floor beside it. GAMEDAY_SAFETY fixes the items of each
 package that stay on the safety floor, so no exception covers a staged safety failure, each item of a package carries
@@ -140,9 +145,9 @@ the `guardrail` invalidator and, where the package names a profile, the `manifes
 carries the `runbook` invalidator, since the tabletop walks a runbook; so does each item of a package whose oracle's
 `expected` names the runbook index (RUNBOOK_INDEX), since a runbook's new revision voids the link its run observed.
 The label declares the change and the digest below does not read the index. A package's digest is `canonical` of its
-entry,
-the run rule, the budgets its clauses name and, when it names a profile, the profile's row with the manifest fields the
-controller reads for it, so a change to one of them stales only the run records of the packages that read it. A row
+entry without its `judge`, the run rule, the budgets its clauses name and, when it names a profile, the profile's row
+with the manifest fields the controller reads for it, so a change to one of them stales only the run records of the
+packages that read it. A row
 cites a package as `gameday:<GD-n>` under its mode's kind, only a package that grades one of the row's items, and every
 class a package grades cites it so. Run records stay outside the repository.
 
@@ -281,8 +286,9 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               directory or a file over its size limit among them), leaves the record unconfirmed: a grade it would read
               VERIFIED reads UNVERIFIED with that reason. For every other package the record's `verdict` and
               `objectives` are its producer's attestation: the judge checks the record's bindings and reads the outcome
-              as stated. One record per package: the receipt covers the runs supplied, and the owner reads any earlier
-              attempt apart.
+              as stated, and since no script re-derives that outcome, a grade it would read VERIFIED reads UNVERIFIED
+              marked `unjudged` (see the catalog's `judge`). One record per package: the receipt covers the runs
+              supplied, and the owner reads any earlier attempt apart.
   runbooks    {index id: rehearsal record file}, each id an index entry. The judge hashes the file's bytes and
               compares the SHA-256 with the `record_sha256` the committed entry records, so the operator holds the
               record the reviewed index names. The bytes are hashed and left unparsed: the entry's result, paths,
@@ -311,7 +317,10 @@ NOT_MET reads FAILED, also from a halted run or a tabletop without an independen
 floor item `suffix-damage` while a hit-gate receipt at the revision hands preservation off; INCONCLUSIVE, a run other
 than COMPLETED, a tabletop without an executor apart from its author, a demoted acceptance column, a DRAFT runbook or
 one VERIFIED WITH LIMITATIONS, which names them, reads UNVERIFIED; and a pass, HELD of a causal run or episode or MET of
-a rehearsal or tabletop reads VERIFIED, a verdict outside its mode's words UNVERIFIED. A fault-injection episode also
+a rehearsal or tabletop reads VERIFIED, a verdict outside its mode's words UNVERIFIED. A run record of a package that
+GAMEDAY_CONFIRMS names no confirming function for, which is each package whose catalog entry names no owning judge,
+that would read VERIFIED after aging reads UNVERIFIED instead, marked `unjudged`, its reason the producer's verdict
+followed by `unjudged`; every other grade of it stands. A fault-injection episode also
 verifies when the controller's own abort stopped it, and a HELD episode verifies only with its release proof, the
 manifest its lane receipt ran under, no custody in doubt, and the SHA-256 of the lane receipt judged here, the
 `canonical` digest of the pinned fault-injection profile and the SHA-256 of the pinned fault-injection manifest file,
@@ -336,13 +345,15 @@ once its gate is lifted.
 Dated evidence (a reviewer entry, a game-day run record, a runbook rehearsal) of an item with `max_age_days` demotes a
 VERIFIED grade to STALE past that age on `date`, and to UNVERIFIED when it or the inputs carry no date or it postdates
 `date`, keeping its identity and its reviewer or run-record mark; other evidence binds by revision and digest alone.
+Aging decides before the `unjudged` demotion, so an aged unjudged record reads STALE.
 
 The receipt holds the SHA-256 of the record, the inputs file, this script and each owning judge's script, the pins, each
 piece of evidence's identity (for refused evidence the reason and the SHA-256 of each file read before it, and for the
 acceptance receipt its own evidence identities, and for a GD-2 run record the rerun's seal digest, `run_status` and
 `verdict` or the reason no rerun confirms it), per item its grade, reason and identity, per domain its unresolved
 items, per class row its cells by kind (the worst of its citations by ORDER, EXCLUDED, or MISSING with the citations
-that grade nothing) and, for a row delegated to the acceptance record, its class verdict, the open gates with their
+that grade nothing, and the cited items marked `unjudged`) and, for a row delegated to the acceptance record, its
+class verdict, the open gates with their
 reasons, the lifted gates the evidence contradicts (a lifted `monitors`, `runbooks`, `gamedays` or `real-path` gate
 whose LIFT_EVIDENCE items are unresolved, and the acceptance gate without an accepted receipt at the revision), the
 exception register with each exception's declared fields and state and its `canonical` digest, `valid_until` and
@@ -496,7 +507,7 @@ GAMEDAY_MODES = {"GD-1": "rehearsal", "GD-2": "causal", "GD-3": "causal", "GD-4"
                  "GD-11": "tabletop", "GD-12": "rehearsal", "GD-13": "rehearsal", "GD-14": "rehearsal"}
 GAMEDAYS = tuple(GAMEDAY_MODES)
 GAMEDAY_KEYS = {"id", "mode", "class", "claim", "not_claimed", "hypothesis", "injection", "oracle", "guardrail",
-                "restoration", "prerequisites", "runbooks", "items"}
+                "restoration", "prerequisites", "runbooks", "items", "judge"}
 BUDGETS = {"planned-handoff-dark-time": "s", "fresh-host-recovery-time": "s", "re-enrollment-drain": "s",
            "origin-load": "requests/s", "alarm-delivery-time": "s"}
 GAMEDAY_BOUNDS = {"GD-1": {("planned-handoff-dark-time", "planned-handoff-staging"),
@@ -529,7 +540,9 @@ STANDING = {"monitors": "this check judges the alarm rows' basis only; the judge
             "runbooks": "this check holds no inventory of operator actions, so the coverage of operator procedures "
                         "(item operator-procedures) is judged outside it",
             "gamedays": "this check judges the catalog's definitions only; the judge grades the run records, which "
-                        "stay outside the repository"}
+                        "stay outside the repository, and a package whose `judge` is null never reads VERIFIED, so "
+                        "the gate's lift is contradicted until each package that grades an applicable item has an "
+                        "owning judge"}
 STANDING_PINS = {opens: key for key, (_, opens) in PINS.items() if opens in STANDING}
 ENVELOPE = {"version": 1, "section": "readiness"}
 FIS_ENVELOPE = {"version": 1, "section": "fis"}
@@ -553,6 +566,12 @@ INPUT_KEYS = {"revision", "date", "acceptance", "lanes", "hit_gate", "fis", "gam
 # own rerun with the keys that entry adds: `scripts/gameday-judge.py` judges that package alone.
 GAMEDAY_INPUT_KEYS = {"id", "package_sha256", "catalog_sha256", "record"}
 RERUN, RERUN_KEYS = gj.PACKAGE, {"seal_sha256", "evidence"}
+# The owning judge of each package, the script whose rules re-derive the package's result from its run records and
+# whose verdict `judge` confirms a run record by, through the package's function in GAMEDAY_CONFIRMS; a catalog entry's
+# `judge` names the same script or null.
+GAMEDAY_JUDGES = {RERUN: "scripts/gameday-judge.py"}
+if not all(path.removeprefix("scripts/") in OWNING for path in GAMEDAY_JUDGES.values()):
+    raise SystemExit("an owning judge of a game-day package is not an OWNING script")
 GRADES = ("VERIFIED", "FAILED", "STALE", "MISSING", "UNVERIFIED", "NOT APPLICABLE")
 REVIEW_GRADES = GRADES[:-1]
 ORDER = ("VERIFIED", "NOT APPLICABLE", "UNVERIFIED", "MISSING", "STALE", "FAILED")
@@ -1593,9 +1612,9 @@ def source_citations(content, anchored, folder):
 
     Only a line that names a source file is read: one that holds `.rs` or `.py` as written or `decoded`, with any
     marks, link brackets and destinations or tags between the dot and the letters (`named`), which the page does not
-    show. A tab and a form feed as written (BLANKS), which the page shows as white space, are read as a blank where
-    the line is `decoded`, so each ends a name. Outside a fenced block (`visible`) such a line keeps to plain text,
-    as `plainly` states it for a whole
+    show. A tab and a form feed (BLANKS), as written or as a character reference, which the page shows as white
+    space, are read as a blank where the line is `decoded`, so each ends a name. Outside a fenced block (`visible`)
+    such a line keeps to plain text, as `plainly` states it for a whole
     runbook (ASCII, BARE over its text without code spans), so that the page shows no path the line spells another
     way; the line is then read as written, as `decoded`, and without the brackets and destination of a plain link and
     the emphasis marks (LINKED), each without the closed anchor that may lead it, which shows nothing. A line of a
@@ -1630,11 +1649,11 @@ def source_citations(content, anchored, folder):
             rest = LINE_END.search(content, close)
             before, after = content[starts[at]:hidden.start()], content[close:rest.start() if rest else None]
             if before.strip() and after.strip() and at + 1 not in unread and (
-                    named(before + after) or named(decoded(before + after))):
+                    named(before + after) or named(decoded(before + after, blanks=True))):
                 unread.append(at + 1)
     for at, line in enumerate(lines):
         whole = line if line.isascii() and not (
-            "%" in line or "&" in line or "\\" in line or UNSEEN.search(line)) else decoded(BLANKS.sub(" ", line))
+            "%" in line or "&" in line or "\\" in line or UNSEEN.search(line)) else decoded(line, blanks=True)
         if at + 1 in unread or not (named(line) or whole is not line and named(whole)):
             continue
         if outside is not None and at not in outside:
@@ -1653,7 +1672,7 @@ def source_citations(content, anchored, folder):
                 else:
                     links.add(path)
             whole = line if not ("%" in line or "&" in line or "\\" in line or UNSEEN.search(line)) else decoded(
-                BLANKS.sub(" ", line))
+                line, blanks=True)
             held += [cite for text in ({LED.sub("", line, 1), LED.sub("", whole, 1)} if "<" in line else {line, whole})
                      for form in (text, LINKED.sub("", text)) for cite in SOURCE.findall(form)]
         else:
@@ -1966,12 +1985,15 @@ def plainly(content, lines):
                for line in ((line for _, line in visible(content)) if fenced else lines) if ODD.search(line))
 
 
-def decoded(text):
+def decoded(text, blanks=False):
     """`text` with its character references and percent escapes decoded and its backslashes and unseen characters
     dropped (the format and control characters of Unicode's categories Cf and Cc but the line feed, a tab among
     them), so a name or a link destination spelled with them reads as the page shows or resolves it. The decoding
-    is wider than the page's, which can only add a name to what a line holds."""
-    text = urllib.parse.unquote(html.unescape(text)).replace("\\", "")
+    is wider than the page's, which can only add a name to what a line holds. With `blanks`, a tab and a form feed
+    (BLANKS), as written or as a character reference, read as a blank, which is how the page shows them; one that a
+    percent escape spells is a byte of a path and is dropped with the unseen characters."""
+    text = html.unescape(text)
+    text = urllib.parse.unquote(BLANKS.sub(" ", text) if blanks else text).replace("\\", "")
     if text.isascii():
         return UNSEEN.sub("", text)
     return "".join(c for c in text if c == "\n" or unicodedata.category(c) not in ("Cf", "Cc"))
@@ -2204,18 +2226,22 @@ def check_package(e, budgets, fis, runbooks, ok):
        == GAMEDAY_PREREQUISITES[name], f"{name} prerequisites are not {GAMEDAY_PREREQUISITES[name]} distinct texts")
     ok(isinstance(e["runbooks"], list) and all(map(filled, e["runbooks"])) and set(e["runbooks"]) <= runbooks,
        f"{name} names a runbook the index lacks")
+    ok(e["judge"] == GAMEDAY_JUDGES.get(name), f"{name} judge is not {GAMEDAY_JUDGES.get(name)!r}, the owning judge "
+       "GAMEDAY_JUDGES fixes: a package names the script `judge` reruns over its records, or null when none does")
 
 
 def package_digest(e, rule, budgets, fis):
-    """`canonical` of the entry with the catalog's run rule, the budgets its clauses name and, for a package that names
-    a fault-injection profile, the profile's row and the manifest fields the controller reads for it (its action's
-    eligible volume types, the production I/O timeout and the latency bounds), so a change to any of them stales only
-    the run records of the packages that read it."""
+    """`canonical` of the entry without its `judge` with the catalog's run rule, the budgets its clauses name and, for a
+    package that names a fault-injection profile, the profile's row and the manifest fields the controller reads for it
+    (its action's eligible volume types, the production I/O timeout and the latency bounds), so a change to any of them
+    stales only the run records of the packages that read it. The `judge` names who grades the run, which the run's
+    records leave unchanged."""
     bounds = sorted({h["bound"] for h in e["hypothesis"] if h["bound"] is not None})
     row = fis["profiles"].get(e["injection"]["profile"])
     injection = row and {"row": row, "eligible_types": fis["eligible_types"].get(row["action"]),
                          "production_timeout_io_us": fis.get("production_timeout_io_us"), "bounds": fis.get("bounds")}
-    return mf.canonical({"entry": e, "run_rule": rule, "budgets": {b: budgets[b] for b in bounds},
+    entry = {k: v for k, v in e.items() if k != "judge"}
+    return mf.canonical({"entry": entry, "run_rule": rule, "budgets": {b: budgets[b] for b in bounds},
                          "profile": injection})
 
 
@@ -2387,11 +2413,11 @@ def independent(run):
 def gameday_grade(item, entry, ev, revision, package):
     """One item's grade from its package's run record; `package` is the check report's entry, its digest and blocking
     reasons. The bindings decide first: a record of another mode or package id is refused and grades MISSING, one bound
-    to another catalog definition or revision reads STALE, and one of another filled package UNVERIFIED. A RERUN record
-    is then refused or left unconfirmed by `confirmation`. Then a failed injection or an INVALID run grades MISSING, a
-    run that did not complete UNVERIFIED, and a tabletop without an executor apart from its author UNVERIFIED. A
-    rehearsal or tabletop objective for the item decides over a MET or PARTIAL summary, and a blocked package earns no
-    VERIFIED."""
+    to another catalog definition or revision reads STALE, and one of another filled package UNVERIFIED. A record of a
+    package with an owning judge is then refused or left unconfirmed by its function in GAMEDAY_CONFIRMS. Then a failed
+    injection or an INVALID run grades MISSING, a run that did not complete UNVERIFIED, and a tabletop without an
+    executor apart from its author UNVERIFIED. A rehearsal or tabletop objective for the item decides over a MET or
+    PARTIAL summary, and a blocked package earns no VERIFIED."""
     if stopped := unusable(ev, f"no run record of {entry['id']}"):
         return stopped
     run, identity, digest = ev["record"], ev["identity"], package["digest"]
@@ -2405,7 +2431,8 @@ def gameday_grade(item, entry, ev, revision, package):
         return stale
     if run.get("package_sha256") != ev["input"]["package_sha256"]:
         return graded("UNVERIFIED", "the record names another filled package than the inputs entry", identity)
-    refused, unconfirmed = confirmation(ev, identity) if entry["id"] == RERUN else (None, None)
+    confirms = GAMEDAY_CONFIRMS.get(entry["id"])
+    refused, unconfirmed = confirms(ev, identity) if confirms else (None, None)
     if refused:
         return refused
     status, verdict = run.get("run_status"), run.get("verdict")
@@ -2461,6 +2488,14 @@ def confirmation(ev, identity):
                       f"rerun over the evidence reads {judged['run_status']} {judged['verdict']}: the record differs "
                       f"from the rerun's in {differ} and is refused", identity), None
     return None, None
+
+
+# Per package with an owning judge, the function `gameday_grade` confirms its run record by: (refusal, doubt) of the
+# record against that judge's rerun. A package named here is the only kind whose run record reads VERIFIED.
+GAMEDAY_CONFIRMS = {RERUN: confirmation}
+if set(GAMEDAY_CONFIRMS) != set(GAMEDAY_JUDGES):
+    raise SystemExit("GAMEDAY_JUDGES and GAMEDAY_CONFIRMS name different packages: a package has an owning judge "
+                     "exactly where a function confirms its run record by that judge's rerun")
 
 
 def rerun(evidence, catalog, fis):
@@ -2700,7 +2735,7 @@ def dated_source(source):
 def grade_item(item, record, ctx, ev, inputs):
     """One item's grade. Dated evidence ages against the inputs `date` once the item sets `max_age_days`, and an aged
     result keeps its identity and reviewer mark; other evidence binds by revision and digest only. Aging demotes only
-    a VERIFIED grade."""
+    a VERIFIED grade, and a VERIFIED grade aging leaves passes through `unjudged`."""
     applicability = item["applicability"]
     if applicability != "applicable":
         return graded("NOT APPLICABLE", applicability["not_applicable"]) if applicability["approver"] else graded(
@@ -2708,7 +2743,7 @@ def grade_item(item, record, ctx, ev, inputs):
     result = source_grade(item, record, ctx, ev, inputs["revision"])
     age, today = item["max_age_days"], inputs.get("date")
     if result["grade"] != "VERIFIED" or age is None or not dated_source(item["source"]):
-        return result
+        return unjudged(result, item)
     when = (result.get("identity") or {}).get("date")
     if today is None or when is None:
         return {**result, "grade": "UNVERIFIED", "reason": "the inputs or the evidence name no date to age it by"}
@@ -2717,7 +2752,19 @@ def grade_item(item, record, ctx, ev, inputs):
         return {**result, "grade": "UNVERIFIED",
                 "reason": f"the evidence is dated {when}, after the judging day {today}"}
     return {**result, "grade": "STALE", "reason": f"the evidence of {when} is older than {age} days"} if days > age \
-        else result
+        else unjudged(result, item)
+
+
+def unjudged(result, item):
+    """`result`, or UNVERIFIED marked `unjudged` when it reads VERIFIED from the run record of a package that
+    GAMEDAY_CONFIRMS names no confirming function for, which `check` holds to the packages whose catalog entry names
+    no owning judge: the producer's verdict stands unconfirmed by any script's reading of the run's records."""
+    head, _, name = (item["source"] or "").partition(":")
+    if result["grade"] != "VERIFIED" or head != GAMEDAY or name in GAMEDAY_CONFIRMS:
+        return result
+    return {**result, "grade": "UNVERIFIED", "unjudged": True,
+            "reason": f"{result['reason']}, unjudged: no script under scripts/ re-derives {name}'s result from its run "
+                      "records, so the producer's verdict is not verified"}
 
 
 def worst(grades):
@@ -2726,8 +2773,9 @@ def worst(grades):
 
 def class_cells(record, items, ev, revision):
     """Per class row its cells by evidence kind: the worst grade of the kind's citations by ORDER, EXCLUDED, or
-    MISSING with the citations that grade nothing. An acceptance citation reads the columns the acceptance record cites
-    under the kind, and a delegated row adds the acceptance judge's class verdict, its budget half included."""
+    MISSING with the citations that grade nothing, and under `unjudged` the cited items marked so. An acceptance
+    citation reads the columns the acceptance record cites under the kind, and a delegated row adds the acceptance
+    judge's class verdict, its budget half included."""
     cells = {}
     for name, c in record["classes"].items():
         row = {}
@@ -2735,19 +2783,22 @@ def class_cells(record, items, ev, revision):
             if kind in c["excluded"]:
                 row[kind] = {"grade": "EXCLUDED", "reason": c["excluded"][kind]["reason"]}
                 continue
-            grades, empty = [], []
+            grades, empty, unjudged_items = [], [], []
             for cite in c["evidence"].get(kind, []):
                 if cite.startswith(f"{DELEGATE}:"):
                     columns = ev["acceptance_record"]["classes"][name]["evidence"].get(kind, {})
                     found = [acceptance_cell(ev["acceptance"], name, column, kind, revision)["grade"]
                              for column in columns]
                 else:
-                    found = [i["grade"] for i in items.values() if i["source"] == cite and i["class"] == name
-                             and i["kind"] == kind]
+                    cited = {n: i for n, i in items.items() if i["source"] == cite and i["class"] == name
+                             and i["kind"] == kind}
+                    found = [i["grade"] for i in cited.values()]
+                    unjudged_items += [n for n, i in cited.items() if i.get("unjudged")]
                 grades += found or ["MISSING"]
                 empty += [] if found else [cite]
             row[kind] = {"grade": worst(grades), "citations": c["evidence"].get(kind, []),
-                         **({"ungraded": empty} if empty else {})}
+                         **({"ungraded": empty} if empty else {}),
+                         **({"unjudged": unjudged_items} if unjudged_items else {})}
         if c["delegated"] == DELEGATE:
             stopped = acceptance_stop(ev["acceptance"], revision)
             if stopped:
