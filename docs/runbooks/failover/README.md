@@ -16,7 +16,8 @@ before you execute one.
 
 - A **procedure** (`kind: procedure`) holds the operator's acts for one
   condition or one planned action. Its steps may mutate.
-- An **investigation guide** (`kind: investigation`, files `RB-route-<route>.md`)
+- An **investigation guide** (`kind: investigation`, files `RB-route-<route>.md`;
+  `check` refuses an entry whose kind is not the one its file's name states)
   covers one route class of the alarm catalog. It is READ-ONLY: it says what
   each alarm of the class means, what to read first and which procedure to
   open. A guide holds no mutating step.
@@ -101,14 +102,67 @@ author may observe and answer factual questions; each answer that fills a gap
 is a finding and changes the runbook. The rehearsal record stays outside the
 repository and enters the index by its digest, executor, author, date, rungs,
 paths and result. `check` refuses an entry whose executor is its author, and
-reads an entry `STALE` when its file or an action anchor's source changes after
-its digest was recorded. A pass of `check` does not show that a procedure
+reads an entry `STALE` when its file, a section of this README it links, or an
+action anchor's source changes after its digest was recorded. For a runbook
+that links no section of this README the digest is the SHA-256 of its bytes.
+For one that links sections it is the SHA-256 of the 32-byte SHA-256 digests of
+its bytes and of each section it links, in this README's order, so each part is
+bound by itself. Where a linked section cites a production source file, the
+digest is the SHA-256 of that 32-byte digest followed, for each such file in
+path order, by its path, the section anchor and the symbol of each declaration
+`index.json` anchors in it under `sections` for a cited line the runbook
+links, each behind a NUL byte, a NUL byte and the 32-byte SHA-256 of the
+file. The entry so records those files and the declaration each linked section
+names in them as its own rehearsal met them, and reads `STALE` when one of
+them changes afterwards or moves to another section. `python3 scripts/readiness.py digest docs/runbooks/failover/<file>`
+prints the digest of a runbook as it stands; a rehearsal record takes its
+`verified_sha256` from that command. A pass of `check` does not show that a procedure
 works; only a non-author rehearsal does, for the paths it lists.
 
 A runbook with an IRREVERSIBLE or HIGH-BLAST-RADIUS step, and every runbook a
 paging alarm links, reaches `VERIFIED` at the isolated live rung or the game-day
 rung in staging before the first writable wave. Every other runbook gets at
-least a non-author tabletop.
+least a non-author tabletop. `check` holds an entry to this rule when a paging
+row names it, when the guide a paging row names reaches it for that alarm, when
+its file names IRREVERSIBLE or HIGH-BLAST-RADIUS anywhere (in the header's
+row, in a step's Effect field or in any other line, whole or split by emphasis
+marks, brackets or a plain link, so a runbook with a mild effect names
+neither class in its text), when its header states no mild effect, or when
+its header states a mild effect over text `check` does not read in full.
+Such an entry that reads `VERIFIED` or `VERIFIED WITH LIMITATIONS` without the
+`isolated-live` or `game-day` rung keeps the `runbooks` gate open.
+
+`check` reads the files' text, not the page, so it gives the tabletop minimum
+only on the form it can read in full, and every other form is held:
+
+- A header states a mild effect when the file opens with its title, an empty
+  line and the header table as written above: `| Row | Content |`,
+  `| --- | --- |`, then the fifteen rows in the order above, one a line as
+  `| Name | ... |` with no `<`, up to the next empty line. Its row
+  `Highest effect and overlays` holds one cell that begins with READ-ONLY or
+  REVERSIBLE and holds letters, digits, spaces and `,;()-` alone. A header in
+  another place, order or spelling, or an effect cell with markup, reads as
+  stating no effect.
+- A runbook with a mild header keeps to plain text, so that the page shows
+  no class its text spells another way. The text is ASCII, with no character
+  reference to a character outside ASCII. Outside fenced blocks and code
+  spans, a line holds an HTML tag only as one closed anchor
+  `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
+  with a destination free of spaces, quotes, parentheses, backslashes, `%`
+  and `&`: no other tag, no comment, no image, no reference link and no link
+  title. A fenced block opens and closes at the first column of its line. A
+  mild header over other text is held as a header that states no effect is.
+- A guide reaches a procedure for an alarm when a line of the guide that holds
+  the alarm's id also holds the procedure's file name, in a plain link or
+  bare, in a table row of any shape or outside one, each name whole or split
+  by emphasis marks or a plain link. A guide keeps to plain text as a runbook
+  with a mild header does; a guide outside it reaches every procedure of the
+  index, for every paging alarm it answers. When a line that holds the id
+  holds a bracket outside a plain inline link (`[text](RB-name.md#anchor)`,
+  with no title and no brackets, backslash, backtick, `<`, `>` or `&` in its
+  text), the guide reaches every procedure it names anywhere. The scan reads
+  one line at a time, so write an alarm's id and its procedures on one line,
+  as a decision row does, and write the procedures as plain inline links.
 
 ## Changing a runbook or the rows it answers
 
@@ -132,11 +186,68 @@ least a non-author tabletop.
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
   of this list states for an entry point.
-- A change to a section of this README that a runbook uses (the shared reads,
-  the directory-file edit rules) changes what every such runbook does. `check`
-  hashes each runbook's own bytes only, so the change names the runbooks that use
-  the section, and their rehearsals are repeated before they read `VERIFIED`
-  again.
+- `check` holds the rule above: it refuses an entry whose runbook cites a
+  `.rs` or `.py` file outside test code, by its path from the repository's
+  root or by the tail of it (as `failover/restart.rs`), where no action of the
+  entry anchors that file. A longer path that ends in a path from the root, as
+  an install path or a URL does, cites the file at that path, and a `...`
+  in a path stands for the part left out, so `crates/.../restart.rs` cites
+  each source that begins and ends so. At the head of a path `...` may leave
+  nothing out, so `.../failover/restart.rs` cites the file at that path and
+  each one that ends in it. A file name with no directory and a path that
+  names no file ask for nothing. A link is read apart from the text: a link
+  or a link definition outside a code span whose destination is a local path
+  to a `.rs` or `.py` file, before any query or fragment and with its
+  percent escapes decoded, cites the file at that path from the runbook's
+  directory, and `check` refuses the entry where
+  git tracks no file there.
+  A tail that more than one production source ends
+  in is refused: cite a path that names one file. A Rust file that `check`
+  cannot place in a build (no `mod` line it reads declares the file) is
+  refused too: name such a file without its directory. A line that names a
+  `.rs` or `.py` file keeps to plain text, as a runbook with a mild header
+  does, or `check` refuses the entry; a line of a fenced block is read as
+  written and with its escapes decoded, in a runbook that holds no comment and no other tag than such an
+  anchor. Cite a source by path only where the procedure rests on it.
+- A change that cites a `.rs` or `.py` file outside test code in this README
+  anchors one declaration of that file in the member `sections` of
+  `index.json`, under the anchor of a section that holds the citing line (the
+  section's own heading, one above it, or `""` for the whole README), and a
+  change that removes the last such citation from a section removes the
+  anchor. `check` refuses a README citation the list does not anchor and a
+  listed source its section does not cite, and the rules above for a path that
+  names one file, a file `check` can place and a line in plain text hold for
+  this README too. An entry rests on the sources that the sections it links
+  cite; a link to the whole README rests on every source the README cites, so
+  link the section a step reads.
+- A change to a section of this README that a runbook links (the shared reads,
+  the directory-file edit rules) changes what every such runbook does, and
+  `check` reads each rehearsed entry that links the section `STALE` until a new
+  rehearsal records its digest. A section is the heading's line through the line
+  before the next heading of its level or above. An explicit anchor directly
+  above a heading names that heading's section, from the anchor's own line. A
+  link whose destination is
+  `README.md#anchor`, alone or after `./`, cites that section; a link to this
+  README in any other spelling cites the whole README, and so does any other
+  place a runbook holds the name `README.md`, such as a reference definition
+  whose destination stands on the line after its label, or a name or an
+  anchor written with a character reference, a percent escape or a backslash.
+  A link to an anchor this README does not hold reads the entry `STALE`,
+  in whatever spelling the anchor is written, and so does a link to an
+  anchor of other characters than letters, digits, `-` and `_`.
+  This README keeps to the form `check` reads as the page shows it; outside
+  that form `check` cannot tell which heading a linked anchor names or where
+  its section ends, so no link to an anchor of this README resolves, and each
+  rehearsed entry with such a link reads `STALE`. A comment and a
+  fenced block open at the first column of their line, and a fenced block
+  closes there, never behind a list marker, a quote marker or spaces.
+  Outside fenced blocks, comments and code spans, a line holds an HTML tag
+  only as one closed anchor `<a id="..."></a>` that leads the line and
+  carries no other attribute. A heading is
+  a line that starts with its `#` run behind at most three spaces, holds
+  ASCII letters, digits, single spaces and the marks `.,;()/'"?#-`, a colon only
+  before a space, and stands behind no list or quote marker; no heading is
+  written as a line of text over a line of `=` or `-`.
 
 ## Shared observations
 

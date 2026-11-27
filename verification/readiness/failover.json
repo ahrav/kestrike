@@ -17,7 +17,7 @@
   "hardware_profiles_sha256": "6d5e24091344bdd9e3a81bdb561dafe9b8d1a439721185b4ac3cc8516085cb28",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "7449e0f13d60d9b43e35488d770a5dbe816aa7391b4328528c96fac3fd7dce59",
-  "runbooks_sha256": "aa318e1b278351743961e14bfae3e0584636380c03b92cbdc47d39ab02a021b9",
+  "runbooks_sha256": "52b4bfe2623d6e178b652e411bf562b0cad66da9679763d4cd4c895407589c5c",
   "alarms_sha256": null
  },
  "kinds": [
@@ -555,11 +555,11 @@
    "applicability": "applicable", "invalidators": ["revision", "catalog"], "max_age_days": null, "floor": null,
    "gap_owner": "#260"},
   {"id": "runbook-coverage", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
-   "criterion": "every alarm catalog row's runbook reads VERIFIED in the runbook index after a tabletop rehearsal by a person other than its author",
+   "criterion": "every alarm catalog row's runbook reads VERIFIED in the runbook index after a rehearsal by a person other than its author, at the isolated-live or game-day rung for a runbook a paging alarm reaches or one with an IRREVERSIBLE or HIGH-BLAST-RADIUS step and at least at the tabletop for any other",
    "kind": "rehearsal", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "runbook", "catalog"], "max_age_days": null, "floor": null, "gap_owner": "#291"},
   {"id": "operator-procedures", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
-   "criterion": "each operator action of the failover system, whether or not an alarm row links it, has an index entry whose procedure reads VERIFIED after a tabletop rehearsal by a person other than its author",
+   "criterion": "each operator action of the failover system, whether or not an alarm row links it, has an index entry whose procedure reads VERIFIED after a rehearsal by a person other than its author, at the isolated-live or game-day rung where the runbook rung rule asks it and at least at the tabletop otherwise",
    "kind": "rehearsal", "source": null, "applicability": "applicable", "invalidators": ["revision", "runbook"],
    "max_age_days": null, "floor": null, "gap_owner": "#291"},
   {"id": "operator-training", "domain": "runbooks-and-training", "class": null, "requirement": "R12",

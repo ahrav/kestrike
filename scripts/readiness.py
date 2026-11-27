@@ -6,6 +6,7 @@ runbook index against the alarm catalog; and judge supplied evidence against it 
 Usage:
   readiness.py check [--record F]
   readiness.py judge --inputs F [--record F] [--output F]
+  readiness.py digest RUNBOOK
 
 The record is `verification/readiness/failover.json`, read by this script and its tests. It holds:
   record    "failover-readiness", and `version`, an integer from 1 to 2^64 - 1.
@@ -61,8 +62,12 @@ The record is `verification/readiness/failover.json`, read by this script and it
   authority the ROLES, each null or a role the owner names.
   unmapped  failure class id -> the reason no class row names it.
 
-The runbook index `docs/runbooks/failover/index.json` is {index, version, entries}, version the integer 1, parsed from
-the bytes its pin covers; an absent file reads as an index with no entry. An entry is one runbook slug: `id` the slug
+The runbook index `docs/runbooks/failover/index.json` is {index, version, sections, entries}, version the integer 2,
+parsed from the bytes its pin covers; an absent file reads as an index with no section and no entry. `sections` lists,
+for a section of the runbook README ({anchor, sources}: an anchor of the README once, "" for the whole README), the
+production sources that section cites, each {path, symbol} a source anchor as an action's is: every line of the README
+that cites a production source lies in a listed section that anchors that file, and a listed source is one its section
+cites. An entry is one runbook slug: `id` the slug
 (SLUG: a letter or digit, then letters, digits, `-` and `_`), `file` the runbook, a UTF-8 file of at most INPUT_LIMIT
 bytes under `docs/runbooks/failover/` named by its own resolved path, `kind` (procedure or investigation), `actions`
 ({path, symbol, sha256}: a source anchor, its path the source's repository-relative one, resolving as production code in
@@ -73,14 +78,43 @@ needs an entry, and an entry no row names holds no alarms, of either kind. `exec
 copied from the rehearsal record, which stays outside the repository under `record_sha256`; the check compares the
 handles and reads no record. VERIFIED needs a MET rehearsal and no limitations, VERIFIED WITH LIMITATIONS a MET one and
 its limitations; either needs the tabletop rung, at least one path, a verified digest and revision, and each action's
-sha256. `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit anchor of the file
-(`anchors`). A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT entry. `verified_revision` is checked for its
-commit shape only. One file may serve several slugs, one entry each, and entries that share a file carry equal SHARED
-fields. A byte change of the file or of an action's source after its digest was recorded reads STALE. The alarm catalog
-is {rows: [...]}, each row carrying `id`, `severity` (page or ticket), `runbook` (a SLUG, the id of its runbook's index
-entry) and, when stated, `basis` (an object from each number of the row to the label of its basis; any other value but
-null is refused). An entry's `alarms` are exactly the rows whose `runbook` is its id. A paging row whose `runbook`
-names no index entry is refused, and a ticket row whose `runbook` names none is an open item of the `runbooks` gate.
+sha256. The README's rung rule (`live_rungs`) holds an entry to the isolated-live or game-day rung when a paging row
+names it, when the guide that row names reaches its file for the alarm (`routed`: a line of the guide that holds the
+alarm's id holds the file's name, each whole or split by plain markup; a line that holds the id holds a bracket
+outside a plain inline link while the guide names the file anywhere; or the guide is outside plain text, and then
+reaches every procedure),
+when its file names IRREVERSIBLE or HIGH-BLAST-RADIUS anywhere, in the header's row, a step's Effect field or any
+other line, whole or split by plain markup (RISKY), when its header states no mild effect
+(`stated_effect`: the README's header table under the title, its rows HEADER_ROWS in order, with a READ-ONLY or
+REVERSIBLE cell in plain text), or when it states one over text the check does not read in full (`plainly`: outside
+fenced blocks and code spans, a tag other than one closed anchor that leads its line, a comment, or a link other than
+`[text](destination)` with a plain destination; a character outside ASCII). The check reads text and not the page,
+so every form it cannot read in full is held; such an
+entry that is neither DRAFT nor STALE and lists neither rung is an open item of the `runbooks` gate, so a tabletop alone
+lifts no gate for it. `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
+anchor of the file (`anchors`). A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT entry. `verified_revision` is
+checked for its commit shape only. One file may serve several slugs, one entry each, and entries that share a file
+carry equal SHARED fields: one list of actions, one verification and one rehearsal. `verified_sha256` is the digest
+of what the rehearsal ran (`rested_digest`): the SHA-256 of the runbook's bytes for a runbook that links no README
+section, and otherwise the SHA-256 of the 32-byte SHA-256 digests of the runbook's bytes and of each section of
+`docs/runbooks/failover/README.md` it links, in the README's order
+(`cited_anchors`, `cited_sections`; a link whose destination is `README.md#anchor` cites that section, an explicit
+anchor directly above a heading names that heading's section, and a link to the README in any other spelling, like
+any other place the runbook holds the name README.md, as written or `decoded`, cites the whole README), so a runbook
+that names no README.md is hashed alone. While the README holds a block, a tag or a heading the scan does not read as
+the page does (`sectioned`: a comment opener or a fence run anywhere but at a line's first column, an HTML tag
+outside a code span other than a closed anchor that leads its line, a heading with markup, an underlined heading, a
+heading behind a quote marker, a list marker or four columns), no link to one of its anchors resolves.
+A byte change of the file, of a
+README section it links, of a source such a section cites (the entry's digest holds each such file's SHA-256 as its
+own rehearsal met it, `rested_digest`) or of an action's source
+after its digest was recorded reads STALE, as does a linked README
+anchor the README no longer holds; an edit of a README section no rehearsed runbook links stales no entry. The alarm
+catalog is {rows: [...]}, each row carrying `id`, `severity` (page or ticket), `runbook` (a SLUG, the id of its
+runbook's index entry) and, when stated, `basis` (an object from each number of the row to the label of its basis; any
+other value but null is refused). An entry's `alarms` are exactly the rows whose `runbook` is its id. A paging row whose
+`runbook` names no index entry is refused, and a ticket row whose `runbook` names none is an open item of the `runbooks`
+gate.
 
 The game-day catalog `verification/readiness/gamedays.json` is {catalog, version, run_rule, budgets, entries}.
 `run_rule` is the text every run obeys. Its budgets are BUDGETS in order with the units it fixes, each {unit, meaning,
@@ -184,14 +218,14 @@ excluded kinds and, for a row delegated to `acceptance`, the evidence kinds the 
 class; the items per domain and per floor, each not-applicable item with its reason and approver, and `gaps`, each
 applicable item with a null source and its gap owner (a source names where an item's grade is read, and the check reads
 no grade, so an item with a source may still hold no evidence); each index entry's status, STALE when its file's bytes
-differ from `verified_sha256`; and the alarm cross-check, `skipped` while the alarm catalog is absent. Under
-`evidence-age` each item with a null `max_age_days` reads POLICY UNDEFINED, under `authority` each null role, launch and
-risk naming one role, and each not-applicable item with no approver are open, and under `runbooks` each DRAFT, STALE or
-VERIFIED WITH LIMITATIONS entry (with its limitations) and each ticket row with no entry is open, as is an index with
-no entry, an absent catalog, a present catalog with a null pin and a catalog with no row. Under `gamedays` each
-package's TBD prerequisites, null budgets and a tabletop's empty `runbooks` block it; under `budgets` each null budget
-is open, as is a null game-day catalog pin and an absent catalog; the report lists each package's mode, kind, digest
-and blockers. Under
+and the README sections it links differ from `verified_sha256`; and the alarm cross-check, `skipped` while the alarm
+catalog is absent. Under `evidence-age` each item with a null `max_age_days` reads POLICY UNDEFINED, under `authority`
+each null role, launch and risk naming one role, and each not-applicable item with no approver are open, and under
+`runbooks` each DRAFT, STALE or VERIFIED WITH LIMITATIONS entry (with its limitations), each entry the rung rule holds
+without a live rung and each ticket row with no entry is open, as is an index with no entry, an absent catalog, a
+present catalog with a null pin and a catalog with no row. Under `gamedays` each package's TBD prerequisites, null
+budgets and a tabletop's empty `runbooks` block it; under `budgets` each null budget is open, as is a null game-day
+catalog pin and an absent catalog; the report lists each package's mode, kind, digest and blockers. Under
 `monitors` the rows with the label `assumed` under any number, the rows stating no basis (absent, null or empty) and
 a catalog with no row are open. While `monitors`, `runbooks` or `gamedays` is unlifted and its file pinned,
 the report adds STANDING's reason under `open`: this check judges the definitions only (for `runbooks` it holds no
@@ -340,18 +374,24 @@ human who authorizes each writable wave in a separate artifact.
 """
 
 import argparse
+import bisect
 import datetime
 import functools
 import hashlib
+import html
 import importlib.util
 import io
 import json
 import os
+import posixpath
 import re
+import stat
 import subprocess
 import sys
 import tokenize
 import types
+import unicodedata
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -437,11 +477,13 @@ JOB_KINDS = {**dict.fromkeys(("quint", "tlc", "kani", "verus", "loom", "genmc", 
 ROLES = ("launch", "risk")
 AUTHORIZATION = ["readiness_receipt_sha256", "exception_register_sha256", "release", "az", "color", "decision",
                  "valid_until", "authority"]
-INDEX = {"index": "failover-runbooks", "version": 1}
+INDEX = {"index": "failover-runbooks", "version": 2}
+SECTION_KEYS = {"anchor", "sources"}
+SOURCE_KEYS = {"path", "symbol"}
 ACTION_KEYS = {"path", "symbol", "sha256"}
 ENTRY_KEYS = {"id", "file", "kind", "actions", "alarms", "status", "verified_sha256", "verified_revision", "rungs",
               "paths", "limitations", "rehearsal"}
-SHARED = ("status", "verified_sha256", "verified_revision", "rungs", "paths", "limitations", "rehearsal")
+SHARED = ("actions", "status", "verified_sha256", "verified_revision", "rungs", "paths", "limitations", "rehearsal")
 STATUSES = ("DRAFT", "VERIFIED", "VERIFIED WITH LIMITATIONS")
 RUNGS = ("tabletop", "isolated-live", "game-day")
 REHEARSAL_KEYS = {"record_sha256", "executor", "author", "date", "result"}
@@ -539,7 +581,56 @@ RUNBOOKS = "docs/runbooks/failover/"
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 COMMENT = re.compile(r" {0,3}<!--")
+LINE_END = re.compile(r"\r\n?|\n")
+EFFECT = "Highest effect and overlays"
+HEADER = ("| Row | Content |", "| --- | --- |")
+HEADER_ROWS = ("Owner", "Revision", "Status", "Outcome", "Applies to / excludes", "Entry conditions", "Global abort",
+               "Required access", "Decision authority", EFFECT, "Execution ownership", "Verification", "Escalation",
+               "Entry points", "Evidence")
+HEADER_ROW = re.compile(r"\| ([A-Za-z][A-Za-z /]*) \|[^<]*")
+MILD_ROW = re.compile(r"\| Highest effect and overlays \| (?:READ-ONLY|REVERSIBLE)(?![A-Za-z0-9-])"
+                      r"[A-Za-z0-9 ,;()-]* \|")
+UNSEEN = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+DESTINATION = r"""[^\s()<>"'\\%&]*"""
+UNSHOWN = rf"(?<=\])\({DESTINATION}\)|[*_~`\[\]]"
+RISKY = re.compile("|".join(rf"(?:[\s-]|{UNSHOWN})*".join(rf"(?:{UNSHOWN})*".join(word) for word in words)
+                            for words in (("irreversible",), ("high", "blast", "radius"))), re.I)
+INLINE = re.compile(r"\[[^\[\]\\`<>&]*\]\([A-Za-z0-9._/#-]*\)")
+MARKUP = re.compile(r"<!--.*?-->|<[^<>\n]*>|[*_~`]")
+LINKED = re.compile(UNSHOWN)
+LIVE = ("isolated-live", "game-day")
+README = RUNBOOKS + "README.md"
+CITES = re.compile(r"(?:\]\(<?|^ {0,3}\[[^\]\n]{0,300}\]:[ \t]*<?)([^][()\s<>]{0,300}?README\.md)"
+                   r"(?:#([^)\s<>]{0,300}))?([)>\s]|\Z)?", re.M)
+CITED = re.compile(r"(?:\./)*README\.md")
+WORD = re.compile(r"[A-Za-z0-9_-]+")
+FRAGMENT = re.compile(r"README\.md[^\s<>#]*#([^\s>]*)")
+SPAN = re.compile(r"(?<![`\\])(`+)(?!`)(?:.*?[^`])?\1(?!`)")
+ANCHORED = (r""" {0,3}(?:(?:>(?: |(?! ))|[-+*] |[0-9]{1,9}[.)] ) {0,3})*<a[ \t\f]+(?:id|name)="[^"&\0<>]+"[ \t\f]*>"""
+            r"[ \t]*</a>")
+LED = re.compile(ANCHORED)
+GUIDE = re.compile(r"RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md")
+TAGGED = re.compile(rf"(?:{ANCHORED}|<!--(?:(?!-->).)*-->)?[^<]*")
+BARE = re.compile(rf"(?:{ANCHORED})?(?:[^<\]!]|\](?![\[(])|\]\({DESTINATION}\)|!(?!\[))*")
+OTHER = re.compile(rf"\]\[|!\[|\]\((?!{DESTINATION}\))")
+ODD = re.compile(rf"<|{OTHER.pattern}")
+INSET = re.compile(r"[^`]`{3}|[^~]~{3}")
+LIFTED = re.compile(r"[ \t]*(?:(?:>|[-+*]|[0-9]{1,9}[.)])[ \t]*)*#{1,6}(?=[ \t]|$)")
+UNDERLINE = re.compile(r"(?:[ \t]*>)*[ \t]*(?:=+|-+)[ \t]*")
+WORDED = re.compile(r""" {0,3}#{1,6}(?:[ \t]+(?:[A-Za-z0-9.,;()/'"?#-]|:(?=[ \t]|$)| (?=[^ \t]))*)?[ \t]*""")
+ANCHORS_ONLY = re.compile(r"(?: {0,3}(?:>(?: |(?! ))|[-+*] |[0-9]{1,9}[.)] ))*[ \t]*"
+                          r"(?:<a[ \t\f][^<>]*>[ \t]*(?:</a>[ \t]*)?)*")
 LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()]*(?:\([^()]*\)[^()]*)*\)")
+TAG = re.compile(r"""<!--.*?-->|<(?:[^<>"'\n]|"[^"\n]*"|'[^'\n]*')*>""")
+SPANNING = re.compile(r"<!--.*?-->|<[^<>]*>", re.S)
+QUOTING = re.compile(r"""<(?!!--)(?:[^<>"']|"[^"]*"|'[^']*')*>""")
+UNLETTERED = r"(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^A-Za-z0-9\s<\].]|\](?![(\[]))"
+EXTENSION = re.compile(rf"\.{UNLETTERED}*(?:r{UNLETTERED}*s|p{UNLETTERED}*y|(?:[rp]{UNLETTERED}*)?\][(\[])")
+DEFINED = r"^[ \t>*+-]*(?:[0-9]{1,9}[.)][ \t]+)?\[[^\]]+\]:[ \t]*"
+LOCAL = re.compile(rf"\]\(({DESTINATION})\)|{DEFINED}(\S+)")
+OPENED = re.compile(rf"\]\([ \t]*$|{DEFINED}$")
+SOURCE = re.compile(r"(?<![\w.-])(?:\.{1,2}/)*([\w.-]+(?:/[\w.-]+)+\.(?:rs|py))(?=\.*(?:[^\w./-]|\Z))",
+                    re.ASCII)
 INPUT_LIMIT = 1 << 20
 HEADING = re.compile(r" {0,3}#{1,6}(?=[ \t]|$)")
 LEADING = re.compile(r'(?: {0,3}(?:>(?: |(?! ))|[-+*] |[0-9]{1,9}[.)] ))* {0,3}<a[ \t\f]+(?:id|name)="([^"&\0]+)"'
@@ -557,11 +648,56 @@ def need(condition, message, what="readiness record"):
 
 
 def pinned_files():
-    """The bytes of each file PINS names. An absent always-pinned file is refused; an absent optional one reads None,
-    and a present optional one, a file this check owns, holds at most INPUT_LIMIT bytes."""
-    return {key: gate.read_file(ROOT / path, path) if opens is None
-            else gate.read_file(ROOT / path, path, INPUT_LIMIT) if (ROOT / path).exists() else None
+    """The bytes of each file PINS names. An absent always-pinned file is refused. An optional one, a file this check
+    owns, reads None only when the link-free walk of `open_beneath` reaches a component of its path that nothing
+    stands at; otherwise it is read through `open_beneath` and holds at most INPUT_LIMIT bytes, so a link at any
+    component of its path, a dangling one included, is refused."""
+    return {key: gate.read_file(ROOT / path, path) if opens is None else optional_file(path)
             for key, (path, opens) in PINS.items()}
+
+
+def optional_file(path):
+    """The bytes of the optional pinned file at repository-relative `path`, or None when it is absent."""
+    try:
+        opened = open_beneath(ROOT, path)
+    except FileNotFoundError:
+        return None
+    if opened is None:
+        raise Refusal(f"optional pinned file {path} is no regular file in its own spelling: a link or another entry "
+                      "stands at its path")
+    return gate.read_open(*opened, path, INPUT_LIMIT)
+
+
+def open_beneath(root, path):
+    """A descriptor of the regular file that the relative `path` names under `root`, with the path `root / path`, or
+    None. The walk opens `root`, then each component of `path` on the descriptor of the directory above it, following
+    no link, so every byte comes from the entry that stood in its opened parent, and a link put in place of a
+    component at any time supplies none. `path` is in its own spelling: its components, split on `/`, are neither
+    empty nor `.` nor `..`. FileNotFoundError when nothing stands at a component the walk reaches; None for every
+    other failure (a link, a parent component that is no directory, a last component that is no regular file), with
+    every descriptor closed."""
+    parts = path.split("/") if isinstance(path, str) else [""]
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    flags, folder = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, None
+    try:
+        folder = os.open(root, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
+        for part in parts[:-1]:
+            below = os.open(part, flags | os.O_DIRECTORY, dir_fd=folder)
+            os.close(folder)
+            folder = below
+        descriptor = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=folder)
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError):
+        return None
+    finally:
+        if folder is not None:
+            os.close(folder)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    return descriptor, root / path
 
 
 def check_pins(record, ctx):
@@ -998,8 +1134,15 @@ def anchors(content):
     together: the scan reads lines the page fences as text, so an anchor or heading on one counts when the line is
     indented under four columns, and it can read the fenced blocks that follow as text and the text between them as
     fenced."""
-    found, seen, fence, comment = set(), {}, None, False
-    for line in re.split(r"\r\n?|\n", content):
+    return {anchor for _, anchor, _ in marks(content)}
+
+
+def visible(content):
+    """The lines of `content` outside the fenced blocks and the HTML comment blocks `anchors` states, each as (line
+    number, line), the lines that open and close a block left out. Lines are numbered from 0 as LINE_END splits
+    them."""
+    fence, comment = None, False
+    for number, line in enumerate(LINE_END.split(content)):
         if comment:
             comment = "-->" not in line
             continue
@@ -1016,9 +1159,17 @@ def anchors(content):
         if opener and "-->" not in line[opener.end() - 2:]:
             comment = True
             continue
+        yield number, line
+
+
+def marks(content):
+    """The anchors `anchors` reads from `content`, in line order, each as (line number, anchor, level): the ATX level of
+    a heading's slug, and 0 for an explicit anchor, over the lines `visible` gives."""
+    seen = {}
+    for number, line in visible(content):
         lead = LEADING.match(line)
         if lead:
-            found.add(lead.group(1))
+            yield number, lead.group(1), 0
         heading = HEADING.match(line)
         if not heading:
             continue
@@ -1032,7 +1183,168 @@ def anchors(content):
             seen[base] += 1
             anchor = f"{base}-{seen[base]}"
         seen[anchor] = 0
-    return found | set(seen)
+        yield number, anchor, heading.group(0).count("#")
+
+
+def cited_anchors(content):
+    """The README anchors the runbook text `content` links, "" standing for the whole README. A link is an inline
+    link or a reference definition whose destination names README.md within its first 300 characters, none of them
+    a bracket or a parenthesis. The scan reads a link by this shape wherever it stands, so link-shaped text that the
+    page shows as code or as plain text cites what its destination names, and the digest then covers more than the
+    page links. Each mention of README.md is counted by itself, so such text leaves a link in another form beside
+    it citing the whole README. The destination `README.md#anchor`, alone or with a leading `./`, angle brackets or
+    a title, cites that anchor. An anchor that `decoded` reads another way, as one written with a percent escape, a
+    character reference or a backslash, cites the anchor it decodes to and the whole README. Every other
+    destination naming README.md (one with no anchor, in another directory, in a URL, with an anchor over 300
+    characters) cites the whole README, and so does every
+    other place `content` holds the name README.md (a reference definition whose destination stands on the line
+    after its label, a mention in a sentence) or holds it spelled with such an escape (`decoded`), so an edit
+    anywhere in the README stales the entry. Such a place also cites the fragment written after the name, directly
+    or behind a query (FRAGMENT, in `content` and in its `decoded` form), so that `cited_sections` looks it up: a
+    dead anchor is reported in whatever place it is written. The fragment runs to the next space, `>` or closing
+    parenthesis of an inline link (`enclosed`), so one that goes on behind a parenthesis, a bracket or a quote is
+    looked up whole and resolves to no anchor. The bounds keep the scan linear in the size of
+    `content`."""
+    whole = decoded(content)
+    named = max(content.count("README.md"), whole.count("README.md"))
+    if not named:
+        return set()
+    links = [match.groups() for match in CITES.finditer(content)]
+    here = [anchor for file, anchor, ended in links if CITED.fullmatch(file) and ended is not None and anchor]
+    cited = {decoded(anchor) for anchor in here} | {"" for anchor in here if decoded(anchor) != anchor}
+    if named > len(links) or len(here) < len(links):
+        cited |= {"", *(decoded(anchor) for text in (content, whole)
+                        for anchor in map(enclosed, FRAGMENT.findall(text)) if anchor)}
+    return cited
+
+
+def enclosed(fragment):
+    """`fragment`, a run of text after `#`, up to the first closing parenthesis that no parenthesis of the run
+    opens: the one that ends an inline link around it. A fragment with balanced parentheses is kept whole."""
+    depth = 0
+    for at, character in enumerate(fragment):
+        if character == "(":
+            depth += 1
+        elif character == ")" and not depth:
+            return fragment[:at]
+        elif character == ")":
+            depth -= 1
+    return fragment
+
+
+def cited_sections(cited, readme):
+    """The sections of README, read as the text `readme` (None when it is absent), that the anchors `cited` name
+    (`cited_anchors`), as the bytes each holds, in the README's order, and the anchors of `cited` that the README
+    holds no longer. The anchor "" cites the whole README; each other anchor cites the section `section_spans`
+    gives it. An anchor of `cited` that the README does not hold is reported beside a whole citation too, so a link
+    to it reads STALE under any digest. So is an anchor of other characters than letters, digits, `-` and `_`
+    (WORD), whatever the README holds: the scan ends a link's fragment at a parenthesis, so it may have read such
+    a fragment short. In a README outside the form `sectioned` reads, the scan's anchors are not the page's, so
+    every anchor of `cited` is reported: none resolves there."""
+    if not cited or readme is None:
+        return [], sorted(cited)
+    if cited != {""} and not sectioned(readme):
+        return [readme.encode()], sorted(cited - {""})
+    spans, parts, ends = section_spans(readme)
+    missing = sorted(anchor for anchor in cited - {""} if anchor not in spans or not WORD.fullmatch(anchor))
+    if "" in cited:
+        return [readme.encode()], missing
+    sections = ["".join(map(str.__add__, parts[start:end], ends[start:end])).encode()
+                for start, end in sorted(spans[anchor] for anchor in cited if anchor in spans)]
+    return sections, missing
+
+
+@functools.lru_cache(maxsize=1)
+def sectioned(readme):
+    """Whether the README text `readme` holds only blocks, headings and anchors that `marks` reads as the page does,
+    so that a linked anchor names the same heading in both and a section ends where the page ends it. Outside this
+    form no link to an anchor of the README resolves (`cited_sections`). The form, over the lines outside the
+    comment and fenced blocks the scan
+    knows (`visible`) unless stated for every line:
+
+    - Blocks. Every comment opener `<!--` of the README and every run of three backticks or tildes stands at the
+      first column of a line, as the comment and the fence of a list item do not: the page ends those where the
+      item ends, and the scan at their closing line. Under another block the page can show a line `### ...` as
+      text or code where the scan counts a heading, or show a heading the scan hides.
+    - Raw HTML. Outside code spans that open and close on the line (SPAN), a line holds `<` only in one closed
+      anchor `<a id="..."></a>` or `<a name="..."></a>` that leads it, behind the quote and list markers LEADING
+      reads and with no other attribute, so that the scan records the one anchor the page has there (ANCHORED),
+      or in one comment that leads it (TAGGED). Any other tag can open a raw HTML block, which hides headings,
+      or carry an `id`, a `name` or a heading of its own, which the page can reach by a linked anchor.
+    - Headings. A heading the scan counts holds ASCII letters, digits, single spaces between them and the marks
+      `.,;()/'"?#-`, with a colon only before a space or the line's end (WORDED): the page forms its anchor from
+      the text it shows, and reads markup, a short code such as `:dart:`, a run of spaces and the lower case of
+      other letters its own way. No other
+      line is a heading on the page: none begins with a heading's `#` run behind a quote marker, a list marker or
+      four columns (LIFTED), and no line of `=` or of `-`, behind quote markers or spaces, stands under a line of
+      text or opens the file (UNDERLINE). The page gives each such heading an anchor the scan does not count, which
+      moves a repeated anchor to another heading.
+
+    The cache holds the result for one README text, which every entry of one check cites."""
+    lines = LINE_END.split(readme)
+    if readme.count("<!--") != sum(line.startswith("<!--") for line in lines) or any(map(INSET.search, lines)):
+        return False
+    for at, line in visible(readme):
+        if (not (WORDED.fullmatch(line) if HEADING.match(line) else not LIFTED.match(line))
+                or not TAGGED.fullmatch(SPAN.sub("", line))
+                or UNDERLINE.fullmatch(line) and (not at or lines[at - 1].strip(" \t>"))):
+            return False
+    return True
+
+
+@functools.lru_cache(maxsize=1)
+def section_spans(readme):
+    """The section of each anchor of the README text `readme` (`marks`) as its first line and the line after its
+    last, with the lines of `readme` and the ending of each line. A heading's section runs from its line to the line
+    before the next heading of its level or above. An explicit anchor's section runs to the line before the next
+    heading; when only blank lines and other explicit anchors stand between the anchor and that heading, the anchor
+    labels the heading, and its section runs through the heading's. An anchor behind the quote and list markers
+    LEADING reads labels the heading as one at the head of its line does. An anchor that repeats names its first
+    section.
+    The cache holds the result for one README text, which every entry of one check cites."""
+    parts = LINE_END.split(readme)
+    found = list(marks(readme))
+    headings = [(line, level) for line, _, level in found if level]
+    starts = [line for line, _ in headings]
+    closes, pending = [len(parts)] * len(headings), []
+    for at, (line, level) in enumerate(headings):
+        while pending and headings[pending[-1]][1] >= level:
+            closes[pending.pop()] = line
+        pending.append(at)
+    labels = []
+    for at, line in enumerate(starts):
+        first, floor = line, starts[at - 1] if at else -1
+        while first - 1 > floor and ANCHORS_ONLY.fullmatch(parts[first - 1]):
+            first -= 1
+        labels.append(first)
+    spans = {}
+    for line, anchor, level in found:
+        at = bisect.bisect_left(starts, line)
+        if level or at < len(starts) and labels[at] <= line:
+            spans.setdefault(anchor, (line, closes[at]))
+        else:
+            spans.setdefault(anchor, (line, starts[at] if at < len(starts) else len(parts)))
+    return spans, parts, LINE_END.findall(readme) + [""]
+
+
+def rested_digest(data, sections, sources=()):
+    """The digest a rehearsal records for a runbook with the bytes `data`, the README sections `sections` it links
+    (`cited_sections`) and the production sources `sources` those sections cite (`bound_sources`): the SHA-256 of
+    `data` when it links no section, and otherwise the SHA-256 of the 32-byte SHA-256 digests of `data` and of each
+    section, in that order. Each part is bound by its own digest, so bytes moved from the end of one part to the
+    start of the next change the result. When the sections cite sources, the result is the SHA-256 of that 32-byte
+    digest followed, for each source in path order, by its path, the section anchor and the symbol of each
+    declaration the sections list anchors in it for a cited line the entry links, each behind a NUL byte, a NUL byte
+    and the 32-byte SHA-256 of its file. The entry so records those files, and the declaration each linked section
+    names in them, as its own rehearsal met them."""
+    if not sections:
+        return hashlib.sha256(data).hexdigest()
+    rested = hashlib.sha256(b"".join(hashlib.sha256(part).digest() for part in (data, *sections)))
+    if not sources:
+        return rested.hexdigest()
+    return hashlib.sha256(rested.digest() + b"".join(
+        b"\0".join(part.encode() for part in (path, *(part for pair in pairs for part in pair))) + b"\0"
+        + bytes.fromhex(digest) for path, pairs, digest in sources)).hexdigest()
 
 
 def dated(value):
@@ -1048,19 +1360,18 @@ def need_index(condition, message):
 
 
 def runbook_file(name, path, root):
-    """The bytes and text of runbook `path`, a file whose resolved path from `root` is `path` itself, under
-    docs/runbooks/failover/, of at most INPUT_LIMIT bytes; refuse any other spelling, a link out of that directory
-    and a file that does not decode as UTF-8."""
+    """The bytes and text of runbook `path`, a regular file that `open_beneath` reaches from `root` in the spelling
+    `path`, under docs/runbooks/failover/, of at most INPUT_LIMIT bytes; refuse any other spelling, a link at any
+    component of the path and a file that does not decode as UTF-8."""
     need_index(path.startswith(RUNBOOKS), f"runbook {name} names {path}, which is no file under {RUNBOOKS}")
     try:
-        target = (root / path).resolve(strict=True)
-        canonical = target.relative_to(root.resolve()).as_posix()
-    except (OSError, RuntimeError, ValueError):
-        target, canonical = None, None
-    if target is None or canonical != path or not target.is_file():
+        opened = open_beneath(root, path)
+    except FileNotFoundError:
+        opened = None
+    if opened is None:
         raise Refusal(f"malformed runbook index: runbook {name} names {path}, which is no file under {RUNBOOKS} in its "
                       "own spelling")
-    data = gate.read_file(target, f"runbook {name}", INPUT_LIMIT)
+    data = gate.read_open(*opened, f"runbook {name}", INPUT_LIMIT)
     try:
         return data, data.decode()
     except UnicodeDecodeError as error:
@@ -1079,29 +1390,59 @@ def source_text(path, data):
     return True
 
 
-def check_action(name, action, verified):
-    """Refuse an action anchor whose digest is malformed, whose path is another spelling than its source's
-    repository-relative path, whose source holds more than INPUT_LIMIT bytes, that does not resolve as production code,
-    whose source changes between its digest and its anchor being read, or whose source does not decode as its language
-    reads it, a verified entry's action without a digest and a DRAFT entry's action with one; return why the entry reads
-    STALE (the source changed after its sha256 was recorded), or None. The size is judged before the source is read or
-    parsed."""
+def anchored_source(owner, kind, path, symbol, seen):
+    """The bytes of the source at `path`, in which the anchor `symbol` resolves as production code, for the anchor
+    of kind `kind` (`action` or `source`) that `owner` holds. Refuse a path in another spelling than its source's
+    repository-relative path, a source of more than INPUT_LIMIT bytes, an anchor that does not resolve as production
+    code and a source that does not decode as its language reads it. The source is read once, through
+    `open_beneath`, whenever its path resolves, and the anchor and the decoding judge those bytes, at the place the
+    path resolved to before the read: `mf.resolve` takes that file and resolves the path no second time. A path
+    that resolves to anything but a regular file is refused, and for a path that does not resolve the anchor is
+    judged in no bytes, so `mf.resolve` opens no source here. The size is judged before the source is read or
+    parsed. The parent modules `mf.resolve` reads to place the file in a build are other files, read on their own,
+    and no digest binds them. `seen` holds what this check has read and resolved: by path, the one read of a
+    source, in which every anchor of that file is judged, and by path and symbol, each anchor resolved, so an
+    anchor that several entries or sections hold is resolved once."""
+    key = (path, symbol) if isinstance(path, str) and isinstance(symbol, str) else None
+    if key in seen:
+        return seen[key]
+    if key and path in seen:
+        target, data = seen[path]
+    else:
+        target = mf.repository_path(path)[1] if filled(path) else None
+        need_index(target is None or target.relative_to(mf.ROOT).as_posix() == path, f"{owner} {kind} {path} is "
+                   "not its source's repository-relative path")
+        data = b""
+        if target is not None:
+            try:
+                opened = open_beneath(mf.ROOT, path)
+            except FileNotFoundError:
+                opened = None
+            if opened is None:
+                raise Refusal(f"malformed runbook index: {owner} {kind} source {path} is no file in its own "
+                              "spelling")
+            data = gate.read_open(*opened, f"{owner} {kind} source", INPUT_LIMIT)
+        if key:
+            seen[path] = target, data
+    why = mf.resolve({"path": path, "symbol": symbol}, producer=True, content=data, target=target)
+    need_index(why is None, f"{owner} is STALE: its {kind} anchor {path} {symbol!r} does not resolve as "
+               f"production code: {why}")
+    need_index(source_text(path, data), f"{owner} is STALE: its {kind} source {path} does not decode as its "
+               "language reads it")
+    if key:
+        seen[key] = data
+    return data
+
+
+def check_action(name, action, verified, seen):
+    """Refuse an action anchor whose digest is malformed or that `anchored_source` refuses (with the anchors `seen`
+    of this check), a verified entry's action without a digest and a DRAFT entry's action with one; return why the
+    entry reads STALE (the source changed after its sha256 was recorded), or None. The digest judges the bytes the
+    anchor was resolved in."""
     path, symbol, digest = action["path"], action["symbol"], action["sha256"]
     need_index(digest is None or mf.digest(digest), f"runbook {name} action {path} {symbol!r} sha256 is neither null "
                "nor a SHA-256")
-    target = mf.repository_path(path)[1] if filled(path) else None
-    need_index(target is None or target.relative_to(mf.ROOT).as_posix() == path, f"runbook {name} action {path} is "
-               "not its source's repository-relative path")
-    data = (gate.read_file(target, f"runbook {name} action source", INPUT_LIMIT)
-            if target is not None and target.is_file() else b"")
-    why = mf.resolve(action, producer=True)
-    need_index(target is None or not target.is_file()
-               or gate.read_file(target, f"runbook {name} action source", INPUT_LIMIT) == data,
-               f"runbook {name} action source {path} changed while the check read it")
-    need_index(why is None, f"runbook {name} is STALE: its action anchor {path} {symbol!r} does not resolve as "
-               f"production code: {why}")
-    need_index(source_text(path, data), f"runbook {name} is STALE: its action source {path} does not decode as its "
-               "language reads it")
+    data = anchored_source(f"runbook {name}", "action", path, symbol, seen)
     need_index(verified == (digest is not None), f"runbook {name} is "
                f"{'verified without' if verified else 'DRAFT with'} the sha256 of its action source {path}")
     if digest is not None and hashlib.sha256(data).hexdigest() != digest:
@@ -1137,9 +1478,16 @@ def check_rehearsal(name, e, defined):
                f"{status} without a verified digest and revision")
 
 
-def check_entry(e, linked, root):
-    """Refuse a malformed runbook index entry; return why it reads STALE, or None. `linked` maps each runbook slug to
-    the alarm ids whose rows name it, or is None while the alarm catalog is absent."""
+def check_entry(e, linked, root, readme, sources, seen):
+    """Refuse a malformed runbook index entry, and one whose runbook cites a production source file by path that no
+    action of the entry anchors, a Rust file the module tree does not place or, by a local link, a source file git
+    does not track (`cited_sources`); return why it reads
+    STALE, or None, and the text of its file. `linked` maps each runbook slug to the alarm ids whose rows name it, or is
+    None while the alarm catalog is absent; `readme()` returns README's text, or None when it is absent, and is
+    called only for an entry that records a digest and links the README; `sources()` returns the production
+    sources the README cites (`check_sections`), of which the entry's digest covers those its linked sections cite
+    (`bound_sources`), and is called for such an entry alone; `seen` holds the anchors this check has resolved
+    (`anchored_source`)."""
     need_index(isinstance(e, dict) and set(e) == ENTRY_KEYS, f"an entry is not {sorted(ENTRY_KEYS)}")
     name, path = e["id"], e["file"]
     need_index(runbook_slug(name), f"runbook id {name!r} is no slug")
@@ -1148,11 +1496,27 @@ def check_entry(e, linked, root):
     defined = anchors(content)
     need_index(e["kind"] in ("procedure", "investigation"), f"runbook {name} kind is neither procedure nor "
                "investigation")
+    guide = GUIDE.fullmatch(Path(path).name) is not None
+    need_index(guide == (e["kind"] == "investigation"), f"runbook {name} kind is {e['kind']}, but its file {path} "
+               f"is {'a' if guide else 'no'} route guide: a file `RB-route-<route>.md` is an investigation guide "
+               "and every other runbook a procedure")
     need_index(e["status"] in STATUSES, f"runbook {name} status is none of {list(STATUSES)}")
     actions = e["actions"]
     need_index(isinstance(actions, list) and all(isinstance(a, dict) and set(a) == ACTION_KEYS for a in actions),
                f"runbook {name} actions are no {sorted(ACTION_KEYS)} list")
-    stale = [why for why in (check_action(name, a, e["status"] != "DRAFT") for a in actions) if why]
+    stale = [why for why in (check_action(name, a, e["status"] != "DRAFT", seen) for a in actions) if why]
+    loose, shared, unread, unplaced, broken = cited_sources(content, [a["path"] for a in actions],
+                                                            posixpath.dirname(path))
+    need_index(not unplaced, f"runbook {name} cites a Rust source this check cannot place in a build: "
+               f"{'; '.join(unplaced)}")
+    need_index(not broken, f"runbook {name} links the source files {broken}, which git does not track: a local "
+               "link to a `.rs` or `.py` file names a file of the revision by its path from the runbook's directory")
+    need_index(not unread, f"runbook {name} names a source file on a line this check does not read in full (line "
+               f"{', '.join(map(str, unread))}): a line that names a `.rs` or `.py` file keeps to plain text")
+    need_index(not shared, f"runbook {name} cites {shared}, each of which names more than one production source: "
+               "a runbook cites a source by a path that names one file")
+    need_index(not loose, f"runbook {name} cites the production sources {loose}, which no action of its entry "
+               "anchors: a runbook anchors one declaration of each production source file it cites by path")
     need_index(isinstance(e["alarms"], list) and all(map(filled, e["alarms"])), f"runbook {name} alarms are no list "
                "of alarm ids")
     if linked is not None:
@@ -1171,20 +1535,526 @@ def check_entry(e, linked, root):
     need_index(all(isinstance(e[k], list) and all(map(filled, e[k])) for k in ("paths", "limitations")),
                f"runbook {name} paths and limitations are no lists of text")
     check_rehearsal(name, e, defined)
-    if e["verified_sha256"] and hashlib.sha256(data).hexdigest() != e["verified_sha256"]:
-        stale.insert(0, f"runbook {name} is STALE: {path} changed after its verified_sha256 was recorded")
-    return "; ".join(stale) or None
+    if e["verified_sha256"]:
+        cited = sorted(cited_anchors(content))
+        sections, missing = cited_sections(set(cited), readme() if cited else None)
+        if missing:
+            stale.insert(0, f"runbook {name} is STALE: it links {README} sections {missing}, which "
+                         f"{unresolved(readme(), 'the README no longer holds')}")
+        else:
+            bound = bound_sources(set(cited), readme(), sources()) if cited else []
+            if rested_digest(data, sections, bound) != e["verified_sha256"]:
+                rests = f"{path} or the {README} sections it links {cited}" if cited else path
+                rests += f" or a source those sections cite {[source for source, _, _ in bound]}" if bound else ""
+                stale.insert(0, f"runbook {name} is STALE: {rests} changed after its verified_sha256 was recorded")
+    return "; ".join(stale) or None, content
 
 
-def runbook_index(ctx):
-    """The runbook index parsed from the bytes `check_pins` compares with its pin, or an empty index when the file is
-    absent; refuse an envelope other than INDEX with an entries list."""
-    data = ctx["files"]["runbooks_sha256"]
-    index = parse(data, "runbook index") if data is not None else {**INDEX, "entries": []}
-    need_index(isinstance(index, dict) and set(index) == {*INDEX, "entries"} and index["index"] == INDEX["index"]
-               and type(index["version"]) is int and index["version"] == INDEX["version"]
-               and isinstance(index["entries"], list), f"the index is not {INDEX} with an entries list")
-    return index["entries"]
+def linked_source(target, folder):
+    """The repository-relative path the link destination `target` of a document in the directory `folder` names, when
+    it is a local path to a `.rs` or `.py` file: a destination with no scheme and no host, whose path, without its
+    query and fragment and with its percent escapes decoded, ends so, resolved against the directory. None for every
+    other destination. A path from the site's root (`/x.py`) and one that leaves the repository stay as they
+    resolve, which is no tracked file."""
+    try:
+        parts = urllib.parse.urlsplit(target)
+    except ValueError:
+        return None
+    path = urllib.parse.unquote(parts.path)
+    if parts.scheme or parts.netloc or not path.endswith((".rs", ".py")):
+        return None
+    return posixpath.normpath(posixpath.join(folder, path))
+
+
+def source_citations(content, anchored, folder):
+    """The production source files the text `content` cites by path: each citation that names one file, as the text
+    cites it, with that file's repository-relative path and the numbers, from 0, of the lines that hold it; the
+    citations that name more than one production source; the numbers, from 1, of the lines that name a source file
+    outside plain text; why each cited Rust file outside test code that the module tree does not place is refused
+    (`production`); and the local links to a source file that name no file git tracks, the four lists sorted. A
+    citation is a run of letters, digits and `_.-` in two or more components that ends in `.rs` or `.py` (SOURCE),
+    behind any `./` and `../` and before dots alone up to a character no path holds, so a longer file name
+    (`x.py.bak`) is another file: the repository-relative path of a file, or the tail of one under `crates/` or
+    `scripts/`, as `failover/restart.rs` is of `crates/kestrike/src/failover/restart.rs`. A tail that several
+    production sources end in names no one of them. A citation that names only test code (`production`), a file of
+    another kind or no file is left out, and so is a file name with no directory. A file among the paths `anchored`
+    counts as production code, which the anchor's own check establishes.
+
+    A link is read apart from the text. The destination of an inline link or of a link definition (LOCAL), the
+    definition at the head of its line behind any quote and list markers and its destination every character up to the
+    first blank, that stands outside a code span in a line of plain text, and that `linked_source` resolves against
+    `folder`, the directory of the document, cites the one file at that path: a tracked file is a citation by its path
+    from the root, and any other path is listed as a link that names no file, which its caller refuses. Such a
+    destination is taken out of the line before the text is read, so no tail of it names a file; a destination with a
+    scheme or a host stays text, and a URL so cites the file its path ends in. A destination stands on the line that
+    opens its link: a line that names a source file behind a line ending in an open link or definition (OPENED) is
+    outside plain text.
+
+    Only a line that names a source file is read: one that holds `.rs` or `.py` as written or `decoded`, with any
+    marks, link brackets and destinations or tags between the dot and the letters (`named`), which the page does not
+    show. Outside a fenced block (`visible`) such a line keeps to plain text, as `plainly` states it for a whole
+    runbook (ASCII, BARE over its text without code spans), so that the page shows no path the line spells another
+    way; the line is then read as written, as `decoded`, and without the brackets and destination of a plain link and
+    the emphasis marks (LINKED), each without the closed anchor that may lead it, which shows nothing. A line of a
+    fenced block is code and is read as written and as `decoded`, so a URL in a command names its file under an
+    escape too. No line counts as fenced in a text that holds a fence run off the
+    first column, a comment, or a tag outside a code span other than a closed anchor that leads its line: `visible`
+    leaves out the lines of a comment block with the fenced ones, the page shows what follows a comment's end on its
+    line, and it opens no fence inside a raw HTML block. In such a text a comment or a tag that runs over a line end
+    (a tag read both to its first `>` and with its quoted values whole) is taken out with the comments and tags
+    directly behind it, and the text on both sides, where both hold any, is
+    read as one line: where that line names a
+    source file, the line the comment or tag opens on is outside plain text. The source tree is listed once in a
+    process, and the module tree is read only for a tail several files end in and for a citation no anchor names. A
+    Refusal when the source tree cannot be listed."""
+    lines = LINE_END.split(content)
+    fenced = ("```" in content or "~~~" in content) and "<!--" not in content and not any(map(INSET.search, lines))
+    shown = list(visible(content)) if fenced else ()
+    fenced = fenced and all(TAGGED.fullmatch(SPAN.sub("", line)) for _, line in shown if "<" in line)
+    outside = {at for at, _ in shown} if fenced else None
+    cites, unread, starts, links, tracked = {}, [], None, set(), source_files()
+    for hidden in (*SPANNING.finditer(content), *QUOTING.finditer(content)) if (
+            outside is None and "<" in content) else ():
+        if "\n" in hidden.group() or "\r" in hidden.group():
+            starts = starts or [0, *(end.end() for end in LINE_END.finditer(content))]
+            at = bisect.bisect_right(starts, hidden.start()) - 1
+            close = hidden.end()
+            while True:
+                more = SPANNING.match(content, close) or QUOTING.match(content, close)
+                if not more:
+                    break
+                close = more.end()
+            rest = LINE_END.search(content, close)
+            before, after = content[starts[at]:hidden.start()], content[close:rest.start() if rest else None]
+            if before.strip() and after.strip() and at + 1 not in unread and (
+                    named(before + after) or named(decoded(before + after))):
+                unread.append(at + 1)
+    for at, line in enumerate(lines):
+        whole = line if line.isascii() and not ("%" in line or "&" in line or "\\" in line) else decoded(line)
+        if at + 1 in unread or not (named(line) or whole is not line and named(whole)):
+            continue
+        if outside is not None and at not in outside:
+            held = [cite for text in (line, whole)[:1 + (whole is not line)] for cite in SOURCE.findall(text)]
+        elif line.isascii() and BARE.fullmatch(SPAN.sub("", line)) and not (
+                at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])):
+            held, spans = [], [span.span() for span in SPAN.finditer(line)]
+            for link in reversed(list(LOCAL.finditer(line))):
+                part = 1 if link.group(1) is not None else 2
+                path = linked_source(link.group(part), folder)
+                if path is None or any(first <= link.start() < last for first, last in spans):
+                    continue
+                line = line[:link.start(part)] + line[link.end(part):]
+                if path in tracked.get(posixpath.basename(path), ()):
+                    held.append(path)
+                else:
+                    links.add(path)
+            whole = line if not ("%" in line or "&" in line or "\\" in line) else decoded(line)
+            held += [cite for text in ({LED.sub("", line, 1), LED.sub("", whole, 1)} if "<" in line else {line, whole})
+                     for form in (text, LINKED.sub("", text)) for cite in SOURCE.findall(form)]
+        else:
+            unread.append(at + 1)
+            continue
+        for cite in held:
+            cites.setdefault(cite, set()).add(at)
+    found, shared, unplaced = {}, set(), set()
+
+    def built(path):
+        try:
+            return production(path)
+        except Refusal as error:
+            unplaced.add(str(error))
+            return False
+
+    for cite, held in cites.items():
+        files = named_sources(cite)
+        if len(files) > 1:
+            files = [path for path in files if built(path)]
+        if len(files) > 1:
+            shared.add(cite)
+        elif files and (files[0] in anchored or built(files[0])):
+            found[cite] = (files[0], sorted(held))
+    return found, sorted(shared), sorted(unread), sorted(unplaced), sorted(links)
+
+
+def named(text):
+    """Whether the line `text` can show `.rs` or `.py`: it holds the dot and the two letters with nothing between them
+    but what the page leaves out, which is a comment or a tag on the line (TAG, its quoted attributes read whole), the
+    closing bracket of a link with a destination on the line that nests parentheses one level deep, or with its
+    reference label, and any character that is no letter, digit, space or dot. A line where the tail of a link follows
+    the dot before the two letters are complete counts too, whatever that tail holds: a destination nested deeper, a
+    title with a parenthesis or a destination on the next line can hide the rest. The line is read as written and
+    without its comments and tags, so a path inside a comment counts too."""
+    return bool(EXTENSION.search(text) or "<" in text and EXTENSION.search(TAG.sub("", text)))
+
+
+def named_sources(cite):
+    """The source files the citation `cite` names, among those git tracks (`source_files`), by the first of three
+    readings that names one: the file at that path from the repository's root, in any spelling of the path; each file
+    under `crates/` or `scripts/` whose path ends in it; the file at the longest tail of the citation that is a path
+    from the root, as `/opt/checkout/scripts/readiness.py` and the host and path of a URL end in one. A component
+    `...` inside the citation stands for one or more components left out, in each reading. At the head of the
+    citation it stands for any number of them, none included: the first and second readings of the rest are taken
+    together, so `.../scripts/readiness.py` names `scripts/readiness.py` and each file under `crates/` or `scripts/`
+    that ends in it, and behind it a file name alone names no file, as a file name with no directory is no
+    citation. A file outside the revision is named by no citation."""
+    parts = posixpath.normpath(cite).split("/")
+    listed = source_files().get(parts[-1], ())
+
+    def fits(tail, lead=""):
+        shape = re.compile(lead + "/".join(".+" if part == "..." else re.escape(part) for part in tail))
+        return [path for path in listed if shape.fullmatch(path)]
+
+    led = parts[0] == "..."
+    rest = parts[led:]
+    if led and len(rest) == 1:
+        return []
+    found = fits(rest)
+    if (led or not found) and len(rest) > 1:
+        found = sorted({*found, *(path for path in fits(rest, "(?:.+/)") if path.startswith(("crates/", "scripts/")))})
+    return found or next((tails for tails in (fits(rest[at:]) for at in range(1, len(rest) - 1)
+                                              if rest[at] != "...") if tails), [])
+
+
+def cited_sources(content, anchored, folder):
+    """The citations of the runbook text `content`, a file of the directory `folder`, that name a production source
+    none of the paths `anchored` names, sorted, with the citations that name more than one production source, the
+    lines that name a source file outside plain text, the refusals for unplaced files and the local links that name
+    no tracked file, as `source_citations` gives them."""
+    found, shared, unread, unplaced, broken = source_citations(content, anchored, folder)
+    loose = sorted(cite for cite, (path, _) in found.items() if path not in anchored)
+    return loose, shared, unread, unplaced, broken
+
+
+def check_sections(sections, readme, seen):
+    """Refuse a malformed list of README sections, the index's member `sections`, against the README text `readme` (None
+    when it is absent), and a README that cites a production source the list does not anchor. Each element names one
+    anchor of the README (`section_spans`; "" for the whole README) once, and the production sources that section
+    cites, each with the declaration its sentence rests on: a `{path, symbol}` anchor that `anchored_source`
+    resolves as production code, with the anchors `seen` of this check. A listed source is one a line of its section
+    cites, and each line of the README that cites a production source (`source_citations`) lies in a listed section
+    that anchors that file, so the list holds what the README cites and nothing else. In a README outside the form
+    `sectioned` reads, every listed section counts as the whole README. Return each cited production source's path
+    with the SHA-256 of its file, the numbers, from 0, of the lines that cite it and each declaration the list
+    anchors in it, as (section anchor, first line, line past the last, symbol), which `bound_sources` reads."""
+    need_index(isinstance(sections, list) and all(
+        isinstance(s, dict) and set(s) == SECTION_KEYS and isinstance(s["anchor"], str)
+        and isinstance(s["sources"], list) and s["sources"]
+        and all(isinstance(a, dict) and set(a) == SOURCE_KEYS for a in s["sources"])
+        for s in sections), f"the sections are no list of {sorted(SECTION_KEYS)} with {sorted(SOURCE_KEYS)} sources")
+    anchors = [s["anchor"] for s in sections]
+    need_index(len(set(anchors)) == len(anchors), f"a section of {README} repeats in the sections list")
+    if readme is None:
+        need_index(not sections, f"the sections list names sections of {README}, which is absent")
+        return {}
+    formed = sectioned(readme)
+    spans, parts, _ = section_spans(readme) if formed else ({}, LINE_END.split(readme), None)
+    whole = (0, len(parts))
+    unknown = sorted(anchor for anchor in anchors if anchor and formed and anchor not in spans)
+    need_index(not unknown, f"the sections list names sections {unknown}, which {README} does not hold")
+    digests = {}
+    for s in sections:
+        for a in s["sources"]:
+            data = anchored_source(f"{README} section {s['anchor']!r}", "source", a["path"], a["symbol"], seen)
+            digests[a["path"]] = hashlib.sha256(data).hexdigest()
+    found, shared, unread, unplaced, broken = source_citations(readme, digests, posixpath.dirname(README))
+    need_index(not unplaced, f"{README} cites a Rust source this check cannot place in a build: {'; '.join(unplaced)}")
+    need_index(not broken, f"{README} links the source files {broken}, which git does not track: a local link "
+               "to a `.rs` or `.py` file names a file of the revision by its path from the README's directory")
+    need_index(not unread, f"{README} names a source file on a line this check does not read in full (line "
+               f"{', '.join(map(str, unread))}): a line that names a `.rs` or `.py` file keeps to plain text")
+    need_index(not shared, f"{README} cites {shared}, each of which names more than one production source: the "
+               "README cites a source by a path that names one file")
+    cited = {}
+    for path, held in found.values():
+        cited[path] = sorted({*cited.get(path, ()), *held})
+    covered = {}
+    for s in sections:
+        first, last = spans.get(s["anchor"], whole) if s["anchor"] else whole
+        for a in s["sources"]:
+            need_index(any(first <= line < last for line in cited.get(a["path"], ())), f"the sections list anchors "
+                       f"{a['path']} for section {s['anchor']!r} of {README}, which cites no such source")
+            covered.setdefault(a["path"], []).append((first, last))
+    loose = sorted(f"{path} (line {line + 1})" for path, held in cited.items() for line in held
+                   if not any(first <= line < last for first, last in covered.get(path, ())))
+    need_index(not loose, f"{README} cites the production sources {loose}, which the sections list of the index "
+               "anchors for no section that holds the line: a change that cites a production source in the README "
+               "anchors one declaration of it in that list")
+    anchored = {}
+    for s in sections:
+        first, last = spans.get(s["anchor"], whole) if s["anchor"] else whole
+        for a in s["sources"]:
+            anchored.setdefault(a["path"], []).append((s["anchor"], first, last, a["symbol"]))
+    return {path: (digests[path], held, anchored[path]) for path, held in cited.items()}
+
+
+def bound_sources(cited, readme, sources):
+    """The production sources an entry rests on through the README sections its runbook links: for the anchors
+    `cited` (`cited_anchors`), the README text `readme` and the sources `check_sections` returned, each source that
+    a line of a linked section cites, as (path, the declarations the sections list anchors in it for those lines,
+    SHA-256 of its file), in path order. A declaration is a (section anchor, symbol) pair of the list whose section
+    holds such a line, the pairs sorted, so the entry rests on what each section it reads anchors and a symbol
+    moved to another section changes the result. A link to the whole README, and any link into a README outside
+    the form `sectioned` reads, rests on every source the README cites, under every section that anchors it."""
+    if not cited or readme is None:
+        return []
+    spans = section_spans(readme)[0] if "" not in cited and sectioned(readme) else None
+    linked = None if spans is None else [spans[anchor] for anchor in cited if anchor in spans]
+    bound = []
+    for path, (digest, held, anchored) in sources.items():
+        read = [line for line in held if linked is None or any(first <= line < last for first, last in linked)]
+        if read:
+            bound.append((path, sorted({(anchor, symbol) for anchor, first, last, symbol in anchored
+                                        if any(first <= line < last for line in read)}), digest))
+    return sorted(bound)
+
+
+def production(path):
+    """Whether the source file at repository-relative `path` is one an action can anchor as production code: its
+    path places it outside test code (`mf.test_code`), and a Rust file is a module that some declaring line puts in
+    a build without `test` (`mf.parent_gates`). A Refusal for a Rust file outside test code that the module tree
+    does not place: such a file may be in a build by a declaration `mf.parent_gates` does not read, as a `#[path]`
+    attribute with a directory or a target's `path` in a manifest."""
+    return not (mf.test_code(Path(path).parts) or path.endswith(".rs") and mf.parent_gates(mf.ROOT / path))
+
+
+@functools.lru_cache(maxsize=1)
+def source_files():
+    """Every `.rs` and `.py` file that git tracks in the repository (`mf.tracked`), as its repository-relative
+    path, by file name, so that a file outside the revision changes no citation's reading. One listing serves a
+    check. A Refusal when git cannot list the checkout."""
+    found = {}
+    for folder, names in mf.tracked(mf.ROOT).items():
+        for name in names:
+            if name.endswith((".rs", ".py")):
+                found.setdefault(name, []).append(f"{folder}/{name}" if folder else name)
+    return {name: sorted(paths) for name, paths in found.items()}
+
+
+def entry_digest(path, root):
+    """The digest `check` compares with the `verified_sha256` of an entry whose file is the runbook at
+    repository-relative `path` under `root` (`rested_digest` over the file, the README sections it links and the
+    production sources those sections cite, as the index's sections list anchors them); a rehearsal record takes
+    its digest from here. A Refusal for a path `runbook_file` refuses, for a runbook that links a README anchor
+    that does not resolve, which `check` would read STALE under any digest, and for an index or a sections list
+    that `check` refuses."""
+    data, content = runbook_file(path, path, root)
+    cited = cited_anchors(content)
+    if not cited:
+        return rested_digest(data, [])
+    readme = readme_text(root)
+    sections, missing = cited_sections(cited, readme)
+    if missing:
+        raise Refusal(f"runbook {path} links {README} sections {missing}, which "
+                      f"{unresolved(readme, 'the README does not hold')}")
+    try:
+        opened = open_beneath(root, PINS["runbooks_sha256"][0])
+    except FileNotFoundError:
+        opened = None
+    index = gate.read_open(*opened, "runbook index", INPUT_LIMIT) if opened else None
+    sources = check_sections(read_index(index)[1], readme, {})
+    return rested_digest(data, sections, bound_sources(cited, readme, sources))
+
+
+def unresolved(readme, absent):
+    """Why anchors of the README text `readme` (None when it is absent) that a runbook links do not resolve: the
+    words `absent` for a README in the form `sectioned` reads, which lacks them, and the form's name for a README
+    outside it, where none resolves."""
+    if readme is None or sectioned(readme):
+        return absent
+    return "resolve only while the README keeps the form its rules for changing a runbook state"
+
+
+def unlived(name, status):
+    """The lead of the `runbooks` reason for entry `name`, read as `status`, that the rung rule holds without a live
+    rung; `runbook_grade` reads an item's runbook by it."""
+    return f"runbook {name} reads {status} without the isolated-live or game-day rung"
+
+
+def live_rungs(entries, texts, alarms):
+    """Each index id the README's rung rule holds to the isolated-live or game-day rung, with why: an entry a paging
+    row names, a procedure entry whose file the guide that row names reaches for the alarm (`routed`), an entry
+    whose file states a risky effect, an entry whose file states no mild one and an entry whose header states a
+    mild one over markup the check does not read in full (`stated_effect`). The check reads
+    text and not the page, so each of the two readings takes the tabletop minimum only from the one plain form it
+    reads in full, and a file or a line in another form is held. `texts` maps each entry's file to its text;
+    `alarms` holds the catalog's rows, or is None."""
+    needs = {}
+    effects = {path: stated_effect(content) for path, content in texts.items()}
+    for e in entries:
+        if effects[e["file"]] == "risky":
+            needs.setdefault(e["id"], "its IRREVERSIBLE or HIGH-BLAST-RADIUS step asks of it")
+    by_id = {e["id"]: e for e in entries}
+    procedures = {}
+    for e in entries:
+        if e["kind"] == "procedure":
+            procedures.setdefault(e["file"], []).append(e["id"])
+    for a, r in sorted((alarms or {}).items()):
+        if r["severity"] != "page" or r["runbook"] not in by_id:
+            continue
+        needs.setdefault(r["runbook"], f"paging alarm {a} asks of it")
+        guide = by_id[r["runbook"]]
+        if guide["kind"] != "investigation":
+            continue
+        for file in sorted(routed(texts[guide["file"]], a, procedures)):
+            for slug in procedures[file]:
+                needs.setdefault(slug, f"paging alarm {a} asks of it through {guide['id']}")
+    for e in entries:
+        if effects[e["file"]] is None:
+            needs.setdefault(e["id"], f"its header, stating no READ-ONLY or REVERSIBLE effect in the row `{EFFECT}` of "
+                             "the table under its title, asks of it")
+        elif effects[e["file"]] == "marked":
+            needs.setdefault(e["id"], "its text, holding what this check does not read in full (an HTML tag or "
+                             "comment outside a code span, a fence off the first column, a link other than "
+                             "`[text](destination)` with a plain destination, or a character outside ASCII), asks "
+                             "of it")
+    return needs
+
+
+def stated_effect(content):
+    """How runbook text `content` states its highest effect: `risky`, `mild`, `marked` or None. It is risky when the
+    text, as written or `decoded`, names IRREVERSIBLE or HIGH-BLAST-RADIUS anywhere, in any letter case and with
+    spaces or hyphens between the words: in the header's row, in a step's Effect field, in a sentence, shown or
+    hidden. The name also counts with plain markup between any two of its characters (UNSHOWN): an emphasis or code
+    mark `*`, `_`, `~` or backtick, a bracket, and the parenthesized destination of a plain link (`plainly`). A
+    runbook whose header understates a step's effect is held by the step, and a mild runbook names neither class
+    in its text. It is mild only in the one form the README's header contract gives: the first line is the title
+    (`# `), the second is empty, the third and fourth are `| Row | Content |` and `| --- | --- |`, the lines from
+    the fifth to the next empty line are rows `| Name | ... |` with no `<`, their names are HEADER_ROWS, each once
+    and in that order, and the row `Highest effect and overlays` holds one more cell that begins with READ-ONLY or
+    REVERSIBLE and holds letters, digits, spaces and `,;()-` alone. The page shows such a table as the file's first
+    block, each row under its own name and that cell as its own text, with no markup, escape or character
+    reference to read another way. A file with such a header reads `mild` when its text is plain (`plainly`), so
+    that the page shows no class RISKY does not read, and `marked` when it is not. Every other file reads None."""
+    if RISKY.search(content) or RISKY.search(decoded(content)):
+        return "risky"
+    lines = LINE_END.split(content)
+    if not (lines[0].startswith("# ") and "<" not in lines[0] and tuple(lines[1:4]) == ("", *HEADER)):
+        return None
+    rows = lines[4:lines.index("", 4) if "" in lines[4:] else len(lines)]
+    names = [name.group(1) if name else None for name in map(HEADER_ROW.fullmatch, rows)]
+    if tuple(names) != HEADER_ROWS:
+        return None
+    if not MILD_ROW.fullmatch(rows[HEADER_ROWS.index(EFFECT)]):
+        return None
+    return "mild" if plainly(content, lines) else "marked"
+
+
+def plainly(content, lines):
+    """Whether the runbook text `content`, whose lines are `lines`, is one under which the page shows the words the
+    scan reads, so that RISKY misses no class the page shows. The text is ASCII, as written and with its character
+    references decoded, so no letter of another script stands for a letter of a class and no unseen character
+    sits between two. Outside fenced blocks (`visible`) and code spans that open and close on the line (SPAN), a
+    line holds `<` only in one closed anchor that leads it (ANCHORED) and a link only as `[text](destination)`,
+    the destination free of whitespace, quotes, parentheses, angle brackets, backslashes, `%` and `&`
+    (DESTINATION, BARE): no tag, no comment, no image, no reference link and no title. The text holds no comment
+    opener `<!--` and no run of three backticks or tildes but at the first column of a line, so the scan's fenced
+    blocks are the page's. A tag or a link of another form can hide what stands between two parts of a word, as a
+    `<script>` element and a nested destination do. Only a line in which ODD finds a `<` or a link of another
+    form is read further, and only a text that holds a fence run is read for its blocks."""
+    fenced = "```" in content or "~~~" in content
+    if (not content.isascii() or "&" in content and not html.unescape(content).isascii() or "<!--" in content
+            or fenced and any(map(INSET.search, lines))):
+        return False
+    if "<" not in content and not OTHER.search(content):
+        return True
+    return all(BARE.fullmatch(SPAN.sub("", line))
+               for line in ((line for _, line in visible(content)) if fenced else lines) if ODD.search(line))
+
+
+def decoded(text):
+    """`text` with its character references and percent escapes decoded and its backslashes and unseen characters
+    dropped (the format and control characters of Unicode's categories Cf and Cc but the line feed, a tab among
+    them), so a name or a link destination spelled with them reads as the page shows or resolves it. The decoding
+    is wider than the page's, which can only add a name to what a line holds."""
+    text = urllib.parse.unquote(html.unescape(text)).replace("\\", "")
+    if text.isascii():
+        return UNSEEN.sub("", text)
+    return "".join(c for c in text if c == "\n" or unicodedata.category(c) not in ("Cf", "Cc"))
+
+
+def plain(text):
+    """`decoded(text)` without the markup a page shows no character for: HTML comments and tags that open and
+    close on one line and the emphasis and code marks `*`, `_`, `~` and the backtick, so a name that markup splits
+    reads whole."""
+    return MARKUP.sub("", decoded(text))
+
+
+def shown(text):
+    """`text` without the markup of UNSHOWN, then `decoded`: the emphasis and code marks, the brackets and the
+    destination of a plain link, so a name that such a link splits reads whole."""
+    return decoded(LINKED.sub("", text))
+
+
+def readings(text):
+    """The texts in which `routed` looks for a name: `text` as `decoded`, `plain` and `shown`."""
+    return decoded(text), plain(text), shown(text)
+
+
+@functools.lru_cache(maxsize=16)
+def read_lines(content):
+    """The lines of guide text `content`, the `readings` of each, and whether the guide is in plain text
+    (`plainly`), kept for the guides of one check, which reads each guide once for every alarm that names it."""
+    lines = LINE_END.split(content)
+    return lines, [readings(LED.sub("", line, 1) if "<" in line else line) for line in lines], plainly(content, lines)
+
+
+def routed(content, alarm, files):
+    """The files of `files` that guide text `content` reaches for `alarm`. An alarm whose id is no SLUG reaches
+    every file of `files`: the scan looks for the id on one line, between characters no slug holds, and would find
+    no id that holds a line end or another character. A guide outside plain text (`plainly`)
+    reaches every file of `files` for every alarm: under a tag, a comment, an image, a reference link, a link with
+    a title or an escape, or a character outside ASCII, the page can show an alarm's id or a procedure's file name
+    that no reading of the text holds, as an HTML table row spread over lines and a name split by a tag do. In a
+    guide in plain text a line holds a name when one of its `readings` does: its `decoded`, its `plain` or its
+    `shown` text, the last of which reads a name through a plain link that splits it. A line names the alarm when
+    it holds the id as a whole slug, in any block and at any indentation, in a table row of any shape or outside
+    one, and reaches every file whose name under docs/runbooks/failover/ it holds as a whole file name: behind a
+    directory, before an anchor or a sentence's end (dots alone up to a character no file name holds), and inside
+    no longer name. When a line that names the alarm
+    holds a bracket outside a plain inline link (`[text](destination)`: text without brackets, backslash, backtick,
+    `<`, `>` or `&`; destination of letters, digits and `._/#-` alone, on the line), it can reach a file it does
+    not spell out, and the alarm reaches every file the guide holds anywhere. The catalog's row states the alarm's
+    severity; the line's own severity cell is not read. The scan reads one line at a time: a sentence that names
+    the alarm on one line and the file on the next reaches nothing."""
+    lines, texts, plain_text = read_lines(content)
+    if not plain_text or not SLUG.fullmatch(alarm):
+        return set(files)
+    named = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(alarm)}(?![A-Za-z0-9_-])")
+    own = [at for at, forms in enumerate(texts) if any(map(named.search, forms))]
+    if any("[" in rest or "]" in rest for rest in (INLINE.sub("", lines[at]) for at in own)):
+        reach = [readings(content)]
+    else:
+        reach = [texts[at] for at in own]
+    return {file for file in files if any(
+        re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(file[len(RUNBOOKS):])}(?=\.*(?:[^A-Za-z0-9_./-]|\Z))", form)
+        for forms in reach for form in forms)}
+
+
+def readme_text(root):
+    """README's text under `root`, read through `open_beneath`, or None when it is absent."""
+    try:
+        opened = open_beneath(root, README)
+    except FileNotFoundError:
+        return None
+    if opened is None:
+        raise Refusal(f"malformed runbook index: {README} is no file in its own spelling")
+    data = gate.read_open(*opened, "runbook README", INPUT_LIMIT)
+    try:
+        return data.decode()
+    except UnicodeDecodeError as error:
+        raise Refusal(f"malformed runbook index: {README} is no UTF-8 text: {error}") from error
+
+
+def read_index(data):
+    """The entries and the README sections list of the runbook index with the bytes `data`, or of an empty index
+    when `data` is None; refuse an envelope other than INDEX with a sections list and an entries list."""
+    index = parse(data, "runbook index") if data is not None else {**INDEX, "sections": [], "entries": []}
+    need_index(isinstance(index, dict) and set(index) == {*INDEX, "sections", "entries"}
+               and index["index"] == INDEX["index"] and type(index["version"]) is int
+               and index["version"] == INDEX["version"] and isinstance(index["sections"], list)
+               and isinstance(index["entries"], list), f"the index is not {INDEX} with a sections list and an entries "
+               "list")
+    return index["entries"], index["sections"]
 
 
 def monitors(alarms):
@@ -1202,27 +2072,40 @@ def monitors(alarms):
 
 def check_runbooks(record, ctx, alarms):
     """Refuse a malformed runbook index; return each entry's status, the alarm cross-check's state and the runbooks
-    reasons. `alarms` holds the alarm catalog's rows, or is None while the catalog is absent."""
-    entries = runbook_index(ctx)
+    reasons. The README's sections list is checked once, for an index that holds an entry or a section, after the
+    entries unless a rehearsed entry that links the README asks for it first. `alarms` holds the alarm
+    catalog's rows, or is None while the catalog is absent."""
+    entries, sections = read_index(ctx["files"]["runbooks_sha256"])
     linked = None
     if alarms is not None:
         linked = {}
         for a, r in alarms.items():
             linked.setdefault(r["runbook"], []).append(a)
         linked = {slug: sorted(ids) for slug, ids in linked.items()}
-    checked = [(e, check_entry(e, linked, ctx["root"])) for e in entries]
+    readme = functools.cache(functools.partial(readme_text, ctx["root"]))
+    seen = {}
+    sources = functools.cache(lambda: check_sections(sections, readme(), seen))
+    read = [(e, *check_entry(e, linked, ctx["root"], readme, sources, seen)) for e in entries]
+    if entries or sections:
+        sources()
+    checked = [(e, why) for e, why, _ in read]
+    needs = live_rungs(entries, {e["file"]: content for e, _, content in read}, alarms)
     statuses = {e["id"]: "STALE" if why else e["status"] for e, why in checked}
     need_index(len(statuses) == len(entries), "a runbook id repeats")
     by_file = {}
     for e in entries:
         first = by_file.setdefault(e["file"], e)
-        need_index({k: first[k] for k in SHARED} == {k: e[k] for k in SHARED}, f"runbook entries of {e['file']} "
-                   f"differ in {list(SHARED)}: one file has one verification and one rehearsal")
+        need_index({k: first[k] for k in SHARED} == {k: e[k] for k in SHARED},
+                   f"runbook entries {first['id']} and {e['id']} of {e['file']} differ in {list(SHARED)}: one file "
+                   "has one list of actions, one verification and one rehearsal")
     reasons = [why for _, why in checked if why]
     reasons += [f"runbook {e['id']} is DRAFT" for e in entries if e["status"] == "DRAFT"]
     reasons += [f"runbook {e['id']} reads VERIFIED WITH LIMITATIONS, so it holds the gate until a later rehearsal "
                 f"lets it read VERIFIED: {'; '.join(e['limitations'])}" for e, why in checked
                 if e["status"] == "VERIFIED WITH LIMITATIONS" and not why]
+    reasons += [f"{unlived(e['id'], e['status'])}, which {needs[e['id']]} before the first writable wave"
+                for e, why in checked
+                if e["status"] != "DRAFT" and not why and e["id"] in needs and not set(LIVE) & set(e["rungs"])]
     if not entries:
         reasons.append("the runbook index holds no entry")
     if alarms is None:
@@ -1451,7 +2334,8 @@ def check_inputs(inputs, record, ctx):
        "gamedays are no distinct {id, package_sha256, catalog_sha256, record} of GD-1 to GD-14, a "
        f"{RERUN} entry with its seal_sha256 and its evidence directory or null")
     runbooks = inputs.get("runbooks", {})
-    unknown = sorted(set(runbooks) - {e["id"] for e in runbook_index(ctx)}) if isinstance(runbooks, dict) else []
+    held = {e["id"] for e in read_index(ctx["files"]["runbooks_sha256"])[0]}
+    unknown = sorted(set(runbooks) - held) if isinstance(runbooks, dict) else []
     ok(isinstance(runbooks, dict) and not unknown and all(text(v) for v in runbooks.values()),
        f"runbooks map runbook index ids to rehearsal record files; {unknown} are no index ids")
     reviewed = {i["id"] for i in record["items"] if i["source"] == "review"}
@@ -1733,9 +2617,9 @@ def runbook_grade(name, ctx, ev):
     """A runbook item's grade: STALE or DRAFT from the index check, MISSING with no supplied rehearsal record,
     UNVERIFIED with one that cannot be read, STALE with one whose bytes hash to another digest than the entry
     records, and VERIFIED only for a VERIFIED entry; an entry VERIFIED WITH LIMITATIONS reads UNVERIFIED and names
-    them."""
+    them, and so does an entry the rung rule holds without a live rung (`unlived`)."""
     status, supplied = ev["runbook_status"][name], ev["runbooks"].get(name)
-    entry = next(e for e in runbook_index(ctx) if e["id"] == name)
+    entry = next(e for e in read_index(ctx["files"]["runbooks_sha256"])[0] if e["id"] == name)
     recorded = entry["rehearsal"]
     identity = recorded and {"record_sha256": recorded["record_sha256"], "date": recorded["date"]}
     if status in ("STALE", "DRAFT"):
@@ -1747,6 +2631,8 @@ def runbook_grade(name, ctx, ev):
                       f"{name} records", identity)
     if status != "VERIFIED":
         return graded("UNVERIFIED", f"runbook {name} is {status}: {'; '.join(entry['limitations'])}", identity)
+    if unheld := [why for why in ev["runbook_open"] if why.startswith(unlived(name, status) + ",")]:
+        return graded("UNVERIFIED", unheld[0], identity)
     return graded("VERIFIED", f"runbook {name} is {status}", identity)
 
 
@@ -1998,7 +2884,8 @@ def judge(record, inputs, ctx, judges, record_sha256, inputs_sha256):
                        for g in inputs.get("gamedays", [])},
           "packages": report["gamedays"],
           "runbooks": {name: judged(judges.rehearsal, path) for name, path in inputs.get("runbooks", {}).items()},
-          "runbook_status": report["runbooks"], "reviews": {r["item"]: r for r in inputs.get("reviews", [])}}
+          "runbook_status": report["runbooks"], "runbook_open": report["open"].get("runbooks", []),
+          "reviews": {r["item"]: r for r in inputs.get("reviews", [])}}
     items = {i["id"]: {**grade_item(i, record, ctx, ev, inputs), "kind": i["kind"], "domain": i["domain"],
                        "class": i["class"], "floor": i["floor"], "source": i["source"],
                        "max_age_days": i["max_age_days"]} for i in record["items"]}
@@ -2294,8 +3181,12 @@ def main(argv=None):
         commands.add_parser(name).add_argument("--record", default=str(RECORD))
     commands.choices["judge"].add_argument("--inputs", required=True)
     commands.choices["judge"].add_argument("--output")
+    commands.add_parser("digest").add_argument("runbook")
     args = parser.parse_args(argv)
     try:
+        if args.command == "digest":
+            sys.stdout.write(entry_digest(args.runbook, ROOT) + "\n")
+            return 0
         lane = gate.lane_module()
         data = gate.read_file(args.record, "readiness record", RECORD_LIMIT)
         record = parse(data, "readiness record")

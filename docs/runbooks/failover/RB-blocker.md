@@ -444,7 +444,8 @@ The code holds such a volume and never formats it:
   attaches warm: the warm bootstrap runs in place of the root probes and reads only the named slot's units and its
   suffix blocks (READ-ONLY-PREFIX in `storage/volume/warm.rs`), so it reads no root block and checks no root
   version. On a volume an earlier build formatted, slot `k` lies from unit `1 + k·S` and this build reads it from
-  unit `9 + k·S` (`FIRST_SLOT_UNIT` in `failover/records.rs`): the bytes it reads there are other units or
+  unit `9 + k·S`
+  (`FIRST_SLOT_UNIT` in `failover/records.rs`): the bytes it reads there are other units or
   unwritten, and each fails the magic or identity check of a checkpoint unit. A named checkpoint that holds a data
   unit, or a suffix certified past a block that lies at the earlier position, then ends the load
   `MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)` (`storage/recovery/load_guard.rs`) with no device write

@@ -250,12 +250,18 @@ def read_file(path, what, limit=None):
     limit costs no read. The open never blocks, so a FIFO or device at the path is refused instead of read, and the
     read asks for the size the file had when opened plus one byte, so a file that grew after the check is refused
     instead of truncated."""
-    if limit is None:
-        limit = READ_LIMIT
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except (OSError, TypeError, ValueError) as error:
         raise Refusal(f"{what} {path!r} is unreadable: {error}") from error
+    return read_open(descriptor, path, what, limit)
+
+
+def read_open(descriptor, path, what, limit=None):
+    """The bytes of the regular file open on `descriptor`, read as `read_file` reads them, its refusals naming `what`
+    and `path`; the descriptor is closed on return."""
+    if limit is None:
+        limit = READ_LIMIT
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):

@@ -723,25 +723,55 @@ named source or as an open gap with its owner; `floors` names the floors, the
 classes of item an exception never covers, and each item names its floor;
 `waves` names the az-color unit and the fields a wave's authorization names,
 and `authority` the launch and risk roles, all null.
-`docs/runbooks/failover/index.json` lists one entry per runbook slug: an
+`docs/runbooks/failover/index.json` lists in `sections`, for each section of
+`docs/runbooks/failover/README.md` that cites a production source file, that
+file with one declaration of it, and one entry per runbook slug: an
 entry's `id` is the slug an alarm catalog row names in `runbook`, and its
 `file` is the runbook under `docs/runbooks/failover/`. One file may serve
-several slugs, one entry each. Every alarm catalog `runbook` slug needs an
+several slugs, one entry each, and `check` refuses entries of one file that
+differ in their actions, their verification or their rehearsal. Every alarm
+catalog `runbook` slug needs an
 entry, and an entry no row names holds no alarms, of either kind. An entry's
 `executor` and `author` are opaque handles copied from a rehearsal record that
 stays outside the repository; `check` compares the handles and reads no record.
 `check` refuses an item with no criterion or of a kind its class excludes, a
 runbook slug off its form, an unresolved runbook action anchor (naming the
-runbook STALE), an action anchor in test code, a runbook file outside
+runbook STALE), an action anchor in test code, a runbook that cites a
+production `.rs` or `.py` file, by its path or by a tail of it, that no action
+of its entry anchors, a cited tail that several production sources share, a
+cited Rust file that the check cannot place in a build, a local link to a
+`.rs` or `.py` path where git tracks no file, a line that names a
+source file outside plain text, a runbook file outside
 `docs/runbooks/failover/` or in another spelling, rehearsal `paths` that name
 no anchor of the file, an index entry whose alarms are not the present
 catalog's rows that link it, a VERIFIED entry without a MET tabletop rehearsal
 naming at least one path, or without each action source's SHA-256, and a
 rehearsal executed by its author, and a paging catalog row whose `runbook`
 names no index entry. It lists a runbook whose bytes, or whose action source's bytes,
-changed after verification as STALE, a VERIFIED WITH LIMITATIONS entry with its
+changed after verification as STALE, and so one whose linked sections of
+`docs/runbooks/failover/README.md` changed or whose linked README anchor is
+gone, since the verified digest covers the runbook and the README sections it
+links. The digest also holds the SHA-256 of each production source file those
+sections cite, with the declaration each such section anchors in it, so a
+change to such a file after an entry's rehearsal, or a declaration moved to
+another section, reads that entry STALE; `check` refuses a README that cites a production source the
+`sections` list does not anchor, and a listed source its section does not
+cite. The digest covers the whole README for a link that names no section.
+While the README leaves the form its own section on changing a runbook states
+(`sectioned` in `scripts/readiness.py`), no link to one of its anchors
+resolves, and each rehearsed entry with such a link reads STALE. It lists a
+VERIFIED WITH LIMITATIONS entry with its
 limitations and a ticket row with no index entry as open under `runbooks`,
-where a standing reason also stays while the gate is unlifted, since `check`
+and with them each entry that is neither DRAFT nor STALE, that the README's
+rung rule holds to the `isolated-live` or `game-day` rung and that lists
+neither: an entry a paging row names, a procedure the row's guide reaches for
+that alarm, an entry whose file names IRREVERSIBLE or HIGH-BLAST-RADIUS
+anywhere, an entry whose header states no READ-ONLY or REVERSIBLE effect in
+the README's header table, and an entry whose header states one over text
+the check does not read in full (an HTML tag or comment outside a code span,
+a fence off the first column, a link other than a plain inline link, a
+character outside ASCII). A tabletop alone lifts no gate for such an entry.
+A standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
 against the runbook and operator-procedures items. It lists each null
 `max_age_days` as POLICY UNDEFINED under `evidence-age`, each not-applicable
