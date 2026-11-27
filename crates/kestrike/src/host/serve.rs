@@ -211,7 +211,9 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// The exit of a bring-up that ended short of `Live` under the tenure's `target`, from the owner's `authority`
 /// report: a withdrawal's flip request parks as `Retire`, and every other end holds (HOST-LOSS-KEEPS-VOLUME). A
 /// deposing status withdraws with no successor named, and the Report that judges its holder runs in the next
-/// incarnation's sequence, so it holds as well.
+/// incarnation's sequence, so it holds as well. A lapsed deferral's withdrawal (`Cause::Unverified`) requests no
+/// flip and holds the same way: no owner poll of this incarnation judges the pair, and the next incarnation's
+/// sequence does.
 fn short_of_live(authority: &AuthorityReport, target: Target) -> Exit {
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
@@ -490,8 +492,9 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   under a recorded holder reruns ([`Rerun::RecordedHolder`]);
 /// - a withdrawal over a lapsed deferral's unverified registrant (`Cause::Unverified`, LAPSE-UNVERIFIED) keeps the
 ///   tenure withdrawn and polling while the authority is open, until an owner poll reads a shard record naming the
-///   tenure beside a volume record that enrolls every deferred pair or a Report that lists none of them
-///   ([`Owner::lapse_verified`]); the tenure then reruns ([`Rerun::Withdrawn`]), as it does once closed. The poll's
+///   tenure beside a volume record that admits every deferred pair, as an enrolled pair or a pair under an ended
+///   attach's key, or beside a conclusive Report that lists none of the deferred pairs still pending once the
+///   poll's volume record, if it read one, drops the pairs it admits ([`Owner::lapse_verified`]); the tenure then reruns ([`Rerun::Withdrawn`]), as it does once closed. The poll's
 ///   `Retire` and `Deposed` verdicts end it through the rows above;
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
 /// - every other withdrawal, and a closed authority with no cause, reruns ([`Rerun::Withdrawn`]). A deposing

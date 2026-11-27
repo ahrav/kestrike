@@ -2381,6 +2381,110 @@ fn an_unrecorded_registrant_withdraws_after_one_window_or_without_the_own_holdin
     }
 }
 
+/// The deferral bound caps both serving holds. With `N_reg = 8` unrecorded pairs deferred while the own pair held,
+/// a Report whose ninth unrecorded pair stands beside nobody holding (NO-HOLDER-HOLD) or beside the recorded foreign
+/// pair holding (RECORDED-HOLDER-HOLD) withdraws with its Report trigger and the flip naming the tenure's own
+/// `(g, owner, E)`, serving or after a lapsed deferral withdrew it with `Cause::Unverified` and no flip request, whose
+/// kept periodic Report lists the ninth pair beside the hold.
+#[test]
+fn a_ninth_unrecorded_pair_beside_a_serving_hold_keeps_its_trigger_and_flip() {
+    use super::gate_fixture::{arena, attach_reserving, foreign, limits, own};
+    use crate::failover::evidence::{NotSole, Pair, Registrant};
+    use crate::failover::serving::{Machine, ReportTrigger};
+    const WINDOW: u64 = 10_000;
+    let crowd: Vec<Pair> = (0..9u8)
+        .map(|at| Pair {
+            exhid: crate::failover::identity::Exhid::new([10 + at; 16]).unwrap(),
+            key: crate::failover::identity::Key::decode((2 << 32) | (10 + u64::from(at))).unwrap(),
+        })
+        .collect();
+    assert_eq!(limits().registrants(), 8);
+    // (the recorded foreign pair holds, the hold, the trigger past the bound, a lapse withdrew the tenure first)
+    let rows = [
+        (false, Cause::Unheld, NotSole::ForeignRegistrant, false),
+        (false, Cause::Unheld, NotSole::ForeignRegistrant, true),
+        (true, Cause::RecordedHolder, NotSole::ForeignHolder, false),
+        (true, Cause::RecordedHolder, NotSole::ForeignHolder, true),
+    ];
+    for (foreign_holds, hold, trigger, lapsed) in rows {
+        let row = format!("{hold:?} lapsed first {lapsed}");
+        let bounds = crate::storage::gate_fixture::bounds_with(limits(), WINDOW, 0);
+        let session = super::ServingAuthority::fixture().session;
+        let mut authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(super::gate_fixture::ZeroClock),
+            session,
+        );
+        authority.recorded = Some(Box::new([own(), foreign()]));
+        let target = authority.session().target();
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut dev, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        dev.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut dev, &control, 64);
+        // The own pair holds alone, or beside the recorded foreign pair, which holds in the recorded-holder rows.
+        let list = |listed: &[Pair], own_holds: bool| {
+            let mut registry = registry.borrow_mut();
+            registry.entries.truncate(1);
+            registry.entries[0].holder = own_holds;
+            if !own_holds {
+                registry.entries.push(Registrant {
+                    cntlid: 19,
+                    holder: foreign_holds,
+                    pair: foreign(),
+                });
+            }
+            for (at, pair) in listed.iter().enumerate() {
+                registry.entries.push(Registrant {
+                    cntlid: 20 + at as u16,
+                    holder: false,
+                    pair: *pair,
+                });
+            }
+        };
+        list(&crowd[..7], true);
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut dev, &control, 8);
+        list(&crowd[7..8], true);
+        time.set(1_500);
+        super::gate_fixture::ticks(&mut dev, &control, 8);
+        let report = dev.authority_report();
+        assert_eq!(
+            (report.withdrawal, report.flip, report.pending),
+            (None, None, true),
+            "{row}: the own pair holds: eight pairs are deferred"
+        );
+        let mut now = 3_000;
+        if lapsed {
+            list(&crowd[..1], true);
+            time.set(1_000 + WINDOW);
+            super::gate_fixture::ticks(&mut dev, &control, 8);
+            let report = dev.authority_report();
+            assert_eq!(
+                (report.state, report.withdrawal, report.flip),
+                (State::Withdrawn, Some(Cause::Unverified), None),
+                "{row}: the lapse requests no flip"
+            );
+            now = 2_000 + WINDOW;
+        }
+        list(&crowd[8..], false);
+        time.set(now);
+        super::gate_fixture::ticks(&mut dev, &control, 8);
+        let report = dev.authority_report();
+        assert_eq!(
+            (report.state, report.withdrawal, report.flip),
+            (
+                State::Withdrawn,
+                ReportTrigger::new(trigger).map(Cause::Report),
+                Some(target)
+            ),
+            "{row}: the ninth pair keeps the trigger and the flip"
+        );
+    }
+}
+
 /// SERVING-DEFERS-UNRECORDED bounds the deferral of an unrecorded pair first listed while the own pair held by one
 /// serving window, beside the own holder and in both serving holds. Inside the window the own holder certifies, a
 /// Report with nobody holding withdraws with `Cause::Unheld`, and one with the recorded foreign pair holding with
@@ -2628,6 +2732,80 @@ fn a_lapsed_deferral_keeps_the_immediate_flip_of_a_foreign_holder_and_a_duplicat
     }
 }
 
+/// After a lapsed deferral withdrew the tenure with `Cause::Unverified`, a Report of a reservation type NVMe defines
+/// other than Exclusive Access (1, 6) shows the reservation held under that type and requests the flip naming the
+/// tenure's own `(g, owner, E)`. A Report of a type value NVMe reserves (7, 255) is no observation: the withdrawal
+/// keeps `Cause::Unverified` with no flip request and the refusal reads `ReportMalformed`, so the owner's poll
+/// still judges the lapsed pair.
+#[test]
+fn a_report_of_a_reserved_reservation_type_after_a_lapse() {
+    use super::gate_fixture::{arena, attach_reserving, limits, own};
+    use crate::failover::evidence::{NotSole, Pair, Registrant};
+    use crate::failover::serving::{Machine, ReportTrigger};
+    const WINDOW: u64 = 10_000;
+    let second = Pair {
+        exhid: crate::failover::identity::Exhid::new([3; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((2 << 32) | 9).unwrap(),
+    };
+    for rtype in [1, 6, 7, 255] {
+        let row = format!("rtype {rtype}");
+        let bounds = crate::storage::gate_fixture::bounds_with(limits(), WINDOW, 0);
+        let session = super::ServingAuthority::fixture().session;
+        let mut authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(super::gate_fixture::ZeroClock),
+            session,
+        );
+        authority.recorded = Some(Box::new([own()]));
+        let target = authority.session().target();
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut dev, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        dev.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut dev, &control, 64);
+        registry.borrow_mut().entries.push(Registrant {
+            cntlid: 20,
+            holder: false,
+            pair: second,
+        });
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut dev, &control, 8);
+        time.set(1_000 + WINDOW);
+        super::gate_fixture::ticks(&mut dev, &control, 8);
+        let report = dev.authority_report();
+        assert_eq!(
+            (report.state, report.withdrawal, report.flip),
+            (State::Withdrawn, Some(Cause::Unverified), None),
+            "{row}: the lapse withdraws with no flip"
+        );
+        registry.borrow_mut().rtype = rtype;
+        time.set(2 * WINDOW);
+        super::gate_fixture::ticks(&mut dev, &control, 8);
+        let report = dev.authority_report();
+        let expected = if rtype <= 6 {
+            (
+                ReportTrigger::new(NotSole::ReservationType).map(Cause::Report),
+                Some(target),
+                report.refusal,
+            )
+        } else {
+            (
+                Some(Cause::Unverified),
+                None,
+                Some(AuthorityRefusal::ReportMalformed),
+            )
+        };
+        assert_eq!(
+            (report.withdrawal, report.flip, report.refusal),
+            expected,
+            "{row}"
+        );
+        assert_eq!(report.state, State::Withdrawn, "{row}");
+    }
+}
+
 /// A Report with an unrecorded holder follows a deposition observation that requested no flip. After a store
 /// regression, which shows no later tenure, the Report's retirement evidence requests the flip. An observation of a
 /// later tenure sets the machine's `superseded` flag, so the withdrawal keeps its cause and the Report requests
@@ -2733,6 +2911,7 @@ fn a_report_refused_at_parse_after_the_boundary_withdraws_with_the_flip_request(
     assert_eq!(ReportTrigger::new(NotSole::Unreadable), None);
     for (rtype, check, refusal, own_records) in [
         (1, None, NotSole::ReservationType, None),
+        (7, None, NotSole::Unreadable, None),
         (
             2,
             Some(ReportError::Inconclusive { regctl: 9 }),
@@ -4126,6 +4305,249 @@ impl ServingClock for Withheld {
     }
 }
 
+/// The owner's volume record of the lapse tests, which records the own pair alone, and that record with `second`
+/// enrolled for a second host's attach.
+fn lapse_records(
+    second: crate::failover::evidence::Pair,
+) -> (
+    crate::failover::records::VolumeRecord,
+    crate::failover::records::VolumeRecord,
+) {
+    use super::gate_fixture::own;
+    use crate::failover::poll_tests::{owner, volume};
+    use crate::failover::records::{
+        AttachmentEvent, ERA, EventKind, Host, RecordedPair, VolumeState,
+    };
+    let holder = owner();
+    let mut record = volume(VolumeState::Active, holder.host);
+    record.pairs = vec![RecordedPair {
+        host: holder.host,
+        pair: own(),
+        attach: 0,
+    }];
+    let mut admitting = record.clone();
+    let host = Host::new(holder.host.get() + 77).unwrap();
+    let seq = admitting.next;
+    admitting.next += 1;
+    admitting.events.push(AttachmentEvent {
+        seq,
+        kind: EventKind::Attach,
+        host,
+        era: ERA,
+        instance: Some(
+            crate::failover::attachments::InstanceId::new("i-0777777777777777a").unwrap(),
+        ),
+    });
+    admitting.pairs.push(RecordedPair {
+        host,
+        pair: second,
+        attach: seq,
+    });
+    (record, admitting)
+}
+
+/// LAPSE-UNVERIFIED's absence cutoff follows the sightings of the pending pairs. The lapse's Report lists the expired
+/// pair beside a newcomer it anchors. An owner poll sent after a conclusive Report that lists neither, and judged
+/// after a later Report listed the newcomer alone inside its own window, verifies nothing: the later sighting moves
+/// the cutoff past the earlier Report. Without the later sighting the same poll verifies.
+#[test]
+fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
+    use super::gate_fixture::{arena, attach_reserving, limits, own};
+    use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
+    use crate::failover::poll::Reads;
+    use crate::failover::poll_tests::{owner, serving};
+    use crate::failover::retire::Target;
+    use crate::failover::serving::Machine;
+    const WINDOW: u64 = 10_000;
+    let expired = Pair {
+        exhid: crate::failover::identity::Exhid::new([3; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((2 << 32) | 9).unwrap(),
+    };
+    let newcomer = Pair {
+        exhid: crate::failover::identity::Exhid::new([4; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((2 << 32) | 10).unwrap(),
+    };
+    for sighted in [true, false] {
+        let row = format!("sighted {sighted}");
+        let bounds = crate::storage::gate_fixture::bounds_with(limits(), WINDOW, 0);
+        let session = super::ServingAuthority::fixture().session;
+        let mut authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(super::gate_fixture::ZeroClock),
+            session,
+        );
+        authority.recorded = Some(Box::new([own()]));
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut dev, device, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        dev.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut dev, &device, 64);
+        let own_entry = registry.borrow().entries[0];
+        let listing = |pairs: &[Pair]| {
+            let mut registry = registry.borrow_mut();
+            registry.entries.truncate(1);
+            for (at, pair) in pairs.iter().enumerate() {
+                registry.entries.push(Registrant {
+                    cntlid: 20 + at as u16,
+                    holder: false,
+                    pair: *pair,
+                });
+            }
+        };
+        listing(&[expired]);
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut dev, &device, 8);
+        let lapsed = 1_000 + WINDOW;
+        listing(&[expired, newcomer]);
+        time.set(lapsed);
+        super::gate_fixture::ticks(&mut dev, &device, 8);
+        let report = dev.authority_report();
+        assert_eq!(
+            (report.withdrawal, report.flip, report.pending),
+            (Some(Cause::Unverified), None, true),
+            "{row}: the lapse anchors the newcomer beside the expired pair"
+        );
+        let alone = [own_entry];
+        let absent = Report {
+            submitted_at: lapsed + 100,
+            rtype: ReservationType::ExclusiveAccess,
+            regctl: 1,
+            entries: &alone,
+        };
+        let sent = lapsed + 150;
+        if sighted {
+            listing(&[newcomer]);
+            time.set(lapsed + 200);
+            super::gate_fixture::ticks(&mut dev, &device, 8);
+            assert_eq!(
+                dev.authority_report().withdrawal,
+                Some(Cause::Unverified),
+                "{row}: the newcomer inside its own window keeps the withdrawal"
+            );
+        }
+        let shard = serving();
+        let reads = Reads {
+            shard: Some(&shard),
+            volume: None,
+            listed: None,
+            peers: &[],
+        };
+        time.set(lapsed + 300);
+        let verdict = dev.owner_poll(
+            &owner(),
+            Target::of(&shard),
+            own(),
+            Ok(&absent),
+            &reads,
+            sent,
+        );
+        assert_eq!(dev.lapse_verified(), !sighted, "{row}: {verdict:?}");
+    }
+}
+
+/// Each LAPSE-UNVERIFIED verification arm on a fresh lapse, with the non-holding pair still pending at the poll. A
+/// shard read naming the tenure beside a conclusive Report submitted after the lapse that lists none of the pending
+/// pairs verifies with no volume record, and the same read beside a Report that still lists the pair verifies
+/// nothing. A shard read beside a volume record that admits the pair verifies, and one beside a volume record that
+/// does not admit it retires on the Report that lists it.
+#[test]
+fn each_lapse_verification_arm_verifies_from_a_pending_pair() {
+    use super::gate_fixture::{arena, attach_reserving, limits, own};
+    use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
+    use crate::failover::poll::{Reads, Verdict};
+    use crate::failover::poll_tests::{owner, serving};
+    use crate::failover::retire::Target;
+    use crate::failover::serving::Machine;
+    const WINDOW: u64 = 10_000;
+    let second = Pair {
+        exhid: crate::failover::identity::Exhid::new([3; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((2 << 32) | 9).unwrap(),
+    };
+    let (record, admitting) = lapse_records(second);
+    // (row, the poll reads the shard record, its volume record, the Report lists the pair, retires, verifies)
+    let rows = [
+        ("absence", true, None, false, false, true),
+        ("still listed", true, None, true, false, false),
+        ("admission", true, Some(&admitting), true, false, true),
+        ("not admitted", true, Some(&record), true, true, false),
+        (
+            "absence with no shard read",
+            false,
+            None,
+            false,
+            false,
+            false,
+        ),
+    ];
+    for (row, read_shard, volume, listed, retires, verifies) in rows {
+        let bounds = crate::storage::gate_fixture::bounds_with(limits(), WINDOW, 0);
+        let session = super::ServingAuthority::fixture().session;
+        let mut authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(super::gate_fixture::ZeroClock),
+            session,
+        );
+        authority.recorded = Some(Box::new([own()]));
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut dev, device, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        dev.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut dev, &device, 64);
+        let entries = [
+            registry.borrow().entries[0],
+            Registrant {
+                cntlid: 20,
+                holder: false,
+                pair: second,
+            },
+        ];
+        registry.borrow_mut().entries.push(entries[1]);
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut dev, &device, 8);
+        time.set(1_000 + WINDOW);
+        super::gate_fixture::ticks(&mut dev, &device, 8);
+        let report = dev.authority_report();
+        assert_eq!(
+            (report.withdrawal, report.pending),
+            (Some(Cause::Unverified), true),
+            "{row}: the lapse leaves the pair pending"
+        );
+        let now = 3_000 + WINDOW;
+        time.set(now);
+        let listing = if listed { &entries[..] } else { &entries[..1] };
+        let report = Report {
+            submitted_at: now - 1,
+            rtype: ReservationType::ExclusiveAccess,
+            regctl: listing.len() as u32,
+            entries: listing,
+        };
+        let shard = serving();
+        let reads = Reads {
+            shard: read_shard.then_some(&shard),
+            volume,
+            listed: None,
+            peers: &[],
+        };
+        let verdict = dev.owner_poll(
+            &owner(),
+            Target::of(&shard),
+            own(),
+            Ok(&report),
+            &reads,
+            now,
+        );
+        assert_eq!(
+            (matches!(verdict, Verdict::Retire(_)), dev.lapse_verified()),
+            (retires, verifies),
+            "{row}: {verdict:?}"
+        );
+    }
+}
+
 /// LAPSE-UNVERIFIED at `owner_poll`, over a tenure withdrawn with `Cause::Unverified` for a non-holding pair outside
 /// its recorded set. A Report listing the pair, with a shard read naming the tenure and a volume record that does not
 /// admit the pair, retires one microsecond inside the Report's window and counts as unread at the window and when
@@ -4141,10 +4563,7 @@ fn an_unverified_owner_poll_takes_reports_inside_their_window_and_verifies_on_fu
     use super::gate_fixture::{arena, attach_reserving, limits, own};
     use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
     use crate::failover::poll::{Reads, Verdict};
-    use crate::failover::poll_tests::{owner, serving, volume};
-    use crate::failover::records::{
-        AttachmentEvent, ERA, EventKind, Host, RecordedPair, VolumeState,
-    };
+    use crate::failover::poll_tests::{owner, serving};
     use crate::failover::retire::Target;
     use crate::failover::serving::Machine;
     const WINDOW: u64 = 10_000;
@@ -4189,30 +4608,7 @@ fn an_unverified_owner_poll_takes_reports_inside_their_window_and_verifies_on_fu
     let holder = owner();
     let shard = serving();
     let target = Target::of(&shard);
-    let mut record = volume(VolumeState::Active, holder.host);
-    record.pairs = vec![RecordedPair {
-        host: holder.host,
-        pair: own(),
-        attach: 0,
-    }];
-    let mut admitting = record.clone();
-    let host = Host::new(holder.host.get() + 77).unwrap();
-    let seq = admitting.next;
-    admitting.next += 1;
-    admitting.events.push(AttachmentEvent {
-        seq,
-        kind: EventKind::Attach,
-        host,
-        era: ERA,
-        instance: Some(
-            crate::failover::attachments::InstanceId::new("i-0777777777777777a").unwrap(),
-        ),
-    });
-    admitting.pairs.push(RecordedPair {
-        host,
-        pair: second,
-        attach: seq,
-    });
+    let (record, admitting) = lapse_records(second);
     let report_at = |submitted_at: u64, regctl: u32, entries| Report {
         submitted_at,
         rtype: ReservationType::ExclusiveAccess,

@@ -797,6 +797,94 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
     }
 }
 
+/// LAPSE-UNVERIFIED before `Live`: the warm load's reads stay withheld while a non-holding unrecorded pair, deferred
+/// beside the own holder, stays listed past its deferral window. The lapsing Report withdraws the authority with
+/// `Cause::Unverified` and no flip request, and the bring-up ends `Held` at the tenure's `(g, owner, E)` with no
+/// medium command after the withdrawal. No owner poll of this incarnation judges the pair; the next incarnation's
+/// sequence does.
+#[test]
+fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
+    use crate::failover::serving::{Cause, State};
+    const WINDOW: u64 = 10_000;
+    struct Clock(Rc<Cell<u64>>);
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.get())
+        }
+    }
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let gate = HostGate::qualified();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let endpoint = Endpoint {
+        config: OWNER,
+        ..endpoint(&wire, &receive)
+    };
+    let attachment = Attachment {
+        depth: DEPTH,
+        ..attachment(&volume_storage)
+    };
+    let (end, owner, medium) = inline(|| {
+        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget)
+            .unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        owner.set_deferral_window(WINDOW);
+        let time = Rc::new(Cell::new(0));
+        owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        registry
+            .borrow_mut()
+            .entries
+            .push(registrant(foreign(), 2, false));
+        let mut medium = registry.borrow().medium;
+        let mut now = || {
+            for held in control.held() {
+                if held.operation == Operation::Read && !held.posted {
+                    control.hold(held.token);
+                }
+            }
+            control.tick(64);
+            time.set(time.get() + 100);
+            assert!(time.get() < 40 * WINDOW, "the bring-up never ended");
+            time.get()
+        };
+        let end = loop {
+            if owner.authority_state() != State::Withdrawn {
+                medium = registry.borrow().medium;
+            }
+            match stepped(&gate, &mut owner, &mut now) {
+                Rising::Initializing => {}
+                end => break end,
+            }
+        };
+        (end, owner, medium)
+    });
+    assert_eq!(end, Rising::Short(Exit::Held { recovery: target }));
+    let report = owner.authority_report();
+    assert_eq!(
+        (report.state, report.withdrawal, report.flip),
+        (State::Withdrawn, Some(Cause::Unverified), None)
+    );
+    assert_eq!(
+        owner.volume_metadata_outcome(),
+        MetadataOutcome::Bootstrapping,
+        "the warm load was still running"
+    );
+    assert_eq!(
+        registry.borrow().medium,
+        medium,
+        "no medium command after the withdrawal"
+    );
+    for held in control.held() {
+        control.release(held.token);
+    }
+    drop(release(Custody::Owner(Box::new(owner)), &control));
+}
+
 /// CUSTODY-RETURNS: each refused step before the first poll returns the value that holds the driver, and each ends
 /// `Fault` with no flip: a refused attach, and a storage whose facade another holder already issued, return the
 /// driver itself and leave the storage's facade and attach as they were; a refused registration and a refused owner

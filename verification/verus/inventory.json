@@ -1,13 +1,13 @@
 {
   "sources": {
-    "crates/kestrike/src/storage/volume/authority.rs": "17a279a3838b05d0571e3b6ac9f250230c8c0c3a93ec7dd7eece4207882ec1fd",
+    "crates/kestrike/src/storage/volume/authority.rs": "3daaf800ba13fe62af71008a000434d89304247073c7615e20d00ed3015617b1",
     "crates/kestrike/src/failover/window.rs": "8883948aac246a955c102b7fd537cbb583806c39140a6c8aae23b0f4eba3dc0a",
     "crates/kestrike/src/failover/assignment.rs": "0b49c34d4b81297da03cc8675802d07d48d26e8c7722e8b9504c082fdd518d18",
     "crates/kestrike/src/failover/record.rs": "a00f796b3f67735881b13f7ec40155c81cb1ec5178bbd6914c660ddeabbb9fd6",
     "crates/kestrike/src/failover/admission.rs": "c612e86289ad25d77ba14c33d9bda7d5b1e91db242788505c2b54b58562d01c1",
     "crates/kestrike/src/bind/authority.rs": "b46c5d90cd9219839c1d4b0af5872ccffd1d30d80b9451a9772649ddc9dc8356",
 
-    "crates/kestrike/src/storage/device/reservation.rs": "e623d7f050fe2703df94590e47ce2056c34310db851964528ac5a39d83c6d09b",
+    "crates/kestrike/src/storage/device/reservation.rs": "b50fb47c7e414e322770b523c5416df4fd76ba8937432e40ab0699ef084236fe",
     "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "32d83390799a762f5aabbb6b8bcddb34719148d77fa8ba792a0049b40af4290e",
 
     "crates/kestrike/src/failover/route_merge.rs": "158868d36bdac932352541765f5f60ae02118f53cc68ec85ec2e581f5ba4084c",

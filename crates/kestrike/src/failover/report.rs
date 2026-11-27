@@ -81,7 +81,8 @@
 //!   match exhaustively over their top-level variants, so a new top-level cause compiles only with a label or an
 //!   aggregation into one; the registrant, metadata and store-class conversions match the same way. `Report` and
 //!   `Admission` aggregate their inner causes, and the recorded-holder hold, the no-holder hold and a lapsed
-//!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request. A hold after a deposing status keeps `conflict` or
+//!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request; the decoder refuses
+//!   `unverified` beside a flip request or a serving state other than `Withdrawn` or `Closed`. A hold after a deposing status keeps `conflict` or
 //!   `preempt-aborted` with no flip request, which a pending STATUS-REJUDGE and a status withdrawal followed by a
 //!   successor observation (`SupersededRequestsNoFlip`) also show; the entry's [`Hold`] label tells them apart. The
 //!   retained refusal need not explain the current withdrawal. The serving and load-refusal lists also form
@@ -1883,7 +1884,13 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
-    out.withdrawal = f.label(WITHDRAWALS)?;
+    let withdrawal = f.label(WITHDRAWALS)?;
+    out.withdrawal = withdrawal;
+    let withdrawn = matches!(
+        serving,
+        Some(serving::State::Withdrawn | serving::State::Closed)
+    );
+    field((withdrawal != Some(Withdrawal::Unverified)) | (withdrawn & (flags & 4 == 0)))?;
     out.refusal = f.label(REFUSALS)?;
     out.enumeration = f.pick(ENUMERATIONS)?;
     out.watermark = f.pick(WATERMARKS)?;

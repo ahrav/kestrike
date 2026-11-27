@@ -181,8 +181,8 @@ pub struct ServingAuthority {
     /// none of the pairs still deferred ([`Volume::lapse_verified`]).
     pub(super) verified: bool,
     /// LAPSE-UNVERIFIED: the submission time of the last Report that withdrew, or kept withdrawn, the machine with
-    /// `Cause::Unverified`, zero before one. A Report counts as showing the deferred pairs absent only when submitted
-    /// after it.
+    /// `Cause::Unverified`, or that a machine so withdrawn judged conclusive and listing a deferred pair, zero before
+    /// one. A Report counts as showing the deferred pairs absent only when submitted after it.
     pub(super) lapsed_at: u64,
 }
 
@@ -291,6 +291,9 @@ struct Judged {
     /// The entries that carry the own host ID.
     own_host: u32,
     judgment: RegistrantJudgment,
+    /// A conclusive Report of a machine withdrawn with `Cause::Unverified` lists a deferred pair: one the deferrals
+    /// held before it or one it anchors.
+    sighted: bool,
 }
 
 /// A Report's registrants judged against the own pair and the recorded pairs.
@@ -963,6 +966,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 false
             });
             let within_window = within_bound && unlapsed;
+            // LAPSE-UNVERIFIED: whether this Report of a machine withdrawn with `Cause::Unverified` is conclusive and
+            // lists a deferred pair, one the deferrals held before it or one it anchors.
+            let sighted = self.authority.machine.cause() == Some(Cause::Unverified)
+                && report.holding(bounds) != Holding::Inconclusive
+                && (report.entries.iter())
+                    .any(|entry| pending.iter().any(|(pair, _)| *pair == entry.pair));
             let verdict = report.verdict(
                 &census,
                 own,
@@ -1043,6 +1052,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 hold: hold.or(lapsed.then_some(Cause::Unverified)),
                 own_host: census.own_host,
                 judgment,
+                sighted,
             })
         } else {
             None
@@ -1056,12 +1066,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             _ => None,
         };
         let judged = sole.is_some();
-        let (refusal, foreign, hold, judgment) = match sole {
+        let (refusal, foreign, hold, judgment, sighted) = match sole {
             Some(evaluated) => (
                 evaluated.refusal,
                 evaluated.foreign,
                 evaluated.hold,
                 evaluated.judgment,
+                evaluated.sighted,
             ),
             None => {
                 let refusal = parsed
@@ -1077,12 +1088,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     None,
                     None,
                     RegistrantJudgment::Refused(refusal.unwrap_or(NotSole::Unreadable)),
+                    false,
                 )
             }
         };
         // Each Report of the own pair is the last evaluated Report: the judgment, the hold and `own_records` all
         // describe it. A closed machine keeps the snapshot it closed with.
-        if hold == Some(Cause::Unverified) {
+        // LAPSE-UNVERIFIED: the absence cutoff follows the lapse's Reports and every later sighting of a deferred
+        // pair, so an absence the poll takes predates no Report that listed a pair still deferred.
+        if hold == Some(Cause::Unverified) || sighted {
             self.authority.lapsed_at = self.authority.lapsed_at.max(submitted_at);
         }
         if own.is_some() && self.authority.machine.state() != State::Closed {
@@ -1201,8 +1215,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// the lapsed pair's flip by its latency alone. A `Continue`, `Unobserved` or `Withdraw` verdict over a present
     /// shard read, which therefore names the target, sets [`Self::lapse_verified`] when this poll's volume record
     /// admits every deferred pair (the recorded pairs and the pairs listed under an ended attach's key), or when a
-    /// Report with a conclusive count, submitted after the last Report the lapse judged, lists none of the pairs
-    /// still deferred.
+    /// Report with a conclusive count, submitted after the last Report the lapse judged and every later conclusive
+    /// Report that listed a deferred pair, lists none of the pairs still deferred.
     pub fn owner_poll(
         &mut self,
         holder: &Holder,
@@ -1288,7 +1302,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         {
             let a = &self.authority;
             let pending = &a.pending;
-            // The absence test takes a conclusive Report submitted after the last one the lapse judged.
+            // The absence test takes a conclusive Report submitted after the lapse's cutoff: the last Report the lapse
+            // judged and the last later sighting of a deferred pair.
             let unlisted = report.is_ok_and(|report| {
                 !pending.is_empty()
                     && report.submitted_at > a.lapsed_at
@@ -1304,7 +1319,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// LAPSE-UNVERIFIED: whether an owner poll of the tenure withdrawn with `Cause::Unverified` read a shard record
     /// naming the tenure beside a volume record that admits every deferred pair, or beside a conclusive Report inside
-    /// its window, submitted after the last Report the lapse judged, that lists none of the pairs still deferred.
+    /// its window, submitted after the last Report the lapse judged and every later Report that listed a deferred
+    /// pair, that lists none of the pairs still deferred.
     pub fn lapse_verified(&self) -> bool {
         self.authority.verified
     }

@@ -772,6 +772,22 @@ fn assert_labels_match(contract: &Value) {
                 // A store class names the error its refusing check carries.
                 bytes[ENTRY + 196] = 24;
             }
+            if field == "withdrawal"
+                && usize::from(code)
+                    .checked_sub(first)
+                    .and_then(|at| labels.get(at))
+                    == Some(&"unverified")
+            {
+                // An unverified withdrawal stands under a withdrawn serving state with no flip request.
+                let serving = contract["labels"]["serving"].as_array().unwrap();
+                let withdrawn = serving
+                    .iter()
+                    .position(|label| label == "withdrawn")
+                    .unwrap();
+                let first = contract["label_first_code"]["serving"].as_u64().unwrap() as usize;
+                bytes[label_offset("serving")] = (withdrawn + first) as u8;
+                bytes[label_offset("serving") + 1] &= !4;
+            }
             if field == "retention.first_damage" && [0, 5].contains(&code) {
                 // No damage reads no failed or unread unit, and an unread first damage reads unread units alone.
                 bytes[ENTRY + 287..ENTRY + 295].fill(0);
@@ -1336,9 +1352,18 @@ fn fields_and_fixtures() {
             role: Some(v),
             ..base
         }))
-        .chain(WITHDRAWALS.iter().map(|&v| VolumeEntry {
-            withdrawal: Some(v),
-            ..base
+        .chain(WITHDRAWALS.iter().map(|&v| match v {
+            // An unverified withdrawal stands under a withdrawn serving state with no flip request.
+            Withdrawal::Unverified => VolumeEntry {
+                withdrawal: Some(v),
+                serving: Some(serving::State::Withdrawn),
+                flip: false,
+                ..base
+            },
+            v => VolumeEntry {
+                withdrawal: Some(v),
+                ..base
+            },
         }))
         .chain(REFUSALS.iter().map(|&v| VolumeEntry {
             refusal: Some(v),
@@ -3056,7 +3081,8 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        withdrawal: last(WITHDRAWALS),
+        // The last label, `unverified`, stands with no flip request, so the flip takes the label before it.
+        withdrawal: WITHDRAWALS.iter().rev().nth(1).copied(),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -3197,6 +3223,44 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         entries,
     };
     assert_eq!(report, expected);
+}
+
+/// CLOSED-LABELS: a lapsed deferral's withdrawal reads `unverified` with no flip request, under the serving state
+/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request, or beside another serving state,
+/// refuses at `VolumeEntry::encode`, at the decoder and at `Writer::seal` with `Field`.
+#[test]
+fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
+    let (state, entries) = owner_serving();
+    let unverified = VolumeEntry {
+        withdrawal: Some(Withdrawal::Unverified),
+        ..entries[0]
+    };
+    for serving in [serving::State::Withdrawn, serving::State::Closed] {
+        let entry = VolumeEntry {
+            serving: Some(serving),
+            ..unverified
+        };
+        let bytes = entry.encode().unwrap();
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
+    }
+    let flipped = VolumeEntry {
+        serving: Some(serving::State::Withdrawn),
+        flip: true,
+        ..unverified
+    };
+    let serving = VolumeEntry {
+        serving: Some(serving::State::Serving),
+        ..unverified
+    };
+    for invalid in [flipped, serving] {
+        assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&invalid)),
+            Err(ReportError::Field)
+        );
+        let refused = writer(1).seal(&state, &[invalid], 0, 0);
+        assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+    }
 }
 
 /// The public entry codec: `VolumeEntry::encode` returns only bytes `VolumeEntry::decode` accepts, so an entry with a
