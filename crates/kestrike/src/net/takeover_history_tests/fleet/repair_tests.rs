@@ -1560,7 +1560,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
     use super::hosts::Unknown;
     /// A scenario's name, the root it runs on and the check that runs it on a root.
     type Check = (&'static str, u64, fn(u64));
-    let checks: [Check; 71] = [
+    let checks: [Check; 72] = [
         (
             "settle",
             2,
@@ -1835,6 +1835,13 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             let rule = "two competing writes of a shard record won: its owner changed at a version whose attempt is not above the version before it, a version's attempt is below the version before it, or a shard has other than one record history";
             assert_eq!(super::oracles::SUCCESSIVE_TWO_WINNERS, rule);
             super::successive_tests::successive_controls_on(root)
+        }),
+        ("rerun-and-retake-controls", 1, |root| {
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
+            assert_eq!(super::oracles::RESTART_RERUN, rerun);
+            let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
+            assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
+            super::restarting_tests::rerun_and_retake_controls_on(root)
         }),
     ];
     for (name, root, check) in checks {

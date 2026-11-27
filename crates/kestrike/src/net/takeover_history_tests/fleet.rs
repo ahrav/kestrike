@@ -398,10 +398,18 @@ pub(crate) enum Plant {
     /// The zone loops' deploy gates let a release's canary free its next action on basic evidence (the gate's own
     /// canary-on-basic plant). The plant ignores the profile's index.
     CanaryOnBasic,
+    /// In a restart cell, the fleet drops each rerun that an incarnation of the restarting host's process queued
+    /// (`Fleet::rerun_refused`), as a supervisor that starts no next incarnation would. The plant ignores the
+    /// profile's index.
+    DroppedRerun,
+    /// In the takeover cell whose compare-and-swap did not commit, the successor's host drops each witness for the
+    /// taken shard once its takeover refused `TakeOver`, as an agent that keeps no nomination would, and the
+    /// waiting standby takes nothing over. The plant ignores the profile's index.
+    DroppedNomination,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 67] = [
+    pub(crate) const ALL: [Self; 69] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -469,6 +477,8 @@ impl Plant {
         Self::FaultUnarmed,
         Self::ColorOnBasic,
         Self::CanaryOnBasic,
+        Self::DroppedRerun,
+        Self::DroppedNomination,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -541,6 +551,8 @@ impl Plant {
             Self::FaultUnarmed => 65,
             Self::ColorOnBasic => 66,
             Self::CanaryOnBasic => 67,
+            Self::DroppedRerun => 27,
+            Self::DroppedNomination => 28,
         }
     }
 }
@@ -1239,7 +1251,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v49-successors";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v50-reruns";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

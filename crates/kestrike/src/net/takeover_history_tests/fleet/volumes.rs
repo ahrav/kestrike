@@ -544,11 +544,15 @@ impl Fleet<'_> {
         let returning = self.returning.remove(&(at, member));
         let ended = self.rerun_starts.remove(&(at, member));
         self.recurred.remove(&(at, member));
+        // Under the plant a restart cell's queued rerun runs no incarnation.
+        let dropped = self.config.scenario.restart_cell().is_some()
+            && self.config.planted(super::Plant::DroppedRerun);
+        self.planted |= dropped;
         // A host that stopped runs no incarnation, and one that already serves the cell needs none. A host that
         // crashed and returned since the refusal runs the cell's restart as its return, which is queued.
         let serves = live[at].is_some() && self.cells[at].holder == member;
         let returns = self.returns.contains(&(at, member));
-        if self.hosts[member].up != Up::Running || serves || returns {
+        if self.hosts[member].up != Up::Running || serves || returns || dropped {
             self.log.rerun_dropped += 1;
             return Ok(());
         }

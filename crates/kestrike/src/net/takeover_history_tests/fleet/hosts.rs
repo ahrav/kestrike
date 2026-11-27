@@ -1033,11 +1033,18 @@ fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
             heal: None,
         });
     }
+    // A failed record read ends its incarnation `Rerun::Records`, and the fleet runs the next one as the process's
+    // supervisor does, so the outage cell has no scripted return. A restart that ends `Exit::Held`, at a bump with no
+    // acknowledged reply in the unknown-reply cells or at the coverage fencing's unknown write after the dropped bump
+    // in the lost-write cell, runs again only when a stalled device clears: in those cells the host crashes at the
+    // heal and returns one round later. When the unknown bump committed, its boot runs the held restart's next
+    // incarnation; in the other two cells the standby has taken the shard over inside the window, and the boot runs
+    // no restart of it.
     match cell {
-        Cell::Outage | Cell::Unknown { .. } | Cell::LostWrite => {
+        Cell::Unknown { .. } | Cell::LostWrite => {
             script.push(down(Trigger::When(restart_healed), 1))
         }
-        Cell::Latency | Cell::StaleCurrentRead => {}
+        Cell::Outage | Cell::Latency | Cell::StaleCurrentRead => {}
     }
     script
 }
@@ -1575,6 +1582,9 @@ pub(crate) const RETURN_AFTER_COMMIT: &str = "witness return-after-commit missin
 pub(crate) const STOPPED_BEFORE_PREEMPT: &str = "witness successor-stopped-before-preempt missing";
 pub(crate) const STOPPED_AFTER_PREEMPT: &str = "witness successor-stopped-after-preempt missing";
 pub(crate) const THIRD_HOST: &str = "witness third-host missing";
+pub(crate) const RERUN_AFTER_REFUSED_READ: &str = "witness rerun-after-refused-read missing";
+pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
+    "witness retaken-after-repeated-nomination missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -4059,6 +4069,21 @@ impl<'c> Fleet<'c> {
         let of = self.topology.members[member];
         let cell = &self.cells[at];
         let shard = cell.placement.shard;
+        // Under the plant the successor's host drops each witness for a shard whose takeover it refused `TakeOver`,
+        // as an agent that keeps no nomination would.
+        let lost = Some(super::restarting::Takeover::Unknown { commit: false });
+        let refused = (self.log.takeovers.iter()).any(|attempt| {
+            (attempt.shard, attempt.host) == (shard.get(), of.host.get())
+                && attempt.refused.as_deref() == Some("TakeOver")
+        });
+        if self.config.scenario.takeover_cell() == lost
+            && refused
+            && self.config.planted(Plant::DroppedNomination)
+        {
+            self.retakes.remove(&at);
+            self.planted = true;
+            return Ok(());
+        }
         // The standby reads the witness on its own host's clock when its wait's period takes it from the inbox. The
         // host loop takes a witness from the inbox once the round that delivered it has ended, so the clock credits
         // that one round: a witness taken at once reads in the round it arrived, and one that waited behind other

@@ -2809,6 +2809,8 @@ fn restart_contract(
 /// superseding takeover, logged its arm's command sequence ([`commanded`]), by [`RESTART_MINTED`]; and in the outage and unknown-reply cells the first incarnation at or after the heal returns a
 /// tenure the shard activated ([`opened`]), or the takeover a held restart caused served the shard, by
 /// [`RESTART_UNRECOVERED`].
+/// Before that last rule, in every cell, each incarnation after a failed record read is the fleet's rerun of the
+/// process ([`restart_rerun`]), by [`RESTART_RERUN`].
 pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
     use super::restarting::{Cell, Ending, owner_actor};
     let cell = report.config.scenario.restart_cell()?;
@@ -2875,7 +2877,8 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
     }
     let (Some(window), Some(during)) = (window, during) else {
         let bound = restart_span(report, (actor, false), &whole_run(log), RESTART_BOUND);
-        return bound.or_else(|| uncommanded(report, &judged, RESTART_MINTED));
+        let bound = bound.or_else(|| uncommanded(report, &judged, RESTART_MINTED));
+        return bound.or_else(|| restart_rerun(report, None));
     };
     if let Some(failed) = restart_span(report, (actor, ended(window)), &during, RESTART_BOUND) {
         return Some(failed);
@@ -2892,6 +2895,9 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
         return Some(failed);
     }
     if let Some(failed) = uncommanded(report, &judged, RESTART_MINTED) {
+        return Some(failed);
+    }
+    if let Some(failed) = restart_rerun(report, Some(window)) {
         return Some(failed);
     }
     let recovers = matches!(cell, Cell::Outage | Cell::Unknown { .. });
@@ -2914,6 +2920,8 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
 /// window whose bring-up waited its charge and whose tenure the shard activated; under the dropped bump, the
 /// takeover the held restart caused; and under the stale current read, incarnations whose role read a regressed
 /// read ended, each with exactly its two role reads.
+/// In the outage cell, also an incarnation after the heal that served as the fleet's rerun of a failed record read
+/// one round earlier, with no return of its host between them, and a counted rerun (`rerun-after-refused-read`).
 pub(crate) fn restart_witnesses(
     report: &super::Report,
     cell: super::restarting::Cell,
@@ -3014,6 +3022,26 @@ pub(crate) fn restart_witnesses(
             heal.is_some_and(|heal| (restarts.iter()).any(|of| of.round >= heal && tenure(of)));
         witnesses.push((after, RESTART_AFTER_HEAL));
     }
+    if cell == Cell::Outage {
+        // The incarnation that serves after the heal is the fleet's rerun of a refused one: its predecessor's record
+        // read failed one round earlier, and no return of the host came between them.
+        let boots = &report.degraded.restarts.boots;
+        let rerun = (restarts.iter().enumerate()).any(|(index, of)| {
+            let earlier = index.checked_sub(1).map(|at| restarts[at]);
+            let returned = |refused: &super::restarting::Incarnation| {
+                (boots.iter()).any(|&boot| refused.round < boot && boot <= of.round)
+            };
+            heal.is_some_and(|heal| of.round >= heal)
+                && tenure(of)
+                && earlier.is_some_and(|refused| {
+                    record_read_failed(refused)
+                        && refused.round.checked_add(1) == Some(of.round)
+                        && !returned(refused)
+                })
+        });
+        let counted = report.hosts.refused_reruns > 0;
+        witnesses.push((rerun && counted, super::hosts::RERUN_AFTER_REFUSED_READ));
+    }
     witnesses
 }
 
@@ -3099,6 +3127,8 @@ fn waited_under(report: &super::Report, from: u32, next: &super::restarting::Inc
 /// incarnations outside the two spans, by [`TAKEOVER_BOUND`]; each incarnation that served logged its arm's command
 /// sequence ([`commanded`]), by [`TAKEOVER_MINTED`]; and under the outage the first takeover at or after the heal returned a tenure the shard
 /// activated ([`opened`]), by [`TAKEOVER_UNRECOVERED`].
+/// In the cell whose write did not commit, the successor then took the shard over by the repeated nomination's
+/// takeover ([`retake_verdict`]), by [`TAKEOVER_RETAKEN`], judged right after [`TAKEOVER_UNKNOWN`].
 pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
     use super::restarting::{Ending, Takeover, owner_actor};
     let cell = report.config.scenario.takeover_cell()?;
@@ -3218,6 +3248,9 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
                 ));
             }
         }
+        if let Some(failed) = retake_verdict(report, &of_shard) {
+            return Some(failed);
+        }
     }
     // A takeover or a following restart that acquired a tenure did so by one write of the shard record.
     for of in &of_shard {
@@ -3268,6 +3301,8 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
 /// latency, a takeover inside the window whose bring-up waited its charge and whose tenure the shard activated; and
 /// under an unknown compare-and-swap, a takeover refused with its reply unknown (`unknown-takeover-cas`), followed
 /// by a lineage restart that served when the write committed, or by a standby wait when it did not.
+/// After that standby wait, also a later takeover by the successor that served
+/// (`retaken-after-repeated-nomination`).
 pub(crate) fn takeover_witnesses(
     report: &super::Report,
     cell: super::restarting::Takeover,
@@ -3374,6 +3409,12 @@ pub(crate) fn takeover_witnesses(
                         .zip(from)
                         .is_some_and(|(next, from)| waited_under(report, from, next));
                     witnesses.push((waits, TAKEOVER_STANDBY));
+                    let retaken = unknown.is_some_and(|at| {
+                        (of_shard.iter().skip(at + 2))
+                            .any(|of| of.takeover && matches!(of.ending, Ending::Tenure { .. }))
+                    });
+                    let retaken = waits && retaken;
+                    witnesses.push((retaken, super::hosts::RETAKEN_AFTER_NOMINATION));
                 }
             }
         }
@@ -4205,4 +4246,177 @@ pub(crate) fn successive_witnesses(
             )]
         }
     }
+}
+
+pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
+pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
+
+/// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
+/// incarnation `Exit::Rerun(Rerun::Records)` as production's `restart_exit` ends one whose record read failed.
+fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
+    matches!(incarnation.ending, super::restarting::Ending::Unread { .. })
+}
+
+/// The rerun judgment of a restart cell, by [`RESTART_RERUN`], over the incarnations of the faulted shard in its
+/// owner's process ([`own_incarnations`]), each of which is a restart. The host returned (`RestartLog::boots`) once,
+/// at or before the first incarnation's round, and, in the unknown-reply and lost-write cells, whose script returns
+/// it a second time, once more after that round. Each incarnation after the first runs one round after one a failed
+/// record read ended, as the fleet's rerun of the process, or follows the second return. The fleet counted exactly
+/// one rerun (`HostLog::refused_reruns`) for each incarnation that follows a failed record read. The last
+/// incarnation is none such a read ended before `window`'s heal, or in a cell with no store window (`window` is
+/// `None`). A held restart (an unknown or refused bump, `Exit::Held`) is outside the rule: nothing in the fleet but
+/// a cleared stall or the script runs it again.
+fn restart_rerun(
+    report: &super::Report,
+    window: Option<&super::faults::Window>,
+) -> Option<Verdict> {
+    let boots = &report.degraded.restarts.boots;
+    // Every incarnation of the restarting process for its shard is a restart.
+    let faulted = super::hosts::FAULTED;
+    let restarts = own_incarnations(report, (faulted, faulted), |cell| cell.owner);
+    if let Some(taking) = restarts.iter().find(|of| of.takeover) {
+        let at = format!("round {}: ran as a takeover", taking.round);
+        return Some(fail(RESTART_RERUN, at));
+    }
+    let healed = window.and_then(|window| window.healed());
+    let scripted = matches!(
+        report.config.scenario.restart_cell(),
+        Some(super::restarting::Cell::Unknown { .. } | super::restarting::Cell::LostWrite)
+    );
+    // With the returns bound to their places, the second return lies between at most one pair of incarnations.
+    let first = restarts.first().map(|of| of.round);
+    let placed = match (boots.as_slice(), scripted) {
+        ([boot], false) => first.is_some_and(|first| *boot <= first),
+        ([boot, again], true) => first.is_some_and(|first| *boot <= first && first < *again),
+        _ => false,
+    };
+    if !placed {
+        return Some(fail(RESTART_RERUN, format!("returns at rounds {boots:?}")));
+    }
+    let mut reruns = 0u32;
+    for pair in restarts.windows(2) {
+        let (earlier, of) = (pair[0], pair[1]);
+        if record_read_failed(earlier) {
+            if earlier.round.checked_add(1) != Some(of.round) {
+                let (refused, next) = (earlier.round, of.round);
+                let at = format!("round {refused}: the next ran at round {next}");
+                return Some(fail(RESTART_RERUN, at));
+            }
+            reruns += 1;
+        } else if !(boots.iter()).any(|&boot| earlier.round < boot && boot <= of.round) {
+            let at = format!("round {}: no failed record read or return", of.round);
+            return Some(fail(RESTART_RERUN, at));
+        }
+    }
+    if report.hosts.refused_reruns != reruns {
+        let counted = format!("{} reruns of {reruns}", report.hosts.refused_reruns);
+        return Some(fail(RESTART_RERUN, counted));
+    }
+    let last = restarts.last().filter(|of| record_read_failed(of))?;
+    (window.is_none() || healed.is_some_and(|healed| last.round < healed)).then(|| {
+        fail(
+            RESTART_RERUN,
+            format!("round {}: no next incarnation", last.round),
+        )
+    })
+}
+
+/// The retake judgment of the takeover cell whose compare-and-swap did not commit, by [`TAKEOVER_RETAKEN`], over
+/// `of_shard`, the incarnations of the taken shard: the shard logged a takeover refused with its unknown reply,
+/// which left the record's attempt count as it read it and returned no target; after it and the next incarnation's
+/// standby wait, in a later round than that wait, the agent's repeated nomination runs a takeover of the same host,
+/// the shard's second and last over every host and process of the log, that reads the predecessor's record and
+/// returns the tenure one attempt above it, in the boot tenure's generation, with a returned target that names that
+/// tenure and that host; that tenure on that host is the shard's one activation after its boot tenure; the shard's
+/// takeover attempts (`HostLog::takeovers`) are that host's refused `TakeOver` and then that takeover, each with the
+/// reservation commands its incarnation logged.
+fn retake_verdict(
+    report: &super::Report,
+    of_shard: &[&super::restarting::Incarnation],
+) -> Option<Verdict> {
+    use super::restarting::{Ending, Takeover};
+    if report.config.scenario.takeover_cell() != Some(Takeover::Unknown { commit: false }) {
+        return None;
+    }
+    let shard = super::hosts::TAKEN as u32 + 1;
+    let unknown = of_shard.iter().position(|of| {
+        of.takeover
+            && matches!(
+                of.ending,
+                Ending::Refused {
+                    check: Some(crate::failover::report::RecoveryCheck::TakeOver),
+                    store: Some(crate::failover::report::StoreClass::Unknown),
+                    ..
+                }
+            )
+    });
+    let Some(unknown) = unknown else {
+        return Some(fail(
+            TAKEOVER_RETAKEN,
+            "no takeover refused with its reply unknown",
+        ));
+    };
+    let refused = of_shard[unknown];
+    // The compare-and-swap did not commit: the record's attempt count stands as the takeover read it, and the
+    // takeover returned no target.
+    if refused.to != refused.from || refused.returned.is_some() {
+        let (from, to) = (refused.from, refused.to);
+        let at = format!(
+            "round {}: from {from} to {to}, {:?}",
+            refused.round, refused.returned
+        );
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
+    let retake = (of_shard[unknown + 1..].iter()).find(|of| of.takeover);
+    let Some(retake) = retake else {
+        return Some(fail(TAKEOVER_RETAKEN, "no takeover after the standby wait"));
+    };
+    // The repeated nomination comes after the standby wait, the incarnation that follows the refused takeover.
+    let wait = of_shard.get(unknown + 1).map(|wait| wait.round);
+    if !wait.is_some_and(|wait| refused.round <= wait && wait < retake.round) {
+        let at = format!("round {}: the wait at {wait:?}", retake.round);
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
+    // The shard's takeovers are the refused one and the retake, over every host and process of the log.
+    let logged = report.degraded.restarts.incarnations.iter();
+    let takeovers: Vec<_> = logged
+        .filter(|of| of.shard == shard && of.takeover)
+        .collect();
+    let both = [refused, *retake];
+    if takeovers.len() != 2 || both.iter().any(|of| !takeovers.contains(of)) {
+        let at: Vec<_> = takeovers.iter().map(|of| (of.round, of.host)).collect();
+        return Some(fail(TAKEOVER_RETAKEN, format!("takeovers {at:?}")));
+    }
+    let Ending::Tenure { tenure, .. } = retake.ending else {
+        let ending = format!("round {}: {:?}", retake.round, retake.ending);
+        return Some(fail(TAKEOVER_RETAKEN, ending));
+    };
+    let attempted = retake.host == refused.host && retake.from == refused.from;
+    // The target the takeover returned names the tenure it served and the host that took the shard over.
+    let named = (retake.returned).is_some_and(|target| {
+        target.owner.get() == retake.host && super::owners::tenure_at(target) == tenure
+    });
+    if !attempted || !named || tenure.a != 2 * (u64::from(retake.from) + 1) {
+        let at = format!("round {}: {tenure:?} from {}", retake.round, retake.from);
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
+    // The shard's first activation is its boot tenure, whose generation the retake keeps.
+    let mut of_shard = (report.evidence.activations.iter())
+        .filter(|(of, ..)| of.get() == shard)
+        .map(|(_, tenure, host)| (*tenure, host.get()));
+    let boot = of_shard.next().map(|(boot, _)| boot.g);
+    let activated: Vec<_> = of_shard.collect();
+    if boot != Some(tenure.g) || activated != [(tenure, retake.host)] {
+        return Some(fail(TAKEOVER_RETAKEN, format!("{boot:?} {activated:?}")));
+    }
+    // Each attempt row holds the reservation commands its takeover logged.
+    let attempts: Vec<_> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == shard)
+        .map(|attempt| (attempt.host, attempt.refused.as_deref(), &attempt.commands))
+        .collect();
+    let expected = [
+        (refused.host, Some("TakeOver"), &refused.commands),
+        (refused.host, None, &retake.commands),
+    ];
+    (attempts != expected).then(|| fail(TAKEOVER_RETAKEN, format!("{attempts:?}")))
 }

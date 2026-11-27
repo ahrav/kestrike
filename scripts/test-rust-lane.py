@@ -2431,7 +2431,8 @@ class LaneCancellation(unittest.TestCase):
                                 "fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots",
                                 "fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three",
                                 "dependency-fault-scenarios-pass-on-their-scheduled-roots",
-                                "successive-owner-scenarios-pass-on-their-scheduled-roots"]),
+                                "successive-owner-scenarios-pass-on-their-scheduled-roots",
+                                "a-refused-restart-rerun-and-a-repeated-nomination-fail-their-rules-when-dropped"]),
         }
         for lane, (command, title, obligations) in expected.items():
             with self.subTest(lane=lane):
