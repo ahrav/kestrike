@@ -299,8 +299,13 @@ must be the report that judgment produces and its receipt the derived one,
 or it is `unbound-input`, and the credit is `credit`'s over the derived
 receipt. A fuzz lane's receipt and credit are derived again from its
 `fuzz.json` and raw logs as a selection lane's are. Neither reads its saved
-`credit.json`. A quint lane follows the committed workflow, as `recredit`
-states. Aggregation reads and judges each lane in a child process bounded
+`credit.json`. A quint lane is judged from the join's shard runs under
+`shards/` in its artifact; an artifact without them holds only the join's
+saved report and manifest and is `saved-join-only`. While the committed
+workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
+under `saved-join-only`, the quint records whose lane aggregation therefore
+refuses. A lane of a job no judge here derives is `unbound-lane`.
+Aggregation reads and judges each lane in a child process bounded
 by `REJUDGE_SECONDS` and `REJUDGE_BYTES`, and reads a lane's artifact only
 under the guard `scripts/acceptance.py` and credit read lane evidence under,
 `scripts/hit-gate.py`'s `plain_tree`: an artifact that is a symbolic link
@@ -358,7 +363,7 @@ COMPLETED, VIOLATION, TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, TOOL_FAILURE, DR
 REFUSALS = {
     "baseline-mismatch", "malformed-record", "duplicate-record", "nonexistent-test", "ignored-required-test",
     "missing-job", "missing-violation", "missing-reference", "gate-structure",
-    "unbound-revision", "unbound-input", "unbound-lane", "selection-refused", "raw-selection-mismatch", "raw-scan-mismatch", "zero-executions", "raw-failed", "identity",
+    "unbound-revision", "unbound-input", "unbound-lane", "selection-refused", "raw-selection-mismatch", "raw-scan-mismatch", "saved-join-only", "zero-executions", "raw-failed", "identity",
     "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet",
 }
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
@@ -3032,55 +3037,31 @@ def identity_gap(receipt, expected):
 LANE_FAULTS = (Crash, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RecursionError)
 
 
-def saved_refusals(evidence):
-    """The refusals of a lane's saved `credit.json`, for a lane no judge in this checkout derives: a missing file is
-    `missing-result`, and a value other than a list of objects that each carry a string `code` is `unbound-input`."""
-    if not (evidence / "credit.json").is_file():
-        return [{"code": "missing-result", "record": None, "reason": "no credit.json"}]
-    refusals = dict_of(read_json(evidence / "credit.json")).get("refusals")
-    if not isinstance(refusals, list) or not all(isinstance(r, dict) and isinstance(r.get("code"), str) for r in refusals):
-        return [{"code": "unbound-input", "record": None, "reason": "credit.json holds no list of refusals with a code each"}]
-    return refusals
-
-
-def quint_join_credit(catalog, inventory, receipt, evidence, revision):
-    """The refusals credit gives a quint receipt whose artifact holds the join's report and manifest alone: credit over
-    the saved receipt, which checks the digests it binds of report.json, pins.txt and quint-shards.json, and
-    `raw-failed` for a join report that refuses. The receipt must bind quint-shards.json, the manifest must be the
-    report's `shards` and name exactly the two shard artifacts of the receipt's run and attempt, and the receipt's
-    executed names and count must be the report's unblocked cases, or the lane is `unbound-input`. These compare the
-    join's own summaries with each other and read no shard run. The saved `credit.json` is left unread."""
-    unbound = []
-    try:
-        report = dict_of(read_json(evidence / "report.json"))
-        manifest = read_json(evidence / "quint-shards.json") if (evidence / "quint-shards.json").is_file() else None
-        ci = dict_of(receipt.get("ci"))
-        names = {f"quint-shard-{index}-{ci.get('GITHUB_RUN_ID')}-{ci.get('GITHUB_RUN_ATTEMPT')}" for index in (0, 1)}
-        cases = sorted(name for name, bounds in dict_of(report.get("cases")).items() if not (isinstance(bounds, dict) and "blocked" in bounds))
-        if "quint-shards.json" not in dict_of(receipt.get("inputs")):
-            unbound.append("the join's receipt binds no quint-shards.json")
-        elif not isinstance(manifest, dict) or manifest != report.get("shards") or set(manifest) != names:
-            unbound.append(f"quint-shards.json is not the report's manifest of the shards {sorted(names)}")
-        if report.get("credited") is True and (receipt.get("executed") != cases or receipt.get("executions") != len(cases)):
-            unbound.append("the join's receipt names other executed cases than its report.json credits")
-        judged = credit(catalog, receipt, "quint", None, revision, evidence, inventory)[1]
-    except LANE_FAULTS as error:
-        return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
-    refused = [] if report.get("credited") is True else [
-        {"code": "raw-failed", "record": None, "reason": "the join's report.json refuses its shards"}]
-    return refused + [{"code": "unbound-input", "record": None, "reason": reason} for reason in unbound] + judged
-
-
 @cache
 def quint_shards_uploaded():
     """Whether the committed workflow's `evidence-quint` upload carries the join's `shards/` directory, read from
     `.github/workflows/agent-checks.yml` in this checkout; a workflow whose upload step has another shape is a
-    `Crash`, which leaves the quint lane `unbound-input`."""
+    `Crash`."""
     found = re.search(r"evidence-quint-\$\{\{ github\.run_id\s*\}\}-\$\{\{ github\.run_attempt \}\}\n\s*path: \|\n((?:[ ]+\$\{\{[^\n]*\n)+)",
                       WORKFLOW.read_text())
     if found is None:
         raise Crash("the committed workflow holds no evidence-quint upload step of the shape this checkout reads")
     return "/shards" in found.group(1)
+
+
+# The refusal of a quint artifact that holds the join's saved report and manifest and no shard run to judge them from.
+SAVED_JOIN_ONLY = "saved-join-only"
+
+
+def saved_join_only(catalog):
+    """The ids, sorted, of the shape-valid quint records whose lane aggregation refuses as `SAVED_JOIN_ONLY` while the
+    committed workflow's `evidence-quint` upload leaves out `shards/`: every quint record that no external gate
+    withholds, and none once the upload carries the shard runs."""
+    if quint_shards_uploaded():
+        return []
+    records = [record for record in catalog.get("records", []) if check_shape(record) is None and record["job"] == "quint"]
+    blocked = quint_blocks({"records": records})
+    return sorted(record["id"] for record in records if record["id"] not in blocked)
 
 
 def recredit(select, catalog, inventory, receipt, evidence, expected):
@@ -3092,17 +3073,15 @@ def recredit(select, catalog, inventory, receipt, evidence, expected):
     receipt the derived one, or it is `unbound-input`; a refusing report.json therefore stays refused. Evidence that
     cannot be read or judged is the lane's own `unbound-input`, so the other lanes are still judged.
 
-    The quint lane follows the committed workflow, which the artifact cannot choose: while its `evidence-quint` upload
-    leaves out `shards/`, `quint_join_credit` judges the join's saved report and manifest, and once it carries them an
-    artifact without `shards/` is `unbound-input`. A lane of a job that no judge here derives keeps its saved
-    `credit.json` refusals as `saved_refusals` reads them."""
+    A quint artifact without `shards/` holds the join's saved report and manifest and no shard run to judge, and is
+    `SAVED_JOIN_ONLY`. A lane of a job that no judge here derives is `unbound-lane`. Neither reads the saved
+    `credit.json`."""
     job, module, revision = receipt.get("job"), receipt.get("module"), expected["revision"]
-    if job == "quint" and not quint_shards_uploaded():
-        return quint_join_credit(catalog, inventory, receipt, evidence, revision)
-    if job not in CHECKER_JOBS and job not in FUZZ and selection_args(job, module) is None:
-        return saved_refusals(evidence)
     if job == "quint" and not (evidence / QUINT_SHARDS).is_dir():
-        return [{"code": "unbound-input", "record": None, "reason": "the quint artifact holds no shards directory to judge"}]
+        return [{"code": SAVED_JOIN_ONLY, "record": None,
+                 "reason": "the quint artifact holds the join's saved report and manifest and no shards directory to judge"}]
+    if job not in CHECKER_JOBS and job not in FUZZ and selection_args(job, module) is None:
+        return [{"code": "unbound-lane", "record": None, "reason": f"no judge in this checkout derives the credit of job {job!r}"}]
     try:
         if job in CHECKER_JOBS:
             ci = {"GITHUB_RUN_ID": str(expected["run"]), "GITHUB_RUN_ATTEMPT": str(expected["attempt"])}
@@ -3441,9 +3420,13 @@ def main(argv=None):
         if args.command == "admit":
             intake, opened = intake_judgment(catalog, INTAKE)
             ratchet, listed = ratchet_judgment(catalog, CONTROL_LESS)
+            joined = saved_join_only(catalog)
+            if joined:
+                print(f"verify-receipts: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {len(joined)} "
+                      "records, because the evidence-quint upload carries no shard run", file=sys.stderr)
             return emit("admit", admission + intake + ratchet,
                         {"records": len(catalog.get("records", [])), "census_needs_kernel": reported,
-                         "control_less": listed, **opened})
+                         "control_less": listed, SAVED_JOIN_ONLY: joined, **opened})
         revision = args.revision or git_revision()
         if args.read_only and not (args.command == "credit" and args.receipt):
             parser.error("--read-only judges an imported receipt: it needs credit --receipt")

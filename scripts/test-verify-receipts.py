@@ -317,6 +317,7 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.admit(CATALOG, INVENTORY, JOBS), [])
         code, report = self.run_script("admit")
         self.assertEqual((code, report["refusals"], report["records"]), (0, [], len(CATALOG["records"])))
+        self.assertEqual(report[verify.SAVED_JOIN_ONLY], verify.saved_join_only(CATALOG))
         census, needs_kernel = verify.census_judgment(CATALOG, INVENTORY)
         self.assertEqual((census, report["census_needs_kernel"]), ([], needs_kernel))
         self.assertTrue(needs_kernel, "the census reports its needs-kernel obligations beside admission")
@@ -3275,56 +3276,44 @@ class CheckerRejudge(unittest.TestCase):
         (path / "credit.json").write_text(json.dumps({"refusals": []}))
         return path
 
-    def test_a_quint_join_credits_from_its_bound_report_while_the_workflow_uploads_no_shards(self):
-        path = self.quint_join()
-        shutil.rmtree(path / verify.QUINT_SHARDS)
-        self.assertFalse(verify.quint_shards_uploaded())
-        self.assertIsNone(self.entry("quint")["reason"])
-        report, receipt = read_json(path / "report.json"), read_json(path / "receipt.json")
-        (path / "report.json").write_text(json.dumps({**report, "credited": False}))
-        (path / "receipt.json").write_text(json.dumps({**receipt, "inputs": {**receipt["inputs"], "report.json": verify.sha256(path / "report.json")}}))
-        self.assertEqual("credit refused: ['raw-failed']", self.entry("quint")["reason"])
-        (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-        (path / "receipt.json").write_text(json.dumps(receipt))
-        (path / "quint-shards.json").write_text("{}\n")
-        self.assertEqual("credit refused: ['unbound-input']", self.entry("quint")["reason"])
-
-    def test_a_quint_join_binds_its_manifest_to_the_report_and_its_receipt_to_the_reports_cases(self):
-        """With every digest refreshed, a join whose receipt binds no manifest, whose manifest is empty or names
-        another attempt's shards, or whose receipt names more cases than its report credits is refused."""
-        path = self.quint_join()
-        shutil.rmtree(path / verify.QUINT_SHARDS)
-        report, receipt = read_json(path / "report.json"), read_json(path / "receipt.json")
-        manifest = (path / "quint-shards.json").read_text()
-        moved = {name.replace(f"-{RUN}-1", f"-{RUN}-2"): entry for name, entry in report["shards"].items()}
-        for name, manifest_text, report_text, edit, reason in (
-                ("no bound manifest", manifest, None, lambda r: r["inputs"].pop("quint-shards.json"), "binds no quint-shards.json"),
-                ("an empty manifest", "{}\n", None, lambda r: None, "is not the report's manifest"),
-                ("another attempt's shards", json.dumps(moved), json.dumps({**report, "shards": moved}), lambda r: None, "is not the report's manifest"),
-                ("an extra executed case", manifest, None, lambda r: r.update(executed=[*r["executed"], "extra"], executions=r["executions"] + 1),
-                 "other executed cases")):
-            with self.subTest(name):
-                (path / "quint-shards.json").write_text(manifest_text)
-                (path / "report.json").write_text(report_text or json.dumps(report, indent=2, sort_keys=True) + "\n")
-                changed = copy.deepcopy(receipt)
-                changed["inputs"].update({"quint-shards.json": verify.sha256(path / "quint-shards.json"),
-                                          "report.json": verify.sha256(path / "report.json")})
-                edit(changed)
-                refusals = verify.quint_join_credit(CATALOG, INVENTORY, changed, path, REVISION)
-                self.assertIn(reason, " | ".join(r["reason"] for r in refusals if r["code"] == "unbound-input"), refusals)
-
-    def test_a_quint_join_is_judged_from_its_shards_of_the_expected_run_once_the_workflow_uploads_them(self):
+    def test_a_quint_join_is_judged_from_the_shard_runs_of_the_expected_run(self):
+        """A quint join is judged from the shard runs its artifact holds, under the expected run and attempt whatever
+        run the aggregating process's environment names. A shard run whose exit differs from the run the saved join
+        report and manifest describe, one of another attempt, or one missing refuses the lane, though the report and
+        manifest still agree with each other."""
         path = self.quint_join()
         kept = {key: value for key, value in os.environ.items() if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        with mock.patch.object(verify, "quint_shards_uploaded", return_value=True), mock.patch.dict(os.environ, kept, clear=True):
+        with mock.patch.dict(os.environ, kept, clear=True):
             self.assertIsNone(self.entry("quint")["reason"])
             with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "8", "GITHUB_RUN_ATTEMPT": "1"}):
                 self.assertIsNone(self.entry("quint")["reason"])
-            shard = next((path / verify.QUINT_SHARDS).iterdir())
-            shard.rename(shard.with_name(shard.name.replace(f"-{RUN}-1", f"-{RUN}-2")))
-            self.assertIn("unbound-input", self.entry("quint")["reason"])
-            shutil.rmtree(path / verify.QUINT_SHARDS)
-            self.assertEqual("credit refused: ['unbound-input']", self.entry("quint")["reason"])
+            shard = path / verify.QUINT_SHARDS / f"quint-shard-0-{RUN}-1"
+            (shard / "quint.exit").write_text("1\n")
+            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
+            (shard / "quint.exit").write_text("0\n")
+            self.assertIsNone(self.entry("quint")["reason"])
+            moved = shard.with_name(shard.name.replace(f"-{RUN}-1", f"-{RUN}-2"))
+            shard.rename(moved)
+            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
+            shutil.rmtree(moved)
+            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
+
+    def test_a_quint_join_without_its_shard_runs_is_saved_join_only(self):
+        """A join artifact without `shards/` holds the join's saved report and manifest alone, which agree with each
+        other and with its receipt, and its lane is refused as `saved-join-only`. While the committed upload leaves
+        out `shards/`, `admit` reports every quint record no external gate withholds under that name, and none once
+        the upload carries them."""
+        path = self.quint_join()
+        shutil.rmtree(path / verify.QUINT_SHARDS)
+        entry = self.entry("quint")
+        self.assertFalse(entry["complete"], entry)
+        self.assertEqual((entry["complete"], entry["reason"]), (False, f"credit refused: ['{verify.SAVED_JOIN_ONLY}']"))
+        self.assertIn(verify.SAVED_JOIN_ONLY, verify.REFUSALS)
+        records = sorted({r["id"] for r in CATALOG["records"] if r["job"] == "quint"} - set(verify.quint_blocks(CATALOG)))
+        self.assertTrue(records)
+        for uploaded, listed in ((False, records), (True, [])):
+            with self.subTest(uploaded=uploaded), mock.patch.object(verify, "quint_shards_uploaded", return_value=uploaded):
+                self.assertEqual(verify.saved_join_only(CATALOG), listed)
 
 
 class QualifiedRejudge(unittest.TestCase):
@@ -3575,9 +3564,12 @@ class QualifiedRejudge(unittest.TestCase):
 
 def synthetic_checker_judge(job, module, evidence, revision, ci=None):
     """A checker judge over the evidence `Aggregate.checker_lane` writes: the receipt it derives is the lane's
-    `judged.json`, and the lane's `report.json` is its report when it credits exactly a completed judgment."""
-    judged = read_json(Path(evidence) / "judged.json")
-    return judged, read_json(Path(evidence) / "report.json") == {"credited": judged["completion"] == "completed"}
+    `judged.json`, and the lane's `report.json` is its report when it credits exactly a completed judgment, beside, for
+    quint, the join's `shards` and `cases`."""
+    judged, report = read_json(Path(evidence) / "judged.json"), read_json(Path(evidence) / "report.json")
+    if job == "quint":
+        report = {key: value for key, value in report.items() if key not in ("shards", "cases")}
+    return judged, report == {"credited": judged["completion"] == "completed"}
 
 
 class Aggregate(unittest.TestCase):
@@ -3598,7 +3590,8 @@ class Aggregate(unittest.TestCase):
     def checker_lane(self, path, job, module, executed, completion, attempt, executions):
         """Write a checker lane's synthetic evidence: a placeholder for each file the receipt binds, the report and
         `judged.json`, the receipt `synthetic_checker_judge` derives, which credits every record of the job and its
-        credited modules besides the `executed` names, and the same receipt as the lane's `receipt.json`."""
+        credited modules besides the `executed` names, and the same receipt as the lane's `receipt.json`. A quint lane
+        also holds an empty directory under `shards/` for each shard artifact its manifest names."""
         path.mkdir()
         files = verify.lane_evidence(job, module)
         for name in files:
@@ -3613,6 +3606,8 @@ class Aggregate(unittest.TestCase):
             # The join's report names its cases and the manifest of both shard artifacts of this run and attempt.
             shards = {f"quint-shard-{index}-{RUN}-{attempt}": {"cases": 1} for index in (0, 1)}
             (path / "quint-shards.json").write_text(json.dumps(shards))
+            for shard in shards:
+                (path / verify.QUINT_SHARDS / shard).mkdir(parents=True)
             (path / "report.json").write_text(json.dumps({"credited": completion == "completed", "shards": shards,
                                                           "cases": {name: {} for name in names}}))
         inputs = {str(committed.relative_to(ROOT)): verify.sha256(committed)
@@ -4072,24 +4067,28 @@ class Aggregate(unittest.TestCase):
                 path.write_text(json.dumps(value))
                 self.assertIn("evidence-workspace-7-1 is left unread", self.verdict()[1]["workspace"]["reason"])
 
-    def test_a_saved_credit_that_holds_no_list_of_refusals_is_its_lanes_unbound_input(self):
-        """A lane whose credit aggregation reads from `credit.json`, one of a job no judge in this checkout derives, is
-        complete only on a `refusals` list that is empty. A document of another shape, an empty mapping in the list's
-        place included, is that lane's `unbound-input`, and a missing file its `missing-result`."""
+    def test_a_lane_of_a_job_no_judge_derives_is_unbound_lane_whatever_its_saved_credit_holds(self):
+        """No credited workflow job and no lane an event selects lacks a judge in this checkout, and a lane of a job
+        without one is `unbound-lane` at aggregation: its saved `credit.json` is left unread, one that credits
+        included."""
+        select = verify.load_select_tests()
+        lanes = [(job, module) for job, declared in JOBS.items() if declared["credit"]
+                 for module in verify.modules_of(job, self.INVENTORY)]
+        lanes += [key for event in verify.EVENT_HEAVY for key in verify.lane_domains(event, self.INVENTORY) if key[0] != "barriers"]
+        self.assertEqual([key for key in lanes if key[0] not in verify.CHECKER_JOBS and key[0] not in verify.FUZZ
+                          and verify.selection_args(*key) is None], [])
         path = self.lanes / "evidence-other-7-1"
         path.mkdir()
-        shapes = ({"refusals": {}}, {"refusals": None}, {"refusals": "x"}, {"refusals": [7]}, {"refusals": [{"reason": "x"}]},
-                  {"refusals": [{"code": 7}]}, {"refusals": [{"code": []}]}, {}, [], [1], "x", 7, None, True, False, 0)
-        for value in shapes:
-            with self.subTest(value=value):
-                (path / "credit.json").write_text(json.dumps(value))
-                self.assertEqual([r["code"] for r in verify.saved_refusals(path)], ["unbound-input"])
-        (path / "credit.json").write_text(json.dumps({"refusals": [{"code": "raw-failed", "reason": "x"}]}))
-        self.assertEqual([r["code"] for r in verify.saved_refusals(path)], ["raw-failed"])
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
-        self.assertEqual(verify.saved_refusals(path), [])
-        (path / "credit.json").unlink()
-        self.assertEqual([r["code"] for r in verify.saved_refusals(path)], ["missing-result"])
+        receipt = {"job": "other", "module": None, "completion": "completed", "executed": ["x"], "executions": 1,
+                   "revision": REVISION, "ci": {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}}
+        for saved in ({"refusals": []}, None):
+            with self.subTest(saved=saved):
+                if saved is not None:
+                    (path / "credit.json").write_text(json.dumps(saved))
+                else:
+                    (path / "credit.json").unlink()
+                refusals = verify.recredit(select, CATALOG, self.INVENTORY, receipt, path, expected())
+                self.assertEqual([r["code"] for r in refusals], ["unbound-lane"], refusals)
 
     def test_an_advisory_lane_reports_its_gap_without_holding_the_gate(self):
         def repeated():
@@ -4370,16 +4369,25 @@ class Aggregate(unittest.TestCase):
         self.assertIn("ran out before the artifact was read", lanes["workspace"]["reason"])
 
     def test_a_reshaped_quint_upload_step_or_a_linked_collection_is_refused(self):
-        """The quint trust rule is read from the committed upload step and fails closed when that step has another
-        shape; a lane collection that is itself a link is refused before any artifact is listed."""
+        """The quint upload rule is read from the committed upload step, as true where the step's path list holds
+        the join's `shards` directory and as false where it leaves the directory out, and fails closed when that step
+        has another shape; a lane collection that is itself a link is refused before any artifact is listed."""
         workflow = Path(self.tmp.name) / "agent-checks.yml"
-        workflow.write_text("jobs: {}\n")
-        verify.quint_shards_uploaded.cache_clear()
         self.addCleanup(verify.quint_shards_uploaded.cache_clear)
-        with mock.patch.object(verify, "WORKFLOW", workflow), self.assertRaises(verify.Crash):
-            verify.quint_shards_uploaded()
+        last, shards = (f"            ${{{{ steps.prepare.outputs.path }}}}/{name}\n" for name in ("quint-shards.json", "shards"))
+        without = verify.WORKFLOW.read_text().replace(shards, "")
+        self.assertEqual(without.count(last), 1)
+        for text, uploaded in (("jobs: {}\n", None), (without, False), (without.replace(last, last + shards), True)):
+            workflow.write_text(text)
+            verify.quint_shards_uploaded.cache_clear()
+            with self.subTest(uploaded=uploaded), mock.patch.object(verify, "WORKFLOW", workflow):
+                if uploaded is None:
+                    with self.assertRaises(verify.Crash):
+                        verify.quint_shards_uploaded()
+                else:
+                    self.assertIs(verify.quint_shards_uploaded(), uploaded)
         verify.quint_shards_uploaded.cache_clear()
-        self.assertFalse(verify.quint_shards_uploaded())
+        self.assertIn(verify.quint_shards_uploaded(), (False, True))
         linked = Path(self.tmp.name).parent / f"{Path(self.tmp.name).name}-linked"
         self.addCleanup(linked.unlink)
         linked.symlink_to(self.lanes)
