@@ -104,8 +104,9 @@ pub(crate) enum Action {
         commit: bool,
     },
     /// The next owner-process incarnation of each scoped host, a restart or a takeover, takes the arm: on its first
-    /// write of the shard record for a write arm, which is a restart's bump and a takeover's compare-and-swap, and
-    /// on its first shard-record read for a read arm.
+    /// write of the shard record for a write arm, which is a restart's bump and a takeover's compare-and-swap, on its
+    /// first shard-record read for a stale read arm, and on its second shard-record read, a restart's step-1 read
+    /// after its role read, for `Arm::Unavailable`.
     RestartArm(Arm),
     /// The planned handoff of the shard at this cell index: its serving owner withdraws for a planned exit and the
     /// transfer to its named standby commits (`Fleet::hand_off`). With `ended`, the standby's attach ends after the

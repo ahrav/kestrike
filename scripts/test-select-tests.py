@@ -273,13 +273,14 @@ ROW_LINES = {
                         "actor-replay-siblings root 1", "declared-two-held root 1", "declared-two-held-control root 1",
                         "declared-three root 1", "declared-three-control root 1",
                         "isolated-old-owner root 2", "old-host-returns root 2", "successor-stopped-before-preempt root 2", "successor-stopped-after-preempt root 2", "third-host-recovery root 2", "deposed-stale-view root 1", "deposed-stale-view root 2", "deposed-fence-control root 1", "successive-controls root 1",
-                        "rerun-and-retake-controls root 1")),
+                        "rerun-and-retake-controls root 1",
+                        "restart-record-read-fails root 1", "restart-record-read-fails root 2", "record-read-control root 1")),
         *(f"fleet: scheduled repair-and-host {kind}-{call}-{ending} root 1: pass"
           for kind in ("enroll", "fresh")
           for index, call in enumerate(("reserve", "record", "attach", "enroll", "designate"))
           for at, ending in enumerate(("acknowledged", "committed", "lost"))
           if not (at == index % 3 and (kind == "fresh") == (index % 2 == 1))),
-        "fleet: scheduled repair-and-host: 87 checks and 25 crash cells passed",
+        "fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed",
         *(f"fleet: scheduled roots-and-replays {check}: pass"
           for check in ("restarts-six root 2", "restarts-six root 3", "host-loss root 2", "host-loss-replay root 3",
                         "repair-replay root 1", "impaired-replay root 1", "hostile-profiles root 1")),
@@ -301,7 +302,7 @@ ROW_LINES = {
           for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
           for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 121 sets passed, 1 not run, 23 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 121 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -1917,7 +1918,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 319)
+        self.assertEqual(len(scheduled), 322)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -1934,7 +1935,7 @@ class SelectTests(unittest.TestCase):
             ("a short zone count", [line.replace("zone: 37 checks", "zone: 36 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
-            ("a short repair count", [line.replace("host: 87 checks", "host: 86 checks") for line in scheduled],
+            ("a short repair count", [line.replace("host: 90 checks", "host: 89 checks") for line in scheduled],
              f"missing witness {witnesses[2]!r}"),
             ("a skipped declared-hold control", [line for line in scheduled if " declared-three-control " not in line],
              "skipped members ['repair-and-host declared-three-control root 1']"),

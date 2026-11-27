@@ -1025,7 +1025,9 @@ fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
         )
     });
     script.extend(window);
-    if let Some(arm) = cell.arm() {
+    let unavailable = crate::storage::store::sim::Arm::Unavailable;
+    let record_read = (cell == Cell::RecordReadFails).then_some(unavailable);
+    if let Some(arm) = cell.arm().or(record_read) {
         script.push(Episode {
             trigger: Trigger::When(acknowledged),
             scope: vec![FAULTED],
@@ -1039,12 +1041,12 @@ fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
     // in the lost-write cell, runs again only when a stalled device clears: in those cells the host crashes at the
     // heal and returns one round later. When the unknown bump committed, its boot runs the held restart's next
     // incarnation; in the other two cells the standby has taken the shard over inside the window, and the boot runs
-    // no restart of it.
+    // no restart of it. A failed step-1 record read ends its incarnation `Rerun::Records` as a failed role read does.
     match cell {
         Cell::Unknown { .. } | Cell::LostWrite => {
             script.push(down(Trigger::When(restart_healed), 1))
         }
-        Cell::Outage | Cell::Latency | Cell::StaleCurrentRead => {}
+        Cell::Outage | Cell::Latency | Cell::StaleCurrentRead | Cell::RecordReadFails => {}
     }
     script
 }
@@ -1586,6 +1588,7 @@ pub(crate) const RERUN_AFTER_REFUSED_READ: &str = "witness rerun-after-refused-r
 pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
 pub(crate) const DEPOSED_FENCED: &str = "witness deposed-fenced missing";
+pub(crate) const RERUN_AFTER_REFUSED_RECORDS: &str = "witness rerun-after-refused-records missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -4314,6 +4317,9 @@ impl<'c> Fleet<'c> {
                 return Ok(());
             }
         };
+        // The takeover's preempt, or the lineage restart's after a refused takeover, fenced the deposed tenure: its
+        // `Fenced` step precedes every turn the fleet runs from here.
+        self.fence_committed(at, member);
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
             self.deposed.push((at, self.cells[at].holder));

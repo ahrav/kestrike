@@ -2433,7 +2433,9 @@ class LaneCancellation(unittest.TestCase):
                                 "dependency-fault-scenarios-pass-on-their-scheduled-roots",
                                 "successive-owner-scenarios-pass-on-their-scheduled-roots",
                                 "a-deposed-tenure-acting-on-its-last-record-view-meets-its-successors-page-fence-and-acknowledges-nothing",
-                                "a-refused-restart-rerun-and-a-repeated-nomination-fail-their-rules-when-dropped"]),
+                                "a-refused-restart-rerun-and-a-repeated-nomination-fail-their-rules-when-dropped",
+                                "a-restart-whose-step-one-record-read-fails-is-rerun-by-the-fleet-and-serves",
+                                "a-takeovers-fenced-step-precedes-every-turn-after-its-compare-and-swap"]),
         }
         for lane, (command, title, obligations) in expected.items():
             with self.subTest(lane=lane):

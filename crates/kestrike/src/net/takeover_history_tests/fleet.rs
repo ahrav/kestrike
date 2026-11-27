@@ -2323,6 +2323,9 @@ struct Cell {
     )>,
     /// While a rerun's restart runs, the round its tenure ended, which the recovery's rounds count from.
     rerun_from: Option<u64>,
+    /// The tenure whose `Fenced` step a takeover emitted where its compare-and-swap committed, until its bring-up
+    /// starts (`Fleet::fence_committed`, `Fleet::rise`).
+    fenced: Option<Tenure>,
     /// The object of each GET offered to the shard during another shard's recovery.
     requested: Vec<u8>,
     /// The member whose attach and enrolled pair the seeded volume record holds beside the owner's and the standby's.
@@ -2490,6 +2493,7 @@ impl Cell {
             unmodeled_waits: Vec::new(),
             waiting: None,
             rerun_from: None,
+            fenced: None,
             requested: Vec::new(),
             third: third.map(|(member, record)| (member, record.pair(), Stored(Ok(record)))),
             seeded_standby: seed.standby,

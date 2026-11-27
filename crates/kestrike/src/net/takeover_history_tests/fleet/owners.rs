@@ -509,9 +509,29 @@ pub(super) enum Then {
 }
 
 impl Fleet<'_> {
+    /// Emits the `Fenced` step of the tenure that `member`'s takeover of cell `at` acquired, at the shard record's
+    /// generation and attempt count once its compare-and-swap committed and its preempt returned. Every turn the
+    /// fleet runs after it, the deposed tenure's included, comes after the successor's fence in the volume's steps,
+    /// and [`Fleet::rise`] starts that tenure without a second `Fenced` step.
+    pub(super) fn fence_committed(&mut self, at: usize, member: usize) {
+        let record = self.record_now(at);
+        assert_eq!(
+            record.owner, self.topology.members[member].host,
+            "the committed takeover's record names its host"
+        );
+        let tenure = Tenure {
+            g: record.generation.get(),
+            a: u64::from(record.attempts) * 2,
+        };
+        let cell = &mut self.cells[at];
+        cell.world.fence_tenure(tenure);
+        cell.fenced = Some(tenure);
+    }
+
     /// Starts the tenure `recover` returned through `host::serve::start_up` and puts it into `live[at]` with its
-    /// bring-up rising, emitting its `Fenced` step. Returns the tenure, or `None` when the bring-up ended before the
-    /// owner's first poll, which is the cell's blocker.
+    /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
+    /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
+    /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker.
     pub(super) fn rise<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -556,6 +576,7 @@ impl Fleet<'_> {
             nonce,
         );
         cell.blocked = false;
+        let fenced = cell.fenced.take();
         let owner = match started {
             Ok(owner) => owner,
             Err(unbrought) => {
@@ -565,7 +586,10 @@ impl Fleet<'_> {
         };
         let target = owner.tenure().target();
         let tenure = tenure_at(target);
-        cell.world.fence_tenure(tenure);
+        match fenced {
+            Some(fenced) => assert_eq!(fenced, tenure, "the committed takeover's tenure starts"),
+            None => cell.world.fence_tenure(tenure),
+        }
         let host = self.topology.members[cell.holder].host;
         self.activations.push((at, tenure, host));
         cell.world.served += 1;

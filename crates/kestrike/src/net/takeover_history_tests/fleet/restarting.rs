@@ -1,6 +1,7 @@
 //! The owner-process incarnations of the restart, takeover and successive cells. A restart cell ([`Cell`]) crashes H3
 //! and faults the store requests of its owner process while it restarts s3: an outage, latency, a bump whose reply is
-//! unknown and whose write committed or was lost, or a store-kill arm. A takeover cell ([`Takeover`]) crashes H0 and
+//! unknown and whose write committed or was lost, a store-kill arm, or a step-1 record read that is unavailable after
+//! the role read passed. A takeover cell ([`Takeover`]) crashes H0 and
 //! faults H5's takeover of H0's third shard the same ways. Each run of a host's owner process for a shard, a restart
 //! or a takeover, sends its store requests through the host's owner actor ([`owner_actor`]), and [`RestartLog`] holds
 //! one [`Incarnation`] for each run: the requests it sent by key, the reservation commands it logged and how it
@@ -46,11 +47,15 @@ pub(crate) enum Cell {
     LostWrite,
     /// Store-kill arm: the restart's first shard-record read returns the record's version before the last.
     StaleCurrentRead,
+    /// The restart's role read passes and its step-1 shard-record read is unavailable (`Arm::Unavailable` on the
+    /// second shard-record read of the owner process): `host::recover` refuses with `Check::Records`, and the fleet
+    /// reruns the process.
+    RecordReadFails,
 }
 
 impl Cell {
-    /// The store window the cell's script fires over its owner actor, `None` for the cell whose fault is its arm
-    /// alone.
+    /// The store window the cell's script fires over its owner actor, `None` for the two cells whose fault is their
+    /// arm alone.
     pub(crate) fn window(self) -> Option<super::faults::Action> {
         use super::faults::Action;
         match self {
@@ -58,17 +63,18 @@ impl Cell {
             Self::Latency => Some(Action::Latency(super::degraded::LATENCY_ROUNDS)),
             Self::Unknown { commit } => Some(Action::Unknown { commit }),
             Self::LostWrite => Some(Action::Unknown { commit: false }),
-            Self::StaleCurrentRead => None,
+            Self::StaleCurrentRead | Self::RecordReadFails => None,
         }
     }
 
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Outage,
         Self::Latency,
         Self::Unknown { commit: true },
         Self::Unknown { commit: false },
         Self::LostWrite,
         Self::StaleCurrentRead,
+        Self::RecordReadFails,
     ];
 
     pub(crate) fn code(self) -> u8 {
@@ -79,6 +85,7 @@ impl Cell {
             Self::Unknown { commit: false } => 3,
             Self::LostWrite => 4,
             Self::StaleCurrentRead => 5,
+            Self::RecordReadFails => 6,
         }
     }
 
@@ -90,6 +97,7 @@ impl Cell {
             Self::Unknown { commit: false } => "restart-unknown-lost",
             Self::LostWrite => "restart-lost-write",
             Self::StaleCurrentRead => "restart-stale-current-read",
+            Self::RecordReadFails => "restart-record-read-fails",
         }
     }
 
@@ -100,6 +108,11 @@ impl Cell {
             Self::StaleCurrentRead => Some(Arm::StaleCurrentRead),
             _ => None,
         }
+    }
+
+    /// Whether the cell's script fires a store window over H3's owner process ([`Cell::window`]).
+    pub(crate) fn windowed(self) -> bool {
+        self.window().is_some()
     }
 }
 
@@ -272,10 +285,12 @@ pub(crate) fn class_of(refusal: RecoveryRefusal) -> (Option<RecoveryCheck>, Opti
 }
 
 /// A reach of the shared store that gives one request a store arm: `arm` holds a key, whether the request is a
-/// write, and the arm, and the first request of that key and kind takes it. Every other request passes.
+/// write, and the arm. The first `pass` requests of that key and kind pass, and the next one takes the arm. Every
+/// other request passes.
 pub(crate) struct OnKey {
     pub(crate) inner: Shared,
     pub(crate) arm: Option<(Key, bool, Arm)>,
+    pub(crate) pass: u32,
 }
 
 impl OnKey {
@@ -288,6 +303,10 @@ impl OnKey {
         let Some((_, _, arm)) = taken else {
             return request(&mut self.inner);
         };
+        if self.pass > 0 {
+            self.pass -= 1;
+            return request(&mut self.inner);
+        }
         self.arm = None;
         let before = self.inner.arm_next(arm);
         let reply = request(&mut self.inner);
@@ -400,7 +419,8 @@ impl Fleet<'_> {
     /// The store of `member`'s owner process for cell `at`: its requests count under the member's owner actor and,
     /// outside that reach, under the host's index. The call takes the member's pending arm (`Faults::restart_arms`)
     /// and aims it at cell `at`'s shard record, so the first store opened for the member after the arm's episode
-    /// carries it, whatever run opens it.
+    /// carries it, whatever run opens it. An unavailable arm passes the first shard-record read, the role read of
+    /// `host::survey`, and takes the second, the step-1 read of `host::recover`.
     pub(super) fn owner_store(
         &mut self,
         member: usize,
@@ -408,16 +428,18 @@ impl Fleet<'_> {
     ) -> crate::storage::store::sim::Faulted<crate::storage::store::sim::Faulted<OnKey>> {
         let arm = self.faults.restart_arms.remove(&member).map(|arm| {
             let key = Key::Shard(self.cells[at].placement.shard);
-            (
-                key,
-                !matches!(arm, Arm::StaleCurrentRead | Arm::StaleRead),
+            let read = matches!(
                 arm,
-            )
+                Arm::StaleCurrentRead | Arm::StaleRead | Arm::Unavailable
+            );
+            (key, !read, arm)
         });
+        let pass = u32::from(matches!(arm, Some((_, _, Arm::Unavailable))));
         let owner = crate::storage::store::sim::Faulted {
             inner: OnKey {
                 inner: self.store.clone(),
                 arm,
+                pass,
             },
             actor: owner_actor(member),
             faults: self.faults.store.clone(),

@@ -2835,7 +2835,8 @@ fn each_successive_cell_has_its_own_identity_and_name() {
 /// The planted controls, one live run for each successive rule: a competing write the store's `DoubleWin` arm
 /// commits beside the winner's, a deposed device whose commands meet no Reservation Conflict, a preempt that keeps the
 /// deposed registration, a Report the table logs after each refused incarnation, an activation of the stopped
-/// takeover's tenure, and a retained entry dropped before each successor's sweep.
+/// takeover's tenure, and a retained entry dropped before each successor's sweep. The deposed device's successful
+/// write also fails the ownership monitor's O1 ([`stale_effect_is_after_the_fence`]).
 pub(super) fn successive_controls_on(root: u64) {
     let returning = Config::successive(root, Cell::Returning);
     let isolated = Config::successive(root, Cell::Isolated);
@@ -2897,5 +2898,21 @@ pub(super) fn successive_controls_on(root: u64) {
             .successive_cell()
             .expect("a successive cell");
         assert_eq!(judged(&report), Some(rule), "{} {plant:?}", cell.name());
+        if plant == Plant::StaleDeviceEffect {
+            stale_effect_is_after_the_fence(&report);
+        }
     }
+}
+
+/// The ownership monitor's reading of the `StaleDeviceEffect` control: the deposed tenure's FILL write, which the
+/// device executes once the plant drops the Reservation Conflict script, follows its successor's `Fenced` step, which
+/// the takeover emits where its compare-and-swap committed, so the shard's history fails O1 and the retained-set
+/// verdict names it.
+fn stale_effect_is_after_the_fence(report: &Report) {
+    assert_eq!(
+        report.verdicts.retained.rule(),
+        Some(crate::oracle::ownership::O1),
+        "{:?}",
+        report.verdicts.retained
+    );
 }

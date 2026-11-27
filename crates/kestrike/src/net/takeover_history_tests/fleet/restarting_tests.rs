@@ -688,6 +688,149 @@ pub(super) fn kill_cells_on(root: u64) {
     }
 }
 
+/// The restart cell whose step-1 record read fails after the role read passed, run by the scheduled aggregate on roots
+/// 1 and 2: H3's first restart after its return reads its role, then `host::recover` refuses at step 1's shard-record
+/// read (`Check::Records`), which `host::recover::restart_exit` ends `Exit::Rerun(Rerun::Records)`; the fleet's rerun
+/// one round later restarts s3 and serves. The altered reports fail the rerun rule's clauses and the cell's witness.
+pub(super) fn restart_record_read_fails_on(root: u64) {
+    let report = passing(&Config::restart(root, Cell::RecordReadFails));
+    let [refused, restarted] = incarnations(&report) else {
+        panic!(
+            "a refused restart and its rerun: {:?}",
+            incarnations(&report)
+        );
+    };
+    assert_eq!(
+        refused.ending,
+        Ending::Refused {
+            check: Some(RecoveryCheck::Records),
+            store: Some(StoreClass::Unavailable),
+            held: None,
+        }
+    );
+    assert_eq!(refused.commands, Vec::<&str>::new());
+    // The role read and step 1 each read the volume record and then the shard record; step 1's shard-record read took
+    // the arm.
+    assert_eq!(
+        records_sent(&report, refused),
+        [(2, 0), (2, 0)],
+        "{refused:?}"
+    );
+    assert_eq!(report.degraded.restarts.boots.len(), 1, "one return of H3");
+    assert_eq!(report.hosts.refused_reruns, 1);
+    assert_eq!(report.hosts.rerun_dropped, 0);
+    assert_eq!(restarted.round, refused.round + 1);
+    assert_eq!(restarted.from, refused.from);
+    let tenure = served(restarted).expect("the rerun serves");
+    assert_eq!(tenure.a, 2 * (u64::from(restarted.from) + 1));
+    assert_eq!(activated(&report), [tenure]);
+    assert_eq!(restarted.commands, ["report", "preempt", "report"]);
+    assert_eq!(
+        records_sent(&report, restarted),
+        [(4, 0), (2, 1)],
+        "{restarted:?}"
+    );
+    let shard = &report.shards[hosts::FAULTED];
+    assert!(shard.blockers.iter().any(|blocker| blocker == "Records"));
+    let witnesses = oracles::restart_witnesses(&report, Cell::RecordReadFails);
+    assert_eq!(witnesses, [(true, hosts::RERUN_AFTER_REFUSED_RECORDS)]);
+    assert_eq!(judged(&report), None);
+    let rule = |alter: fn(&mut Report)| {
+        let mut altered = report.clone();
+        alter(&mut altered);
+        judged(&altered)
+    };
+    // The rerun dropped from the log, and the tenure it activated with it.
+    assert_eq!(
+        rule(|r| {
+            r.degraded.restarts.incarnations.truncate(1);
+            retotal(r);
+            let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+            let mut seen = false;
+            (r.evidence.activations)
+                .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
+        }),
+        Some(oracles::RESTART_RERUN)
+    );
+    assert_eq!(
+        rule(|r| {
+            let round = r.degraded.restarts.incarnations[1].round;
+            r.degraded.restarts.boots.push(round);
+        }),
+        Some(oracles::RESTART_RERUN)
+    );
+    assert_eq!(
+        rule(|r| r.hosts.refused_reruns = 0),
+        Some(oracles::RESTART_RERUN)
+    );
+    assert_eq!(
+        rule(|r| r.degraded.restarts.incarnations[0].commands.push("report")),
+        Some(oracles::RESTART_DEVICE)
+    );
+    let witness = |alter: fn(&mut Report)| {
+        let mut altered = report.clone();
+        alter(&mut altered);
+        oracles::restart_witnesses(&altered, Cell::RecordReadFails)
+    };
+    let unreached = [(false, hosts::RERUN_AFTER_REFUSED_RECORDS)];
+    assert_eq!(
+        witness(|r| r.degraded.restarts.incarnations[1].ending = Ending::Waits),
+        unreached
+    );
+    assert_eq!(witness(|r| r.hosts.refused_reruns = 0), unreached);
+    assert_eq!(
+        witness(|r| {
+            let round = r.degraded.restarts.incarnations[1].round;
+            r.degraded.restarts.boots.push(round);
+        }),
+        unreached
+    );
+    assert_eq!(
+        witness(|r| {
+            r.degraded.restarts.incarnations[0].ending = Ending::Unread {
+                store: StoreClass::Unavailable,
+            }
+        }),
+        unreached
+    );
+    // Both incarnations belong to another shard, so the faulted shard has no refused restart and no rerun.
+    assert_eq!(
+        witness(|r| {
+            for of in &mut r.degraded.restarts.incarnations {
+                of.shard += 1;
+            }
+        }),
+        unreached
+    );
+}
+
+/// The live control of the record-read cell, run by the scheduled aggregate on root 1: with each rerun of a refused
+/// restart dropped (plant `DroppedRerun`), the restart that step 1's failed record read refused has no next
+/// incarnation, s3 is never restarted, and the run fails [`oracles::RESTART_RERUN`] by its clause for a cell with no
+/// store window.
+pub(super) fn record_read_control_on(root: u64) {
+    let report = planted(
+        Config::restart(root, Cell::RecordReadFails),
+        Plant::DroppedRerun,
+        0,
+    );
+    assert_eq!(judged(&report), Some(oracles::RESTART_RERUN));
+    let [refused] = incarnations(&report) else {
+        panic!("one refused restart: {:?}", incarnations(&report));
+    };
+    assert_eq!(
+        refused.ending.clone(),
+        Ending::Refused {
+            check: Some(RecoveryCheck::Records),
+            store: Some(StoreClass::Unavailable),
+            held: None,
+        }
+    );
+    assert!(report.hosts.rerun_dropped >= 1);
+    assert_eq!(report.hosts.refused_reruns, 0);
+    assert_eq!(activated(&report), Vec::<Tenure>::new());
+}
+
 #[test]
 fn a_dropped_bump_and_a_stale_current_read_end_the_restart_in_a_regression_that_mints_nothing() {
     kill_cells_on(1);
@@ -1120,6 +1263,7 @@ fn a_restart_kill_arm_takes_only_the_first_request_of_its_key_and_kind() {
     let mut armed = OnKey {
         inner: store.clone(),
         arm: Some((key, true, Arm::LostWrite)),
+        pass: 0,
     };
     assert!(matches!(armed.read(&key), Ok(None)));
     assert!(matches!(
@@ -1131,6 +1275,36 @@ fn a_restart_kill_arm_takes_only_the_first_request_of_its_key_and_kind() {
     assert!(armed.arm.is_none());
     assert!(matches!(armed.write(&key, &write), Outcome::Committed(_)));
     assert!(store.0.borrow().current(&key).is_some());
+}
+
+#[test]
+fn a_restart_record_arm_passes_the_role_read_and_takes_the_second_shard_record_read() {
+    use super::restarting::OnKey;
+    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::{Outcome, Store, Write};
+    let store = Shared::new();
+    let shard = crate::net::ownership::Shard::new(1).expect("a shard");
+    let key = Key::Shard(shard);
+    let write = Write::Create(b"v1".to_vec());
+    assert!(matches!(
+        store.clone().write(&key, &write),
+        Outcome::Committed(_)
+    ));
+    let mut armed = OnKey {
+        inner: store.clone(),
+        arm: Some((key, false, Arm::Unavailable)),
+        pass: 1,
+    };
+    assert!(matches!(
+        armed.write(&key, &write),
+        Outcome::NotCommitted(_)
+    ));
+    assert!(matches!(armed.read(&Key::Page(shard, 0)), Ok(None)));
+    assert!(matches!(armed.read(&key), Ok(Some(_))));
+    assert!(armed.arm.is_some());
+    assert!(armed.read(&key).is_err());
+    assert!(armed.arm.is_none());
+    assert!(matches!(armed.read(&key), Ok(Some(_))));
 }
 
 #[test]

@@ -2817,10 +2817,9 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
     let log = &report.degraded.restarts;
     let actor = owner_actor(super::hosts::FAULTED);
     let (window, scripted) = owner_window(report, super::hosts::FAULTED, cell.window());
-    let windowed = !matches!(cell, Cell::StaleCurrentRead);
     let during = window.and_then(|window| window.during());
     let restarts = own_restarts(report);
-    if restarts.is_empty() || !scripted || windowed && during.is_none() {
+    if restarts.is_empty() || !scripted || cell.windowed() && during.is_none() {
         return Some(fail(RESTART_UNJUDGED, cell.name()));
     }
     // The latency cell's owner process runs one incarnation, its restart.
@@ -2922,6 +2921,7 @@ pub(crate) fn restart_verdict(report: &super::Report) -> Option<Verdict> {
 /// read ended, each with exactly its two role reads.
 /// In the outage cell, also an incarnation after the heal that served as the fleet's rerun of a failed record read
 /// one round earlier, with no return of its host between them, and a counted rerun (`rerun-after-refused-read`).
+/// Under the failed step-1 record read, [`records_rerun`] checks the `rerun-after-refused-records` witness.
 pub(crate) fn restart_witnesses(
     report: &super::Report,
     cell: super::restarting::Cell,
@@ -2947,7 +2947,7 @@ pub(crate) fn restart_witnesses(
     let tenure = |of: &super::restarting::Incarnation| opened(report, of);
     let superseded = superseding(report, &restarts, during.as_ref()).is_some();
     let mut witnesses = Vec::new();
-    if cell != Cell::StaleCurrentRead {
+    if cell.windowed() {
         witnesses.push((healed(&report.degraded), FAULT_HEALED));
     }
     match cell {
@@ -3007,6 +3007,12 @@ pub(crate) fn restart_witnesses(
             let mut regressed = regressed.peekable();
             let regressed = regressed.peek().is_some() && regressed.all(|of| role_reads(of));
             witnesses.push((regressed, RESTART_REGRESSED));
+        }
+        Cell::RecordReadFails => {
+            witnesses.push((
+                records_rerun(report),
+                super::hosts::RERUN_AFTER_REFUSED_RECORDS,
+            ));
         }
     }
     if matches!(cell, Cell::Outage | Cell::Unknown { commit: true }) {
@@ -4336,9 +4342,18 @@ pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's resta
 pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
 
 /// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
-/// incarnation `Exit::Rerun(Rerun::Records)` as production's `restart_exit` ends one whose record read failed.
+/// incarnation `Exit::Rerun(Rerun::Records)` as production's `restart_exit` ends one whose record read failed, or
+/// `host::recover` refused at its step-1 record read (`RecoveryCheck::Records`).
 fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
-    matches!(incarnation.ending, super::restarting::Ending::Unread { .. })
+    use super::restarting::Ending;
+    matches!(
+        incarnation.ending,
+        Ending::Unread { .. }
+            | Ending::Refused {
+                check: Some(crate::failover::report::RecoveryCheck::Records),
+                ..
+            }
+    )
 }
 
 /// The rerun judgment of a restart cell, by [`RESTART_RERUN`], over the incarnations of the faulted shard in its
@@ -4503,4 +4518,31 @@ fn retake_verdict(
         (refused.host, None, &retake.commands),
     ];
     (attempts != expected).then(|| fail(TAKEOVER_RETAKEN, format!("{attempts:?}")))
+}
+
+/// Whether a restart that `host::recover` refused at its step-1 record read was rerun and served, over the cell's own
+/// incarnations ([`own_restarts`]): one ended `Refused` with `RecoveryCheck::Records`, the next one returned a tenure
+/// with no return of the host (`RestartLog::boots`) after the refused one's round and at or before its own, and the
+/// fleet counted a rerun (`HostLog::refused_reruns`).
+fn records_rerun(report: &super::Report) -> bool {
+    use super::restarting::Ending;
+    use crate::failover::report::RecoveryCheck;
+    let boots = &report.degraded.restarts.boots;
+    let restarts = own_restarts(report);
+    let rerun = (restarts.iter().enumerate()).any(|(index, refused)| {
+        let records = matches!(
+            refused.ending,
+            Ending::Refused {
+                check: Some(RecoveryCheck::Records),
+                ..
+            }
+        );
+        let next = restarts.get(index + 1);
+        let served = next.filter(|next| matches!(next.ending, Ending::Tenure { .. }));
+        let returned = |next: &super::restarting::Incarnation| {
+            (boots.iter()).any(|&boot| refused.round < boot && boot <= next.round)
+        };
+        records && served.is_some_and(|next| !returned(next))
+    });
+    rerun && report.hosts.refused_reruns > 0
 }

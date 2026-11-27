@@ -1552,10 +1552,11 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// on root 2 (outage, latency, the unknown swap that committed) and the unknown swap that did not commit on roots 1
 /// and 2; the live planted controls of the restart and the takeover cells on root 1. The five successive-owner cells
 /// on root 2 with their live planted controls on root 1, the deposed-stale-view cell on roots 1 and 2 with its
-/// DroppedFence control on root 1, and the live controls of the rerun and retake rules on root 1. Then, on root 1,
-/// the four store-result cells of the serving duties the fast tier leaves out; on root 2, every store-result cell and
-/// both regressed reads; and on root 1 the 25 enrollment crash cells the fast tier leaves out. Each check and each
-/// cell that passes prints one line, and the last line counts the checks and the cells.
+/// DroppedFence control on root 1, the live controls of the rerun and retake rules on root 1, and the restart whose
+/// step-1 record read fails after its role read passed on roots 1 and 2 with its DroppedRerun control on root 1.
+/// Then, on root 1, the four store-result cells of the serving duties the fast tier leaves out; on root 2, every
+/// store-result cell and both regressed reads; and on root 1 the 25 enrollment crash cells the fast tier leaves out.
+/// Each check and each cell that passes prints one line, and the last line counts the checks and the cells.
 #[test]
 #[ignore = "repair, host, dependency-fault and successive-owner scenarios and their controls on their scheduled roots and the enrollment crash cells of the scheduled tier; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
@@ -1563,7 +1564,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
     use super::hosts::Unknown;
     /// A scenario's name, the root it runs on and the check that runs it on a root.
     type Check = (&'static str, u64, fn(u64));
-    let checks: [Check; 76] = [
+    let checks: [Check; 79] = [
         (
             "settle",
             2,
@@ -1857,6 +1858,8 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         ("successive-controls", 1, |root| {
             let rule = "two competing writes of a shard record won: its owner changed at a version whose attempt is not above the version before it, a version's attempt is below the version before it, or a shard has other than one record history";
             assert_eq!(super::oracles::SUCCESSIVE_TWO_WINNERS, rule);
+            let fenced = "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
+            assert_eq!(crate::oracle::ownership::O1, fenced);
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
@@ -1866,6 +1869,21 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
             super::restarting_tests::rerun_and_retake_controls_on(root)
         }),
+        (
+            "restart-record-read-fails",
+            1,
+            super::restarting_tests::restart_record_read_fails_on,
+        ),
+        (
+            "restart-record-read-fails",
+            2,
+            super::restarting_tests::restart_record_read_fails_on,
+        ),
+        (
+            "record-read-control",
+            1,
+            super::restarting_tests::record_read_control_on,
+        ),
     ];
     for (name, root, check) in checks {
         check(root);
