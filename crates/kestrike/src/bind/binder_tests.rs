@@ -2305,10 +2305,6 @@ fn a_state_dir_reached_through_a_link_in_a_shared_directory_is_refused_there() {
 #[test]
 fn a_state_dir_reached_through_a_second_link_in_a_shared_directory_is_refused_there() {
     use std::os::unix::fs::PermissionsExt;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     let base = std::env::var_os("HOME")
         .map_or_else(
             || std::env::current_dir().unwrap(),
@@ -2317,7 +2313,8 @@ fn a_state_dir_reached_through_a_second_link_in_a_shared_directory_is_refused_th
         .join(".tmp/kestrike-binder-tests");
     // SAFETY: reads the effective user ID.
     let owner = unsafe { libc::geteuid() };
-    let root = base.join(format!("second-link-{}-{nanos}", std::process::id()));
+    prepare_state_dir(&base, owner).unwrap();
+    let root = crate::scratch::own_dir(&base, "second-link", 0o700);
     prepare_state_dir(&root, owner).unwrap();
     let private = root.join("private");
     let run = private.join("run");
@@ -3601,10 +3598,6 @@ fn rebind(host: &Host, bdf: &str, driver: &str) {
 /// above them.
 fn detour_tree(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     let base = std::env::var_os("HOME")
         .map_or_else(
             || std::env::current_dir().unwrap(),
@@ -3613,9 +3606,7 @@ fn detour_tree(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         .join(".tmp/kestrike-binder-tests");
     // SAFETY: reads the effective user ID.
     prepare_state_dir(&base, unsafe { libc::geteuid() }).unwrap();
-    let scratch = base.join(format!("{tag}-{}-{nanos}", std::process::id()));
-    fs::create_dir(&scratch).unwrap();
-    let scratch = fs::canonicalize(scratch).unwrap();
+    let scratch = fs::canonicalize(crate::scratch::own_dir(&base, tag, 0o777)).unwrap();
     let shared = scratch.join("shared");
     fs::create_dir(&shared).unwrap();
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();

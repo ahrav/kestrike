@@ -559,24 +559,26 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
 
 pub(in crate::failover) struct ReplayScratch(std::path::PathBuf);
 impl ReplayScratch {
-    /// A directory left by an interrupted run is replaced.
-    fn create(path: std::path::PathBuf) -> ReplayScratch {
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir(&path).unwrap();
-        ReplayScratch(path)
+    /// A directory of this call's own under the temporary directory, named
+    /// for `name`.
+    fn create(name: &str) -> ReplayScratch {
+        ReplayScratch(crate::scratch::own_dir(
+            &std::env::temp_dir(),
+            &format!("{name}-replay"),
+            0o777,
+        ))
     }
 
     /// Runs `quint/detect_route_check.py --family family --quint quint --output`
-    /// into the scratch directory, named for the family and the process id.
+    /// into a scratch directory named for the family.
     fn generate(family: &str) -> Self {
         Self::run(family, "detect_route_check.py", &["--family", family])
     }
 
-    /// Runs `quint/<script> <args> --quint quint --output` into the scratch
-    /// directory, named for `name` and the process id.
+    /// Runs `quint/<script> <args> --quint quint --output` into a scratch
+    /// directory named for `name`.
     pub(in crate::failover) fn run(name: &str, script: &str, args: &[&str]) -> Self {
-        let out = std::env::temp_dir().join(format!("{name}-replay-{}", std::process::id()));
-        let scratch = Self::create(out);
+        let scratch = Self::create(name);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let status = std::process::Command::new("python3")
             .arg(root.join("quint").join(script))
@@ -599,13 +601,24 @@ impl Drop for ReplayScratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+/// A run's scratch directory is new and empty while an earlier run's
+/// directory of the same name keeps its contents, and dropping the scratch
+/// removes its directory.
 #[test]
-fn a_scratch_directory_left_by_an_interrupted_run_is_replaced() {
-    let out =
-        std::env::temp_dir().join(format!("detect-route-replay-stale-{}", std::process::id()));
-    std::fs::create_dir_all(out.join("stale")).unwrap();
-    let scratch = ReplayScratch::create(out.clone());
-    assert!(!out.join("stale").exists(), "stale contents are gone");
+fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
+    let earlier = ReplayScratch::create("detect-route-own");
+    std::fs::create_dir(earlier.0.join("kept")).unwrap();
+    let scratch = ReplayScratch::create("detect-route-own");
+    assert_ne!(scratch.0, earlier.0);
+    assert!(
+        std::fs::read_dir(&scratch.0).unwrap().next().is_none(),
+        "the run's directory starts empty"
+    );
+    assert!(
+        earlier.0.join("kept").exists(),
+        "the earlier run's contents stay"
+    );
+    let out = scratch.0.clone();
     drop(scratch);
     assert!(!out.exists(), "the scratch directory is removed on drop");
 }

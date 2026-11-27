@@ -2953,17 +2953,12 @@ fn mixed_with(
     ran
 }
 
-/// A scratch directory beside the worker, new for each process, for the
+/// A scratch directory beside the worker, new for each call, for the
 /// cases that write bundles and run fresh worker processes.
 pub(crate) fn scratch(name: &str) -> Result<std::path::PathBuf, String> {
     let worker = std::env::current_exe().map_err(|error| error.to_string())?;
-    let dir = worker
-        .parent()
-        .ok_or("the worker has no directory")?
-        .join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir)
+    let beside = worker.parent().ok_or("the worker has no directory")?;
+    Ok(crate::scratch::own_dir(beside, name, 0o777))
 }
 
 /// The files under the directory `root` whose bytes hold `needle`, text and

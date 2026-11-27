@@ -156,20 +156,9 @@ pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     CoveragePage::decode(&item.value).unwrap()
 }
 
-/// Directory creation panics on a name collision. Mode `0o700` reserves entry creation for the owner.
+/// A directory of the caller's own under the temporary directory. Mode `0o700` reserves entry creation for the owner.
 pub(crate) fn fresh_directory(name: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .unwrap();
-    directory
+    crate::scratch::own_dir(&std::env::temp_dir(), name, 0o700)
 }
 
 /// The re-read control: after an unknown bump, re-read and take the attempt the record shows consumed, `E - 1`.
@@ -1620,8 +1609,7 @@ fn watermark_round_trips_through_its_file_log() {
 fn file_log_raises_each_mark_in_place() {
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = std::env::temp_dir().join(format!("watermark-raise-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-raise", 0o777);
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -1689,8 +1677,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = std::env::temp_dir().join(format!("watermark-crash-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o777);
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
