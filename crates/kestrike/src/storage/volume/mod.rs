@@ -121,6 +121,8 @@ mod tick;
 mod tick_tests;
 #[cfg(test)]
 mod volume_tests;
+#[cfg(test)]
+mod waiting_cursor_tests;
 mod warm;
 pub use warm::WarmSource;
 #[cfg(test)]

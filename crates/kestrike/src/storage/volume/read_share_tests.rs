@@ -143,7 +143,7 @@ fn attach_admits_more_read_records_than_the_depth_with_a_share_below_it() {
 
 /// A tick with the share full submits nothing, counts no refusal and does no
 /// work however many reads wait; the tick after a slot frees submits waiting
-/// reads up to the share, from the cursor, in slot order.
+/// reads up to the share, from the waiting cursor, in slot order.
 #[test]
 fn ticks_with_a_full_share_skip_the_waiting_reads() {
     let storage = storage_shared(10, 2);
@@ -359,8 +359,8 @@ fn a_read_admitted_after_the_share_frees_waits_behind_a_waiting_read() {
     );
 }
 
-/// A grant after a terminal frees the share joins the waiting set. The tick submits the first waiting read in cursor
-/// order.
+/// A grant after a terminal frees the share joins the waiting set. The tick submits the first waiting read in the
+/// waiting pass's cursor order.
 #[test]
 fn a_grant_after_the_share_frees_waits_behind_a_waiting_read() {
     let storage = storage_shared(3, 1);
@@ -402,7 +402,7 @@ fn a_grant_after_the_share_frees_waits_behind_a_waiting_read() {
         (submitted, 2),
         "the grant waits behind the waiting read"
     );
-    let cursor = volume.cursor;
+    let cursor = volume.waiting_cursor;
     let count = volume.reads.len();
     let first = (0..count)
         .map(|offset| (cursor + offset) % count)
@@ -418,7 +418,7 @@ fn a_grant_after_the_share_frees_waits_behind_a_waiting_read() {
     );
 }
 
-/// A grant whose own submit finds every command of the share held waits for the share, so a read admitted after a terminal frees the share waits behind it, and the tick submits the first of the two from its cursor.
+/// A grant whose own submit finds every command of the share held waits for the share, so a read admitted after a terminal frees the share waits behind it, and the tick submits the first of the two from the waiting pass's cursor.
 #[test]
 fn a_read_admitted_after_the_share_frees_waits_behind_a_grant_that_found_it_full() {
     let storage = storage_shared(3, 1);
@@ -465,7 +465,7 @@ fn a_read_admitted_after_the_share_frees_waits_behind_a_grant_that_found_it_full
         (submitted, 2),
         "the later read waits behind the granted read"
     );
-    let cursor = volume.cursor;
+    let cursor = volume.waiting_cursor;
     let count = volume.reads.len();
     let first = (0..count)
         .map(|offset| (cursor + offset) % count)
@@ -918,7 +918,7 @@ fn a_read_first_refused_with_room_in_the_share_submits_while_a_read_is_admitted_
     );
 }
 
-/// A read that reaches its next command in the tick's scan while another read waits for the share joins the waiting set, and the waiting pass gives the freed command to the first of the two from the cursor.
+/// A read that reaches its next command in the tick's scan while another read waits for the share joins the waiting set, and the waiting pass gives the freed command to the first of the two from its cursor.
 #[test]
 fn a_kept_grant_in_the_scan_waits_behind_a_read_that_waits_for_the_share() {
     for (first, served) in [(1, 1), (0, 0)] {
@@ -942,7 +942,7 @@ fn a_kept_grant_in_the_scan_waits_behind_a_read_that_waits_for_the_share() {
         control.tick(8);
         let mut out = Vec::with_capacity(16);
         volume.poll_terminals(0, &out);
-        volume.cursor = first;
+        volume.waiting_cursor = first;
         volume.poll_storage_prepared(0, &mut out);
         assert_eq!(
             (volume.report().reads_submitted, volume.waiting.members()),
@@ -957,7 +957,7 @@ fn a_kept_grant_in_the_scan_waits_behind_a_read_that_waits_for_the_share() {
     }
 }
 
-/// A command ahead that a hand-off would submit while another read waits for the share joins the waiting set, and the waiting pass gives the freed command to the first of the two from the cursor.
+/// A command ahead that a hand-off would submit while another read waits for the share joins the waiting set, and the waiting pass gives the freed command to the first of the two from its cursor.
 #[test]
 fn a_hand_off_s_command_ahead_waits_behind_a_read_that_waits_for_the_share() {
     let storage = storage_shared_reading_ahead(3, 2);
@@ -984,7 +984,7 @@ fn a_hand_off_s_command_ahead_waits_behind_a_read_that_waits_for_the_share() {
     control.tick(8);
     let mut out = Vec::with_capacity(16);
     volume.poll_terminals(0, &out);
-    volume.cursor = waiting.slot;
+    volume.waiting_cursor = waiting.slot;
     volume.poll_storage_prepared(0, &mut out);
     assert_eq!(
         (

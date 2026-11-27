@@ -317,6 +317,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) minted_overflow: bool,
     /// A scan starts at `cursor`; each tick that serves, one with at least two spare output slots, a live read and work to do, advances `cursor` by one to rotate access to the budget, and every other tick leaves it.
     pub(super) cursor: u32,
+    /// The tick's waiting pass starts at `waiting_cursor`, which moves to the slot after each read the pass submits and stays on every other call, so the pass reaches every member of the waiting set within one round of it.
+    pub(super) waiting_cursor: u32,
     /// A lower bound on the deadlines of the records outside the ready set: every `Stage::Reading` record, every read waiting for a grant, every member of the waiting set and every record whose submit unwound; a tick at or past it visits every live record.
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
@@ -483,6 +485,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             #[cfg(test)]
             minted_overflow: false,
             cursor: 0,
+            waiting_cursor: 0,
             next_deadline: u64::MAX,
             _borrows: (BorrowUntilDrop::new(), BorrowUntilDrop::new()),
         })
@@ -817,7 +820,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// The read consumes the lease: the layout check, the response buffer and a free operation record come first, then the lease ends into the operation, whose record takes over the lease's right on the slot while the lease's credit returns, then the record is stored and its first command submitted.
     /// A refusal before that hand-over returns the lease whole in [`ReadRefused::lease`].
-    /// A first submit refused because reads hold all `read_commands` slots, another read waits for a command of the read share, the table is full or the device queue is full returns the buffer to its pool and keeps the read waiting under a kept grant, with no buffer and no table slot, for a later [`poll_storage`](Self::poll_storage) to submit in slot order from its cursor with every read that already waits; any other refused first submit frees the record, returns the buffer to its pool and releases the right.
+    /// A first submit refused because reads hold all `read_commands` slots, another read waits for a command of the read share, the table is full or the device queue is full returns the buffer to its pool and keeps the read waiting under a kept grant, with no buffer and no table slot, for a later [`poll_storage`](Self::poll_storage) to submit in slot order from the waiting pass's cursor with every read that already waits; any other refused first submit frees the record, returns the buffer to its pool and releases the right.
     /// The key comes from the lease, which copied the key it was taken for, and the allocation, slot and incarnation from the lease's identity, fixed while a right is counted; the session is the slot's record generation, which `bind` sets to the volume's session and the restored install to the record's own, and the cache version is the slot's; the read predicate checks them and the header's session against the volume's session. The lengths and checksums come from the verified header.
     /// RAM matched the object by its fingerprint, so a first extent's header naming another key ends the read `Done { HeaderMismatch(Key) }` with no byte exposed and counts in [`VolumeReport::lookup_false_positives`].
     /// The operation's right keeps the object's extents and, for a sequence, its block, and is released on this thread once the operation's last command reached its terminal.
@@ -1263,7 +1266,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 })
     }
 
-    /// Submits the read in `slot`'s next command into `buffer`, ahead of its current one when `ahead`; while a read waits for a command of the read share, a `first` command submits nothing here and joins the waiting set, whose members the tick's waiting pass submits in slot order from the cursor.
+    /// Submits the read in `slot`'s next command into `buffer`, ahead of its current one when `ahead`; while a read waits for a command of the read share, a `first` command submits nothing here and joins the waiting set, whose members the tick's waiting pass submits in slot order from its own cursor.
     fn submit_command(
         &mut self,
         slot: u32,

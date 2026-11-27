@@ -35,7 +35,7 @@
 //! SS2 judges the volume's read share through the same rule. Property: the obligation record
 //! `tick-cursor-moves-only-on-a-call-that-serves` of `verification/obligations.json`, whose
 //! transition names waiting reads under a one-slot read share: every waiting read submits within
-//! `read_ops` calls with room, in slot order from the cursor. A GET whose read waits past its one
+//! `read_ops` calls with room, in slot order from the waiting cursor. A GET whose read waits past its one
 //! deadline while the read command it waits for keeps going to later reads is an eligible peer's GET
 //! starved behind a saturated share, which RULE (array `MIXED` of `narrate/rules.rs`) states and
 //! `peer_read_in_bound` of `histories.rs` raises under `Obligation::Progress`. The history judges the request's one

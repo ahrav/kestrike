@@ -9,6 +9,7 @@
 //! A command whose submit unwound ends only at the proven stop: the first tick after the table proved a stop, delivered every record and had every taken terminal applied.
 //! A tick marks itself armed for its length, so a tick that unwinds leaves the volume lost.
 //! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while reads hold fewer than `read_commands` table slots, stopping at the first submit refused as full.
+//! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within `read_ops - 1` waiting submits of other reads, wherever the tick's cursor stands.
 //! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays neither.
 //! A read a tick leaves waiting with no submit, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room.
 //! A tick that finds every command of the share held moves every waiting read into that subset, so a read whose submit found the share with room is passed by later reads only until the share is full again.
@@ -244,7 +245,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// Serves the operations in slot order from `first`, wrapping once, while `out` has at least two spare slots: the ready set, or every live record when `now` reached `next_deadline`, so a `Reading` record, one waiting for a grant or one whose submit unwound can time out, when the volume was lost, so a read waiting for a grant can end, or when `stopped`, so a record whose submit unwound can end.
-    /// Then, on an open volume with submit quota left, it submits waiting reads in the same order while reads hold fewer than `read_commands` table slots, until a submit finds no room.
+    /// Then, on an open volume with submit quota left, it submits waiting reads in slot order from the waiting pass's cursor while reads hold fewer than `read_commands` table slots, until a submit finds no room.
     ///
     /// Each visited slot keeps its ready bit only while its stage still has work and moves to the waiting set when its granted command found no room or another read waits for a command of the read share; the call returns the commands it submitted and the bytes it folded.
     ///
@@ -484,7 +485,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.place(slot, place);
         }
         if !closed && !self.lost && quota > 0 && self.waiting.any() {
-            self.submit_waiting(now, first, &mut quota, &mut bound, &mut submitted);
+            self.submit_waiting(now, &mut quota, &mut bound, &mut submitted);
         }
         // A full scan that stopped early keeps the old bound, which stays at or below the deadline of every unvisited record outside the ready set.
         self.next_deadline = if every && !finished {
@@ -497,19 +498,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         (submitted, validated)
     }
 
-    /// Submits waiting reads in slot order from `first`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
+    /// Submits waiting reads in slot order from `waiting_cursor`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
+    /// Each submit moves `waiting_cursor` to the slot after the submitted read and every other outcome leaves it, so the next call's pass starts at or before the read a refusal stopped at, and the reads this call submitted come last in its order.
     /// A submitted read leaves the waiting set with its deadline in `bound`; a refusal that decided the outcome moves the read to the ready set for the next tick to deliver.
     /// A read whose deadline is at or below `now`, one a sweep that stopped for output room left unvisited, submits nothing and keeps its deadline in `bound`, so a later sweep ends it `TimedOut`.
     #[inline(never)]
-    fn submit_waiting(
-        &mut self,
-        now: u64,
-        first: u32,
-        quota: &mut u32,
-        bound: &mut u64,
-        submitted: &mut u32,
-    ) {
-        let count = self.reads.len();
+    fn submit_waiting(&mut self, now: u64, quota: &mut u32, bound: &mut u64, submitted: &mut u32) {
+        let (count, first) = (self.reads.len(), self.waiting_cursor);
         let (mut from, mut end) = (first, count);
         while *quota > 0 && !self.share_full() {
             let Some(slot) = self.waiting.next(from, end) else {
@@ -549,6 +544,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     *quota -= 1;
                     *bound = (*bound).min(deadline);
                     self.waiting.set(slot, false);
+                    self.waiting_cursor = if slot + 1 == count { 0 } else { slot + 1 };
                 }
                 // The share had room, so the read waits for the table, the device queue or a buffer.
                 Submission::Busy => {
@@ -762,7 +758,7 @@ pub(super) fn lost(refusal: Refusal) -> bool {
 pub(super) enum Unsubmitted {
     /// The read keeps its command for a later submission while its sequence locator is unavailable.
     Locator,
-    /// The read's first command joins the waiting set while another read waits for a command of the read share; the tick's waiting pass submits the set's members in slot order from the cursor.
+    /// The read's first command joins the waiting set while another read waits for a command of the read share; the tick's waiting pass submits the set's members in slot order from its own cursor.
     Behind,
     Refused(Refusal),
 }

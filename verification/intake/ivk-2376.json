@@ -8,7 +8,7 @@
   },
   "defect": "With a read share of one command, the slot a device terminal frees goes to a GET admitted in the same owner turn, so a read that already waits is never submitted while the demand lasts.",
   "property": {
-    "text": "Every waiting read submits within read_ops calls with room in slot order from the cursor, stopping at the first submit refused as full.",
+    "text": "Every waiting read submits within read_ops calls with room in slot order from the waiting cursor, stopping at the first submit refused as full.",
     "place": "obligation",
     "pointer": "tick-cursor-moves-only-on-a-call-that-serves"
   },

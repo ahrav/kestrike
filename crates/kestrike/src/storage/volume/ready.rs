@@ -157,4 +157,10 @@ impl WaitingSet {
     pub(super) fn members(&self) -> u32 {
         self.members.members
     }
+
+    /// Whether `slot` is a member that waits for a command of the read share.
+    #[cfg(test)]
+    pub(super) fn shares(&self, slot: u32) -> bool {
+        self.share.contains(slot)
+    }
 }
