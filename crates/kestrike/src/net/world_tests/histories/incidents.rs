@@ -8,7 +8,9 @@ use super::super::super::owner_tests::client_config;
 use super::super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 pub(crate) mod descending;
 pub(super) mod unknowns;
+use crate::storage::FillPublishError;
 use crate::storage::device::sim::Unwind;
+use crate::storage::owner_fixture::set_clock;
 
 const EXPIRY_S: u64 = 1;
 
@@ -5258,7 +5260,162 @@ const I15_NOTHING_WITNESSES: &[&str] = &[
 
 const I15: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 98] = [
+const I16_WRITTEN: &str = "the fill was written";
+const I16_REFUSED: &str = "the publication was refused ClockUnavailable";
+const I16_PUBLISHED: &str = "the replacement was published";
+const I16_ONLY_THE_CLOCK: &str = "the publication met the absent clock sample alone";
+
+/// I16: a publication is acknowledged only with a clock sample. A written
+/// fill published while the storage's clock gives no sample is refused
+/// `ClockUnavailable` and publishes nothing: a later GET of the key reads
+/// the incumbent, the first version, exactly. The rule is the oracle's "a
+/// publication acknowledged without a clock sample", which
+/// `oracle/candidates.rs` raises for an acknowledged publication whose row
+/// carries no clock sample; the publishing step fails `Obligation::History`
+/// with the same rule when the publication returns a lease. Any other
+/// refusal means the absent sample was not what the publication met, and
+/// the run ends unsuccessful under that name.
+///
+/// The scene publishes the first version under key 1 before the run and
+/// leaves it visible. The owner reserves a local fill of the replacement,
+/// streams its whole payload and waits until no write of it is outstanding.
+/// That the fill was written is the premise of both histories: a
+/// publication of an unwritten fill is refused for another reason. In the
+/// publishing step the storage's clock is armed with one absent sample,
+/// which lasts for that step because the world arms the clock again at
+/// every turn. `i16-publish-with-clock-sample` runs the same steps under
+/// the turn's clock sample: the publication succeeds, which is its premise,
+/// and the later GET reads the replacement exactly.
+/// `i16-publish-judged-unsampled` is a control: it runs the steps of
+/// `i16-publish-with-clock-sample` and judges its publication with
+/// `i16_judge_unsampled`, as `i16-publish-without-clock-sample` does,
+/// using the clock sample the turn armed. The control rejects the lease
+/// returned by the publishing step.
+///
+/// `i16_written_fill` takes the fill the history holds and marks
+/// [`I16_WRITTEN`]. Every step that calls it waits on `fill_written`, and
+/// the turn that runs the step reads that condition with no event between
+/// the reading and the step, so the fill has no write outstanding. While a
+/// write stays outstanding the step stays unready, and a run that never
+/// readies it ends inconclusive at one of the turn loop's limits.
+fn i16_written_fill<'s, 'm>(world: &mut Mixed<'_, 's, 'm>) -> WritableFill<'s, 'm, TestPlatform> {
+    let fill = world.history.fill.take().expect("a written fill");
+    mark(world, I16_WRITTEN);
+    fill
+}
+
+fn i16_judge_unsampled<'s, 'm>(
+    world: &mut Mixed<'_, 's, 'm>,
+    fill: WritableFill<'s, 'm, TestPlatform>,
+    now: u64,
+) -> u64 {
+    let published = world.scene.owner.publish_fill(
+        fill,
+        ticks(now + 60 * super::super::SECOND_US),
+        2,
+        &mut budget(),
+    );
+    world.owner_due = now;
+    match published {
+        Ok(lease) => {
+            world.history.lease = Some(lease);
+            fail(
+                world,
+                Obligation::History,
+                "a publication acknowledged without a clock sample",
+            )
+        }
+        Err(FillPublishError::ClockUnavailable) => mark(world, I16_REFUSED),
+        Err(_) => {
+            world
+                .first
+                .record(Failure::Unsuccessful(I16_ONLY_THE_CLOCK));
+            0
+        }
+    }
+}
+
+/// Publishes the written fill with an expiry a minute ahead while the
+/// storage's clock gives no sample.
+fn i16_publish_unsampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = i16_written_fill(world);
+    set_clock(world.storage(), &[None]);
+    i16_judge_unsampled(world, fill, now)
+}
+
+fn i16_publish_judged_unsampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = i16_written_fill(world);
+    i16_judge_unsampled(world, fill, now)
+}
+
+/// The same publication under the clock sample the turn armed; it is a
+/// premise of the later read.
+fn i16_publish_sampled(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = i16_written_fill(world);
+    let published = world.scene.owner.publish_fill(
+        fill,
+        ticks(now + 60 * super::super::SECOND_US),
+        2,
+        &mut budget(),
+    );
+    world.owner_due = now;
+    match published {
+        Ok(lease) => {
+            world.history.lease = Some(lease);
+            mark(world, I16_PUBLISHED)
+        }
+        Err(_) => {
+            world.first.record(Failure::Unsuccessful(I16_PUBLISHED));
+            0
+        }
+    }
+}
+
+/// The later GET reads the incumbent, the first version, exactly: the
+/// refused publication published nothing.
+fn i16_incumbent_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &version_a())
+}
+
+const I16_UNSAMPLED: [Step; 6] = [
+    step("fill-replacement", always, fill_b),
+    step(
+        "publish-without-sample",
+        fill_written,
+        i16_publish_unsampled,
+    ),
+    step("release-lease", always, release_reads),
+    step("later-get", active_put, fresh_get),
+    step("later-read", fresh_decided, i16_incumbent_exact),
+    JUDGE,
+];
+
+const I16_SAMPLED: [Step; 6] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-with-sample", fill_written, i16_publish_sampled),
+    step("release-lease", always, release_reads),
+    step("later-get", active_put, fresh_get),
+    step("later-read", fresh_decided, fresh_exact_b),
+    JUDGE,
+];
+
+const I16_JUDGED_UNSAMPLED: [Step; 6] = replaced(
+    I16_SAMPLED,
+    "publish-with-sample",
+    step(
+        "publish-judged-unsampled",
+        fill_written,
+        i16_publish_judged_unsampled,
+    ),
+);
+
+const I16_UNSAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_REFUSED, "qualified exact read"];
+
+const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified exact read"];
+
+const I16: &[Obligation] = &[Obligation::History];
+
+pub(crate) const INCIDENTS: [History; 101] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -6557,6 +6714,39 @@ pub(crate) const INCIDENTS: [History; 98] = [
         ),
         I15_OWN_KEY_PREMISE,
     ),
+    control(
+        history(
+            "i16-publish-without-clock-sample",
+            &I16_UNSAMPLED,
+            I16_UNSAMPLED_WITNESSES,
+            I16,
+            Expect::Pass,
+        ),
+        &[I16_WRITTEN],
+    ),
+    control(
+        history(
+            "i16-publish-with-clock-sample",
+            &I16_SAMPLED,
+            I16_SAMPLED_WITNESSES,
+            I16,
+            Expect::Pass,
+        ),
+        &[I16_WRITTEN, I16_PUBLISHED],
+    ),
+    control(
+        history(
+            "i16-publish-judged-unsampled",
+            &I16_JUDGED_UNSAMPLED,
+            I16_UNSAMPLED_WITNESSES,
+            I16,
+            Expect::Violation(
+                Obligation::History,
+                "a publication acknowledged without a clock sample",
+            ),
+        ),
+        &[I16_WRITTEN],
+    ),
 ];
 
 #[cfg(test)]
@@ -6632,6 +6822,25 @@ mod tests {
         );
     }
 
+    fn violates_at(name: &str, root: u64, rule: &Failure) {
+        let (terminal, violation, bytes) = ran_at(name, root);
+        assert_eq!(
+            replay(&bytes).expect("a replay").0,
+            Replayed::Reproduced,
+            "{name} at {root}"
+        );
+        assert!(
+            matches!(
+                terminal,
+                Terminal::Complete {
+                    outcome: Outcome::Violation,
+                    ..
+                }
+            ) && violation == Some(failure_code(rule)),
+            "{name} at {root}: {terminal:?} {violation:?}"
+        );
+    }
+
     /// A local fill whose first write submit unwinds is aborted without
     /// unwinding again, under each sampled root: the storage abandons the extent in
     /// place instead of returning it with its right still counted.
@@ -6688,22 +6897,7 @@ mod tests {
     fn a_put_cancel_naming_the_upload_s_key_fails_the_active_request_check_under_pinned_roots() {
         let rule = Failure::Violation(Obligation::History, "the rows of one attempt name two keys");
         for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
-            let (terminal, violation, bytes) = ran_at("i15-put-cancel-ended-the-upload", root);
-            assert_eq!(
-                replay(&bytes).expect("a replay").0,
-                Replayed::Reproduced,
-                "{root}"
-            );
-            assert!(
-                matches!(
-                    terminal,
-                    Terminal::Complete {
-                        outcome: Outcome::Violation,
-                        ..
-                    }
-                ) && violation == Some(failure_code(&rule)),
-                "{root}: {terminal:?} {violation:?}"
-            );
+            violates_at("i15-put-cancel-ended-the-upload", root, &rule);
         }
     }
 
@@ -6767,22 +6961,7 @@ mod tests {
         }
         let rule = Failure::Violation(Obligation::History, super::FILLED_AFTER_AUTHORITY);
         for root in roots {
-            let (terminal, violation, bytes) = ran_at("i12-put-judged-live", root);
-            assert_eq!(
-                replay(&bytes).expect("a replay").0,
-                Replayed::Reproduced,
-                "{root}"
-            );
-            assert!(
-                matches!(
-                    terminal,
-                    Terminal::Complete {
-                        outcome: Outcome::Violation,
-                        ..
-                    }
-                ) && violation == Some(failure_code(&rule)),
-                "{root}: {terminal:?} {violation:?}"
-            );
+            violates_at("i12-put-judged-live", root, &rule);
         }
     }
 
@@ -6826,6 +7005,31 @@ mod tests {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
                 passes_at(name, root);
             }
+        }
+    }
+
+    /// A written fill published while the storage's clock gives no sample is
+    /// refused and a later GET reads the incumbent, under each sampled root;
+    /// under the turn's sample the same fill publishes and is read back.
+    /// For those roots, the control returns a lease when the step requires
+    /// a refusal.
+    #[test]
+    fn a_publication_without_a_clock_sample_is_refused_and_publishes_nothing() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i16-publish-with-clock-sample",
+            "i16-publish-without-clock-sample",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(
+            Obligation::History,
+            "a publication acknowledged without a clock sample",
+        );
+        for root in roots {
+            violates_at("i16-publish-judged-unsampled", root, &rule);
         }
     }
 
@@ -7202,6 +7406,11 @@ mod tests {
                 "i15-put-cancel-ended-the-upload",
                 History,
                 "the rows of one attempt name two keys",
+            ),
+            (
+                "i16-publish-judged-unsampled",
+                History,
+                "a publication acknowledged without a clock sample",
             ),
         ];
         for (name, obligation, rule) in killed {
