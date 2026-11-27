@@ -527,8 +527,7 @@ impl Scenario {
     pub(crate) fn admits(self, shape: &super::Shape) -> Result<(), super::bounds::Refused> {
         use super::bounds::Refused;
         use super::topology::Placing;
-        let zoned = matches!(shape.placing, Placing::Az | Placing::Large);
-        if self.repairs() && shape.zones != 1 && !zoned {
+        if self.repairs() && shape.zones != 1 && !shape.placing.zoned() {
             return Err(Refused::Zones(shape.zones));
         }
         let reconcilers = match self {

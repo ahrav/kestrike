@@ -844,7 +844,7 @@ impl Config {
     /// Whether the run holds two zones, in the `az` or the `large` layout, where the fleet judges the
     /// fence-before-admission check.
     pub(crate) fn zoned(&self) -> bool {
-        matches!(self.shape.placing, Placing::Az | Placing::Large)
+        self.shape.placing.zoned()
     }
 
     /// `small` with one reconciler actor under `scenario`.
@@ -1345,7 +1345,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v52-attach";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v53-judges";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2142,8 +2142,15 @@ fn play_within(
         .scenario
         .admits(&config.shape)
         .map_err(Stopped::Shape)?;
-    // Each owner of a host scenario acknowledges an INVALIDATE of object 1, and a GET draws among the others.
-    if config.scenario.hosted() && config.requests > 0 && config.shape.objects < 2 {
+    // Each owner of a host scenario acknowledges an INVALIDATE of object 1, and a GET draws among the others. In the
+    // drawn cycles each return of a shard also acknowledges an INVALIDATE of an object of its own, and the next
+    // recovery's sweep or a GET needs an object outside them: `cycles::objects` covers every return the slot ledger
+    // admits one shard, with or without a GET.
+    let short = match config.scenario {
+        Scenario::Cycles => config.shape.objects < cycles::objects(),
+        _ => config.requests > 0 && config.shape.objects < 2,
+    };
+    if config.scenario.hosted() && short {
         return Err(Stopped::Shape(bounds::Refused::Objects(
             config.shape.objects,
         )));

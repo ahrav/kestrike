@@ -1,4 +1,8 @@
-//! Replaying a `Scenario::Cycles` run reproduces its sequence of fault rounds.
+//! The drawn fault rounds of `Scenario::Cycles` on the `large` layout: each root draws [`ROUNDS`] rounds of legal
+//! fault kinds, [`SPAN_ROUNDS`] apart from [`FIRST_ROUND`], against a slot ledger that keeps every drawn episode
+//! within the hosts' tenure slots. Before each round and after the last the fleet samples every serving tenure's
+//! transient counts and storage tables (the boundary ledger), and the crash-window census reads which required
+//! sites the runs reached. Replaying a run reproduces its sequence of fault rounds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,7 +14,7 @@ use super::super::cycles::census::{Descriptor, Status};
 use super::draws::{self, Draws, Refusal, Tag};
 use super::faults::{Action, Episode, Reach, Trigger};
 use super::hosts::{BRIEF_ROUNDS, PAUSE_ROUNDS, Scenario};
-use super::topology::Topology;
+use super::topology::{Placing, Topology};
 use super::{Config, Fleet, Live, Report, Stopped, alike, replay, run};
 use crate::net::observe::{Lenses, Tables, tables};
 
@@ -87,6 +91,27 @@ impl Kind {
 /// A drawn round's kind and the member, cell or zone it targets.
 pub(crate) type Drawn = (Kind, u64);
 
+/// The fewest objects a shard of a cycles shape holds: object 1 for the boot tenure's INVALIDATE, one object for
+/// each return the slot ledger admits one shard of the `large` layout, and one object outside them for the next
+/// recovery's sweep or a GET. A restart debits a host one slot for each shard it holds, so a shard returns on its
+/// boot owner once for each whole batch of the owner's boot shards that the owner's free slots hold. A shard
+/// changes hosts once, together with every shard its owner hands the same standby, and returns there once for each
+/// whole batch of the standby's boot shards and the taken ones that the slots left after the takeover hold.
+pub(crate) fn objects() -> u8 {
+    let layout = Placing::LARGE;
+    let free = SLOTS_PER_HOST - RERUN_SLOTS;
+    let owned = |host: usize| layout.iter().filter(|placed| placed.0 == host).count();
+    let returns = layout.iter().map(|&(owner, standby)| {
+        let handed = (layout.iter())
+            .filter(|&&placed| placed == (owner, standby))
+            .count();
+        let held = owned(standby) + handed;
+        (free - owned(owner)) / owned(owner) + free.saturating_sub(held) / held
+    });
+    let most = returns.max().expect("a placed shard");
+    u8::try_from(1 + most + 1).expect("an object count of the fixture")
+}
+
 /// The draw's model of each host's free tenure slots after boot, with [`RERUN_SLOTS`] per host held out of the draw
 /// for reruns: a restart or a zone's return charges each shard the host holds, a loss, pause or isolation charges
 /// each taking standby, and a brief stall charges the shard's modeled owner. `lose`, `restart` and the stall debit
@@ -131,19 +156,19 @@ impl Ledger {
         self.slots[member] >= self.held(member)
     }
 
-    fn takeovers(&self, member: usize) -> Option<BTreeMap<usize, usize>> {
-        let mut takers = BTreeMap::new();
+    /// Whether each shard `member` owns has a standby on another host, with a free slot for every shard it takes.
+    fn hands_over(&self, member: usize) -> bool {
+        let mut takers: BTreeMap<usize, usize> = BTreeMap::new();
         for (at, &owner) in self.owner.iter().enumerate() {
             if owner != member {
                 continue;
             }
-            let standby = self.standby[at].filter(|&standby| standby != member)?;
-            *takers.entry(standby).or_insert(0) += 1;
+            match self.standby[at] {
+                Some(standby) if standby != member => *takers.entry(standby).or_insert(0) += 1,
+                _ => return false,
+            }
         }
-        let room = takers
-            .iter()
-            .all(|(&taker, &count)| self.slots[taker] >= count);
-        room.then_some(takers)
+        (takers.iter()).all(|(&taker, &count)| self.slots[taker] >= count)
     }
 
     fn lose(&mut self, member: usize) {
@@ -178,7 +203,7 @@ fn targets(kind: Kind, topology: &Topology, ledger: &Ledger) -> Vec<u64> {
             .map(|m| m as u64)
             .collect(),
         Kind::Loss | Kind::Pause | Kind::Isolation => (members)
-            .filter(|&m| ledger.held(m) > 0 && ledger.takeovers(m).is_some())
+            .filter(|&m| ledger.held(m) > 0 && ledger.hands_over(m))
             .map(|m| m as u64)
             .collect(),
         Kind::Stall => (0..ledger.owner.len())
@@ -322,6 +347,10 @@ pub(crate) struct CycleLog {
     pub(crate) sampled: u32,
     pub(crate) reached: BTreeSet<(Class, Site)>,
     pub(crate) crashes: u32,
+    /// Each boundary's shards with no serving tenure, by boundary and shard: unjudged at that boundary.
+    pub(crate) unserved: Vec<(u32, u32)>,
+    /// The count of episodes fired when each boundary was sampled, by boundary.
+    pub(crate) fired_at: Vec<usize>,
 }
 
 impl CycleLog {
@@ -416,8 +445,17 @@ impl Fleet<'_> {
 
     fn sample_boundary(&mut self, live: &Live<'_>) {
         let round = self.cycles.sampled;
-        for (at, serving) in live.iter().take(self.cells.len()).enumerate() {
-            let Some(serving) = serving.as_ref() else {
+        let fired = self
+            .faults
+            .fired
+            .iter()
+            .filter(|fired| fired.is_some())
+            .count();
+        self.cycles.fired_at.push(fired);
+        for at in 0..self.cells.len() {
+            let Some(serving) = live.get(at).and_then(Option::as_ref) else {
+                let shard = self.cells[at].placement.shard.get();
+                self.cycles.unserved.push((round, shard));
                 continue;
             };
             let pool = serving.storage.pool_report();
@@ -483,10 +521,44 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     };
     vec![
         (fired == ROUNDS && log.kinds.len() == ROUNDS, CYCLE_ROUNDS),
-        (log.sampled as usize == ROUNDS + 1, CYCLE_BOUNDARIES),
+        (boundaries_complete(report), CYCLE_BOUNDARIES),
         (read && !log.samples.is_empty(), CYCLE_UNREAD),
         (untouched, CYCLE_UNTOUCHED),
     ]
+}
+
+/// Whether the run sampled a boundary before each drawn round and after the last, and each boundary names every
+/// shard of the run's shape once, as a sample of its serving tenure or as unserved: boundary `k` was sampled with
+/// exactly the episodes of the `k` rounds before it fired, and the last with all of them. The episodes fired in
+/// script order, each in a later round than the one before it, so the `k` episodes fired at boundary `k` are the
+/// first `k` of the script.
+pub(crate) fn boundaries_complete(report: &Report) -> bool {
+    let log = &report.cycles;
+    let boundaries = ROUNDS + 1;
+    // `Topology::draw` numbers the shape's shards from 1.
+    let shards = 1..=report.config.shape.shards;
+    let mut named: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    let sampled = log
+        .samples
+        .iter()
+        .map(|sample| (sample.round, sample.shard));
+    for key in sampled.chain(log.unserved.iter().copied()) {
+        *named.entry(key).or_default() += 1;
+    }
+    let every = (0..boundaries as u32).all(|round| {
+        shards
+            .clone()
+            .all(|shard| named.get(&(round, shard)) == Some(&1))
+    });
+    let rounds = &report.hosts.fired;
+    let in_order = rounds.len() == ROUNDS
+        && rounds.iter().all(Option::is_some)
+        && rounds.windows(2).all(|pair| pair[0] < pair[1]);
+    log.sampled as usize == boundaries
+        && named.len() == boundaries * shards.count()
+        && every
+        && log.fired_at.iter().copied().eq(0..boundaries)
+        && in_order
 }
 
 /// What a passing run of [`discovery`] keeps for its closing lines.
@@ -600,26 +672,14 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
     Ok(lines)
 }
 
-/// Runs `Config::large` on `root` and replays it.
-///
-/// # Errors
-///
-/// The report lines of a run that stopped, earned no credit or replayed to another report.
-pub(crate) fn credited(root: u64) -> Result<Report, String> {
-    let config = Config::large(root);
-    let report = run(&config).map_err(|stopped| format!("cycles root {root}: {stopped:?}"))?;
-    if report.credit() != Verdict::Pass {
-        return Err(report.lines().join("\n"));
-    }
-    alike("cycles", &report, &replay(&config, &report.recording()))?;
-    Ok(report)
-}
-
 /// The boundary ledger's planted controls over a passing report: a transient at one sample fails by
 /// `CYCLE_TRANSIENT`, storage tables the conservation judge refuses fail by the judge's rule, and an unread pool or
 /// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire and a drawn round
-/// the log lacks read `Unrun(CYCLE_ROUNDS)`, a boundary short of the count reads `Unrun(CYCLE_BOUNDARIES)`, and an
-/// untouched-shards check that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
+/// the log lacks read `Unrun(CYCLE_ROUNDS)`, and an untouched-shards check that is unrun for a reason other than
+/// `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`. Five controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the
+/// count, a boundary missing one shard's sample, a boundary sampled after its round's episode fired, a report short
+/// of one shard of the shape with that shard's boundary entries, and a report whose first two episodes fired out of
+/// script order.
 fn controls(report: &Report) -> Result<(), String> {
     let altered = |edit: &dyn Fn(&mut Boundary)| {
         let mut report = report.clone();
@@ -681,6 +741,45 @@ fn controls(report: &Report) -> Result<(), String> {
         if verdict != Verdict::Unrun(CYCLE_UNREAD) {
             return Err(format!("an unread boundary read {verdict:?}"));
         }
+    }
+    let incomplete = |edit: &dyn Fn(&mut CycleLog)| {
+        let mut report = report.clone();
+        edit(&mut report.cycles);
+        super::hosts::expected(&report)
+    };
+    // A boundary missing one shard's sample, and a boundary sampled after its round's episode fired, each read
+    // unrun by the boundary witness.
+    let skipped = [
+        incomplete(&|log| {
+            log.samples.remove(0);
+        }),
+        incomplete(&|log| log.fired_at[1] += 1),
+    ];
+    for verdict in skipped {
+        if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
+            return Err(format!("an incomplete boundary read {verdict:?}"));
+        }
+    }
+    // A report that lacks one shard of the run's shape, with every boundary entry of that shard, misses the boundary
+    // witness. The control reads the witnesses alone: the outcome's other judges index the report's shard list by
+    // shard number.
+    let mut short = report.clone();
+    let dropped = short.shards.pop().map(|shard| shard.placement.shard.get());
+    let kept = |shard: u32| Some(shard) != dropped;
+    short.cycles.samples.retain(|sample| kept(sample.shard));
+    short.cycles.unserved.retain(|&(_, shard)| kept(shard));
+    if !witnesses(&short).contains(&(false, CYCLE_BOUNDARIES)) {
+        return Err("a report short of one shard reached the boundary witness".to_owned());
+    }
+    // A report whose second episode fired before its first holds the same count at every boundary, and reads unrun
+    // by the boundary witness.
+    let mut swapped = report.clone();
+    swapped.hosts.fired.swap(0, 1);
+    let verdict = super::hosts::expected(&swapped);
+    if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
+        return Err(format!(
+            "a report with two episodes out of order read {verdict:?}"
+        ));
     }
     Ok(())
 }

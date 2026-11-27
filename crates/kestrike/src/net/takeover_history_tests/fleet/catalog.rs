@@ -1,3 +1,8 @@
+//! The fleet's scenario catalog: one [`Entry`] per scenario and cell of the build other than the drawn cycles, with
+//! the outcome its runs must end in, and the sweeps over it. The list is kept by hand; a scenario with no entry runs
+//! on no scheduled root. The drawn cycles of `Config::large` are scheduled apart: [`root_digests`] ends with their
+//! digest line ([`cycles_digest`]), and `cycles::discovery` runs their roots.
+//!
 //! `Report::hosted_credit` returns the first unexcused `Verdict::Fail` before calling `hosts::expected`, so
 //! for hosted scenarios [`Entry::met`] requires `hosts::expected(report).passed()` in addition to the matching
 //! credit for `Required::Hostile` and `Required::Fails`. A `Required::Fails` whose rule the scenario's own outcome
@@ -11,6 +16,8 @@ use super::reconcile::CrashCell;
 use super::volumes::ReplaceCell;
 use super::{Config, HOSTILE, Profile, Report, alike, replay, restarting, run, successive};
 
+/// The outcome a catalog entry's runs must end in: credit pass, a hostile profile's unrun credit with every
+/// witness reached, or the failure of the named rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Required {
     Pass,
@@ -18,6 +25,7 @@ pub(crate) enum Required {
     Fails(&'static str),
 }
 
+/// One scenario or cell of the catalog: its name, its configuration on root 1 and its required outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) name: String,
@@ -259,7 +267,9 @@ pub(crate) fn root_digests(root: u64) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
-/// As `cycles::credited`.
+/// A run that stopped returns the root and its `Stopped` value, a run without credit its report lines, and a
+/// replay that stopped or differs the name, the root and the replay's result, as `credited_replay` returns them.
 pub(crate) fn cycles_digest(root: u64) -> Result<String, String> {
-    Ok(digest_line("cycles", &super::cycles::credited(root)?))
+    let report = super::credited_replay("cycles", &Config::large(root), run)?;
+    Ok(digest_line("cycles", &report))
 }

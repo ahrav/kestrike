@@ -1595,6 +1595,27 @@ fn an_episode_with_a_heal_of_zero_rounds_heals_in_the_step_it_fires_in() {
     assert_eq!(faults.step(2, due), []);
 }
 
+/// Each return of a shard in the drawn cycles acknowledges an INVALIDATE of an object of its own, and the next
+/// recovery's sweep or a GET needs an object outside them. On `large` the slot ledger admits one shard ten returns:
+/// three on H2 or H4, which own two shards and have six free slots, and seven on the standby that takes it alone
+/// with seven slots left. A shape below the twelve objects of `cycles::objects` is refused before any draw, whether
+/// or not the run draws a GET.
+#[test]
+fn a_cycles_shape_below_the_ledgers_object_floor_is_refused_before_any_draw() {
+    let floor = super::cycles::objects();
+    assert_eq!(floor, 12);
+    assert!(Config::large(1).shape.objects >= floor);
+    for requests in [Config::large(1).requests, 0] {
+        for objects in [1, 2, 3, floor - 1] {
+            let mut config = Config::large(1);
+            (config.shape.objects, config.requests) = (objects, requests);
+            let refused = run(&config).map(|report| report.summary());
+            let expected = Err(Stopped::Shape(bounds::Refused::Objects(objects)));
+            assert_eq!(refused, expected, "{objects} objects, {requests} requests");
+        }
+    }
+}
+
 /// A host scenario's owners each acknowledge an INVALIDATE of object 1, so a shape of one object leaves a GET
 /// draw no object and is refused before any draw. The same shape runs when the scenario draws no GET.
 #[test]

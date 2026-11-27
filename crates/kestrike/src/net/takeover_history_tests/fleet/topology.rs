@@ -69,6 +69,11 @@ pub(crate) enum Placing {
 }
 
 impl Placing {
+    /// Whether the fixed layout holds two zones: `az` and `large`.
+    pub(crate) fn zoned(self) -> bool {
+        matches!(self, Self::Az | Self::Large)
+    }
+
     /// The `small` layout's partition of each host, and its placements as owner and standby host indices.
     pub(crate) const SMALL_PARTITIONS: [u32; 6] = [0, 0, 1, 1, 2, 3];
     pub(crate) const SMALL: [(usize, usize); 6] = [(0, 3), (0, 3), (0, 5), (3, 0), (2, 5), (4, 1)];
