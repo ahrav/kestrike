@@ -8,8 +8,9 @@
 //!
 //! The legal profile admits the faults a correct deployment meets: a host crash and its return, a pause, a link drop, a
 //! delay, a partition, an isolation, a contract store arm, a store outage, store latency, a window of unknown write
-//! replies, a zone's control-plane outage, a volume's stall, loss or control-plane impairment, and the operator's
-//! release of a held replacement. Each store arm, store outage, store latency and unknown-reply episode keeps a
+//! replies, a zone's control-plane outage, a volume's stall, loss or control-plane impairment, the operator's
+//! release of a held replacement, a planned handoff, a report that reaches its zone loop altered, and an attachment
+//! of a fleet volume that no actor of the fleet made. Each store arm, store outage, store latency and unknown-reply episode keeps a
 //! [`Window`] of every actor's request counts at its firing, at its heal and one first recovery window after the heal
 //! ([`RECOVERY_ROUNDS`], or [`OWNER_RECOVERY_ROUNDS`] for a window over serving duties alone), so the heal is a phase
 //! of its own. The fleet calls [`Faults::round`] at the start of every round, which records a timed store window's heal
@@ -160,8 +161,8 @@ pub(crate) enum Kind {
     Telemetry,
     /// An attachment of a fleet volume that no actor of the fleet made, as an operator's stray attach makes.
     Attachment,
-    /// `Hostile(StoreKill)` covers the kill arms of the store double: a lost write, a double win or a stale
-    /// current read.
+    /// `Hostile(StoreKill)` covers the kill arms of the store double, a lost write, a double win or a stale
+    /// current read, and the reconciler's aimed read of a record under another namespace or at an earlier version.
     Hostile(Hostile),
 }
 
@@ -229,9 +230,8 @@ impl Kind {
             Action::PlaneOutage(_) => Self::PlaneOutage,
             Action::Register(_) => Self::Hostile(Hostile::ForeignRegistrant),
             Action::AttachForeign(_) => Self::Attachment,
-            // A read that serves another instance's record or a regressed version is a kill fault of the store, which
-            // `play_within` requires the store-kill profile for.
-            Action::ReconcilerRead { .. } => Self::StoreArm,
+            // A read that serves another instance's record or a regressed version is a kill fault of the store.
+            Action::ReconcilerRead { .. } => Self::Hostile(Hostile::StoreKill),
             Action::Stall(_)
             | Action::LoseVolume(_)
             | Action::Impair(_)

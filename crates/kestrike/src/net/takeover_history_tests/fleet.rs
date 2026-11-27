@@ -317,8 +317,8 @@ pub(crate) enum Plant {
     /// The record view of the shard at the index reads its shard record under the store's own namespace where
     /// [`Scenario::RecordNamespace`](hosts::Scenario::RecordNamespace) aims another.
     NamespaceUnserved,
-    /// The aimed read of [`faults::Action::ReconcilerRead`] at the cell at the index is never aimed, so the loop reads
-    /// the shard record as the store holds it.
+    /// The scenario's script carries no aimed read ([`faults::Action::ReconcilerRead`]) of the cell at the index, so
+    /// the loop reads the shard record as the store holds it. A run with no reconciler plants nothing.
     ReconcilerReadUnaimed,
     /// The serving duties of every tenure of the shard at the index run with no control plane, so their polls carry
     /// no listing, read `Unobserved`, and the owner's reclaim selects no ended pair to drop.
@@ -528,8 +528,10 @@ pub(crate) enum Profile {
     /// `NeighborRefusal` the index names the crashed shard whose episode sends the refused GET, and in a host
     /// scenario the lost host by member index, as it does for `WholeShare` and `UnchargedRead`. For `FlatProgress`
     /// the index names a host by member index, so an index past the last cell plants on a layout with that many
-    /// hosts. A plant whose variant doc says it ignores the index plants whatever the index is, and any other plant
-    /// with an index past the last cell plants nothing. `Config::identity` encodes the index of every plant.
+    /// hosts, as it does for `ForgeUndelivered`. For `StandbyExtraRead` the index packs the reading and the read cell
+    /// ([`standby_extra_index`]). A plant whose variant doc says it ignores the index plants whatever the index is,
+    /// and any other plant with an index past the last cell plants nothing. `Config::identity` encodes the index of
+    /// every plant.
     Hostile(Plant, u32),
     /// A hostile profile whose episodes may break a premise of the fleet's rules; it plants nothing.
     Arm(Hostile),
@@ -1158,6 +1160,21 @@ impl Config {
         self.profile == Profile::Hostile(plant, at as u32)
     }
 
+    /// The scenario's episodes the run plays, and whether the profile removed one: no crash episode under
+    /// [`Plant::NoCrashEpisode`] or [`Plant::FaultUnarmed`], and under [`Plant::ReconcilerReadUnaimed`] no aimed
+    /// reconciler read of the cell the index names.
+    fn script(&self) -> (Vec<faults::Episode>, bool) {
+        let planted = self.planted(Plant::NoCrashEpisode) || self.planted(Plant::FaultUnarmed);
+        let mut episodes = self.scenario.episodes(planted);
+        let before = episodes.len();
+        episodes.retain(|episode| {
+            !matches!(episode.action, faults::Action::ReconcilerRead { at, .. }
+                if self.planted_at(Plant::ReconcilerReadUnaimed, at))
+        });
+        let unaimed = episodes.len() < before;
+        (episodes, unaimed)
+    }
+
     /// Under [`Plant::StandbyExtraRead`], the cell whose shard record the standby of cell `at` reads once more in each
     /// view period of its wait, as the profile's index names it ([`standby_extra_index`]); `None` for any other cell
     /// or profile.
@@ -1184,7 +1201,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v47-rest-6";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v48-kilo";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1971,9 +1988,8 @@ fn play_within(
         )));
     }
     // An unarmed handoff fault cell runs no crash episode of its own either.
-    let planted = config.planted(Plant::NoCrashEpisode) || config.planted(Plant::FaultUnarmed);
     let members = config.shape.hosts as usize * usize::from(config.shape.zones);
-    let episodes = config.scenario.episodes(planted);
+    let (episodes, _) = config.script();
     let script = episodes.len();
     let faults = Faults::new(episodes, members);
     faults
@@ -1986,15 +2002,12 @@ fn play_within(
     faults
         .admit_planes(doubles)
         .map_err(Stopped::Inadmissible)?;
-    // A regressed read serves a version below one a client already read, and a read under another namespace a record
-    // of another store instance, each a kill fault of the store; under `NamespaceUnserved` or `ReconcilerReadUnaimed`
-    // the read serves neither.
+    // A regressed read of the serving duties serves a version below one a client already read, and a read under
+    // another namespace a record of another store instance, each a kill fault of the store that no episode carries;
+    // under `NamespaceUnserved` the read serves neither. The reconciler's aimed read is an episode of its own.
     let regressed = match config.scenario {
         Scenario::PageRegressed | Scenario::RecordRegressed => true,
         Scenario::RecordNamespace => !config.planted(Plant::NamespaceUnserved),
-        Scenario::ReconcilerNamespace | Scenario::ReconcilerRegressed => {
-            !config.planted(Plant::ReconcilerReadUnaimed)
-        }
         _ => false,
     };
     let kill = faults::Kind::Hostile(faults::Hostile::StoreKill);
@@ -3075,9 +3088,8 @@ impl<'c> Fleet<'c> {
                 Cell::new(&store, &routes, &topology, *placement, seed)
             })
             .collect();
-        let planted = config.planted(Plant::NoCrashEpisode) || config.planted(Plant::FaultUnarmed);
         let members = topology.members.len();
-        let faults = Faults::new(config.scenario.episodes(planted), members);
+        let faults = Faults::new(config.script().0, members);
         let mut fleet = Self {
             config,
             store,
@@ -5157,8 +5169,9 @@ fn drops_ended_pairs(read: &[u8], written: &[u8]) -> bool {
 /// version it conditioned on: a Confirm writes the viewed value back, and a suffix reservation changes it.
 pub(crate) type DutyUnknowns = std::rc::Rc<std::cell::RefCell<Vec<(Key, bool)>>>;
 
-/// The stale read a [`DutyCounted`] store serves: the shard and the record kind of the next read it answers with an
-/// earlier version ([`Stale`]), and whether it served one since the fleet started.
+/// The stale read a [`DutyCounted`] store serves: the shard and the record kind of the next read it answers as
+/// [`Stale`] names, an earlier version or the current one under another namespace, and whether it served one since
+/// the fleet started.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StaleRead {
     aimed: std::rc::Rc<std::cell::Cell<Option<(crate::net::ownership::Shard, Stale)>>>,
@@ -5166,18 +5179,20 @@ pub(crate) struct StaleRead {
 }
 
 impl StaleRead {
-    /// Aims the next read of `stale`'s record kind of `shard` that finds two committed versions or more.
+    /// Aims the next read of `stale`'s record kind of `shard` that returns a value: for an earlier version, one that
+    /// finds two committed versions or more; for [`Stale::Namespace`], one that finds the record.
     pub(crate) fn aim(&self, shard: crate::net::ownership::Shard, stale: Stale) {
         self.aimed.set(Some((shard, stale)));
     }
 
-    /// Whether a read returned the earlier version an aim named.
+    /// Whether a read returned the record an aim named.
     pub(crate) fn served(&self) -> bool {
         self.served.get()
     }
 }
 
-/// The record a stale read of [`DutyCounted`] returns an earlier version of.
+/// The record, and the form of it, that an aimed stale read returns: in a [`DutyCounted`] store's read and in the
+/// reconciler loop's crash boundary (`reconcile::Crashing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stale {
     /// A coverage page of the shard: its first version, whose fence lies below every tenure that fenced it.
@@ -5197,8 +5212,9 @@ pub(crate) const OTHER_NAMESPACE: crate::failover::records::Namespace =
 /// from the committed version its condition names ([`drops_ended_pairs`]) also counts in `drops`, whether it commits
 /// or loses that version to a later write. Each
 /// write whose reply is unknown joins `unknowns`. While `stale` aims at a shard and a record kind, the next read of
-/// such a record of the shard that holds two committed versions or more returns the earlier version [`Stale`] names,
-/// clears the aim and marks the stale read served.
+/// such a record of the shard that returns a value returns the record as [`Stale`] names it, clears the aim and marks
+/// the stale read served: an earlier version once two committed versions or more stand, or the current version under
+/// [`OTHER_NAMESPACE`]. An unavailable reply returns as the store gave it and keeps the aim.
 pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
@@ -5220,7 +5236,8 @@ impl Store for DutyCounted {
             return Err(crate::storage::store::Unavailable);
         }
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
-        let read = self.inner.read(key);
+        // An unavailable reply stands, and the aim waits for a read that returns a value.
+        let read = Ok(self.inner.read(key)?);
         let aimed = match (key, self.stale.aimed.get()) {
             (Key::Page(shard, _), Some((of, Stale::Page))) => (*shard == of).then_some(Stale::Page),
             (Key::Shard(shard), Some((of, Stale::Record))) => {

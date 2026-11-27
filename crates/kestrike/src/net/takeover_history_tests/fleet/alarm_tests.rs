@@ -496,8 +496,8 @@ fn fires_its_set_with(config: Config, row: &str) {
 
 /// The unknown-bump scenario fires its stated set, `unknown-recovery-write`: H3's restart of s3 holds at a bump
 /// whose reply is unknown, and H3's reports carry s3's `Held` entry with that store outcome. Under `HeldNoRecovery`
-/// (code 100) the held entry carries no recovery attempt, and the run's records judged against the scenario's set
-/// read that row missing.
+/// (code 100) the held entry carries no recovery attempt: the run's records judged against the scenario's set read
+/// that row missing, and its scenario's witness reads missing.
 #[test]
 fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -506,6 +506,14 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     fires_its_set_with(Config::unknown_bump(1), "unknown-recovery-write");
     let at = planted_set(Config::unknown_bump(1), Plant::HeldNoRecovery, 3);
     assert_eq!(at, "missing [\"unknown-recovery-write\"] extra []");
+    let plant = Config::unknown_bump(1).hostile(Plant::HeldNoRecovery, 3);
+    let unrecorded = run_shared(&plant).expect("a run that ends");
+    assert_eq!(
+        hosts::expected(&unrecorded),
+        Verdict::Unrun(hosts::HELD_UNKNOWN),
+        "{}",
+        unrecorded.summary()
+    );
 }
 
 /// The lone volume loss fires its stated set: the zone loop judges s3's volume lost (`volume-lost`), and the owner's
@@ -629,14 +637,35 @@ fn the_store_instance_scenario_fires_store_instance_change_and_its_control_fails
     assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"store-instance-change")));
     let at = planted_set(config, Plant::NamespaceUnserved, hosts::DUTY_CELL);
     assert_eq!(at, "missing [\"store-instance-change\"] extra []");
+    // The report whose sealed entries name a regression where the run named the namespace, and the report with the
+    // withdrawn tenure's teardown removed, each read their witness missing.
+    let mut regression = report.clone();
+    for store in &mut regression.hosts.stores {
+        if store.watermark == crate::failover::report::Watermark::Namespace {
+            store.watermark = crate::failover::report::Watermark::Regression;
+        }
+    }
+    assert_eq!(
+        hosts::expected(&regression),
+        Verdict::Unrun(hosts::NAMESPACE_REPORTED)
+    );
+    let mut untorn = report.clone();
+    let shard = untorn.shards[hosts::DUTY_CELL].placement.shard.get();
+    untorn.duties.torn.retain(|(at, ..)| *at != shard);
+    assert_eq!(
+        hosts::expected(&untorn),
+        Verdict::Unrun(hosts::NAMESPACE_RERAN)
+    );
 }
 
 /// The two reconciler-read scenarios fire their stated sets: the loop's next read of s0's shard record once every
 /// shard booted returns it under another namespace, or at its version before the last; the loop's store client
 /// withdraws, the tick's status names the alarm (`store-instance-change-reconciler`, `store-regression-reconciler`),
-/// and the loop's incarnation ends and restarts with a new client. Their outcomes and witnesses hold; as store-kill
-/// runs they earn no credit. Under `ReconcilerReadUnaimed` (code 110) the read returns the record as the store holds
-/// it, and each run's records judged against its scenario's set read its row missing.
+/// and the loop's incarnation ends as the service's run ends with exit 3; the operator's restart opens a new client
+/// over the same watermark. Their outcomes and witnesses hold; as store-kill runs they earn no credit. Under
+/// `ReconcilerReadUnaimed` (code 110) the script carries no aimed read and the loop reads the record as the store
+/// holds it: each run's records judged against its scenario's set read its row missing, and its scenario's witness
+/// reads missing, as it does for a withdrawn tick that named the other read's alarm.
 #[test]
 fn the_reconciler_read_scenarios_fire_the_reconciler_store_rows_and_their_control_fails_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -671,6 +700,25 @@ fn the_reconciler_read_scenarios_fire_the_reconciler_store_rows_and_their_contro
         );
         let at = planted_set(config, Plant::ReconcilerReadUnaimed, 0);
         assert_eq!(at, format!("missing [{row:?}] extra []"));
+        let plant = config.hostile(Plant::ReconcilerReadUnaimed, 0);
+        let unaimed = run_shared(&plant).expect("a run that ends");
+        assert_eq!(
+            hosts::expected(&unaimed),
+            Verdict::Unrun(hosts::RECONCILER_READ),
+            "{row}"
+        );
+        // A withdrawn incarnation whose tick named the other read's alarm reads its witness missing.
+        use crate::failover::report::status::StoreAlarm;
+        let mut other = report.clone();
+        other.recon.withdrawn_alarms = vec![match namespace {
+            true => StoreAlarm::Regression,
+            false => StoreAlarm::Namespace,
+        }];
+        assert_eq!(
+            hosts::expected(&other),
+            Verdict::Unrun(hosts::LOOP_WITHDRAWN),
+            "{row}"
+        );
     }
 }
 

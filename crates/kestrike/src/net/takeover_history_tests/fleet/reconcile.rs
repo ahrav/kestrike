@@ -172,7 +172,8 @@ pub(crate) type Loop = ZoneLoop<ReconStore, MemLog>;
 /// The incarnation opens `zone_loop` at its first turn and drops it at a crash. `effects` holds the incarnation's
 /// crash and effect state, shared with its store and call wrappers; `ran` is the round of its last turn, `planned`
 /// the step count of its last actuated plan, `started` the round its incarnation started, and `held` the survey
-/// reconciler 1 of the two-reconciler case keeps for a later round.
+/// reconciler 1 of the two-reconciler case keeps for a later round. `log` is the service's durable watermark, which
+/// every incarnation's store client loads, as the service's `run` reloads its state directory's watermark.
 pub(crate) struct ReconcilerActor {
     pub(crate) index: usize,
     pub(crate) zone: Zone,
@@ -187,6 +188,7 @@ pub(crate) struct ReconcilerActor {
     pub(crate) held: Option<Survey>,
     /// The round before which a latency charge defers the actor's next tick.
     pub(crate) waits: u64,
+    pub(crate) log: MemLog,
 }
 
 impl ReconcilerActor {
@@ -204,15 +206,21 @@ impl ReconcilerActor {
             started: 0,
             held: None,
             waits: 0,
+            log: MemLog::default(),
         }
     }
 
+    /// The next incarnation over the same watermark. A stale read aimed at the loop's store is the store's fault and
+    /// stays aimed across the restart.
     fn restart(&mut self) {
         let cap = self.cap;
+        let stale = self.effects.borrow().stale;
         *self = Self {
             incarnation: self.incarnation + 1,
+            log: self.log.clone(),
             ..Self::new(self.index, self.zone, cap)
         };
+        self.effects.borrow_mut().stale = stale;
     }
 
     pub(crate) fn actor_id(&self, members: usize) -> u32 {
@@ -290,6 +298,8 @@ pub(crate) struct ReconLog {
     pub(crate) stale_reads: u32,
     /// The loop incarnations that ended after a tick whose status read their store client withdrawn.
     pub(crate) withdrawn_loops: u32,
+    /// The store alarm the status of each such tick named, in the order the incarnations ended.
+    pub(crate) withdrawn_alarms: Vec<crate::failover::report::status::StoreAlarm>,
     pub(crate) incarnations: Vec<u32>,
     pub(crate) covered: std::collections::BTreeSet<u16>,
     pub(crate) reservations: u32,
@@ -466,8 +476,8 @@ pub(crate) struct Effected {
     pub(crate) hook: Option<(Key, Box<dyn FnOnce()>)>,
     pub(crate) after: Option<Key>,
     pub(crate) read: Option<Key>,
-    /// The next read of this shard's record returns the record as [`super::Stale`] names it: the version before its
-    /// last, or its current version under [`super::OTHER_NAMESPACE`]; the read clears the aim.
+    /// The next read of this shard's record that returns a value returns the record as [`super::Stale`] names it:
+    /// the version before its last, or its current version under [`super::OTHER_NAMESPACE`]; that read clears the aim.
     pub(crate) stale: Option<(crate::net::ownership::Shard, super::Stale)>,
     /// Whether a read served the aim.
     pub(crate) stale_served: bool,
@@ -500,7 +510,8 @@ impl Store for Crashing {
         }
         let mut read = self.store.read(key);
         let aimed = self.effects.borrow().stale;
-        if let (Some((shard, stale)), Key::Shard(of)) = (aimed, key)
+        // An unavailable reply stands, and the aim waits for a read that returns a value.
+        if let (Some((shard, stale)), Key::Shard(of), true) = (aimed, key, read.is_ok())
             && *of == shard
         {
             let store = self.store.inner.0.borrow();
@@ -1031,7 +1042,11 @@ impl Fleet<'_> {
         }
         let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
         let bounds: ZoneBounds = bounds.expect("the fleet's zone configuration");
-        ZoneLoop::new(self.recon_client(r), bounds)
+        let client = Client::open(self.recon_store(r), actor.log.clone());
+        ZoneLoop::new(
+            Reconciler::new(client.expect("a reconciler's store client")),
+            bounds,
+        )
     }
 
     fn drop_entry(&mut self) {
@@ -1373,15 +1388,20 @@ impl Fleet<'_> {
             zone_loop.tick(Ok(directory), &mut zones[at], now)
         };
         // The actor seals the tick's status part as the service shell does, before the plant and the actuation.
+        let served = std::mem::take(&mut self.reconcilers[r].effects.borrow_mut().stale_served);
+        self.recon.stale_reads += u32::from(served);
         (self.sealers).seal(r, &tick.part, now, &mut self.alarms);
         self.note_halt(zone, &tick.part);
         self.count_past_target(&tick.part);
-        // A tick after which the store client reads withdrawn ends the service's run (WATERMARK in the reconciler
-        // service's `run`), and its supervisor starts a new incarnation with a new client: the loop drops before
-        // its actuation.
+        // A tick after which the store client reads withdrawn ends the service's run with exit 3 (WATERMARK in the
+        // reconciler service's `run`), which the unit leaves to an operator. The harness stands for the operator's
+        // restart once the store reads sound: the loop drops before its actuation, its plants included, and the
+        // actor's next incarnation opens a new client over the same watermark.
         if tick.part.store.alarm != crate::failover::report::status::StoreAlarm::Clear {
             self.recon.withdrawn_loops += 1;
+            self.recon.withdrawn_alarms.push(tick.part.store.alarm);
             self.drop_loop(r);
+            return tick.survey;
         }
         let mut survey = tick.survey;
         self.plant_listings(zone);
@@ -1696,7 +1716,10 @@ impl Fleet<'_> {
             return;
         };
         let surveyed = self.survey_turn(1);
-        let mut other = self.reconcilers[1].zone_loop.take().expect("an open loop");
+        // A withdrawn second loop dropped at its survey and races nothing.
+        let Some(mut other) = self.reconcilers[1].zone_loop.take() else {
+            return;
+        };
         let raced = self.raced.clone();
         let then = move || {
             let gate = StandbyGate::qualified();

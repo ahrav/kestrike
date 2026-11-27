@@ -663,6 +663,92 @@ fn a_dead_incarnation_reaches_no_tally_and_a_committed_unchanged_census_counts_a
     );
 }
 
+/// `Crashing` and `DutyCounted` propagate an unavailable shard read and retain the stale-read aim for the next read
+/// that yields a value for that shard.
+#[test]
+fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::{Key, Store, Write};
+    use reconcile::{Counted, Crashing, Effected};
+    let shared = Shared::new();
+    let record = restart_tests::shard_record(4);
+    let key = Key::Shard(record.shard);
+    let mut writer = shared.clone();
+    writer.write(&key, &Write::Create(record.encode()));
+    let first = shared.0.borrow().current(&key).expect("the record").version;
+    let next = ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    };
+    let value = next.encode();
+    writer.write(
+        &key,
+        &Write::Exact {
+            expect: first,
+            value,
+        },
+    );
+    let effects = std::rc::Rc::new(std::cell::RefCell::new(Effected::default()));
+    let mut crashing = Crashing {
+        store: Counted {
+            inner: shared.clone(),
+            counts: std::rc::Rc::default(),
+        },
+        effects: effects.clone(),
+    };
+    let decoded = |item: Option<crate::storage::store::Item>| {
+        ShardRecord::decode(&item.expect("the record").value).expect("a shard record")
+    };
+    for stale in [super::Stale::Record, super::Stale::Namespace] {
+        effects.borrow_mut().stale = Some((record.shard, stale));
+        shared.schedule(Arm::Unavailable);
+        assert!(
+            crashing.read(&key).is_err(),
+            "{stale:?}: the unavailable reply"
+        );
+        assert_eq!(
+            effects.borrow().stale,
+            Some((record.shard, stale)),
+            "{stale:?}"
+        );
+        assert!(!effects.borrow().stale_served, "{stale:?}");
+        let served = decoded(crashing.read(&key).expect("a read"));
+        match stale {
+            super::Stale::Record => assert_eq!(served.attempts, record.attempts),
+            _ => assert_eq!(served.namespace, super::OTHER_NAMESPACE),
+        }
+        assert!(std::mem::take(&mut effects.borrow_mut().stale_served));
+    }
+    let mut duties = super::DutyCounted {
+        inner: shared.clone(),
+        counts: std::rc::Rc::default(),
+        drops: std::rc::Rc::default(),
+        unknowns: std::rc::Rc::default(),
+        stale: super::StaleRead::default(),
+        ends: std::rc::Rc::default(),
+        fault: std::rc::Rc::default(),
+        host: None,
+        cell: None,
+    };
+    for stale in [super::Stale::Record, super::Stale::Namespace] {
+        duties.stale = super::StaleRead::default();
+        duties.stale.aim(record.shard, stale);
+        shared.schedule(Arm::Unavailable);
+        assert!(
+            duties.read(&key).is_err(),
+            "{stale:?}: the unavailable reply"
+        );
+        assert!(!duties.stale.served(), "{stale:?}");
+        let served = decoded(duties.read(&key).expect("a read"));
+        match stale {
+            super::Stale::Record => assert_eq!(served.attempts, record.attempts),
+            _ => assert_eq!(served.namespace, super::OTHER_NAMESPACE),
+        }
+        assert!(duties.stale.served(), "{stale:?}");
+    }
+}
+
 /// One crash-table cell: the reconciler crashed once at the cell's effect, with the written key one commit further
 /// for an acknowledged or committed ending and unchanged for a lost one, and restarted once, F4 held after every
 /// tick, the repaired shard took one designation for each need (a `Fresh` cell's fresh host and then its standby),
@@ -1281,6 +1367,19 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
         rule(&double, |report| report.recon.premise_failed = true),
         premise
     );
+    // `WAIT_UNMODELED` and `RERUN_DISPLACED` each fail the run ahead of the prober-premise `Unrun`.
+    let unmodeled = rule(&double, |report| {
+        report.recon.premise_failed = true;
+        report.shards[0]
+            .unmodeled_waits
+            .push("Idle Rerun(Takeover)".into());
+    });
+    assert_eq!(unmodeled.rule(), Some(hosts::WAIT_UNMODELED));
+    let displaced = rule(&double, |report| {
+        report.recon.premise_failed = true;
+        report.hosts.rerun_displaced = 1;
+    });
+    assert_eq!(displaced.rule(), Some(hosts::RERUN_DISPLACED));
     let mut quorumless = double.clone();
     quorumless.recon.premise_failed = true;
     quorumless.verdicts.settles = Verdict::Fail(oracles::UNSETTLED, "shard 1".into());

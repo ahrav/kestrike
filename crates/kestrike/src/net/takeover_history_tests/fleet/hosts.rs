@@ -105,8 +105,8 @@ pub(crate) enum Scenario {
     ReconcilerNamespace,
     /// As [`Scenario::ReconcilerNamespace`], with the read returning the record's version before its last. In both the
     /// loop's store client withdraws (`store-instance-change-reconciler`, `store-regression-reconciler`), the tick's
-    /// status names the alarm, and the loop's incarnation ends as the reconciler service ends its run; the next
-    /// incarnation opens a new client.
+    /// status names the alarm, and the loop's incarnation ends as the reconciler service ends its run with exit 3;
+    /// the next incarnation, the operator's restart, opens a new client over the same watermark.
     ReconcilerRegressed,
     /// H0 and H1 crash, as in [`Scenario::PartitionLoss`], with the reconciler running. The reconciler designates new
     /// standbys after the takeovers.
@@ -1794,9 +1794,6 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         let at = format!("{} takeovers", taken.len());
         return Verdict::Fail(STANDBY_LOSS_TAKEOVER, at);
     }
-    if scenario.repairs() && recon.premise_failed {
-        return Verdict::Unrun(PROBER_PREMISE);
-    }
     let after_loss = |repair| {
         let designated = recon.designations.iter();
         designated
@@ -1858,6 +1855,10 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     }
     if log.lapsed_acted > 0 {
         return Verdict::Fail(LAPSED_ACTED, format!("{} periods", log.lapsed_acted));
+    }
+    // The run-wide checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
+    if scenario.repairs() && recon.premise_failed {
+        return Verdict::Unrun(PROBER_PREMISE);
     }
     // The host health rule: in a stall scenario only a shard of a stalled volume, or of a host the script lost, may
     // change hands; a held process makes its host unhealthy only for a shard that names a standby elsewhere.
@@ -1956,9 +1957,18 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         Scenario::Restarts => Vec::new(),
         Scenario::Forged => vec![(log.forged >= 1, FORGED)],
         Scenario::ReconcilerNamespace | Scenario::ReconcilerRegressed => {
+            // The aimed read was served, and the one withdrawn incarnation's tick named the alarm of that read's kind.
+            use crate::failover::report::status::StoreAlarm;
+            let alarm = match scenario {
+                Scenario::ReconcilerNamespace => StoreAlarm::Namespace,
+                _ => StoreAlarm::Regression,
+            };
             vec![
                 (recon.stale_reads == 1, RECONCILER_READ),
-                (recon.withdrawn_loops == 1, LOOP_WITHDRAWN),
+                (
+                    recon.withdrawn_loops == 1 && recon.withdrawn_alarms == [alarm],
+                    LOOP_WITHDRAWN,
+                ),
             ]
         }
         Scenario::Settle => vec![
@@ -2245,9 +2255,21 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         ],
         Scenario::FalseSuspicion => vec![(log.vetoes >= 1 && log.contested >= 1, VETO)],
         Scenario::UnknownBump => {
-            // H3's report carries s3's entry in phase `Held`, and s3's named standby, H0, takes it over.
+            // H3's report carries s3's entry in phase `Held` with the restart its bump's unknown reply refused, and
+            // s3's named standby, H0, takes it over.
             let held =
-                (log.held.iter()).any(|&(_, host, shard)| (host, shard) == (UNKNOWN_HOST, 4));
+                (log.held.iter().zip(&log.held_recovery)).any(|(&(_, host, shard), recovery)| {
+                    (host, shard) == (UNKNOWN_HOST, 4)
+                        && matches!(
+                            recovery,
+                            (
+                                Some(report::RecoveryKind::Restart),
+                                Some(report::RecoveryOutcome::Refused),
+                                Some(report::RecoveryCheck::Bump),
+                                _
+                            )
+                        )
+                });
             vec![
                 (log.host_losses >= 1, HOST_LOSSES),
                 (held, HELD_UNKNOWN),
@@ -2547,6 +2569,8 @@ impl<'c> Fleet<'c> {
                 let index = self.reconcilers.len();
                 (self.reconcilers).push(ReconcilerActor::new(index, Zone(1), cap + 1));
             }
+            // `ReconcilerReadUnaimed` removed the aimed read a running reconciler would have served.
+            self.planted |= self.config.script().1 && !self.reconcilers.is_empty();
         }
         for member in 0..self.hosts.len() {
             self.boot_host(member);
@@ -2803,8 +2827,9 @@ impl<'c> Fleet<'c> {
             let mut delivered = true;
             if let Some(index) = forged {
                 self.forging.swap_remove(index);
+                // The plant changes the run only where a zone double would take the altered report.
                 let undelivered = self.config.planted_at(Plant::ForgeUndelivered, member);
-                self.planted |= undelivered;
+                self.planted |= undelivered && self.double(zone).is_some();
                 delivered = !undelivered;
                 if let Some(last) = bytes.last_mut() {
                     *last ^= 1;
@@ -3284,22 +3309,23 @@ impl<'c> Fleet<'c> {
                         false => super::Stale::Record,
                     };
                     let shard = self.cells[at].placement.shard;
-                    let unaimed = self.config.planted_at(Plant::ReconcilerReadUnaimed, at);
-                    self.planted |= unaimed;
-                    if let Some(actor) = self.reconcilers.first().filter(|_| !unaimed) {
+                    if let Some(actor) = self.reconcilers.first() {
                         actor.effects.borrow_mut().stale = Some((shard, stale));
                     }
                 }
                 Effect::AttachForeign(at) => {
                     let volume = self.cells[at].placement.volume;
                     let zone = self.zone_of(at);
+                    // The plant changes the run only where a zone double lists the volume.
                     let listed = self.config.planted_at(Plant::ForeignUnlisted, at);
-                    self.planted |= listed;
-                    if let Some(double) = self.double(zone).filter(|_| !listed) {
-                        let volumes = double.volumes.iter_mut();
-                        let mut found = volumes.filter(|of| of.volume == volume);
-                        if let Some(of) = found.next() {
-                            of.attachments.push(FOREIGN_INSTANCE.to_owned());
+                    let double = self.double(zone);
+                    let found = double.and_then(|double| {
+                        double.volumes.iter_mut().find(|of| of.volume == volume)
+                    });
+                    if let Some(of) = found {
+                        match listed {
+                            true => self.planted = true,
+                            false => of.attachments.push(FOREIGN_INSTANCE.to_owned()),
                         }
                     }
                 }

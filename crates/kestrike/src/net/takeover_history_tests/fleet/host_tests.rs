@@ -82,6 +82,42 @@ fn played(config: &Config, script: Vec<Episode>, rerun_first: bool) -> Result<Re
     fleet.play_script(draws)
 }
 
+/// A plant that alters a zone double's listing, a report's delivery to a zone loop or a reconciler's read plants
+/// nothing on a host run, which has no zone double and no reconciler: the host-loss run's script with each scenario's
+/// episodes added at the start, under that scenario's plant, leaves the run unplanted.
+#[test]
+fn a_zone_plant_on_a_host_run_plants_nothing() {
+    let cases = [
+        (Scenario::ForeignAttach, Plant::ForeignUnlisted, 0),
+        (
+            Scenario::Forged,
+            Plant::ForgeUndelivered,
+            hosts::FORGED_MEMBER,
+        ),
+        (
+            Scenario::ReconcilerNamespace,
+            Plant::ReconcilerReadUnaimed,
+            0,
+        ),
+        (
+            Scenario::LostAlone,
+            Plant::LostListedHealthy,
+            hosts::FAULTED,
+        ),
+    ];
+    for (scenario, plant, at) in cases {
+        let config = Config::host_loss(1).hostile(plant, at as u32);
+        let mut script = Scenario::HostLoss.episodes(false);
+        let at_once = |episode: Episode| Episode {
+            trigger: Trigger::AtTime(0),
+            ..episode
+        };
+        script.extend(scenario.episodes(false).into_iter().map(at_once));
+        let report = played(&config, script, false).expect("a run inside the limits");
+        assert!(!report.planted, "{plant:?}: {}", report.summary());
+    }
+}
+
 /// Before any tenure serves, each host's headroom counts the volumes attached to its instance unbound and the
 /// shards whose record names it owner or standby as its roles of the role budget, holds no recovery slot and reads
 /// the procfs and device gauges unavailable. H3 of the host-loss layout holds three attaches in three roles; H1 of
@@ -1107,8 +1143,24 @@ fn the_legal_profile_admits_no_hostile_kind_and_a_hostile_run_names_its_kind() {
         Kind::StoreLatency,
         Kind::PlaneOutage,
         Kind::Handoff,
+        Kind::Telemetry,
+        Kind::Attachment,
     ];
     assert!(legal.iter().all(|kind| kind.admitted(Profile::Legal)));
+    // The reconciler's aimed read is a kill fault of the store, refused under the legal profile at its own episode.
+    for scenario in [Scenario::ReconcilerNamespace, Scenario::ReconcilerRegressed] {
+        let episodes = scenario.episodes(false);
+        let read = (episodes.iter())
+            .position(|episode| matches!(episode.action, Action::ReconcilerRead { .. }))
+            .expect("the aimed read");
+        let refused = Faults::new(episodes, 6).admit(Profile::Legal);
+        let kill = Kind::Hostile(Hostile::StoreKill);
+        let expected = faults::Inadmissible {
+            episode: read,
+            kind: kill,
+        };
+        assert_eq!(refused.map(|_| ()), Err(expected), "{scenario:?}");
+    }
     for arm in [Arm::LostWrite, Arm::DoubleWin, Arm::StaleCurrentRead] {
         let episode = Episode {
             trigger: Trigger::AtTime(0),
@@ -2206,6 +2258,44 @@ fn a_tenure_whose_host_paused_waits_for_the_resume_to_be_torn_down() {
     });
     let report = ran.expect("a run inside the limits");
     assert_eq!(report.hosts.rerun_pending, 0, "{}", report.summary());
+}
+
+/// A volume fault closes a tenure whose exit awaits its teardown as an uncounted withdrawal, as a host crash does:
+/// its exit judges it. s3's shard record names its standby owner at the next attempt, and s3's tenure reads it and
+/// names `Deposed` with its authority withdrawn; the injector's stall of s3's volume, before the turn that would tear
+/// the tenure down, closes it with no withdrawal counted.
+#[test]
+fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
+    let config = Config::stall(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let read = fleet.record_now(at);
+        let standby = read.standby.expect("s3's standby");
+        let taken = ShardRecord {
+            owner: standby,
+            standby: None,
+            attempts: read.attempts + 1,
+            ..read
+        };
+        commit_shard(fleet, &taken);
+        let serving = live[at].as_mut().expect("the boot tenure");
+        super::duties_ended(serving);
+        assert!(super::awaits_teardown(serving), "{:?}", serving.duty_exit);
+        assert_ne!(serving.owner.authority_report().state, State::Serving);
+        fleet.fail_volume(live, slots, at, super::volumes::Device::Stalled)?;
+        assert_eq!(fleet.cells[at].withdrawals, 0, "the faulted tenure's close");
+        fleet.run_hosts(live, slots)
+    });
+    ran.expect("a run inside the limits");
 }
 
 /// A tenure that withdrew and named its exit, and that a takeover then deposed while its host is paused, waits for

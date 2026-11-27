@@ -333,7 +333,8 @@ impl Fleet<'_> {
             }
         }
         if let Some(serving) = live[at].take() {
-            let counted = !self.rising_at(at);
+            // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
+            let counted = !self.rising_at(at) && !super::awaits_teardown(&serving);
             self.cells[at].close(&serving, counted);
         }
         let shard = self.cells[at].placement.shard;
@@ -345,8 +346,9 @@ impl Fleet<'_> {
                 self.volumes.lost.push(shard.get());
                 self.cells[at].world.events.push(Event::VolumeLost);
                 let lost = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
+                // The plant changes the run only where a zone double lists the volume.
                 let listed = self.config.planted_at(super::Plant::LostListedHealthy, at);
-                self.planted |= listed;
+                self.planted |= listed && self.double(self.zone_of(at)).is_some();
                 if !listed {
                     self.set_condition(at, lost);
                 }
