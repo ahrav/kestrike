@@ -334,7 +334,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// - `SlotBoundExceeded` when the pool has more slots than `policy.slot_bound()`, checked before the mutex with `policy` unchanged.
     /// - `Unavailable` for contention on the `capture` mutex or while an attached volume's gate runs or its load is unfinished, `Poisoned` for a poisoned `capture` mutex, or `Closed` during finalization.
-    /// - Every `Capture::start` error: `InFlight`, `NoFreeCheckpointSlot`, `TooManyEntries` (`eligible > policy.n_max()`), `InvalidConfig`, `CounterExhausted`, `Allocation`.
+    /// - Every `Capture::start` error: `Drained` once the close's drain ended a mapping, `InFlight`, `NoFreeCheckpointSlot`, `TooManyEntries` (`eligible > policy.n_max()`), `InvalidConfig`, `CounterExhausted`, `Allocation`.
     pub fn try_start_capture(
         &self,
         policy: &mut super::recovery::CapturePolicy,

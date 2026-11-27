@@ -12,6 +12,8 @@
 //!
 //! Removing a snapshot member after `t0` unrecorded in the tenure's suffix marks the pass `Released`, including members saved in the side list or already passed by the cursor. The member's units may return to the allocator while the cut still names them, so `Released` blocks later proofs through [`Capture::intact`]. A removal the suffix recorded lies at or above the pass's cut and leaves the pass publishable: its unit may return once that record's block is durable, and the replay of the suffix from the cut excludes the entry, so the cut is a recovery cut only together with that replay. A proof covers membership at the moment it was taken. It names the shard and session its caller took it under beside its pass counter, and a Publish accepts it only for a checkpoint of that shard, session and capture number.
 //!
+//! The close's drain leaves each removal unrecorded in the suffix and keeps the entry in the recoverable set. Its removal of a snapshot member during a pass makes [`Capture::left`] mark the pass `Released`. Each mapping it ends calls [`Capture::drained`], and every later [`Capture::start`] refuses `Drained`, so no cut taken after the drain publishes.
+//!
 //! # Capture epoch
 //!
 //! An attach, an install of restored slots and a load commit replace the membership wholesale, outside the step rule, and each advances the storage's [`CaptureEpoch`]. A pass records the epoch it started under, and its proof carries it: [`Capture::intact`] refuses `Replaced` for a pass of an earlier epoch, and a Publish refuses a proof whose epoch differs from the epoch its caller read, so a proof of a membership that a replacement superseded before that read publishes nothing. The Publish's caller keeps every replacement from running between that read and the settlement of the Publish's write, and under that serialization every published proof describes the membership its epoch names. An install of restored slots also abandons the pass in flight, so its progress calls report `Abandoned`.
@@ -110,7 +112,7 @@ pub struct SideCap {
     pub entries: usize,
     pub words: usize,
 }
-/// Refusals of the capture core, its policy and the `Storage` capture surface. `Unavailable` is the only retryable access refusal; `Closed` and `Poisoned` are terminal.
+/// Refusals of the capture core, its policy and the `Storage` capture surface. `Unavailable` is the only retryable access refusal; `Closed` and `Poisoned` are terminal, and `Drained` is terminal for every start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureError {
     /// A pass is already in flight.
@@ -155,6 +157,10 @@ pub enum CaptureError {
     /// A member of the pass's snapshot left the membership after `t0` through a removal the suffix did not record, so
     /// its units may return to the allocator while the cut still names them: the pass cannot publish.
     Released,
+    /// The close's drain ended a mapping. The drained entry stays in the recoverable set that the last published
+    /// checkpoint and the suffix after its cut describe, so a pass starting from here would cut a membership without
+    /// it: every later start refuses `Drained`.
+    Drained,
 }
 /// The count of wholesale membership replacements a storage has made: attaches, restored installs and load commits.
 /// A pass and its proof carry the epoch the pass started under.
@@ -235,6 +241,8 @@ pub struct Capture {
     pub(crate) suffix: super::suffix::SuffixLog,
     // set by `poison`, never cleared
     poisoned: bool,
+    // set by the close's drain when it ends a mapping, never cleared
+    drained: bool,
 }
 impl Capture {
     /// Makes capture serialization terminal after a table-walk panic: the in-flight pass is abandoned, the suffix log closed, and [`poisoned`](Self::poisoned) true from here on. The retirement, the removal, the fill publication and the warm install's fold run it through `PoisonOnUnwind` as the walk's panic unwinds, and `capture_visit` runs it after catching the panic and before resuming it. Each runs it itself because a mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop.
@@ -246,6 +254,17 @@ impl Capture {
     /// Whether a holder called [`poison`](Self::poison).
     pub(crate) fn poisoned(&self) -> bool {
         self.poisoned
+    }
+    /// Records that the close's drain ended a mapping, under the guard of the removal that ended it: every later
+    /// [`start`](Self::start) refuses `Drained`. A pass in flight is released by the same removal through
+    /// [`left`](Self::left).
+    pub(crate) fn drained(&mut self) {
+        self.drained = true;
+    }
+    /// A planted defect: clears the mark of the close's drain, so the next [`start`](Self::start) is admitted.
+    #[cfg(test)]
+    pub(crate) fn forget_drain(&mut self) {
+        self.drained = false;
     }
     /// The counter of the most recently started pass; `0` before the first.
     #[cfg(test)]
@@ -271,6 +290,7 @@ impl Capture {
     /// # Errors
     ///
     /// Checked in this order:
+    /// - `Drained` once the close's drain ended a mapping.
     /// - `InFlight` if a pass is in flight.
     /// - `NoFreeCheckpointSlot` if `checkpoint_slot_free` is false.
     /// - `TooManyEntries` if `entries > n_max`.
@@ -286,6 +306,9 @@ impl Capture {
         checkpoint_slot_free: bool,
         cap: SideCap,
     ) -> Result<u32, CaptureError> {
+        if self.drained {
+            return Err(CaptureError::Drained);
+        }
         if self.pass.is_some() {
             return Err(CaptureError::InFlight);
         }

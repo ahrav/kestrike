@@ -98,16 +98,6 @@ pub const KNOWN: &[Row] = &[
         obligation: 6,
         rule: "an eligible peer's GET starved behind a saturated share",
     },
-    // If the close service drains the mappings before capture starts, the
-    // published checkpoint omits them.
-    Row {
-        issue: 300,
-        class: Bug::Safety,
-        pin: "wl1-closed-pass-lost",
-        profiles: &[],
-        obligation: 5,
-        rule: "a retained entry outside every damage set was lost on host loss",
-    },
     // A fill acknowledged while a cold tenure's first capture pass is in
     // flight is missing from both the checkpoint and the suffix.
     Row {

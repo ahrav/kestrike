@@ -411,8 +411,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
             Ok(None) | Err(CaptureError::Unavailable) => Pass::Idle,
-            // A poisoned capture mutex and a closed storage refuse every later start.
-            Err(CaptureError::Poisoned | CaptureError::Closed) => {
+            // A poisoned capture mutex, a closed storage and a drained one refuse every later start.
+            Err(CaptureError::Poisoned | CaptureError::Closed | CaptureError::Drained) => {
                 capture.start_at = u64::MAX;
                 self.release(owner);
                 self.planned_pass(None, Published::Refused);

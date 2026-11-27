@@ -864,6 +864,15 @@ pub(crate) fn release_capture(storage: &Storage<TestPlatform>) -> bool {
         .is_ok()
 }
 
+/// A planted defect: clears the mark the close's drain set, so the storage admits the next capture start; `false`
+/// when the lock is refused.
+pub(crate) fn forget_drain(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
+    pool.capture_lock()
+        .map(|mut capture| capture.forget_drain())
+        .is_ok()
+}
+
 /// The keys of `entries` that serve at `Live`, with every other key missing.
 fn hits<'s>(
     storage: &'s Storage<TestPlatform>,

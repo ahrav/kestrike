@@ -1684,6 +1684,101 @@ fn a_snapshot_member_leaving_makes_the_cut_unpublishable() {
     capture.abandon();
     assert_eq!(proof(&capture), Err(CaptureError::Abandoned));
 }
+/// A closed tenure before its drain: keys 1 to 3 belong to a proved cut, and the tenure's suffix is open.
+fn closed_tenure() -> (Storage<TestPlatform>, [[u8; 32]; 3]) {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let keys = [key(1), key(2), key(3)];
+    for key in keys {
+        completed(&s, key).publish(TRIES, &mut budget()).unwrap();
+    }
+    let first = s.start_capture(4, true, 4).unwrap();
+    assert_eq!(
+        drain(&s).len(),
+        3,
+        "premise: the first pass walks the three keys"
+    );
+    s.cut_intact(tenure(), first).unwrap();
+    open_suffix(&mut s.pool().capture_lock().unwrap().suffix);
+    finish(&s, first).unwrap();
+    s.close();
+    (s, keys)
+}
+/// The shard and session of the tenure `closed_tenure` proves its passes under.
+fn tenure() -> (crate::net::ownership::Shard, u64) {
+    (crate::net::ownership::Shard::new(7).unwrap(), 2)
+}
+fn drain_closed(s: &Storage<TestPlatform>) -> usize {
+    let mut removed = 0;
+    for _ in 0..8 {
+        let report = s
+            .close_service(&mut super::super::WorkBudget::new(4096))
+            .unwrap();
+        removed += report.removed;
+    }
+    removed
+}
+fn finalize_closed(mut s: Storage<TestPlatform>) {
+    let _ = s.certify(&mut budget()).unwrap();
+    for _ in 0..8 {
+        s.service(&mut budget()).unwrap();
+    }
+    super::super::test_platform::finalize(&mut s).unwrap();
+}
+/// The close's drain keeps each object it unmaps in the recoverable set that the last checkpoint and its suffix
+/// describe. A pass started after the drain proves a cut only when its walk holds every drained object, and every
+/// start after the drain refuses `Drained`.
+#[test]
+fn no_pass_after_the_close_drain_proves_a_cut_without_the_drained_objects() {
+    let (s, keys) = closed_tenure();
+    assert_eq!(
+        drain_closed(&s),
+        3,
+        "premise: the drain ends the three mappings"
+    );
+    let started = s.start_capture(4, true, 4);
+    if let Ok(counter) = started {
+        let walked = drain(&s);
+        let held = keys
+            .iter()
+            .filter(|key| walked.iter().any(|entry| entry.key == **key))
+            .count();
+        let proof = s.cut_intact(tenure(), counter);
+        assert!(
+            proof.is_err() || held == keys.len(),
+            "a pass started after the close's drain proved a cut that holds {held} of the {} objects the drain \
+             ended",
+            keys.len()
+        );
+        finish(&s, counter).unwrap();
+    }
+    assert_eq!(started, Err(CaptureError::Drained));
+    finalize_closed(s);
+}
+/// Between the close and its drain, a pass walks every published object and proves its cut. For a pass in flight
+/// when the drain ends a snapshot member's mapping, `cut_intact` returns `Err(CaptureError::Released)`.
+#[test]
+fn a_pass_before_the_close_drain_proves_every_object_and_one_the_drain_overtakes_is_released() {
+    let (s, keys) = closed_tenure();
+    let last = s.start_capture(4, true, 4).unwrap();
+    let walked = drain(&s);
+    for key in &keys {
+        assert!(walked.iter().any(|entry| entry.key == *key), "{key:?}");
+    }
+    assert_eq!(
+        s.cut_intact(tenure(), last).map(|proof| proof.counter()),
+        Ok(last)
+    );
+    finish(&s, last).unwrap();
+    let overtaken = s.start_capture(4, true, 4).unwrap();
+    assert_eq!(drain(&s).len(), 3);
+    assert_eq!(drain_closed(&s), 3);
+    assert_eq!(
+        s.cut_intact(tenure(), overtaken).err(),
+        Some(CaptureError::Released)
+    );
+    finish(&s, overtaken).unwrap();
+    finalize_closed(s);
+}
 /// A capture start seals the suffix's open block under the capture mutex and records the cut on the pass: a record
 /// appended before the start lies in a block below the cut, a record appended after it at or above the cut, and the
 /// pass's proof carries the cut.
