@@ -54,9 +54,12 @@ a file in `src/bin` or the `main.rs` of a directory there, or a file with no fil
 `Cargo.toml`. A file that no file above it declares, and that is no such root, is refused, a target that `Cargo.toml`
 places elsewhere included. The manifest is parsed as TOML for three members: a `lib` table whose `path` names another
 file makes `src/lib.rs` no root, `autobins = false` in `package` makes `src/main.rs` and each file of `src/bin` a root
-only where the `path` of a table of the array `bin` names it, and a manifest that is no TOML, or whose `lib` or `bin`
-has another type than Cargo reads, makes the file no root. The parser is the first this interpreter can import of
-`tomllib`, `tomli` and the `tomli` pip vendors; an interpreter with none refuses
+only where a table of the array `bin` names it by its `path`, or gives a name and no `path` that Cargo matches to that
+tracked file alone, a file of `src/bin` whose name starts with a dot is a root only by such a `path`, and a manifest
+that is no TOML, or whose `lib` or `bin` has another type than Cargo reads, makes the file no root. The placement is
+of a manifest Cargo accepts: a part of it that Cargo would refuse leaves its own roots unnamed where this reading
+meets it, and the build, which runs on every head, refuses the manifest. The parser is the first this interpreter can
+import of `tomllib`, `tomli` and the `tomli` pip vendors; an interpreter with none refuses
 the file. The reading does not cover the rest of Cargo's discovery: workspace inheritance,
 `autolib`, a `[[bin]]` that takes the package's name with another path, and which file beside a manifest Cargo builds,
 so the last rule above is wider than Cargo's. A module file that a file of its own directory declares with a `#[path =
@@ -677,31 +680,42 @@ def toml_parser():
 
 def manifest_roots(manifest):
     """What the Cargo manifest text `manifest` says of the roots of its library and binaries, as (library, binaries,
-    named): whether `src/lib.rs` beside it stays the library's root, whether Cargo finds binaries by itself
-    (`autobins`), and the paths its binaries name, each normalized. The manifest is parsed as TOML (`toml_parser`),
+    named, inferred): whether `src/lib.rs` beside it stays the library's root, whether Cargo finds binaries by itself
+    (`autobins`), the paths its binaries name, each normalized, and for each binary that gives a name and no path the
+    files Cargo matches that name against. The manifest is parsed as TOML (`toml_parser`),
     so a header or a key inside a string, a comment or an array is text, and a name written with an escape, dotted or
     inline is the table it spells. `src/lib.rs` stays the root unless the table `lib` names another `path`; Cargo
-    finds binaries unless `autobins` of `package` is false; and a binary is a table of the array `bin` with a `path`.
-    A test, a bench or an example at a path is no binary. A manifest Cargo cannot build from errs toward no root: one
-    that is no TOML gives (False, False, no path); a `lib` that is no table, or whose `path` is no string, leaves
-    `src/lib.rs` no root; and a `bin` that is no array of tables, or a `path` in it that is no string, leaves no path
-    named. A Refusal where the interpreter has no TOML parser."""
+    finds binaries unless `autobins` of `package` is false; and a binary is a table of the array `bin` with a `path`,
+    or with a `name` and no `path`, which Cargo matches against `src/bin/<name>.rs` and `src/bin/<name>/main.rs`, and
+    against `src/main.rs` for the package's own name, and builds where it finds one of them alone. A test, a bench or
+    an example at a path is no binary. The roots are those of a manifest Cargo accepts, and whether Cargo accepts
+    this one is the build's question. A part Cargo would refuse leaves its own roots unnamed where it is read: one
+    that is no TOML gives (False, False, no path, no name); a `lib` that is no table, or whose `path` is no string,
+    leaves `src/lib.rs` no root; a `bin` that is no array of tables, or a `path` in it that is no string, leaves no
+    path named and no name matched; a name that holds a `/` is no file's name and matches none; a name that two
+    tables of `bin` give matches none; and a package with no name of its own, which the match reads, leaves no name
+    matched. A Refusal where the interpreter has no TOML parser."""
     parser = toml_parser()
     if parser is None:
         raise Refusal("no TOML parser (tomllib, tomli or pip's vendored tomli) can read it")
     try:
         data = parser.loads(manifest)
     except ValueError:
-        return False, False, frozenset()
+        return False, False, frozenset(), frozenset()
     lib, package, bins = data.get("lib", {}), data.get("package", {}), data.get("bin", [])
     library = isinstance(lib, dict) and (
         "path" not in lib or isinstance(lib["path"], str) and posixpath.normpath(lib["path"]) == "src/lib.rs")
     auto = not (isinstance(package, dict) and package.get("autobins", True) is not True)
-    named = set()
+    named, inferred = set(), set()
     if isinstance(bins, list) and all(isinstance(table, dict) and isinstance(table.get("path", ""), str)
                                       for table in bins):
         named = {posixpath.normpath(table["path"]) for table in bins if "path" in table}
-    return library, auto, frozenset(named)
+        own, given = package.get("name") if isinstance(package, dict) else None, [t.get("name") for t in bins]
+        inferred = {(f"src/bin/{name}.rs", f"src/bin/{name}/main.rs", *(("src/main.rs",) if name == own else ()))
+                    for name in (table.get("name") for table in bins if "path" not in table)
+                    if isinstance(name, str) and "/" not in name and given.count(name) == 1
+                    } if isinstance(own, str) and own else set()
+    return library, auto, frozenset(named), frozenset(inferred)
 
 
 def parent_gates(target, below=()):
@@ -718,8 +732,11 @@ def parent_gates(target, below=()):
     themselves. A crate root reads as ungated, where Cargo's default layout puts one: `src/lib.rs` and `src/main.rs`
     beside a `Cargo.toml` that leaves each its default root (`manifest_roots`), a file in `src/bin`, a `main.rs` in a
     directory of `src/bin`, and a file with no file above it whose module directory holds `Cargo.toml`, each manifest
-    a file git tracks. A Refusal for any other file that no file above it declares, and for a file that no line puts
-    in a build without `test` while a file naming it by `#[path]` is unreadable or is itself declared by no file."""
+    a file git tracks. A binary its manifest names with no path has its root where git tracks one file alone of those
+    the name matches, and Cargo's search of `src/bin` passes an entry whose name starts with a dot, which is a root
+    only where a binary names its path. A Refusal for any other file that no file above it declares, and for a file
+    that no line puts in a build without `test` while a file naming it by `#[path]` is unreadable or is itself
+    declared by no file."""
     folder, listed = target.parent, tracked(ROOT)
 
     def names(directory):
@@ -742,8 +759,11 @@ def parent_gates(target, below=()):
     for crate in (folder.parent, folder.parent.parent, folder.parent.parent.parent):
         inner = target.relative_to(crate).as_posix() if crate in target.parents else ""
         if inner in ("src/lib.rs", "src/main.rs") or re.fullmatch(r"src/bin/[^/]+(\.rs|/main\.rs)", inner):
-            library, auto, named = roots(crate) or (False, False, ())
-            if library if inner == "src/lib.rs" else auto or inner in named:
+            library, auto, named, inferred = roots(crate) or (False, False, (), ())
+            if library if inner == "src/lib.rs" else inner in named or not inner.startswith("src/bin/.") and (
+                    auto or any(
+                        inner in places and sum(Path(place).name in names((crate / place).parent)
+                                                for place in places) == 1 for places in inferred)):
                 return False
     name, directory = (folder.name, folder.parent) if target.name == "mod.rs" else (target.stem, folder)
     line, gates = re.compile(rf"(pub(\([^)]*\))? )?mod (r#)?{re.escape(name)}"), []

@@ -36,6 +36,7 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 # Each of the self-test's runs builds the controller's argument parser, whose messages gettext would look up in the
 # locale directories each time; the C locale needs no lookup.
@@ -272,9 +273,24 @@ def launch_text(seconds, zone="+00:00"):
     return whole + (f".{round(seconds % 1 * 1000):03}" if seconds % 1 else "") + zone
 
 
+def clone_top(root):
+    """The checkout whose build tree the checkout `root` falls back to: the clone's own checkout, which holds Git's
+    common directory as its `.git`, so a worktree the pre-push hook links to the clone under the temporary directory
+    builds under the clone's own tree; `root` itself where the common directory has another name (a bare repository,
+    or a Git directory that stands apart from its checkout, from which Git names no checkout) and where `root` is
+    no Git checkout."""
+    try:
+        common = Path(os.fsdecode(subprocess.run(
+            ("git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"),
+            capture_output=True, check=True).stdout.removesuffix(b"\n")))
+    except (OSError, subprocess.CalledProcessError):
+        return root
+    return common.parent if common.name == ".git" else root
+
+
 def direct_scratch(own):
     """The directory the cases' trees stand under: the first of the POSIX shared-memory file system's directory, the
-    default temporary directory and `own`, a directory of the checkout's build tree that is made when the first two
+    default temporary directory and `own`, a directory of the clone's build tree that is made when the first two
     are passed, in which this host lets the test write a file that takes O_DIRECT, the flag `seal` sets to read each
     file past the page cache. The shared-memory file system comes first because each mark's write syncs the file and
     its directory, which costs a disk flush on a disk-backed file system. `tempfile.mkdtemp` makes each case's
@@ -295,7 +311,7 @@ def direct_scratch(own):
                      "on tmpfs from Linux 6.6 on")
 
 
-SCRATCH = direct_scratch(ROOT / "target" / "test-host-stop-controller")
+SCRATCH = direct_scratch(clone_top(ROOT) / "target" / "test-host-stop-controller")
 
 
 def parse(path):
@@ -3387,6 +3403,42 @@ esac
 class Scratch(unittest.TestCase):
     """`direct_scratch` passes a directory whose file system refuses O_DIRECT, makes the checkout's own directory when
     it reaches it, and ends the self-test naming all three where none serves the flag."""
+
+    def test_the_clone_top_of_a_linked_worktree_is_its_clone_and_of_a_plain_directory_the_directory(self):
+        # The hook's worktree is a linked worktree under the temporary directory, which may refuse O_DIRECT; the
+        # build tree the self-test falls back to is the clone's, on the clone's own file system. The ceiling keeps Git
+        # from finding a repository above the scratch directory, which may stand in the clone's build tree. Git reads
+        # the user's and the system's configuration from no file here: the planted home holds a hook that refuses
+        # every commit and a signing rule with no signer, and the scratch commits pass.
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as top, mock.patch.dict(
+                os.environ, {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                             "GIT_CEILING_DIRECTORIES": top, "HOME": str(Path(top, "home")),
+                             "XDG_CONFIG_HOME": str(Path(top, "home", ".config")),
+                             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, clear=True):
+            # The clone's name holds a byte that is no UTF-8, which Git prints as it is and a path keeps.
+            clone, linked, plain = Path(top, os.fsdecode(b"clone\xff")), Path(top, "linked"), Path(top, "plain")
+            apart, beside = Path(top, "apart"), Path(top, "beside")
+            plain.mkdir()
+            Path(top, "home", "hooks").mkdir(parents=True)
+            Path(top, "home", "hooks", "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+            Path(top, "home", "hooks", "pre-commit").chmod(0o755)
+            Path(top, "home", ".gitconfig").write_text(
+                f"[core]\n\thooksPath = {Path(top, 'home', 'hooks')}\n[commit]\n\tgpgsign = true\n"
+                "[gpg]\n\tprogram = false\n")
+            for made, extra, worktree in ((clone, (), linked),
+                                          (apart, (f"--separate-git-dir={Path(top, 'apart.git')}",), beside)):
+                for command in (("init", "--quiet", *extra, str(made)),
+                                ("-C", str(made), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet",
+                                 "--allow-empty", "-m", "t"),
+                                ("-C", str(made), "worktree", "add", "--quiet", "--detach", str(worktree))):
+                    subprocess.run(("git", *command), check=True)
+            self.assertEqual(clone_top(linked).resolve(), clone.resolve())
+            self.assertEqual(clone_top(clone).resolve(), clone.resolve())
+            self.assertEqual(clone_top(plain), plain)
+            # Git's common directory names the clone's checkout only where it is that checkout's `.git`: from a Git
+            # directory that stands apart Git names no checkout, and the build tree stays the worktree's own.
+            self.assertEqual(clone_top(apart), apart)
+            self.assertEqual(clone_top(beside), beside)
 
     def test_the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories(self):
         real = fcntl.fcntl

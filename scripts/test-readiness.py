@@ -2764,6 +2764,8 @@ class Runbooks(unittest.TestCase):
                                    (b"```\nsed -n 1,5p ./scripts/hit-gate.py:12\n```\n", gate_py, reader),
                                    (b"See scripts/hit&#45;gate.py and scripts%2Fhit-gate.py.\n", gate_py, reader),
                                    (b"See scripts/hit\\-gate.py.\n", gate_py, reader),
+                                   (b"See scripts/hit-\x01gate.py and `scripts/hit-\x7fgate.py`.\n", gate_py, reader),
+                                   (b"```\ncat scripts/hit-gate\x1f.py\n```\n", gate_py, reader),
                                    (b"See scripts/hit-*gate*.py and `x`.\n", gate_py, reader),
                                    (b"See scripts/hit-[gate](https://example.com).py.\n", gate_py, reader),
                                    (b"See scripts/hit-gate.*py*.\n", gate_py, reader),
@@ -2800,6 +2802,13 @@ class Runbooks(unittest.TestCase):
             with self.subTest(text):
                 self.refuse(loose(cite), cited(text))
                 self.assertEqual(self.check(cited(text, one, anchor))["runbooks"], {SLUG: "DRAFT"})
+        # A tab and a form feed show as white space on the page, so each ends a name as a blank does, also on a line
+        # that is read as `decoded` for another character of it.
+        for text in (b"See scripts/hit-\tgate.py.\n", b"See scripts/\x0chit-gate.py.\n",
+                     b"```\ncat scripts/\thit-gate.py\n```\n", b"See 50% of scripts/hit-\tgate.py.\n",
+                     b"See scripts/\x01hit-\tgate.py.\n"):
+            with self.subTest(text):
+                self.assertEqual(self.check(cited(text))["runbooks"], {SLUG: "DRAFT"})
         self.refuse(loose("scripts/acceptance.py", "scripts/hit-gate.py"),
                     cited(b"Both `scripts/hit-gate.py` and `scripts/acceptance.py` judge it.\n"))
         # The one closed anchor that may lead a line in plain text shows nothing, so a path in its `id` is no

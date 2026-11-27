@@ -591,6 +591,7 @@ HEADER_ROW = re.compile(r"\| ([A-Za-z][A-Za-z /]*) \|[^<]*")
 MILD_ROW = re.compile(r"\| Highest effect and overlays \| (?:READ-ONLY|REVERSIBLE)(?![A-Za-z0-9-])"
                       r"[A-Za-z0-9 ,;()-]* \|")
 UNSEEN = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+BLANKS = re.compile(r"[\t\x0c]")
 DESTINATION = r"""[^\s()<>"'\\%&]*"""
 UNSHOWN = rf"(?<=\])\({DESTINATION}\)|[*_~`\[\]]"
 RISKY = re.compile("|".join(rf"(?:[\s-]|{UNSHOWN})*".join(rf"(?:{UNSHOWN})*".join(word) for word in words)
@@ -1592,7 +1593,9 @@ def source_citations(content, anchored, folder):
 
     Only a line that names a source file is read: one that holds `.rs` or `.py` as written or `decoded`, with any
     marks, link brackets and destinations or tags between the dot and the letters (`named`), which the page does not
-    show. Outside a fenced block (`visible`) such a line keeps to plain text, as `plainly` states it for a whole
+    show. A tab and a form feed as written (BLANKS), which the page shows as white space, are read as a blank where
+    the line is `decoded`, so each ends a name. Outside a fenced block (`visible`) such a line keeps to plain text,
+    as `plainly` states it for a whole
     runbook (ASCII, BARE over its text without code spans), so that the page shows no path the line spells another
     way; the line is then read as written, as `decoded`, and without the brackets and destination of a plain link and
     the emphasis marks (LINKED), each without the closed anchor that may lead it, which shows nothing. A line of a
@@ -1630,7 +1633,8 @@ def source_citations(content, anchored, folder):
                     named(before + after) or named(decoded(before + after))):
                 unread.append(at + 1)
     for at, line in enumerate(lines):
-        whole = line if line.isascii() and not ("%" in line or "&" in line or "\\" in line) else decoded(line)
+        whole = line if line.isascii() and not (
+            "%" in line or "&" in line or "\\" in line or UNSEEN.search(line)) else decoded(BLANKS.sub(" ", line))
         if at + 1 in unread or not (named(line) or whole is not line and named(whole)):
             continue
         if outside is not None and at not in outside:
@@ -1648,7 +1652,8 @@ def source_citations(content, anchored, folder):
                     held.append(path)
                 else:
                     links.add(path)
-            whole = line if not ("%" in line or "&" in line or "\\" in line) else decoded(line)
+            whole = line if not ("%" in line or "&" in line or "\\" in line or UNSEEN.search(line)) else decoded(
+                BLANKS.sub(" ", line))
             held += [cite for text in ({LED.sub("", line, 1), LED.sub("", whole, 1)} if "<" in line else {line, whole})
                      for form in (text, LINKED.sub("", text)) for cite in SOURCE.findall(form)]
         else:

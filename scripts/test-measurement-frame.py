@@ -923,6 +923,9 @@ pub fn real() {}
                 ('[package]\nautobins = false\nbin = [{ name = "x", path = "src/main.rs" }]\n', (None, binary)),
                 ('bin = [{ name = "x", path = "src/main.rs" }]\n[package]\nautobins = false\n', (None, None)),
                 ("[package]\nautobins = true\n", (None, None)),
+                # A `bin` table with the package's own name and no path names `src/main.rs`; another name does not.
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "x"\n', (None, None)),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "y"\n', (None, binary)),
                 # A name written with an escape, a dotted key and an inline table read as the tables they spell.
                 ('[lib]\n"p\\u0061th" = "live.rs"\n', (library, None)),
                 ('["l\\u0069b"]\npath = "live.rs"\n', (library, None)),
@@ -960,6 +963,11 @@ pub fn real() {}
                 ("[package]\nautobins = false\n", (no(paths[0]), no(paths[1]))),
                 ('[package]\nautobins = false\n\n[[bin]]\nname = "tool"\npath = "./src/bin/tool.rs"\n',
                  (None, no(paths[1]))),
+                # A `[[bin]]` table with a name and no path names the file Cargo builds for that name.
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "tool"\n', (None, no(paths[1]))),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "multi"\n', (no(paths[0]), None)),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = "other"\n',
+                 (no(paths[0]), no(paths[1]))),
                 ('[package]\nautobins = false\n\n[[bin]]\nname = "tool"\npath = concat\n',
                  (no(paths[0]), no(paths[1]))),
                 # Only a `[[bin]]` table names a binary: a test or an example at that path is none.
@@ -997,6 +1005,73 @@ pub fn real() {}
                     (root / path).write_text("pub fn real() {}\n")
                 if manifest is not None:
                     (root / "Cargo.toml").write_text(manifest)
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    self.assertEqual(tuple(
+                        mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                        for path in paths), expected)
+
+    def test_a_pathless_bin_is_a_root_only_where_one_tracked_file_gives_its_name(self):
+        def no(path, above=None):
+            return (f"source {path}: no `mod main;` line in {above} declares {path}" if above else
+                    f"source {path}: no file above {path} declares it, and it is no crate root")
+
+        # Cargo matches a `[[bin]]` name with no path against the files it finds: `src/bin/<name>.rs`,
+        # `src/bin/<name>/main.rs`, and `src/main.rs` for the package's own name. Two files for one name leave Cargo
+        # no single file to build, and a name with a directory in it is no file's name, so neither names a root.
+        # The match reads the package's name, and Cargo refuses a manifest whose package gives none, as it refuses
+        # one in which two `[[bin]]` tables give one name.
+        manifest = '[package]\n{}autobins = false\n\n[[bin]]\nname = "{}"\n'
+        for package, name, expected in (
+                ('name = "x"\n', "tool", {"src/bin/tool.rs": None}),
+                ('name = "x"\n', "tool", {"src/bin/tool.rs": no("src/bin/tool.rs"),
+                                          "src/bin/tool/main.rs": no("src/bin/tool/main.rs", "src/bin/tool.rs")}),
+                ('name = "x"\n', "x", {"src/main.rs": None, "src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = "x"\n', "x", {"src/main.rs": no("src/main.rs"), "src/bin/x.rs": no("src/bin/x.rs")}),
+                ('name = "x"\n', "x", {"src/main.rs": no("src/main.rs"),
+                                       "src/bin/x/main.rs": no("src/bin/x/main.rs")}),
+                ('name = "x"\n', "tool/main", {"src/bin/tool/main.rs": no("src/bin/tool/main.rs")}),
+                ("", "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = ""\n', "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ("name = 7\n", "tool", {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = "x"\n', 'tool"\n\n[[bin]]\nname = "tool', {"src/bin/tool.rs": no("src/bin/tool.rs")}),
+                ('name = "x"\n', 'tool"\n\n[[bin]]\nname = "tool"\npath = "src/other.rs',
+                 {"src/bin/tool.rs": no("src/bin/tool.rs")})):
+            with self.subTest(package=package, name=name, files=sorted(expected)), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                for path in expected:
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text("pub fn real() {}\n")
+                (root / "Cargo.toml").write_text(manifest.format(package, name))
+                with mock.patch.object(mf, "ROOT", root):
+                    tracked_tree(root)
+                    found = {path: mf.source_problem({"kind": "producer", "path": path, "symbol": "pub fn real"})
+                             for path in expected}
+                self.assertEqual(found, expected)
+
+    def test_a_dot_named_file_under_src_bin_is_a_root_only_where_a_bin_names_its_path(self):
+        paths = ("src/bin/.tool.rs", "src/bin/.multi/main.rs")
+
+        def no(path):
+            return f"source {path}: no file above {path} declares it, and it is no crate root"
+
+        # Cargo's search of `src/bin` passes every entry whose name starts with a dot, so it builds such a file
+        # neither by itself nor for a `[[bin]]` name with no path; a `[[bin]]` table that names the path builds it.
+        named = '[[bin]]\nname = "tool"\npath = "src/bin/.tool.rs"\n'
+        for manifest, expected in (
+                ('[package]\nname = "x"\n', (no(paths[0]), no(paths[1]))),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = ".tool"\n', (no(paths[0]), no(paths[1]))),
+                ('[package]\nname = "x"\nautobins = false\n\n[[bin]]\nname = ".multi"\n',
+                 (no(paths[0]), no(paths[1]))),
+                (f'[package]\nname = "x"\nautobins = false\n\n{named}', (None, no(paths[1]))),
+                (f'[package]\nname = "x"\n\n{named}', (None, no(paths[1])))):
+            with self.subTest(manifest), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                for path in paths:
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text("pub fn real() {}\n")
+                (root / "Cargo.toml").write_text(manifest)
                 with mock.patch.object(mf, "ROOT", root):
                     tracked_tree(root)
                     self.assertEqual(tuple(
