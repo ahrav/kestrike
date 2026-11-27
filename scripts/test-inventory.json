@@ -1023,6 +1023,7 @@
           "repair-and-host restart-unknown-lost root 2",
           "repair-and-host restart-kill root 2",
           "repair-and-host store-outage-unhealed root 1",
+          "repair-and-host plane-outage-unhealed root 1",
           "repair-and-host restart-controls root 1",
           "repair-and-host takeover-outage root 2",
           "repair-and-host takeover-latency root 2",
@@ -1055,6 +1056,9 @@
           "repair-and-host successor-stopped-before-preempt root 2",
           "repair-and-host successor-stopped-after-preempt root 2",
           "repair-and-host third-host-recovery root 2",
+          "repair-and-host deposed-stale-view root 1",
+          "repair-and-host deposed-stale-view root 2",
+          "repair-and-host deposed-fence-control root 1",
           "repair-and-host successive-controls root 1",
           "repair-and-host rerun-and-retake-controls root 1",
             "repair-and-host enroll-reserve-committed root 1",
@@ -1218,9 +1222,9 @@
           "witnesses": [
             "^fleet: scheduled volume: 12 checks and 21 crash cells passed$",
             "^fleet: scheduled zone: 37 checks passed$",
-            "^fleet: scheduled repair-and-host: 83 checks and 25 crash cells passed$",
+            "^fleet: scheduled repair-and-host: 87 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 121 sets passed, 1 not run, 22 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 121 sets passed, 1 not run, 23 not judged, 4 controls failed by the rule$"
           ]
         }
       ]

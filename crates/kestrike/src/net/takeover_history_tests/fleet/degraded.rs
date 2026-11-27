@@ -5,6 +5,11 @@
 //! its actors sent while it lasted and after its heal, and the fleet's recovery once it healed. A store window's
 //! requests are bounded during the fault and in the first recovery window after the heal; a control-plane window's
 //! listings are bounded during the outage, and its first recovery window is recorded to show that it closed.
+//! Before the windows, `oracles::degraded` judges the run's cell when its scenario is a restart, takeover or
+//! successive cell (`restarting`, `successive`), and returns that cell's first failed rule. `hosts::expected` reads
+//! each scenario's witnesses from the function of its judgment: `oracles::plane_witnesses`,
+//! `store_outage_witnesses`, `store_latency_witnesses`, `enroll_outage_witnesses`, `serving_witnesses`,
+//! `restart_witnesses`, `takeover_witnesses` and `successive_witnesses`.
 //!
 //! While a zone's control plane is down its zone double fails every instance, volume and attachment listing, and
 //! the loops' attach, detach and create calls fail unknown before they reach the double. The store and the hosts'
@@ -709,8 +714,9 @@ impl Fleet<'_> {
     }
 
     /// Starts a round of the dependency faults: the store windows whose heal or first recovery window ends at this
-    /// round take their counts, and each control-plane window whose first recovery window ends takes the zone
-    /// double's requests of that window, before any request of the round.
+    /// round take their counts, a successive cell under the `DoubleWinner` plant commits its competing write
+    /// (`successive_round`), and each control-plane window whose first recovery window ends takes the zone double's
+    /// requests of that window, before any request of the round.
     pub(super) fn degraded_round(&mut self) {
         let since = self.round - self.host_start;
         self.faults.round(since);
@@ -937,8 +943,10 @@ impl Fleet<'_> {
     }
 
     /// One round of the serving phase, before the tenures step: in the round the serving duties' store window fires,
-    /// each shard holds its two INVALIDATEs and publishes its FILL, and in the round it heals, each INVALIDATE and
-    /// each shard's count take their heal marks; then the owner-burst plant, and the round's GETs.
+    /// each shard holds its two INVALIDATEs and publishes its FILL, and the acknowledged-reply plant queues its
+    /// passing write arms; in the round the window heals, each INVALIDATE and each shard's count take their heal
+    /// marks; then, inside the first recovery window, the owner-burst plant; and the round's GETs, one a shard every
+    /// `GET_ROUNDS` rounds while the window is open and for `AFTER_HEAL_ROUNDS` rounds after its heal.
     pub(super) fn serving_round(&mut self, live: &mut super::Live<'_>) {
         let since = self.round - self.host_start;
         let Some(window) = self.owner_window() else {

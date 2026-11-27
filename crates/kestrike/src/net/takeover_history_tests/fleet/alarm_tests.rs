@@ -377,7 +377,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (121, 1, 22));
+    assert_eq!((passed.len(), not_run, not_judged), (121, 1, 23));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";

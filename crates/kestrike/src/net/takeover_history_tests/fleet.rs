@@ -406,10 +406,15 @@ pub(crate) enum Plant {
     /// taken shard once its takeover refused `TakeOver`, as an agent that keeps no nomination would, and the
     /// waiting standby takes nothing over. The plant ignores the profile's index.
     DroppedNomination,
+    /// In the deposed-stale-view cell, before each deposed tenure's INVALIDATE, the harness writes each of the
+    /// shard's coverage pages back with the fence the page held before the successor's fence, as a takeover whose
+    /// fence writes never reached the store would leave them (`Fleet::drop_fence`). The plant ignores the profile's
+    /// index.
+    DroppedFence,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 69] = [
+    pub(crate) const ALL: [Self; 70] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -479,6 +484,7 @@ impl Plant {
         Self::CanaryOnBasic,
         Self::DroppedRerun,
         Self::DroppedNomination,
+        Self::DroppedFence,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -553,6 +559,7 @@ impl Plant {
             Self::CanaryOnBasic => 67,
             Self::DroppedRerun => 27,
             Self::DroppedNomination => 28,
+            Self::DroppedFence => 29,
         }
     }
 }
@@ -1251,7 +1258,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v50-reruns";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v51-fence";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1479,8 +1486,9 @@ pub(crate) struct Evidence {
     /// run ends.
     pub(crate) censuses: Vec<usize>,
     pub(crate) census_entries: usize,
-    /// The fence of every committed version of each coverage page, and each tenure's first admitted operation, in a
-    /// run on the `az` layout.
+    /// The fence of every committed version of each coverage page, in a run on the `az` layout and in the two
+    /// successive cells that offer a deposed tenure, and each tenure's first admitted operation, in a run on the `az`
+    /// layout.
     pub(crate) fences: Vec<oracles::PageFences>,
     pub(crate) admissions: Vec<oracles::Admission>,
     /// Each shard's settle state when the run ended.
@@ -3425,7 +3433,7 @@ impl<'c> Fleet<'c> {
         let faulted = at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure);
         let held_at = faulted.then(|| self.page_commits(at));
         let world = &mut self.cells[at].world;
-        let acknowledged = held && duties_acknowledged(world, serving, invalidate);
+        let acknowledged = held && duties_acknowledged(world, serving, invalidate, actors::duties);
         if let Some(held_at) = held_at {
             let acknowledged_at = acknowledged.then(|| self.page_commits(at));
             self.faulted = Some((tenure, held_at, acknowledged_at));
@@ -4669,7 +4677,11 @@ impl<'c> Fleet<'c> {
             })
             .collect();
         let host_use = self.host_use();
-        let fences = match self.config.zoned() {
+        let deposes = matches!(
+            self.successive(),
+            Some(successive::Cell::Isolated | successive::Cell::StaleView)
+        );
+        let fences = match self.config.zoned() || deposes {
             true => self.page_fences(),
             false => Vec::new(),
         };
@@ -5172,11 +5184,17 @@ fn duties_ended(serving: &mut Serving<'_>) {
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until a turn's duties acknowledge the
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
 /// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
-/// nothing.
-fn duties_acknowledged(world: &mut World, serving: &mut Serving<'_>, n: u8) -> bool {
+/// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
+/// last round's time.
+fn duties_acknowledged(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    n: u8,
+    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
+) -> bool {
     let key = crate::storage::warm_sim::object_key(n);
     for _ in 0..OPEN_ROUNDS {
-        if serving.duty_exit.is_some() || actors::duties(serving).is_some() {
+        if serving.duty_exit.is_some() || turn(serving).is_some() {
             return false;
         }
         note_capture(world, serving);

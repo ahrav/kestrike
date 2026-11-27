@@ -11,6 +11,9 @@ use super::restarting::{Ending, Incarnation};
 use super::successive::{Cell, STOP_STATUS};
 use super::volume_tests::passing;
 use super::*;
+use crate::failover::serving::Cause;
+use crate::net::ownership::Shard;
+use crate::storage::store::Key;
 
 const H0: u64 = 1001;
 const H3: u64 = 1004;
@@ -178,7 +181,7 @@ pub(super) fn isolated_on(root: u64) {
     // offered their FILL first, whose device command met Reservation Conflict.
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
-            (of.published, of.acknowledged, of.changed),
+            (of.published, of.acknowledged, of.changed()),
             (false, false, false),
             "{of:?}"
         );
@@ -202,6 +205,130 @@ pub(super) fn isolated_on(root: u64) {
         .map(|(shard, _)| *shard)
         .collect();
     assert_eq!(withdrawn, [1, 2, 3]);
+}
+
+/// The deposed-stale-view cell on `root`: each deposed tenure's serving loop polls its owner before each duties
+/// turn, and its duties act on the record view they took before the successor's write, with no shard-record read
+/// and no Report over the offer, and the coverage write of the INVALIDATE they hold meets the page fence its
+/// successor's takeover wrote: the authority withdraws on `NewerFence`, the duties end `Exit::Deposed`, and they
+/// acknowledge nothing.
+pub(super) fn stale_view_on(root: u64) {
+    let report = passing(&Config::successive(root, Cell::StaleView));
+    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+    let deposed = &report.degraded.successive.deposed;
+    let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
+    assert_eq!(shards, [1, 2, 3]);
+    for of in deposed {
+        // The duties' requests over the offer: one read and one write of the shard's coverage page, and none on
+        // its record.
+        let shard = Shard::new(of.shard).expect("a shard number");
+        assert_eq!(of.requests, [(Key::Page(shard, 0), (1, 1))], "{of:?}");
+        assert_eq!((of.sent_on(Key::Shard(shard)), of.held), ((0, 0), true));
+        // The authority's own cause: a fence on the shard's one coverage page, the session of its successor.
+        let fence = super::degraded::fence_of(successor_of(&report, of.shard));
+        // The store's history of that page ends at the deposed tenure's fence and then its successor's: the
+        // coverage write of the offer committed no version.
+        let own = super::degraded::fence_of(of.tenure);
+        assert_eq!(page_fences(&report, of.shard)[2..], [own, fence][..]);
+        assert_eq!(
+            of.withdrawal,
+            Some(Cause::NewerFence { page: 0, fence }),
+            "{of:?}"
+        );
+        assert_eq!(
+            (of.published, of.acknowledged, of.changed(), of.conflicted),
+            (false, false, false, 0),
+            "{of:?}"
+        );
+    }
+    assert_eq!(deposed[2].tenure, activated(&report)[0].0);
+    assert_eq!(owners(&report), [(H0, 4), (H0, 5), (H5, 6)]);
+    assert_eq!(warm(&report), [H5]);
+    let withdrawn: Vec<u32> = report
+        .hosts
+        .withdrawals
+        .iter()
+        .map(|(shard, _)| *shard)
+        .collect();
+    assert_eq!(withdrawn, [1, 2, 3]);
+    // The run's duty exits are the three deposed tenures', each `Exit::Deposed`: `hosts::unscripted_exit` also
+    // passes `Rerun(RecordedHolder)` for a superseded tenure, the exit of a withdrawal through the Report.
+    // Each closed under the record of its successor's attempt.
+    let exits: Vec<_> = (deposed.iter())
+        .map(|of| {
+            let next = successor_of(&report, of.shard);
+            let exit = crate::host::Exit::Deposed;
+            (of.shard, of.tenure, exit, (next.g, next.a))
+        })
+        .collect();
+    let closed: Vec<_> = (report.duties.exits.iter())
+        .map(|(shard, tenure, exit, records)| (*shard, *tenure, exit.clone(), records.closed))
+        .collect();
+    assert_eq!(closed, exits);
+}
+
+/// The live control of the acknowledgment half of the deposed rule, on `root`: with each of the shard's coverage
+/// pages written back to the fence it held before the successor's, every deposed tenure's coverage write commits, its
+/// INVALIDATE is acknowledged, and the run fails `SUCCESSIVE_DEPOSED_ACK`.
+pub(super) fn dropped_fence_on(root: u64) {
+    let report = planted(
+        Config::successive(root, Cell::StaleView),
+        Plant::DroppedFence,
+        0,
+    );
+    let deposed = &report.degraded.successive.deposed;
+    assert_eq!(deposed.len(), 3, "{deposed:?}");
+    for of in deposed {
+        let shard = Shard::new(of.shard).expect("a shard number");
+        assert_eq!(
+            (of.held, of.acknowledged, of.withdrawal),
+            (true, true, None),
+            "{of:?}"
+        );
+        assert_eq!(of.sent_on(Key::Shard(shard)), (0, 0), "{of:?}");
+        // The page's history holds the plant's version and the deposed tenure's committed write after the
+        // successor's fence, both under the deposed tenure's session.
+        let own = super::degraded::fence_of(of.tenure);
+        let fence = super::degraded::fence_of(successor_of(&report, of.shard));
+        assert_eq!(page_fences(&report, of.shard)[3..], [fence, own, own][..]);
+    }
+    assert_eq!(judged(&report), Some(oracles::SUCCESSIVE_DEPOSED_ACK));
+}
+
+/// The fences of the committed versions of page 0 of shard number `shard`, oldest first, from `report`'s evidence.
+fn page_fences(report: &Report, shard: u32) -> &[u64] {
+    let mut fences = report.evidence.fences.iter();
+    let (_, pages) = fences
+        .find(|(of, _)| of.get() == shard)
+        .expect("the shard's pages");
+    &pages[0]
+}
+
+/// The tenure shard number `shard` activated after its first, from `report`'s activations.
+fn successor_of(report: &Report, shard: u32) -> Tenure {
+    let mut activated = (report.evidence.activations.iter()).filter(|(at, ..)| at.get() == shard);
+    let (_, tenure, _) = activated.nth(1).expect("the shard's second activation");
+    *tenure
+}
+
+/// A report of the deposed-stale-view cell built from the isolated cell's legal run `isolated`: its scenario names the
+/// stale-view cell, and each deposed tenure held its INVALIDATE, sent one read and one write of its shard's coverage
+/// page 0 and no request on its record, met no Reservation Conflict and withdrew by the cause of a fence on page 0
+/// that is its successor's session, as the live cell's run logs them. The live runs are on the scheduled row.
+fn stale_view_of(isolated: &Report) -> Report {
+    let mut report = isolated.clone();
+    report.config.scenario = Scenario::Successive(Cell::StaleView);
+    let fences: Vec<u64> = (report.degraded.successive.deposed.iter())
+        .map(|of| super::degraded::fence_of(successor_of(&report, of.shard)))
+        .collect();
+    for (of, fence) in report.degraded.successive.deposed.iter_mut().zip(fences) {
+        (of.published, of.held, of.acknowledged) = (false, true, false);
+        let shard = Shard::new(of.shard).expect("a shard number");
+        of.conflicted = 0;
+        of.requests = vec![(Key::Page(shard, 0), (1, 1))];
+        of.withdrawal = Some(Cause::NewerFence { page: 0, fence });
+    }
+    report
 }
 
 #[test]
@@ -441,8 +568,8 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         Some(oracles::SUCCESSIVE_DEPOSED_ACK)
     );
     assert_eq!(
-        altered(&isolated, &|r| r.degraded.successive.deposed[1].changed =
-            true),
+        altered(&isolated, &|r| r.degraded.successive.deposed[1].media.1
+            [0] ^= 1),
         Some(oracles::SUCCESSIVE_STALE)
     );
     assert_eq!(
@@ -490,6 +617,237 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         missing(&isolated, &|r| r.degraded.successive.deposed[0].held =
             false),
         Some(hosts::DEPOSED_OFFERED)
+    );
+    let stale = stale_view_of(&isolated);
+    assert_eq!(judged(&stale), None);
+    assert_eq!(unrun(&stale), None);
+    assert_eq!(
+        altered(&stale, &|r| r.degraded.successive.deposed[0].acknowledged =
+            true),
+        Some(oracles::SUCCESSIVE_DEPOSED_ACK)
+    );
+    assert_eq!(
+        altered(&stale, &|r| r.degraded.successive.deposed[1].media.1[0] ^=
+            1),
+        Some(oracles::SUCCESSIVE_STALE)
+    );
+    // A deposed tenure whose authority names no withdrawal, one withdrawn through its Report, one withdrawn by a
+    // fence other than its successor's session, here its own, and one by a fence on another page.
+    let own = super::degraded::fence_of(stale.degraded.successive.deposed[1].tenure);
+    let stale_fence = Cause::NewerFence {
+        page: 0,
+        fence: own,
+    };
+    // The successor's fence on another coverage page than the shard's one.
+    let Some(Cause::NewerFence { fence, .. }) = stale.degraded.successive.deposed[1].withdrawal
+    else {
+        panic!("the built report's cause");
+    };
+    let other_page = Cause::NewerFence { page: 1, fence };
+    let causes = [
+        None,
+        Some(Cause::RecordedHolder),
+        Some(stale_fence),
+        Some(other_page),
+    ];
+    for cause in causes {
+        assert_eq!(
+            missing(&stale, &|r| r.degraded.successive.deposed[1].withdrawal =
+                cause),
+            Some(hosts::DEPOSED_FENCED),
+            "{cause:?}"
+        );
+    }
+    // A deposed entry of a tenure other than its shard's first activation.
+    assert_eq!(
+        missing(&stale, &|r| r.degraded.successive.deposed[2].tenure.a += 2),
+        Some(hosts::DEPOSED_FENCED)
+    );
+    // A second activation of s0 that no takeover of s0 returned, with the deposed tenure's cause at that
+    // activation's fence: the fence is bound to the tenure a takeover of the shard returned.
+    assert_eq!(judged(&stale), None);
+    let unreturned = |r: &mut Report| {
+        let shard = r.degraded.successive.deposed[0].shard;
+        let mut activated =
+            (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+        let (_, tenure, _) = activated.nth(1).expect("s0's second activation");
+        tenure.a += 2;
+        let fence = super::degraded::fence_of(*tenure);
+        r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
+    };
+    assert_eq!(missing(&stale, &unreturned), Some(hosts::DEPOSED_FENCED));
+    // The duties' request evidence over the offer names a read of the shard's record, on a key of its own and
+    // beside the page's requests on one key.
+    let key_of =
+        |of: &successive::Deposed| Key::Shard(Shard::new(of.shard).expect("a shard number"));
+    let read = |r: &mut Report| {
+        let of = &mut r.degraded.successive.deposed[2];
+        of.requests.push((key_of(of), (1, 0)));
+    };
+    assert_eq!(missing(&stale, &read), Some(hosts::DEPOSED_FENCED));
+    let read_twice = |r: &mut Report| {
+        let of = &mut r.degraded.successive.deposed[2];
+        of.requests
+            .extend([(key_of(of), (0, 1)), (key_of(of), (1, 0))]);
+    };
+    assert_eq!(missing(&stale, &read_twice), Some(hosts::DEPOSED_FENCED));
+    // A write of the shard's record with no read of it leaves the witness: the rule is of the record's reads.
+    let wrote = |r: &mut Report| {
+        let of = &mut r.degraded.successive.deposed[2];
+        of.requests.push((key_of(of), (0, 1)));
+    };
+    assert_eq!(missing(&stale, &wrote), None);
+    // The request evidence holds no coverage write of page 0: none at all, a read alone, and a write of another
+    // shard's page.
+    let unsent = |r: &mut Report| r.degraded.successive.deposed[2].requests.clear();
+    assert_eq!(missing(&stale, &unsent), Some(hosts::DEPOSED_FENCED));
+    let unwritten = |r: &mut Report| r.degraded.successive.deposed[2].requests[0].1 = (1, 0);
+    assert_eq!(missing(&stale, &unwritten), Some(hosts::DEPOSED_FENCED));
+    let elsewhere = |r: &mut Report| {
+        let other = Shard::new(r.degraded.successive.deposed[0].shard).expect("a shard number");
+        r.degraded.successive.deposed[2].requests[0].0 = Key::Page(other, 0);
+    };
+    assert_eq!(missing(&stale, &elsewhere), Some(hosts::DEPOSED_FENCED));
+    // The offers' requests exceed the writes the duties sent over the run, and their sum overflows.
+    let writes = stale.duties.writes;
+    let beyond = |r: &mut Report| r.degraded.successive.deposed[2].requests[0].1 = (1, writes);
+    assert_eq!(missing(&stale, &beyond), Some(hosts::DEPOSED_FENCED));
+    let overflowing =
+        |r: &mut Report| r.degraded.successive.deposed[2].requests[0].1 = (1, u64::MAX);
+    assert_eq!(missing(&stale, &overflowing), Some(hosts::DEPOSED_FENCED));
+    // The committed versions of the shard's coverage page 0 (`Evidence::fences`), the store's own history: a
+    // version under the deposed tenure's session after its successor's fence, which is a coverage write of the
+    // deposed tenure that committed; a history that ends before the successor's fence; a history with no version of
+    // the deposed tenure's session; and a shard with no page history.
+    fn page_of(r: &mut Report, at: usize) -> &mut Vec<u64> {
+        let shard = r.degraded.successive.deposed[at].shard;
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences
+            .find(|(of, _)| of.get() == shard)
+            .expect("the shard's pages");
+        &mut pages[0]
+    }
+    let committed = |r: &mut Report| {
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[1].tenure);
+        page_of(r, 1).push(own);
+    };
+    assert_eq!(missing(&stale, &committed), Some(hosts::DEPOSED_FENCED));
+    let unfenced = |r: &mut Report| {
+        page_of(r, 1).pop();
+    };
+    assert_eq!(missing(&stale, &unfenced), Some(hosts::DEPOSED_FENCED));
+    let unserved = |r: &mut Report| {
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[1].tenure);
+        page_of(r, 1).retain(|fence| *fence != own);
+    };
+    assert_eq!(missing(&stale, &unserved), Some(hosts::DEPOSED_FENCED));
+    let unlisted = |r: &mut Report| {
+        let shard = r.degraded.successive.deposed[1].shard;
+        r.evidence.fences.retain(|(of, _)| of.get() != shard);
+    };
+    assert_eq!(missing(&stale, &unlisted), Some(hosts::DEPOSED_FENCED));
+    // A second history row of the shard beside its own, with a version under the deposed tenure's session after the
+    // successor's fence; a row short of the pages the shard's record names; and that committed version on the
+    // shard's other page.
+    let doubled = |r: &mut Report| {
+        let shard = r.degraded.successive.deposed[1].shard;
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[1].tenure);
+        let mut rows = r.evidence.fences.iter();
+        let mut again = rows
+            .find(|(of, _)| of.get() == shard)
+            .expect("the shard's pages")
+            .clone();
+        again.1[0].push(own);
+        r.evidence.fences.push(again);
+    };
+    assert_eq!(missing(&stale, &doubled), Some(hosts::DEPOSED_FENCED));
+    let short = |r: &mut Report| {
+        let shard = r.degraded.successive.deposed[1].shard;
+        let mut rows = r.evidence.fences.iter_mut();
+        let (_, pages) = rows
+            .find(|(of, _)| of.get() == shard)
+            .expect("the shard's pages");
+        assert_eq!(pages.len(), 2);
+        pages.pop();
+    };
+    assert_eq!(missing(&stale, &short), Some(hosts::DEPOSED_FENCED));
+    let other_page = |r: &mut Report| {
+        let shard = r.degraded.successive.deposed[1].shard;
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[1].tenure);
+        let mut rows = r.evidence.fences.iter_mut();
+        let (_, pages) = rows
+            .find(|(of, _)| of.get() == shard)
+            .expect("the shard's pages");
+        pages[1].push(own);
+    };
+    assert_eq!(missing(&stale, &other_page), Some(hosts::DEPOSED_FENCED));
+    // A deposed tenure other than the shard's boot tenure, with the shard's first activation and the page's
+    // versions moved to it: the deposed tenure is bound to the first version of the shard's record history.
+    let unseeded = |r: &mut Report| {
+        let (shard, was) = {
+            let of = &mut r.degraded.successive.deposed[0];
+            let was = of.tenure;
+            of.tenure.a -= 2;
+            (of.shard, was)
+        };
+        let now = r.degraded.successive.deposed[0].tenure;
+        let mut activated =
+            (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+        activated.next().expect("s0's first activation").1 = now;
+        let (was, now) = (
+            super::degraded::fence_of(was),
+            super::degraded::fence_of(now),
+        );
+        for fence in page_of(r, 0).iter_mut().filter(|fence| **fence == was) {
+            *fence = now;
+        }
+    };
+    assert_eq!(missing(&stale, &unseeded), Some(hosts::DEPOSED_FENCED));
+    // A successor one attempt above the one the shard's record names: the takeover's counts, target and tenure,
+    // the shard's second activation, the deposed tenure's cause and the page's versions all name it, and no version
+    // of the shard's record does.
+    let unwritten_successor = |r: &mut Report| {
+        let shard = r.degraded.successive.deposed[0].shard;
+        let incarnations = r.degraded.restarts.incarnations.iter_mut();
+        let taken = incarnations
+            .into_iter()
+            .find(|of| of.shard == shard && of.takeover);
+        let taken = taken.expect("s0's takeover");
+        (taken.from, taken.to) = (taken.from + 1, taken.to + 1);
+        let target = taken.returned.as_mut().expect("the returned target");
+        target.attempts += 1;
+        let raised = super::owners::tenure_at(*target);
+        let Ending::Tenure { tenure, .. } = &mut taken.ending else {
+            panic!("the takeover's tenure");
+        };
+        let was = super::degraded::fence_of(*tenure);
+        *tenure = raised;
+        let mut activated =
+            (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
+        activated.nth(1).expect("s0's second activation").1 = raised;
+        let fence = super::degraded::fence_of(raised);
+        r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
+        for of in page_of(r, 0).iter_mut().filter(|of| **of == was) {
+            *of = fence;
+        }
+    };
+    assert_eq!(
+        missing(&stale, &unwritten_successor),
+        Some(hosts::DEPOSED_FENCED)
+    );
+    assert_eq!(
+        missing(&stale, &|r| {
+            r.degraded.successive.deposed.pop();
+        }),
+        Some(hosts::DEPOSED_FENCED)
+    );
+    // A second entry of one shard beside the three: the witness needs one deposed tenure a shard.
+    assert_eq!(
+        missing(&stale, &|r| {
+            let again = r.degraded.successive.deposed[0].clone();
+            r.degraded.successive.deposed.push(again);
+        }),
+        Some(hosts::DEPOSED_FENCED)
     );
     let returning = passing(&Config::successive(1, Cell::Returning));
     assert_eq!(judged(&returning), None);
@@ -2447,10 +2805,21 @@ fn each_successive_cell_has_its_own_identity_and_name() {
         (Plant::StaleDeviceEffect, 47),
         (Plant::SkippedPreempt, 48),
         (Plant::InterruptedActivation, 49),
+        (Plant::DroppedFence, 29),
     ];
     for (plant, code) in plants {
         assert_eq!(plant.code(), code, "{plant:?}");
     }
+    // A recording of the isolated cell under the tag `fleet-v50-reruns`, whose deposed log names no withdrawal cause, is
+    // refused by its identity before its tape is read, an unreadable tape included.
+    let isolated = Config::successive(1, Cell::Isolated);
+    let earlier = Recording {
+        identity: isolated.identity_tagged(b"fleet-v50-reruns"),
+        tape: vec![0xff; 3],
+    };
+    assert_ne!(earlier.identity, isolated.identity());
+    let stopped = replay(&isolated, &earlier).unwrap_err();
+    assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
     // A recording of the returning cell under another tag, `fleet-v48-kilo`, is refused by its identity before its
     // tape is read, an unreadable tape included.
     let returning = Config::successive(1, Cell::Returning);

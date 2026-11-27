@@ -1425,6 +1425,9 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
 /// third takeover in the incarnation log alone, a returned target that names another host or generation, that tenure
 /// activated twice and a second activation of a tenure another incarnation returned each fail
 /// [`oracles::TAKEOVER_RETAKEN`], and a repeated takeover whose bring-up opened no session lacks the witness.
+/// Each clause of the retake also fails alone: a retake from another record whose tenure is one attempt above that
+/// record and one whose tenure is two attempts above the record it read fail the retake rule, and a retake logged
+/// under another host fails [`oracles::TAKEOVER_MINTED`].
 fn retake_altered(report: &Report) {
     use super::restarting::Takeover;
     let text = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
@@ -1456,6 +1459,36 @@ fn retake_altered(report: &Report) {
         rule(&|r| r.degraded.restarts.incarnations[retake].from += 1),
         Some(oracles::TAKEOVER_RETAKEN)
     );
+    // Each clause of the retake alone: another host with the record and the tenure kept, another record with the
+    // tenure one attempt above it, and a tenure two attempts above the record the retake read, the returned target
+    // raised with the tenure in both so the target still names the tenure. The judgment reads
+    // the shard through H5's own incarnations, so the retake logged under another host leaves its activation with
+    // no incarnation that returned it and fails the minted rule.
+    let raised = |r: &mut Report, from: u32| {
+        let shard = crate::net::ownership::Shard::new(TAKEN).expect("s2");
+        let of = &mut r.degraded.restarts.incarnations[retake];
+        of.from += from;
+        if let Ending::Tenure { tenure, .. } = &mut of.ending {
+            tenure.a += 2;
+        }
+        of.returned.as_mut().expect("the retake's target").attempts += 1;
+        let mut activations = r.evidence.activations.iter_mut();
+        let last = activations.rfind(|(of, ..)| *of == shard);
+        last.expect("the retake's activation").1.a += 2;
+    };
+    let clauses: [&dyn Fn(&mut Report); 3] = [
+        &|r| r.degraded.restarts.incarnations[retake].host += 1,
+        &|r| raised(r, 1),
+        &|r| raised(r, 0),
+    ];
+    let failed = [
+        oracles::TAKEOVER_MINTED,
+        oracles::TAKEOVER_RETAKEN,
+        oracles::TAKEOVER_RETAKEN,
+    ];
+    for (clause, (alter, failed)) in clauses.into_iter().zip(failed).enumerate() {
+        assert_eq!(rule(alter), Some(failed), "{clause}");
+    }
     assert_eq!(
         rule(&|r| {
             let again = r.hosts.takeovers.last().expect("an attempt").clone();
@@ -1894,8 +1927,9 @@ fn each_takeover_cell_has_its_own_identity_and_name() {
 /// `each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event` alters: a serving restart that wrote
 /// its shard record twice or not at all fails the bump rule; a charge other than the latency of each request, with
 /// the bring-up waiting the whole charge, fails the latency rule; a second Report of a restart whose bump's reply was
-/// unknown fails the device rule; a second write of the shard record by that restart, one more volume-record read of
-/// the restart that serves, a read of a coverage page at the record's page count, and a request of the restart's
+/// unknown fails the device rule; a second write of the shard record by that restart, one more volume-record read
+/// and one more shard-record read of the restart that serves, its read of another shard's record or of another
+/// shard's volume record, a read of a coverage page at the record's page count, and a request of the restart's
 /// actor outside every incarnation each fail the bound of their span; and one read more than the two of a role read
 /// that a regressed read ended fails the bound of the cell with no store window. That cell's bound reads the actor's
 /// whole-run counts: an incarnation logged with no request, one more request of the actor than its incarnations
@@ -1943,6 +1977,23 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
     }
     let over = altered(&outage, &|r| send_more(r, last, volume, (1, 0)));
     assert_eq!(judged(&over), Some(oracles::RESTART_HEAL_BOUND));
+    // The restart that serves reads its shard record twice, so a third read is one past its intended operations.
+    let reread = altered(&outage, &|r| send_more(r, last, record, (1, 0)));
+    assert_eq!(judged(&reread), Some(oracles::RESTART_HEAL_BOUND));
+    let other = (outage.shards.iter())
+        .find(|of| of.placement.shard != shard)
+        .expect("another shard");
+    for key in [
+        Key::Volume(other.placement.volume),
+        Key::Shard(other.placement.shard),
+    ] {
+        let foreign = altered(&outage, &|r| send_more(r, last, key, (1, 0)));
+        assert_eq!(
+            judged(&foreign),
+            Some(oracles::RESTART_HEAL_BOUND),
+            "{key:?}"
+        );
+    }
     let pages = incarnations(&outage)[last].pages;
     let past = altered(&outage, &|r| {
         send_more(r, last, Key::Page(shard, pages), (1, 0))
@@ -2556,19 +2607,21 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
 /// that committed with an unknown reply, a next incarnation that runs as a takeover, one that logged no lineage
 /// preempt, and one whose tenure is not one attempt above the committed write each fail the unknown rule. A window
 /// cell with no store window fails the unjudged rule; a charge other than the latency of each request, with the
-/// bring-up waiting the whole charge, fails the latency rule; one more volume-record read of the takeover that
-/// serves and a request of the taker's actor outside every incarnation fail the bound of their span; in the
-/// committed cell, which has no store window, a refused takeover logged with no request and one more request of the
-/// taker's actor than its incarnations logged fail the bound over the whole run. The takeover that serves and the
-/// lineage restart hold the swap rule: the record at another attempt count at the run's return, no returned tenure
-/// or one that names another attempt, and a takeover with no write of the shard record each fail it. The judgment
-/// reads the taken shard through H5's own incarnations: the lineage restart or the serving takeover logged under
-/// another actor or another host fails the minted rule, as does a first activation of s2 at another attempt than its
-/// boot tenure's; a takeover logged with one page more than the shard record it read holds, with a read of the page
-/// at that record's count, fails the bound of its span; and the unknown compare-and-swap's witness reads unreached
-/// when the takeover with the unknown ending sent no write. Each witness reads unreached by its name when its event
-/// is removed: the lineage restart, the takeover after the heal, the bring-up that waited exactly its charge, and the
-/// closed first recovery window of the outage and latency cells.
+/// bring-up waiting the whole charge, fails the latency rule; one more volume-record read and one more shard-record
+/// read of the takeover that serves, its read of another shard's record or of another shard's volume record, a
+/// second request of a takeover whose one read the outage stopped, and a request of the taker's actor outside every
+/// incarnation fail the bound of their span; in the committed cell, which has no store window, a refused takeover
+/// logged with no request and one more request of the taker's actor than its incarnations logged fail the bound over
+/// the whole run. The takeover that serves and the lineage restart hold the swap rule: the record at another attempt
+/// count at the run's return, no returned tenure or one that names another attempt, and a takeover with no write of
+/// the shard record each fail it. The judgment reads the taken shard through H5's own incarnations: the lineage
+/// restart or the serving takeover logged under another actor or another host fails the minted rule, as does a first
+/// activation of s2 at another attempt than its boot tenure's; a takeover logged with one page more than the shard
+/// record it read holds, with a read of the page at that record's count, fails the bound of its span; and the
+/// unknown compare-and-swap's witness reads unreached when the takeover with the unknown ending sent no write. Each
+/// witness reads unreached by its name when its event is removed: the lineage restart, the takeover after the heal,
+/// the bring-up that waited exactly its charge, and the closed first recovery window of the outage and latency
+/// cells.
 #[test]
 fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_without_its_event() {
     use super::restarting::Takeover;
@@ -2938,6 +2991,44 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
     assert_eq!(swap(&|of| of.host += 1), Some(oracles::TAKEOVER_MINTED));
     let over = altered(&outage, &|r| send_more(r, last, volume, (1, 0)));
     assert_eq!(judged(&over), Some(oracles::TAKEOVER_HEAL_BOUND));
+    // The takeover that serves reads its shard record four times and writes it once.
+    assert_eq!(
+        records_sent(&outage, &incarnations(&outage)[last]),
+        [(4, 0), (4, 1)]
+    );
+    let reread = altered(&outage, &|r| send_more(r, last, Key::Shard(shard), (1, 0)));
+    assert_eq!(judged(&reread), Some(oracles::TAKEOVER_HEAL_BOUND));
+    let other = (outage.shards.iter())
+        .find(|of| of.placement.shard != shard)
+        .expect("another shard");
+    for key in [
+        Key::Volume(other.placement.volume),
+        Key::Shard(other.placement.shard),
+    ] {
+        let foreign = altered(&outage, &|r| send_more(r, last, key, (1, 0)));
+        assert_eq!(
+            judged(&foreign),
+            Some(oracles::TAKEOVER_HEAL_BOUND),
+            "{key:?}"
+        );
+    }
+    // A takeover the outage refused sent the one read the outage stopped, and a second request is one past it.
+    let mut windows = outage.degraded.windows.iter();
+    let window = windows.find(|window| window.reach.holds(actor));
+    let healed = window.and_then(|window| window.healed()).expect("the heal");
+    let refused = incarnations(&outage).iter().position(|of| {
+        let stopped = of.sent.iter().any(|(_, sent)| sent.stopped > 0);
+        of.takeover && of.shard == TAKEN && of.round < healed && stopped
+    });
+    let refused = refused.expect("a takeover the outage refused");
+    let sent = &incarnations(&outage)[refused].sent;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        (sent[0].1.reads, sent[0].1.writes, sent[0].1.stopped),
+        (1, 0, 1)
+    );
+    let second = altered(&outage, &|r| send_more(r, refused, volume, (1, 0)));
+    assert_eq!(judged(&second), Some(oracles::TAKEOVER_BOUND));
     let pages = incarnations(&outage)[last].pages;
     let repaged = altered(&outage, &|r| {
         r.degraded.restarts.incarnations[last].pages += 1;

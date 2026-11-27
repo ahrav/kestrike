@@ -1,5 +1,5 @@
-//! Successive owners of one retained volume: an isolated old owner, the old host's return before and after its
-//! successor's takeover commits, a successor stopped after its ownership write on either side of its reservation
+//! Successive owners of one retained volume: an isolated old owner, the same isolation with a stale record view
+//! of each deposed tenure, the old host's return before and after its successor's takeover commits, a successor stopped after its ownership write on either side of its reservation
 //! preempt, and recovery by a third host. Each cell runs on `small` over the production host agents, standby
 //! processes and restarts, and logs the results of each deposed tenure's FILL and INVALIDATE after its successor's
 //! preempt, and the records and reservation table a stopped successor's next incarnation finds.
@@ -27,6 +27,13 @@ pub(crate) enum Cell {
     /// `hosts::PAUSE_ROUNDS` rounds. After each takeover of an H0 shard, the harness offers the deposed tenure on H0
     /// one FILL and one INVALIDATE.
     Isolated,
+    /// The isolation of [`Cell::Isolated`]. The device answers the Report each H0 owner submitted on its last round
+    /// before its successor's takeover starts. After each takeover of an H0 shard, the harness offers the deposed
+    /// tenure one INVALIDATE and runs turns of its serving loop, the owner's poll and then the duties' turn, inside
+    /// the owner's Report period, so before its next Report and its next record view: the duties act on the record
+    /// view they took before the successor's write, and the coverage write of the INVALIDATE meets the page fence
+    /// the successor's takeover wrote.
+    StaleView,
     /// H0 crashes once every owner acknowledged its workload and returns [`RETURN_ROUNDS`] rounds later: after H3's
     /// takeovers of s0 and s1 committed, and while a store outage of H5's owner process holds H5's takeover of s2
     /// before its compare-and-swap.
@@ -41,8 +48,9 @@ pub(crate) enum Cell {
 }
 
 impl Cell {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Isolated,
+        Self::StaleView,
         Self::Returning,
         Self::Interrupted { preempted: false },
         Self::Interrupted { preempted: true },
@@ -56,6 +64,7 @@ impl Cell {
             Self::Interrupted { preempted: false } => 2,
             Self::Interrupted { preempted: true } => 3,
             Self::ThirdHost => 4,
+            Self::StaleView => 5,
         }
     }
 
@@ -66,6 +75,7 @@ impl Cell {
             Self::Interrupted { preempted: false } => "successor-stopped-before-preempt",
             Self::Interrupted { preempted: true } => "successor-stopped-after-preempt",
             Self::ThirdHost => "third-host-recovery",
+            Self::StaleView => "deposed-stale-view",
         }
     }
 
@@ -75,10 +85,15 @@ impl Cell {
     }
 }
 
-/// What a deposed tenure did after its successor's preempt: its shard and tenure, whether the FILL the harness
-/// offered it published, whether its owner admitted the INVALIDATE the harness offered it as held and whether that
-/// INVALIDATE was acknowledged, the device commands its
-/// device completed with Reservation Conflict over the attempt, and whether the volume's media changed over it.
+/// The reads and the writes sent on each key over an interval, for each key with a request.
+pub(crate) type Requests = Vec<(crate::storage::store::Key, (u64, u64))>;
+
+/// What a deposed tenure did after its successor's preempt: its shard and tenure, whether the FILL the harness offered
+/// it published, whether its owner admitted the INVALIDATE the harness offered it as held and whether that INVALIDATE
+/// was acknowledged, the device commands its device completed with Reservation Conflict over the attempt, the SHA-256
+/// digests of the volume's media before and after it, each key its duties sent a request on over the offer with the
+/// reads and the writes they sent on it (the differences of the duties' counts by key taken around the offer), and the
+/// cause its authority names for its withdrawal when the offer ends, `None` while the authority reads `Serving`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Deposed {
     pub(crate) shard: u32,
@@ -87,7 +102,24 @@ pub(crate) struct Deposed {
     pub(crate) held: bool,
     pub(crate) acknowledged: bool,
     pub(crate) conflicted: usize,
-    pub(crate) changed: bool,
+    pub(crate) media: ([u8; 32], [u8; 32]),
+    pub(crate) requests: Requests,
+    pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
+}
+
+impl Deposed {
+    /// Whether the volume's media changed over the offer: its digests before and after differ.
+    pub(crate) fn changed(&self) -> bool {
+        self.media.0 != self.media.1
+    }
+
+    /// The reads and the writes the tenure's duties sent on `key` over the offer.
+    pub(crate) fn sent_on(&self, key: crate::storage::store::Key) -> (u64, u64) {
+        let on = self.requests.iter().filter(|(of, _)| *of == key);
+        on.fold((0, 0), |(reads, writes), (_, sent)| {
+            (reads.saturating_add(sent.0), writes.saturating_add(sent.1))
+        })
+    }
 }
 
 /// The state a stopped successor's next incarnation finds: the shard record, the reservation table's holder and
@@ -194,6 +226,10 @@ impl Fleet<'_> {
     /// back as holder, as a preempt that kept it would; under `StaleDeviceEffect` the deposed tenure's device completes its
     /// commands with no Reservation Conflict.
     pub(super) fn successive_deposed(&mut self, live: &mut Live<'_>, at: usize) {
+        if self.successive() == Some(Cell::StaleView) {
+            self.stale_deposed(live, at);
+            return;
+        }
         if self.successive() != Some(Cell::Isolated) {
             return;
         }
@@ -225,6 +261,7 @@ impl Fleet<'_> {
         let invalidate_first = self.degraded.successive.deposed.is_empty();
         let world = &mut self.cells[at].world;
         let media = world.a.media.borrow().clone();
+        let counted = self.duty_counts.borrow().clone();
         let conflicted = serving.conflicted.len();
         let fill = deposed_fill(self.config.shape.objects);
         let objects = 1..=self.config.shape.objects;
@@ -236,7 +273,12 @@ impl Fleet<'_> {
             let held = super::super::hold(serving, invalidate) == Ok(true);
             (
                 held,
-                held && super::duties_acknowledged(world, serving, invalidate),
+                held && super::duties_acknowledged(
+                    world,
+                    serving,
+                    invalidate,
+                    super::actors::duties,
+                ),
             )
         };
         let (published, (held, acknowledged)) = match invalidate_first {
@@ -249,18 +291,149 @@ impl Fleet<'_> {
                 (published, offer(world, serving))
             }
         };
-        let cell = &self.cells[at];
-        let changed = cell.world.a.media.borrow()[..] != media[..];
-        let deposed = Deposed {
-            shard: cell.placement.shard.get(),
-            tenure: serving.tenure,
-            published,
-            held,
-            acknowledged,
-            conflicted: serving.conflicted.len() - conflicted,
-            changed,
-        };
+        let offered = (published, held, acknowledged);
+        let since = (&media[..], conflicted, self.duty_requests_since(&counted));
+        let deposed = deposed(&self.cells[at], serving, offered, since);
         self.degraded.successive.deposed.push(deposed);
+    }
+
+    /// In the stale-view cell, before the takeover of cell `at` starts, runs one turn of the tenure that serves it
+    /// after its device answered the Report of its last round (`actors::duties_after_report`): the Report the owner
+    /// submitted before its successor's preempt is answered before that preempt, and the owner's next Report is due
+    /// one Report period later.
+    pub(super) fn stale_report_answered(&mut self, live: &mut Live<'_>, at: usize) {
+        if self.successive() != Some(Cell::StaleView) {
+            return;
+        }
+        if let Some(serving) = live[at].as_mut() {
+            let _ = super::actors::duties_after_report(serving);
+        }
+    }
+
+    /// Offers the deposed tenure in `live`'s last slot, whose successor's takeover of cell `at` just returned, one
+    /// INVALIDATE of its first object outside the shard's acknowledged INVALIDATEs, runs turns of its serving loop
+    /// at its last round's time, each the owner's poll and then the duties' turn
+    /// (`actors::duties_between_reports`), and logs what it did. The turns lie between two Reports of the
+    /// owner: the Report it submitted at that time is answered before the offer, and its Report table logs none
+    /// over the offer. Under `DroppedFence` the harness first writes each of the shard's coverage pages back with
+    /// the fence the page held before the successor's fence ([`Fleet::drop_fence`]).
+    fn stale_deposed(&mut self, live: &mut Live<'_>, at: usize) {
+        let Some(Some(serving)) = live.last_mut() else {
+            return;
+        };
+        let answered = serving.owner.authority_report().report_age_us;
+        assert_eq!(answered, Some(0), "a Report in flight before the offer");
+        let reports = super::super::reports(serving);
+        if self.config.planted(Plant::DroppedFence) {
+            self.drop_fence(at);
+            self.planted = true;
+        }
+        let objects = 1..=self.config.shape.objects;
+        let invalidated = &self.cells[at].invalidated;
+        let invalidate = objects.into_iter().find(|n| !invalidated.contains(n));
+        let invalidate = invalidate.expect("an object outside the acknowledged INVALIDATEs");
+        let counted = self.duty_counts.borrow().clone();
+        let media = self.cells[at].world.a.media.borrow().clone();
+        let conflicted = serving.conflicted.len();
+        let held = super::super::hold(serving, invalidate) == Ok(true);
+        let world = &mut self.cells[at].world;
+        let turn = super::actors::duties_between_reports;
+        let acknowledged = held && super::duties_acknowledged(world, serving, invalidate, turn);
+        assert_eq!(
+            super::super::reports(serving),
+            reports,
+            "a Report over the offer"
+        );
+        // The turn whose duties withdrew the authority emitted the tenure's `Withdrawn` step, so the ownership
+        // monitor holds the device's accepted count at the withdrawal.
+        let withdrew =
+            serving.owner.authority_report().state == crate::failover::serving::State::Withdrawn;
+        assert_eq!(serving.withdrawn, withdrew, "a withdrawal noted late");
+        let offered = (false, held, acknowledged);
+        let since = (&media[..], conflicted, self.duty_requests_since(&counted));
+        let deposed = deposed(&self.cells[at], serving, offered, since);
+        self.degraded.successive.deposed.push(deposed);
+    }
+
+    /// The reads and writes the serving duties sent on each key since the counts `before`.
+    fn duty_requests_since(
+        &self,
+        before: &std::collections::BTreeMap<crate::storage::store::Key, (u64, u64)>,
+    ) -> Requests {
+        let counts = self.duty_counts.borrow();
+        let since = counts.iter().map(|(key, &(reads, writes))| {
+            let (read, written) = before.get(key).copied().unwrap_or_default();
+            (*key, (reads - read, writes - written))
+        });
+        since.filter(|(_, sent)| *sent != (0, 0)).collect()
+    }
+
+    /// The `DroppedFence` plant: writes each coverage page of cell `at`'s shard back at its last version with the
+    /// fence of the latest earlier version whose fence lies below the last one's, through the shared store, as a
+    /// takeover whose fence writes never reached the store would leave the pages.
+    fn drop_fence(&mut self, at: usize) {
+        use crate::failover::records::{CoveragePage, Record};
+        use crate::storage::store::{Key, Store, Write};
+        let shard = self.cells[at].placement.shard;
+        let keys: Vec<Key> = (self.store.0.borrow().keys())
+            .filter(|key| matches!(key, Key::Page(of, _) if *of == shard))
+            .copied()
+            .collect();
+        for key in keys {
+            let versions: Vec<_> = self.store.0.borrow().versions(&key).to_vec();
+            let decoded = |item: &crate::storage::store::Item| {
+                CoveragePage::decode(&item.value).expect("a coverage page")
+            };
+            let Some(last) = versions.last() else {
+                continue;
+            };
+            let page = decoded(last);
+            let earlier = (versions.iter().rev())
+                .map(decoded)
+                .find(|earlier| earlier.fence < page.fence);
+            let Some(earlier) = earlier else {
+                continue;
+            };
+            let dropped = CoveragePage {
+                fence: earlier.fence,
+                ..page
+            };
+            let write = Write::Exact {
+                expect: last.version,
+                value: dropped.encode(),
+            };
+            let mut store = self.store.clone();
+            let _ = store.write(&key, &write);
+        }
+    }
+}
+
+/// The log of the deposed tenure `serving` of `cell` after the harness's offer. `offered` holds whether its FILL
+/// published, whether its INVALIDATE held and whether that INVALIDATE was acknowledged; `since` holds the volume's
+/// media and the tenure's Reservation Conflict count before the offer, and its duties' requests by key over it.
+fn deposed(
+    cell: &super::Cell,
+    serving: &super::super::Serving<'_>,
+    (published, held, acknowledged): (bool, bool, bool),
+    (media, conflicted, requests): (&[u8], usize, Requests),
+) -> Deposed {
+    Deposed {
+        shard: cell.placement.shard.get(),
+        tenure: serving.tenure,
+        published,
+        held,
+        acknowledged,
+        conflicted: serving.conflicted.len() - conflicted,
+        media: {
+            use sha2::{Digest, Sha256};
+            let after = cell.world.a.media.borrow();
+            (
+                Sha256::digest(media).into(),
+                Sha256::digest(&after[..]).into(),
+            )
+        },
+        requests,
+        withdrawal: super::withdrawn(serving.owner.authority_report()),
     }
 }
 
@@ -343,7 +516,7 @@ pub(super) fn script(cell: Cell) -> Vec<super::faults::Episode> {
         heal,
     };
     match cell {
-        Cell::Isolated => vec![Episode {
+        Cell::Isolated | Cell::StaleView => vec![Episode {
             trigger: Trigger::When(acknowledged_on_h0),
             scope: vec![0],
             action: Action::Partition,

@@ -1531,36 +1531,39 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
     assert_eq!(refused.map_err(|refusal| refusal.applied), Err(0));
 }
 
-/// The scheduled case runs the thirteen repair and host scenario tests on root 2 (nine in this module, three in
-/// `host_tests` and one in `tests`); the fast tier runs them on root 1. The scheduled case also runs the census and
-/// settle controls and the dropped standby need's control on roots 1 and 2, the census and settle siblings with the
-/// stranded-s5 control on roots 1 and 2, on root 1 the live planted controls whose fast tests judge altered reports
-/// (the retired park's unpublished status, the three handoff controls, the untouched-shard controls, the `WholeShare`
-/// controls of the reconciler runs, and the host loss's retention, host-share and twin-start controls), the pinned
-/// runs on root 2, the planned handoff and its ended-target form on
-/// root 2, on root 1 the unplanted siblings of three fast tests (the `EmitOnce` and role-read controls, and the actor
-/// decision's equal replay with its sibling) and the Held status in a host scenario, a whole test with no planted
-/// control, the two declared-hold cases with their controls on root 1, the four store-result cells of the serving
-/// duties the fast tier leaves out on root 1, every store-result cell and both regressed reads on root 2, the
-/// committed sibling of the unknown takeover swap on root 1, the control-plane outage, the reconciler's store outage
-/// and its store latency on root 2 (the fast tier runs them on root 1), the control of a call sent during the
-/// control-plane outage on root 1, the stuck enrollment whose attach the loop ends and detaches, with its controls,
-/// on root 1, the serving phase under a store outage, latency and unknown replies of the serving duties on root 2
-/// with the hit-read controls of latency and unknown replies and the plants past the last cell on root 1, the
-/// restart cells on root 2 (outage, latency, the unknown bump that committed, the kill arms) with the unknown bump
-/// that did not commit on roots 1 and 2, the reconciler's store outage whose heal is dropped and the restart cells'
-/// scheduled controls on root 1, the takeover cells on root 2 (outage, latency, the unknown compare-and-swap that
-/// committed) with the one that did not commit on roots 1 and 2, the restart and the takeover cells' live planted
-/// controls on root 1, and the scheduled tier's 25 enrollment crash cells on root 1. Each passing check or cell
-/// prints one line, and the last line counts the checks and the cells.
+/// The scheduled roots of the repair, host, dependency-fault and successive-owner scenarios, in the order the case
+/// runs them. Root 2 of the thirteen repair and host scenario tests whose fast-tier case runs root 1 (the nine above,
+/// three in `host_tests` and one in `tests`); the census and settle controls and the dropped standby need's control
+/// on roots 1 and 2; the census and settle siblings with the stranded-s5 control on roots 1 and 2; on root 1 the live
+/// planted controls whose fast tests judge altered reports (the retired park's unpublished status, the three handoff
+/// controls, the untouched-shard controls, the `WholeShare` controls of the reconciler runs, and the host loss's
+/// retention, host-share and twin-start controls); the pinned runs of root 2; on root 1 the committed sibling of the
+/// takeover whose swap reply is unknown; the planned handoff and its ended-target form on root 2; on root 1 the
+/// unplanted siblings of three fast tests (the `EmitOnce` and role-read controls, and the actor decision's equal
+/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; and the two
+/// declared-hold cases with their controls on root 1. The reconciler's and the control plane's dependency faults:
+/// root 2 of the control-plane outage, of the reconciler's store outage and of its store latency, whose fast-tier
+/// cases run root 1, the control of a call sent during the control-plane outage on root 1, and the stuck enrollment
+/// whose attach the loop ends and detaches, with its controls, on root 1. The serving phase under a store outage,
+/// latency and unknown replies of the serving duties on root 2, with the hit-read controls of latency and unknown
+/// replies and the plants past the last cell on root 1. The restart cells on root 2 (outage, latency, the unknown
+/// bump that committed, the kill arms) and the unknown bump that did not commit on roots 1 and 2; the reconciler's
+/// store outage and the control-plane outage that never heal, and the restart controls, on root 1. The takeover cells
+/// on root 2 (outage, latency, the unknown swap that committed) and the unknown swap that did not commit on roots 1
+/// and 2; the live planted controls of the restart and the takeover cells on root 1. The five successive-owner cells
+/// on root 2 with their live planted controls on root 1, the deposed-stale-view cell on roots 1 and 2 with its
+/// DroppedFence control on root 1, and the live controls of the rerun and retake rules on root 1. Then, on root 1,
+/// the four store-result cells of the serving duties the fast tier leaves out; on root 2, every store-result cell and
+/// both regressed reads; and on root 1 the 25 enrollment crash cells the fast tier leaves out. Each check and each
+/// cell that passes prints one line, and the last line counts the checks and the cells.
 #[test]
-#[ignore = "repair, host and dependency-fault scenarios and the census and settle controls on their scheduled roots and the enrollment crash cells of the scheduled tier; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
+#[ignore = "repair, host, dependency-fault and successive-owner scenarios and their controls on their scheduled roots and the enrollment crash cells of the scheduled tier; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
     use super::host_tests;
     use super::hosts::Unknown;
     /// A scenario's name, the root it runs on and the check that runs it on a root.
     type Check = (&'static str, u64, fn(u64));
-    let checks: [Check; 72] = [
+    let checks: [Check; 76] = [
         (
             "settle",
             2,
@@ -1711,6 +1714,11 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::degraded_tests::a_store_outage_that_never_heals_is_bounded_to_the_end_of_the_run_on(root, (during, unrecovered))
         }),
         (
+            "plane-outage-unhealed",
+            1,
+            super::degraded_tests::a_control_plane_outage_that_never_heals_fails_the_recovery_judgment_and_is_judged_to_the_end_of_the_run_on,
+        ),
+        (
             "restart-controls",
             1,
             super::restarting_tests::scheduled_controls_on,
@@ -1831,6 +1839,21 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             2,
             super::successive_tests::third_host_on,
         ),
+        (
+            "deposed-stale-view",
+            1,
+            super::successive_tests::stale_view_on,
+        ),
+        (
+            "deposed-stale-view",
+            2,
+            super::successive_tests::stale_view_on,
+        ),
+        ("deposed-fence-control", 1, |root| {
+            let rule = "a deposed tenure published a FILL or acknowledged an INVALIDATE after its successor's preempt";
+            assert_eq!(super::oracles::SUCCESSIVE_DEPOSED_ACK, rule);
+            super::successive_tests::dropped_fence_on(root)
+        }),
         ("successive-controls", 1, |root| {
             let rule = "two competing writes of a shard record won: its owner changed at a version whose attempt is not above the version before it, a version's attempt is below the version before it, or a shard has other than one record history";
             assert_eq!(super::oracles::SUCCESSIVE_TWO_WINNERS, rule);

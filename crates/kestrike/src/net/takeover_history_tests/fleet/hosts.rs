@@ -1585,6 +1585,7 @@ pub(crate) const THIRD_HOST: &str = "witness third-host missing";
 pub(crate) const RERUN_AFTER_REFUSED_READ: &str = "witness rerun-after-refused-read missing";
 pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
+pub(crate) const DEPOSED_FENCED: &str = "witness deposed-fenced missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -1654,8 +1655,13 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
     Some(super::Verdict::Fail(DUTY_EXIT, at))
 }
 
-/// The scenario's required outcome and witnesses: `Fail` for a required outcome the run broke, then `Unrun` for
-/// the first witness the run did not reach.
+/// The scenario's required outcome and witnesses, in order: `Fail` for the first required outcome of the host and
+/// repair rules the run broke; then the first failed dependency-fault judgment (`oracles::degraded`), which judges
+/// a restart, takeover or successive cell before the run's control-plane and store windows; then `Unrun` for the
+/// first witness the run did not reach. Each dependency-fault scenario's witnesses come from the function of its
+/// judgment: `oracles::plane_witnesses`, `store_outage_witnesses`, `store_latency_witnesses`,
+/// `enroll_outage_witnesses`, `serving_witnesses`, `restart_witnesses`, `takeover_witnesses` and
+/// `successive_witnesses`.
 pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     use super::Verdict;
     let log = &report.hosts;
@@ -4109,6 +4115,7 @@ impl<'c> Fleet<'c> {
         let early = self.config.planted_at(Plant::EarlyDevice, at);
         self.planted |= early;
         self.successive_arm(at, member);
+        self.stale_report_answered(live, at);
         let ground = slots.take(member);
         let start = self.restart_start((at, member), true);
         // The period's client reaches the store as the host's owner process for the cell does. It keeps the records

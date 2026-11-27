@@ -614,8 +614,9 @@ impl Faults {
             .collect()
     }
 
-    /// Fires every episode whose trigger holds and heals every episode whose heal falls due at `round`, in script
-    /// order, and returns the host effects in that order.
+    /// Starts `round` for the store windows ([`Faults::round`]), which records each window's heal and closes each
+    /// first recovery window that fell due, then fires every episode whose trigger holds and heals every episode
+    /// whose heal falls due at `round`, in script order, and returns the host effects in that order.
     pub(crate) fn step(&mut self, round: u64, holds: impl Fn(&Trigger) -> bool) -> Vec<Effect> {
         self.round(round);
         let mut effects = Vec::new();

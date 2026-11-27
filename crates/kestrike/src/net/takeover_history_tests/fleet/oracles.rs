@@ -3509,32 +3509,32 @@ fn bumped_once(
 }
 
 /// The judgment of a successive cell (`successive::Cell`), `None` in every other scenario. In order: each shard row
-/// holds the placement its fixed layout gives its index (`Shape::seeded`) and the hosts the configured shape gives
-/// the seeded owner and standby, by [`SUCCESSIVE_SEEDED`]; in every placed shard's one record history, which holds a
+/// holds the placement its fixed layout gives its index (`Shape::seeded`) and the hosts the configured shape gives the
+/// seeded owner and standby, by [`SUCCESSIVE_SEEDED`]; in every placed shard's one record history, which holds a
 /// version and versions of that shard alone, an owner change raises the attempt and no version's attempt lies below
 /// the version before it, by [`SUCCESSIVE_TWO_WINNERS`]; in the isolated-owner cell no deposed tenure published its
-/// FILL or acknowledged its INVALIDATE, by [`SUCCESSIVE_DEPOSED_ACK`], and none changed the volume's media, by
-/// [`SUCCESSIVE_STALE`]; in the returning cell every incarnation after H0's crash of a host other than the last owner
-/// its shard record names logged no reservation command and acquired no tenure, whether its bring-up opened a
-/// session, opened none or the fleet dropped it, by [`SUCCESSIVE_LOSER`]; in a stopped-successor cell the stopped
-/// takeover logged the commands through its failed one and no other, and its next incarnation found the takeover's
-/// record and the table those commands left, by [`SUCCESSIVE_STOPPED`], and s2 activated, after its boot tenure, the
-/// one tenure the successor's next incarnation returned, by [`SUCCESSIVE_INTERRUPTED`]; the tenures the incarnations
-/// of s2 returned are the tenures s2 activated after its boot tenure, each on its incarnation's host, each activated
-/// once and none with the boot tenure's generation and attempt, every incarnation that acquired a tenure logged the
-/// target it returned, which a version of s2's record names and one bump of the record by that incarnation produced
-/// (`wrote_record`, one attempt above the count it read, a version naming its host owner for a restart and standby
-/// for a takeover, under its own host, with the reservation commands of its arm), a served tenure being that
-/// target's, s2's record ends at the last target returned, and s2 activated its seeded boot tenure once and first,
-/// the tenure of the seeded record under the owner its placement seeds ([`seeded_boot_of`]), by
-/// [`SUCCESSIVE_MINTED`]; every recovery of s2 after its boot tenure swept its whole retained set under the boot
-/// record's generation and volume, the volume of s2's placement, by [`SUCCESSIVE_COLD`]; and every owner actor's
-/// requests over the whole run lie inside its logged incarnations, each within its intended operations
-/// (`restart_span` over the whole run), the restart that follows a takeover stopped after its preempt read the volume
-/// record and the shard record within its own-preempt arm's counts, and every incarnation names the host of its store
-/// actor, the host the configured shape gives that actor's member (`Shape::host_of`), by [`SUCCESSIVE_BOUND`]. The
-/// whole-run bound fails a row that counts more stopped requests than requests, and [`degraded`] fails a count above
-/// [`COUNT_CEILING`] before this judgment sums a row.
+/// FILL or acknowledged its INVALIDATE, by [`SUCCESSIVE_DEPOSED_ACK`], and the digests of the volume's media before
+/// and after each deposed tenure's offer are equal, by [`SUCCESSIVE_STALE`]; in the returning cell every incarnation
+/// after H0's crash of a host other than the last owner its shard record names logged no reservation command and
+/// acquired no tenure, whether its bring-up opened a session, opened none or the fleet dropped it, by
+/// [`SUCCESSIVE_LOSER`]; in a stopped-successor cell the stopped takeover logged the commands through its failed one
+/// and no other, and its next incarnation found the takeover's record and the table those commands left, by
+/// [`SUCCESSIVE_STOPPED`], and s2 activated, after its boot tenure, the one tenure the successor's next incarnation
+/// returned, by [`SUCCESSIVE_INTERRUPTED`]; the tenures the incarnations of s2 returned are the tenures s2 activated
+/// after its boot tenure, each on its incarnation's host, each activated once and none with the boot tenure's
+/// generation and attempt, every incarnation that acquired a tenure logged the target it returned, which a version of
+/// s2's record names and one bump of the record by that incarnation produced (`wrote_record`, one attempt above the
+/// count it read, a version naming its host owner for a restart and standby for a takeover, under its own host, with
+/// the reservation commands of its arm), a served tenure being that target's, s2's record ends at the last target
+/// returned, and s2 activated its seeded boot tenure once and first, the tenure of the seeded record under the owner
+/// its placement seeds ([`seeded_boot_of`]), by [`SUCCESSIVE_MINTED`]; every recovery of s2 after its boot tenure
+/// swept its whole retained set under the boot record's generation and volume, the volume of s2's placement, by
+/// [`SUCCESSIVE_COLD`]; and every owner actor's requests over the whole run lie inside its logged incarnations, each
+/// within its intended operations (`restart_span` over the whole run), the restart that follows a takeover stopped
+/// after its preempt read the volume record and the shard record within its own-preempt arm's counts, and every
+/// incarnation names the host of its store actor, the host the configured shape gives that actor's member
+/// (`Shape::host_of`), by [`SUCCESSIVE_BOUND`]. The whole-run bound fails a row that counts more stopped requests than
+/// requests, and [`degraded`] fails a count above [`COUNT_CEILING`] before this judgment sums a row.
 ///
 /// [`SUCCESSIVE_STOPPED`] requires one takeover of s2 that returned no tenure, reads the one found state the run
 /// logged and requires the stopped takeover to end refused at its cell's check, the preempt or the Report after it,
@@ -3556,6 +3556,7 @@ fn bumped_once(
 /// other. Each recovery it judges is of the boot tenure's generation, and every incarnation of s2 that acquired a
 /// tenure sent its volume-record requests, at least one, to the seeded record's active volume alone. The next
 /// incarnation's bump is [`bumped_once`]'s.
+/// The deposed-stale-view cell is judged by the isolated-owner cell's two deposed rules.
 pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
     use super::restarting::Ending;
     use super::successive::Cell;
@@ -3626,7 +3627,7 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
         }
     }
     let log = &report.degraded.successive;
-    if cell == Cell::Isolated {
+    if matches!(cell, Cell::Isolated | Cell::StaleView) {
         let acknowledged = log
             .deposed
             .iter()
@@ -3637,7 +3638,7 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
                 format!("shard {} {:?}", of.shard, of.tenure),
             ));
         }
-        if let Some(of) = log.deposed.iter().find(|of| of.changed) {
+        if let Some(of) = log.deposed.iter().find(|of| of.changed()) {
             return Some(fail(
                 SUCCESSIVE_STALE,
                 format!("shard {} {:?}", of.shard, of.tenure),
@@ -3988,24 +3989,32 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
     })
 }
 
-/// The witnesses of a successive cell: in the isolated-owner cell, one deposed tenure offered a FILL and an
-/// INVALIDATE for each of H0's three shards, each of them its shard's boot tenure ([`seeded_boot_of`]), deposed by a
-/// takeover that served through its lineage preempt by one bump ([`bumped_once`]) to a target a version of the
-/// shard's record names, and whose tenure the shard activated on its host, and the first of them alone holding its
-/// INVALIDATE, unacknowledged, and every deposed tenure that held none met a command its device completed with
-/// Reservation Conflict (`reservation-conflict`); in the returning cell, a restart of H0 for s2 that returned a
-/// tenure by one bump through its preempt ([`bumped_once`]), for a shard whose standby's takeover, on the seeded
-/// standby's host, ended before it in the log, refused by the store outage of H5's owner process inside that window,
-/// an outage window, with at least one request, every request stopped and no reservation command, and followed by a
-/// takeover of that standby for the shard that read the attempt count the restart's bump left, sent a request and
-/// returned no tenure, and a restart of H0 for every shard another host took over, and every restart of H0 that
-/// returned no tenure, waiting as an unnamed host (`Ending::Unnamed`) with no command, after a read of the volume
-/// record and of its shard's record, whose last version and whose version at the count the wait read name H0 in no
-/// role, and at the attempt count that a takeover of its shard on another host left when it returned its tenure by
-/// one bump through the lineage preempt ([`bumped_once`]), the target the shard's record ends at; in a
-/// stopped-successor cell, a takeover refused at its stopped command after its compare-and-swap, with a restart on
-/// its host that returned a tenure as s2's next incarnation in the log; and in the third-host cell, s2's activations
-/// in order: its boot tenure, then the tenure of each of two takeovers that served by one bump through the lineage
+/// The witnesses of a successive cell: in the isolated-owner cell, one deposed tenure offered a FILL and an INVALIDATE
+/// for each of H0's three shards, each of them its shard's boot tenure ([`seeded_boot_of`]), deposed by a takeover
+/// that served through its lineage preempt by one bump ([`bumped_once`]) to a target a version of the shard's record
+/// names, and whose tenure the shard activated on its host, and the first of them alone holding its INVALIDATE,
+/// unacknowledged, and every deposed tenure that held none met a command its device completed with Reservation
+/// Conflict (`reservation-conflict`); in the deposed-stale-view cell, exactly one deposed tenure for each of H0's
+/// three shards, its shard's boot tenure ([`seeded_boot_of`]) and first activation, whose duties, acting on their last
+/// record view, held their INVALIDATE unacknowledged, whose requests by key over the offer hold a write of the shard's
+/// coverage page 0 and no read of its record, the offers' requests lying inside the reads and the writes the duties
+/// sent over the run, whose authority names the withdrawal cause of a fence on coverage page 0 that is the session of
+/// the tenure the shard activated next, the one a takeover of the shard returned by one bump through its lineage
+/// preempt to a target a version of the shard's record names, and whose coverage pages, one row of as many pages as
+/// the shard's record names, each hold in their committed versions a version of the deposed tenure's session, no fence
+/// below the version before it and that successor's fence last (`deposed-fenced`); in the returning cell, a restart of
+/// H0 for s2 that returned a tenure by one bump through its preempt ([`bumped_once`]), for a shard whose standby's
+/// takeover, on the seeded standby's host, ended before it in the log, refused by the store outage of H5's owner
+/// process inside that window, an outage window, with at least one request, every request stopped and no reservation
+/// command, and followed by a takeover of that standby for the shard that read the attempt count the restart's bump
+/// left, sent a request and returned no tenure, and a restart of H0 for every shard another host took over, and every
+/// restart of H0 that returned no tenure, waiting as an unnamed host (`Ending::Unnamed`) with no command, after a read
+/// of the volume record and of its shard's record, whose last version and whose version at the count the wait read
+/// name H0 in no role, and at the attempt count that a takeover of its shard on another host left when it returned its
+/// tenure by one bump through the lineage preempt ([`bumped_once`]), the target the shard's record ends at; in a
+/// stopped-successor cell, a takeover refused at its stopped command after its compare-and-swap, with a restart on its
+/// host that returned a tenure as s2's next incarnation in the log; and in the third-host cell, s2's activations in
+/// order: its boot tenure, then the tenure of each of two takeovers that served by one bump through the lineage
 /// preempt ([`bumped_once`]), on that takeover's host, the first the seeded standby's, on three hosts in all, the
 /// second takeover no earlier than the round the script's crash of the first successor's host fired.
 pub(crate) fn successive_witnesses(
@@ -4073,6 +4082,81 @@ pub(crate) fn successive_witnesses(
                 (once && held, DEPOSED_OFFERED),
                 (conflicted, RESERVATION_CONFLICT),
             ]
+        }
+        Cell::StaleView => {
+            // One observation for each of H0's three shards.
+            let shards: BTreeSet<u32> = log.deposed.iter().map(|of| of.shard).collect();
+            let once = log.deposed.len() == 3 && shards == BTreeSet::from([1, 2, 3]);
+            // Each observed tenure is its shard's boot tenure, read from the first version of the shard's record
+            // history, and its first activation, and its authority names the withdrawal cause of a fence on
+            // coverage page 0 that is the session of the tenure the shard activated next. That tenure is the one a
+            // takeover of the shard returned by one bump through its lineage preempt, to a target a version of the
+            // shard's record names, as in the isolated-owner cell, and the shard activated it on the takeover's
+            // host.
+            let fenced = log.deposed.iter().all(|of| {
+                use crate::failover::serving::Cause;
+                let mut activated = (report.evidence.activations.iter())
+                    .filter(|(at, ..)| at.get() == of.shard)
+                    .map(|(_, tenure, host)| (*tenure, host.get()));
+                let seeded = seeded_boot_of(report, of.shard);
+                let boot = activated.next().map(|(tenure, _)| tenure) == Some(of.tenure)
+                    && seeded.is_some_and(|(tenure, _)| tenure == of.tenure);
+                let next = activated.next().filter(|&(tenure, host)| {
+                    incarnations.iter().any(|taken| {
+                        let served = bumped_once(taken, stopped_commands(true));
+                        taken.shard == of.shard
+                            && taken.takeover
+                            && taken.host == host
+                            && served.is_some_and(|(returned, target)| {
+                                returned == tenure && written(of.shard, target)
+                            })
+                    })
+                });
+                // The shard's one coverage page, page 0, carries that fence.
+                let fence = next.map(|(tenure, _)| super::degraded::fence_of(tenure));
+                let newer = fence.map(|fence| Cause::NewerFence { page: 0, fence });
+                let fenced = newer.is_some() && of.withdrawal == newer;
+                // The duties' requests over the offer, by key, hold the coverage write of page 0 that met the
+                // fence, the write of the INVALIDATE the tenure held, and no read of the shard's record.
+                use crate::storage::store::Key;
+                let shard = crate::net::ownership::Shard::new(of.shard);
+                let stale = shard.is_some_and(|shard| {
+                    let (_, written) = of.sent_on(Key::Page(shard, 0));
+                    let (read, _) = of.sent_on(Key::Shard(shard));
+                    written > 0 && read == 0
+                });
+                // The committed versions of the shard's coverage pages, the store's history: the report holds one
+                // row for the shard, of as many pages as the last version of the shard's record names, and on
+                // each page a version carries the deposed tenure's session, no version's fence lies below the
+                // version before it, and the last carries the successor's fence. So no coverage write of the
+                // deposed tenure committed after that fence, and the INVALIDATE it held is unacknowledged.
+                let mut histories = report.evidence.histories.iter();
+                let record = histories.find(|(at, _)| at.get() == of.shard);
+                let named = record.and_then(|(_, versions)| versions.last());
+                let named = named.map(|record| usize::from(record.pages.get()));
+                let mut rows =
+                    (report.evidence.fences.iter()).filter(|(at, _)| at.get() == of.shard);
+                let row = rows.next().filter(|_| rows.next().is_none());
+                let uncommitted = row.is_some_and(|(_, pages)| {
+                    let own = super::degraded::fence_of(of.tenure);
+                    Some(pages.len()) == named
+                        && pages.iter().all(|versions| {
+                            versions.contains(&own)
+                                && versions.is_sorted()
+                                && versions.last().copied() == fence
+                        })
+                });
+                boot && stale && uncommitted && of.held && !of.acknowledged && fenced
+            });
+            // The offers' requests lie inside the reads and the writes the duties sent over the run.
+            let mut sent = log.deposed.iter().flat_map(|of| of.requests.iter());
+            let sent = sent.try_fold((0u64, 0u64), |(reads, writes), (_, sent)| {
+                Some((reads.checked_add(sent.0)?, writes.checked_add(sent.1)?))
+            });
+            let counted = sent.is_some_and(|(reads, writes)| {
+                reads <= report.duties.reads && writes <= report.duties.writes
+            });
+            vec![(once && fenced && counted, super::hosts::DEPOSED_FENCED)]
         }
         Cell::Returning => {
             // The takeover the store outage of H5's owner process refused before its compare-and-swap: it ran inside

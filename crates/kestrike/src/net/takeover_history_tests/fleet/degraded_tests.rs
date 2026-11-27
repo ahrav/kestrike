@@ -605,40 +605,29 @@ pub(super) fn a_store_outage_that_never_heals_is_bounded_to_the_end_of_the_run_o
     assert_eq!(judged(&over), Some(during));
 }
 
-/// Control of the recovery judgment: with the heal of the control-plane outage dropped, the loss's needs stay
-/// unrepaired to the end of the run, and the recovery judgment fails by its rule text. The open window is judged over
-/// the requests up to the end of the run, where its closing reading is taken: its log holds no mutating call, and one
-/// attach added to it fails the plane-call rule, one provider call the create half of that rule, listings past the
-/// ticks the listing bound, a census entry of the firing that the run's end lacks with its host not owner the census
-/// rule, and a window with no closing reading the uncounted rule. In the run whose outage heals, which passes, a
-/// call the outage failed or an attach step in the plan of a tick inside the outage fails the plane-attempt rule,
-/// a reservation, a recorded attach, a designation or an attach end in such a plan fails the plane-repair rule
-/// while one more census release passes, and a status that read a listing complete or a tick with no status fails
-/// the plane-status rule.
-#[test]
-fn a_dependency_fault_that_never_heals_fails_the_recovery_judgment_and_is_judged_to_the_end_of_the_run()
- {
+/// Control of the recovery judgment over an outage that never heals, on `root`: with the heal of the control-plane
+/// outage dropped, the loss's needs stay unrepaired to the end of the run, and the recovery judgment fails by its
+/// rule text. The open window is judged over the requests up to the end of the run, where its closing reading is
+/// taken: its log holds no mutating call, and one attach added to it fails the plane-call rule, one provider call
+/// the create half of that rule, listings past the ticks the listing bound, a census entry of the firing that the
+/// run's end lacks with its host not owner the census rule, and a window with no closing reading the uncounted
+/// rule.
+pub(super) fn a_control_plane_outage_that_never_heals_fails_the_recovery_judgment_and_is_judged_to_the_end_of_the_run_on(
+    root: u64,
+) {
     let unrecovered =
         "a shard did not serve with an enrolled standby when a dependency-fault run ended";
     let call = "an attach, detach or create reached a control plane during its outage";
-    let attempt =
-        "a zone loop planned or sent an attach, detach or create during its control-plane outage";
-    let status = "a status of a control-plane outage read its instance or volume listing complete";
     let uncounted = "a dependency-fault window lacks the counts its judgment reads";
-    let repair =
-        "a zone loop planned a step other than a census release during its control-plane outage";
     assert_eq!(
-        (unrecovered, call, attempt, status, uncounted, repair),
+        (unrecovered, call, uncounted),
         (
             oracles::UNRECOVERED,
             oracles::PLANE_CALL,
-            oracles::PLANE_ATTEMPT,
-            oracles::PLANE_STATUS,
-            oracles::UNCOUNTED,
-            oracles::PLANE_REPAIR
+            oracles::UNCOUNTED
         )
     );
-    let report = planted(Config::plane_outage(1), Plant::Unhealed, 0);
+    let report = planted(Config::plane_outage(root), Plant::Unhealed, 0);
     let open = plane(&report).clone();
     assert!(open.healed.is_none() && !open.during.is_empty());
     let close = open
@@ -689,7 +678,39 @@ fn a_dependency_fault_that_never_heals_fails_the_recovery_judgment_and_is_judged
         altered(&|report| report.degraded.planes[0].at_close = None),
         Some(uncounted)
     );
+}
 
+/// Controls of the control-plane outage's rules and of the recovery judgment on the run whose outage heals, which
+/// passes. One shard that ends unserved fails the recovery judgment by its rule text. One attach added to the
+/// outage's log or one provider call in its closing reading fails the plane-call rule, and a window with no closing
+/// reading the uncounted rule. A call the outage failed or an attach step in the plan of a tick inside the outage
+/// fails the plane-attempt rule, a reservation, a recorded attach, a designation or an attach end in such a plan
+/// fails the plane-repair rule while one more census release passes, and a status that read a listing complete or a
+/// tick with no status fails the plane-status rule. The outage that never heals runs on the scheduled row
+/// (`a_control_plane_outage_that_never_heals_fails_the_recovery_judgment_and_is_judged_to_the_end_of_the_run_on`).
+#[test]
+fn each_control_plane_outage_rule_and_the_recovery_judgment_fail_on_an_altered_report_of_the_healed_outage()
+ {
+    let unrecovered =
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended";
+    let call = "an attach, detach or create reached a control plane during its outage";
+    let attempt =
+        "a zone loop planned or sent an attach, detach or create during its control-plane outage";
+    let status = "a status of a control-plane outage read its instance or volume listing complete";
+    let uncounted = "a dependency-fault window lacks the counts its judgment reads";
+    let repair =
+        "a zone loop planned a step other than a census release during its control-plane outage";
+    assert_eq!(
+        (unrecovered, call, attempt, status, uncounted, repair),
+        (
+            oracles::UNRECOVERED,
+            oracles::PLANE_CALL,
+            oracles::PLANE_ATTEMPT,
+            oracles::PLANE_STATUS,
+            oracles::UNCOUNTED,
+            oracles::PLANE_REPAIR
+        )
+    );
     let legal = run_shared(&Config::plane_outage(1)).expect("a run inside the limits");
     assert_eq!(legal.credit(), Verdict::Pass);
     let credited = |alter: &dyn Fn(&mut Report)| {
@@ -697,6 +718,31 @@ fn a_dependency_fault_that_never_heals_fails_the_recovery_judgment_and_is_judged
         alter(&mut altered);
         altered.credit().rule()
     };
+    for shard in 0..legal.evidence.settled.len() {
+        let unserved = |report: &mut Report| report.evidence.settled[shard].served = false;
+        assert_eq!(credited(&unserved), Some(unrecovered), "shard {shard}");
+    }
+    let placement = legal.shards[0].placement;
+    let instance = crate::failover::attachments::InstanceId::new("i-0123456789abcdef0");
+    let attach = Event::Attach(placement.volume, instance.expect("an instance id"));
+    let detach = Event::Detach(placement.volume, instance.expect("an instance id"));
+    for event in [attach, detach] {
+        assert_eq!(
+            credited(&|report| report.degraded.planes[0].during.push(event)),
+            Some(call),
+            "{event:?}"
+        );
+    }
+    let created = |report: &mut Report| {
+        let plane = &mut report.degraded.planes[0];
+        let close = plane.at_close.as_mut().expect("the heal's reading");
+        close.creates = plane.at_fire.creates + 1;
+    };
+    assert_eq!(credited(&created), Some(call));
+    assert_eq!(
+        credited(&|report| report.degraded.planes[0].at_close = None),
+        Some(uncounted)
+    );
     assert_eq!(
         credited(&|report| report.degraded.planes[0].refused = 1),
         Some(attempt)

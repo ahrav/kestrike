@@ -226,7 +226,8 @@ fn an_unknown_reply_window_times_out_its_actor_s_writes_inside_it_and_leaves_rea
 
 /// The store double records, for each key, the commit position of each version whose write returned an acknowledged
 /// commit to its caller: a passed write, and a duplicated write's first application. A commit whose reply timed out,
-/// a write acknowledged with no commit and a write the store did not commit record none.
+/// a write acknowledged with no commit and a write the store did not commit record none, and neither does a held
+/// write that commits inside the request of a write acknowledged with no commit.
 #[test]
 fn the_store_double_records_the_commit_each_acknowledged_reply_belongs_to() {
     use super::Version;
@@ -263,13 +264,22 @@ fn the_store_double_records_the_commit_each_acknowledged_reply_belongs_to() {
         writer.write(&other, &Write::Create(vec![8])),
         Outcome::Committed(first)
     );
+    // The held write commits inside the lost write's request, at the position before the one that reply names.
+    store.schedule(Arm::Delay);
+    assert_eq!(writer.write(&key, &exact(4, 9)), Outcome::Unknown);
+    store.schedule(Arm::LostWrite);
+    assert_eq!(writer.write(&key, &exact(4, 10)), Outcome::Committed(at(6)));
     let sim = store.0.borrow();
-    assert_eq!(sim.commit_count(&key), 4);
-    assert_eq!(sim.acknowledged(&key), [1, 3, 4]);
+    assert_eq!(sim.commit_count(&key), 5);
+    assert_eq!(
+        sim.acknowledged(&key),
+        [1, 3, 4],
+        "the held write's commit belongs to no acknowledged reply"
+    );
     assert_eq!(
         sim.replied.get(&key),
-        Some(&4),
-        "the lost write's reply counts and holds no position"
+        Some(&5),
+        "each lost write's reply counts and holds no position"
     );
     assert_eq!(sim.acknowledged(&other), [1]);
     assert_eq!(
