@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
-| Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's): the displaced volume of a flip that committed and whose retirement did not finish. Excludes an orphan that no volume record holds (the orphan cleanup procedure `RB-orphan-cleanup`). |
+| Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's): the displaced volume of a flip that committed and whose retirement did not finish. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)). |
 | Entry conditions | Alarm `volume-unnamed`, or `unnamed_volumes` above 0 in `status.json`. |
 | Global abort | A shard record names the volume active or spare, or a replacement receipt whose request's generation is above its shard record's names it created; or, before step 3 has started for this volume, its record already reads retired. A retired record after step 3 began is the partial result that step 3's retry settles, with the same shard and volume. |
 | Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. The retire and release commands' access: `TBD - BLOCKS EXECUTION`. |

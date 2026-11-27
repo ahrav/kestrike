@@ -781,7 +781,9 @@ the injection (a fault-injection profile by its name in
 `scripts/fis-profiles.json` where one applies), an oracle that shows the
 intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
-EXECUTION`. Budgets stay null until the owner sets them. The catalog's
+EXECUTION`. A prerequisite names the environment or a capability the runbooks
+mark blocked; the access a runbook step states for itself is the runbook's.
+Budgets stay null until the owner sets them. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -792,7 +794,8 @@ a package whose prerequisites are not as many distinct texts as
 `GAMEDAY_PREREQUISITES` counts (a met prerequisite stays listed without the
 marker), a bounded clause that grades a floor item, a package whose safety
 floor items are not the ones `GAMEDAY_SAFETY` fixes, a tabletop item without
-the `runbook` invalidator, a package item without the `guardrail` invalidator
+the `runbook` invalidator, an item without it whose package's oracle reads the
+runbook index, a package item without the `guardrail` invalidator
 or, where its package names a profile, the `manifest` one, and a package that
 stops or restarts hosts, a partition or an AZ (GD-2 to GD-5, GD-7, GD-10, GD-12
 and GD-13) without the guardrails against a generation change and a

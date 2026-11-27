@@ -24,6 +24,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1730,6 +1731,597 @@ class Runbooks(unittest.TestCase):
         package(ctx["gamedays"], "GD-11")["runbooks"] = [SLUG]
         self.assertNotIn("it names no runbook to walk", rd.check(record, ctx)["gamedays"]["GD-11"]["blocked"])
 
+    def test_a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number(self):
+        # Edits above a cited symbol can shift its line number and leave the citation pointing to different code.
+        cited = {path.name: re.findall(r"[\w/]+\.rs:\d+(?:-\d+)?", path.read_text(encoding="utf-8"))
+                 for path in sorted((ROOT / rd.RUNBOOKS).glob("*.md"))}
+        self.assertIn("RB-wave.md", cited)
+        self.assertEqual({name: lines for name, lines in cited.items() if lines}, {})
+
+    def test_a_committed_runbook_passes_its_read_profile_first_to_every_aws_command(self):
+        profiles = {"ec2": "--profile {ec2_read_profile}", "dynamodb": "--profile {store_read_profile}"}
+        commands = {path.name: re.findall(r"\baws (\w+) ([\w-]+) (--[\w-]+ \S+)", path.read_text(encoding="utf-8"))
+                    for path in sorted((ROOT / rd.RUNBOOKS).glob("*.md"))}
+        self.assertEqual([call for _, call, _ in commands["RB-orphan-cleanup.md"]], ["describe-volumes", "scan"])
+        bare = {name: [f"aws {service} {call} {first}" for service, call, first in found
+                       if first != profiles.get(service)] for name, found in commands.items()}
+        self.assertEqual({name: found for name, found in bare.items() if found}, {})
+
+    def capacity(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-host-replacement.md").read_text(encoding="utf-8")
+        found = re.search(r"^## The capacity proof of step 4\n.*?(?=^## |\Z)", text, re.M | re.S)
+        assert found is not None
+        return " ".join(found.group().split())
+
+    def step(self, name, number):
+        text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
+        found = re.search(rf"^### Step {number}: .*?(?=^#|\Z)", text, re.M | re.S)
+        assert found is not None, (name, number)
+        return " ".join(found.group().split())
+
+    def test_a_committed_abandon_proof_names_the_operation_released_and_reads_a_hibernated_host_as_running(self):
+        proof = self.step("RB-wave.md", 7).partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        self.assertIn("`Command::Abandon { id }`", self.step("RB-wave.md", 7))
+        for mark in ("the retry's operation id", "terminated, or stopped with hibernation ruled out",
+                     "HibernationOptions.Configured", "read any other answer as a running host",
+                     "another owner, generation or attempt counter"):
+            self.assertIn(mark, proof)
+        self.assertNotIn("stopped or terminated", proof)
+
+    def test_a_committed_wave_runbook_states_which_restarts_halt_the_gate_and_what_an_abandon_releases(self):
+        text = " ".join((ROOT / rd.RUNBOOKS / "RB-wave.md").read_text(encoding="utf-8").split())
+        code = text.partition("## What the code does")[2].partition("### Step 1:")[0]
+        for mark in ("`Gate::watched`", "from its basic evidence to its full evidence", "`Gate::verified`",
+                     "`Gate::color_done`", "An `Abandon` releases an unreleased action only"):
+            self.assertIn(mark, code)
+        resume = self.step("RB-wave.md", 6).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("an `Abandon` does not release it", resume)
+        start = self.step("RB-wave.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("`halted`", start)
+
+    def test_a_committed_attach_slot_runbook_covers_an_ended_registrant_whose_entry_was_shed(self):
+        find = self.step("RB-attach-slots.md", "K1")
+        self.assertIn("`registrant-ended`", find.partition("**Precondition:**")[2].partition("- **Target proof:**")[0])
+        shed = find.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("the record retains no entry", rd.TBD, "escalate to `{escalation_owner}`"):
+            self.assertIn(mark, shed)
+
+    def test_a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status(self):
+        families = (ROOT / "crates/kestrike/src/failover/rollout/formats.rs").read_text(encoding="utf-8")
+        count = re.search(r"pub const COUNT: usize = (\d+);", families)
+        assert count is not None
+        compare = self.step("RB-rollback.md", 1)
+        listed = compare.partition("`Family` in `failover/rollout/formats.rs`: ")[2].partition(")")[0]
+        self.assertEqual(len(listed.split(", ")), int(count.group(1)), listed)
+        self.assertIn("attachment era", listed)
+        detach = self.step("RB-attach-slots.md", "E1").partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        self.assertIn("in the sealed status", detach)
+        self.assertIn(rd.TBD, detach.partition("in the sealed status")[2])
+
+    def test_a_committed_wave_and_its_stop_state_what_done_shows(self):
+        wave = (ROOT / rd.RUNBOOKS / "RB-wave.md").read_text(encoding="utf-8")
+        outcome = re.search(r"^\| Outcome \|.*$", wave, re.M)
+        assert outcome is not None
+        self.assertIn("hosts that own a shard", outcome.group())
+        self.assertIn("A host of the color that owns no shard", " ".join(wave.split()))
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", stop, re.M)
+        assert verification is not None
+        self.assertIn("`halted`, `held` or `done`", verification.group())
+        for mark in ("covers the release's restarts only",
+                     "an unreleased handoff can still stand, and step 2 abandons it"):
+            self.assertIn(mark, verification.group())
+
+    def test_a_committed_runbook_declares_the_read_role_of_each_read_its_steps_make(self):
+        missing = {}
+        for path in sorted((ROOT / rd.RUNBOOKS).glob("RB-*.md")):
+            text = path.read_text(encoding="utf-8")
+            row = re.search(r"^\| Required access \|.*$", text, re.M)
+            assert row is not None, path.name
+            access = row.group()
+            inherited = re.search(r"As \[(RB-[a-z-]+)\]", access)
+            if inherited:
+                other = (ROOT / rd.RUNBOOKS / f"{inherited.group(1)}.md").read_text(encoding="utf-8")
+                parent = re.search(r"^\| Required access \|.*$", other, re.M)
+                assert parent is not None, inherited.group(1)
+                access += parent.group()
+            steps = text.partition("### Step")[2]
+            store = ("aws dynamodb ", "(README.md#reading-a-store-record)", "shard-record read",
+                     "read every shard record")
+            needs = {"{ec2_read_role}": "aws ec2 " in steps,
+                     "{store_read_role}": any(mark in steps for mark in store),
+                     "{directory_file}": "{directory_file}" in steps,
+                     "{directory_lock}": any(mark in steps for mark in (
+                         "(README.md#editing-the-directory-file)", "the operator hold with [RB-zone-hold]")),
+                     "{state_dir}": "`status.json`" in steps.replace(
+                         "The shard rows of `status.json` are no such list", ""),
+                     "{origin_rate_source}": "{origin_rate_source}" in steps,
+                     "{report_viewer}": "(README.md#reading-a-host-report)" in steps}
+            lacks = sorted(role for role, needed in needs.items() if needed and role not in access)
+            if lacks:
+                missing[path.name] = lacks
+        self.assertEqual(missing, {})
+
+    def test_a_committed_orphan_proof_reads_every_shard_record_of_the_zone(self):
+        prove = self.step("RB-orphan-cleanup.md", 2)
+        action = prove.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("every shard record and every receipt of the store table", "aws dynamodb scan",
+                     "--consistent-read", "`shard#`", "`replacement#`", "to its last page"):
+            self.assertIn(mark, action)
+        self.assertNotIn("by the shard rows of `status.json`", action)
+        holds = prove.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("no shard record of the table", holds)
+
+    def test_a_committed_cap_raise_is_irreversible_and_a_stop_records_its_decision_on_closing(self):
+        census = (ROOT / rd.RUNBOOKS / "RB-census.md").read_text(encoding="utf-8")
+        raised = self.step("RB-census.md", 3)
+        self.assertIn("IRREVERSIBLE", raised.partition("**Effect:**")[2].partition("- **Precondition:**")[0])
+        highest = re.search(r"^\| Highest effect and overlays \|.*$", census, re.M)
+        assert highest is not None
+        self.assertIn("IRREVERSIBLE", highest.group())
+        back = raised.partition("**Rollback or roll-forward:**")[2].partition("- **Evidence:**")[0]
+        self.assertIn("none for the census", back)
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        outcome = re.search(r"^\| Outcome \|.*$", stop, re.M)
+        verification = re.search(r"^\| Verification \|.*$", stop, re.M)
+        assert outcome is not None and verification is not None
+        self.assertIn("where step 3's recorded decision is to close", outcome.group())
+        self.assertIn("the decision on closing writable traffic is recorded, to close or not", verification.group())
+        close = self.step("RB-emergency-stop.md", 3)
+        self.assertIn("to close or not", close.partition("**Evidence:**")[2])
+
+    def test_a_committed_handoff_proves_an_active_target_and_verifies_a_resumed_one(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-handoff.md").read_text(encoding="utf-8")
+        proof = self.step("RB-handoff.md", 1).partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        self.assertIn("reads `active` in `{directory_file}`", proof)
+        verification = re.search(r"^\| Verification \|.*$", text, re.M)
+        assert verification is not None
+        for mark in ("`E + 2`", "resumed in place", "names the original owner at its `(g, E)`", "released"):
+            self.assertIn(mark, verification.group())
+        compare = self.step("RB-rollback.md", 1)
+        self.assertIn("holds the wave `stale`", compare)
+
+    def test_a_committed_handoff_keeps_its_target_active_through_admission_and_verifies_without_an_exit_report(self):
+        request, verify = self.step("RB-handoff.md", 2), self.step("RB-handoff.md", 4)
+        before = request.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("`{directory_lock}` is held from step 1's read of `{directory_file}`", before)
+        admitted = request.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("The admitted target reads `draining`", admitted)
+        ready = verify.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("reads `exited`", "its reports stopped", "the shard record names the target owner"):
+            self.assertIn(mark, ready)
+
+    def test_a_committed_zone_return_records_its_origin_baseline_and_a_decommission_reads_each_hosts_headroom(self):
+        start, check = self.step("RB-zone-return.md", 3), self.step("RB-zone-return.md", 4)
+        self.assertIn("`{origin_baseline}`", start.partition("**Target proof:**")[2].partition("- **Action:**")[0])
+        self.assertIn("above `{origin_baseline}`",
+                      check.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0])
+        retire = self.capacity()
+        for mark in ("`headroom.recovery`", "`headroom.attachments`", "`standbys_per_host_max`", "`host_roles_max`",
+                     "a fresh report"):
+            self.assertIn(mark, retire)
+
+    def test_a_committed_fire_drill_gives_each_clean_twins_window_its_start_and_its_length(self):
+        drill = package(CTX["gamedays"], "GD-14")
+        window = ("which opens at the twin's injection and stays open until the alarm delivery time has passed after "
+                  "the evaluator records the twin's last report as received; each twin is injected before its "
+                  "control, so that it runs while its alarm is not firing")
+        self.assertTrue(drill["injection"]["action"].endswith(window), drill["injection"]["action"][-200:])
+        reach = drill["oracle"]["reach"]
+        self.assertIn("the twin in its own window and before its control;", reach)
+        self.assertTrue(reach.endswith("; a twin the log shows injected after its control failed to inject"),
+                        reach[-120:])
+        self.assertIn("no route records a page for a clean twin from its injection until the alarm delivery time "
+                      "has passed after the evaluator records its last report as received", drill["oracle"]["expected"])
+        self.assertNotIn("within its window", drill["oracle"]["expected"])
+
+    def test_a_committed_return_reads_a_later_checkpoint_as_expected_and_a_batched_resume_takes_two_persons(self):
+        compare = self.step("RB-zone-return.md", 2)
+        action = compare.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        self.assertIn("compare its owner, active volume and generation with the baseline", action)
+        self.assertIn("a checkpoint later than the baseline's is the expected reading", action)
+        self.assertNotIn("generation and checkpoint with the baseline", action)
+        deviation = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("a record's owner, active volume or generation differs from the baseline", deviation)
+        start = self.step("RB-wave.md", 2)
+        self.assertIn("TWO-PERSON-REQUIRED when the batch carries a `Resume`",
+                      start.partition("**Effect:**")[2].partition("- **Precondition:**")[0])
+        halted = start.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("under step 6's precondition, target proof and approval", halted)
+        handoff = (ROOT / rd.RUNBOOKS / "RB-handoff.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", handoff, re.M)
+        assert verification is not None
+        self.assertIn("released by an approved `Abandon`", verification.group())
+        self.assertNotIn("retry's evidence", verification.group())
+        self.assertIn("`rebuilding` while a host of the zone has sent no report", self.step("RB-rollback.md", 1))
+
+    def test_a_committed_drain_settles_the_handoffs_that_target_its_host_before_the_edit(self):
+        drain = self.step("RB-handoff.md", 5)
+        before = drain.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("no unreleased handoff of the deploy gate targets the host", rd.TBD,
+                     "sends no handoff for a shard whose record names the host standby"):
+            self.assertIn(mark, before)
+        after = drain.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        self.assertIn("read the zone's shard records again after the edit", after)
+
+    def test_a_committed_rollback_waits_for_the_actions_that_refuse_it_busy(self):
+        before = self.step("RB-rollback.md", 2).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("every unreleased restart of another release and every unreleased handoff reads verified", before)
+        self.assertIn("A restart of this release may stand", before)
+
+    def test_a_committed_runbook_orders_a_batch_splits_own_entry_and_guards_a_hosts_rollback(self):
+        start = self.step("RB-wave.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("the `Resume` first and the `Start` after it", start)
+        choose = self.step("RB-attach-slots.md", 2).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        for mark in ("`OwnEntry` with a retained `Ended` entry", "format-2 detach or force-detach",
+                     "escalate to `{escalation_owner}`"):
+            self.assertIn(mark, choose)
+        add = self.step("RB-host-replacement.md", 3).partition("**Rollback or roll-forward:**")[2].partition(
+            "- **Evidence:**")[0]
+        for mark in ("set it `draining` (step 1)", "step 2", "retire it by step 4", "enrollment can give it a role"):
+            self.assertIn(mark, add)
+        self.assertNotIn("`status.json`", add)
+        self.assertNotIn("only while", add)
+        added = self.step("RB-host-replacement.md", 3).partition("**Effect:**")[2].partition("- **Precondition:**")[0]
+        self.assertIn("IRREVERSIBLE", added)
+
+    def test_a_committed_retirement_declares_the_access_of_its_host_stop_and_reads_the_stop_back(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-host-replacement.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", text, re.M)
+        assert access is not None
+        for mark in ("`{instance_control}`", "`{ec2_read_role}`", rd.TBD):
+            self.assertIn(mark, access.group())
+        action = self.step("RB-host-replacement.md", 4).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        for mark in ("aws ec2 describe-instance-status --profile {ec2_read_profile}", "--include-all-instances",
+                     "HibernationOptions.Configured", "a hibernated instance keeps its processes"):
+            self.assertIn(mark, action)
+
+    def test_a_committed_host_change_proves_room_in_both_flows_and_stops_its_host_reversibly(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-host-replacement.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", text, re.M)
+        assert access is not None
+        self.assertIn("the handoff command's access", access.group())
+        retire = self.step("RB-host-replacement.md", 4)
+        before = retire.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("In both cases", "the replacement among them", "keeps the retirement blocked"):
+            self.assertIn(mark, before)
+        self.assertIn("a stop that a start undoes",
+                      retire.partition("**Action:**")[2].partition("- **Expected invariant:**")[0])
+        lost = retire.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("reads terminated", "[RB-blocker](RB-blocker.md)"):
+            self.assertIn(mark, lost)
+        slots = (ROOT / rd.RUNBOOKS / "RB-attach-slots.md").read_text(encoding="utf-8")
+        row = re.search(r"^\| Required access \|.*$", slots, re.M)
+        assert row is not None
+        for mark in ("`{directory_file}`", "`{instance_control}`", rd.TBD):
+            self.assertIn(mark, row.group())
+        self.assertIn("`{directory_file}`",
+                      self.step("RB-attach-slots.md", "K2").partition("**Target proof:**")[2].partition(
+                          "- **Action:**")[0])
+        drain = self.step("RB-handoff.md", 5).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("handoff command the controller sent has its decision read", drain)
+
+    def test_a_committed_return_asks_for_its_shard_baseline_and_a_stop_settles_the_queue_before_its_list(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-zone-return.md").read_text(encoding="utf-8")
+        entry = re.search(r"^\| Entry conditions \|.*$", text, re.M)
+        assert entry is not None
+        for mark in ("`{zone_baseline}`", "`{origin_baseline}`", rd.TBD):
+            self.assertIn(mark, entry.group())
+        abandon = self.step("RB-emergency-stop.md", 2)
+        before = abandon.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("command the controller sent before its stop has its decision read",
+                     "`ZoneLoop::command`"):
+            self.assertIn(mark, before)
+        self.assertIn("read the list again", abandon.partition("**Retry or reconcile:**")[2])
+
+    def test_a_committed_handoff_names_what_releases_a_moved_shards_action_and_waits_for_it_in_a_drain(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-handoff.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", text, re.M)
+        assert verification is not None
+        released = ("a report of the former owner showed the exit `withdrawn`, `waiting` or `exited`",
+                    "a new standby is enrolled")
+        verify = self.step("RB-handoff.md", 4)
+        for mark in released:
+            self.assertIn(mark, verification.group())
+            self.assertIn(mark, verify)
+        ready = verify.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("never verifies", ready)
+        self.assertNotIn("grades the handoff from the record and the target's report", ready)
+        busy = self.step("RB-handoff.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("`Refused` with `busy`", busy)
+        for name, number in (("RB-handoff.md", 5), ("RB-host-replacement.md", 2)):
+            action = self.step(name, number).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+            self.assertIn("wait for the moved shard's new standby", action, name)
+
+    def test_a_committed_host_change_charges_each_role_names_its_dispatch_hold_and_proves_a_volumes_origin(self):
+        retire = self.capacity()
+        self.assertIn("each role this list gives a host is one more attach charged against that gauge", retire)
+        for mark in ("is not the shard's owner", "another partition and another color than the owner",
+                     "holds no device-failure hold", "`Closed::of`", "`LiveCap`", "`KeyTaken`",
+                     "closes every candidate keeps the retirement blocked", "a live verdict",
+                     "aws ec2 describe-instance-status --profile {ec2_read_profile}", "`verdicts`",
+                     "status checks pass"):
+            self.assertIn(mark, retire)
+        census = (ROOT / rd.RUNBOOKS / "RB-census.md").read_text(encoding="utf-8")
+        outcome = re.search(r"^\| Outcome \|.*$", census, re.M)
+        assert outcome is not None
+        for mark in ("that needs only a standby keeps serving", "a fresh need", "has no serving owner until"):
+            self.assertIn(mark, outcome.group())
+        drain = self.step("RB-handoff.md", 5)
+        again = drain.partition("**Retry or reconcile:**")[2].partition("- **Rollback or roll-forward:**")[0]
+        for mark in ("names the host owner or standby", "takes the shard over", "read the zone's shard records again",
+                     "keeps a draining host's standby roles while the host reports and holds its attach",
+                     "Only its retirement", "ends when no shard record names the host owner"):
+            self.assertIn(mark, again)
+        self.assertNotIn("Until the loop enrolls another standby", again)
+        held = drain.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("while the host reads `draining`", held)
+        hold = "The controller's hold that keeps such handoffs unsent"
+        for name, number in (("RB-handoff.md", 5), ("RB-host-replacement.md", 4)):
+            before = self.step(name, number).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+            self.assertIn(hold, before, name)
+            self.assertIn(rd.TBD, before.partition(hold)[2][:160], name)
+        delete = self.step("RB-orphan-cleanup.md", 4)
+        proof = delete.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        for mark in ("the provider's audit record of the volume's `CreateVolume`", "the reconciler's principal",
+                     "A matching tag and the store's silence do not show who created a volume", rd.TBD):
+            self.assertIn(mark, proof)
+
+    def test_a_committed_return_compares_before_each_batch_and_a_cap_restart_asks_for_an_idle_gate(self):
+        start = self.step("RB-zone-return.md", 3)
+        before = start.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("repeated right before each batch", before)
+        back = start.partition("**Rollback or roll-forward:**")[2].partition("- **Evidence:**")[0]
+        for mark in ("keep a verified batch running", "takes the shard over"):
+            self.assertIn(mark, back)
+        self.assertNotIn("stop the batch's hosts; their records keep naming them", back)
+        retire = self.capacity()
+        for mark in ("`MIN_ERA`", "omits the host's instance"):
+            self.assertIn(mark, retire)
+        for mark in ("`Zone::choose`", "in the planner's order", "the planner's stuck set", "`Census::pending`",
+                     "`complete`", "read from `{config}`"):
+            self.assertIn(mark, retire)
+        self.assertEqual(re.findall(r" (\d)\. ", retire), list("123456789"))
+        change = (ROOT / rd.RUNBOOKS / "RB-host-replacement.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", change, re.M)
+        assert access is not None
+        self.assertIn("`{config}`", access.group())
+        step = self.step("RB-host-replacement.md", 4)
+        self.assertIn("(#the-capacity-proof-of-step-4)",
+                      step.partition("**Precondition:**")[2].partition("- **Target proof:**")[0])
+        refused = step.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("The directory edit is refused", "start the old host's processes again"):
+            self.assertIn(mark, refused)
+        raised = self.step("RB-census.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("no wave is installed", "has its decision read", "discards the loop's command queue"):
+            self.assertIn(mark, raised)
+
+    def test_a_committed_return_orders_a_batch_and_a_rejected_spare_waits_for_its_receipt(self):
+        start = self.step("RB-zone-return.md", 3).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("Within a batch", "start a shard's owner first", "holds a live attach of that shard's volume"):
+            self.assertIn(mark, start)
+        capacity = self.capacity()
+        for mark in ("Read the list again right before the edit", "nothing on this tree holds that capacity"):
+            self.assertIn(mark, capacity)
+        prove = self.step("RB-orphan-cleanup.md", 2).partition("**Deviation:**")[2].partition(
+            "- **Retry or reconcile:**")[0]
+        for mark in ("a replacement spare the loop rejected", "`Reconciler::abandon`", rd.TBD,
+                     "escalate to `{escalation_owner}`"):
+            self.assertIn(mark, prove)
+        wave = (ROOT / rd.RUNBOOKS / "RB-wave.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", wave, re.M)
+        assert access is not None
+        for mark in ("each command's decision", "the gate's unreleased actions", rd.TBD):
+            self.assertIn(mark, access.group())
+
+    def test_a_committed_return_admits_a_takeover_by_an_earlier_host_and_a_stop_names_its_close_access(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-zone-return.md").read_text(encoding="utf-8")
+        outcome = re.search(r"^\| Outcome \|.*$", text, re.M)
+        assert outcome is not None
+        self.assertIn("took the shard over while its owner was still down", outcome.group())
+        start = self.step("RB-zone-return.md", 3)
+        before = start.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("active volume or generation differs from the baseline stops the return",
+                     "is a takeover by a host that returned earlier"):
+            self.assertIn(mark, before)
+        action = start.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("have no such order", "start them together in one act"):
+            self.assertIn(mark, action)
+        verify = self.step("RB-zone-return.md", 4).partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        self.assertIn("`takeover`", verify)
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", stop, re.M)
+        assert access is not None
+        for mark in ("closes a zone and color to writable traffic", rd.TBD):
+            self.assertIn(mark, access.group())
+
+    def test_a_committed_cleanup_scopes_an_untagged_volume_and_a_paired_ended_entry_goes_to_the_registrant(self):
+        cleanup = (ROOT / rd.RUNBOOKS / "RB-orphan-cleanup.md").read_text(encoding="utf-8")
+        scope = re.search(r"^\| Applies to / excludes \|.*$", cleanup, re.M)
+        assert scope is not None
+        self.assertIn("an untagged volume that no volume record holds", scope.group().partition("Excludes")[2])
+        listed = self.step("RB-orphan-cleanup.md", 1).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        for mark in ("is outside this runbook's scope", "Record its id", "escalate to `{escalation_owner}`"):
+            self.assertIn(mark, listed)
+        self.assertNotIn("is no cache volume of this system", listed)
+        choose = self.step("RB-attach-slots.md", 2).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        for mark in ("whose pair the record still holds", "comes first", "an `Ended` entry with no pair"):
+            self.assertIn(mark, choose)
+        self.assertLess(choose.find("[stall 3]"), choose.find("[stall 2]"))
+        rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", rollback, re.M)
+        assert access is not None
+        for mark in ("prints a build's declared format set", rd.TBD):
+            self.assertIn(mark, access.group())
+
+    def test_a_committed_slot_runbook_reads_its_bounds_from_the_configuration_and_keeps_an_old_pair_stalled(self):
+        slots = (ROOT / rd.RUNBOOKS / "RB-attach-slots.md").read_text(encoding="utf-8")
+        access = re.search(r"^\| Required access \|.*$", slots, re.M)
+        assert access is not None
+        self.assertIn("`{config}`", access.group())
+        code = " ".join(slots.partition("## What the code does")[2].partition("### Step 1")[0].split())
+        for mark in ("are the defaults", "read the zone's values from `{config}`", "`owner.registrant_max`",
+                     "`detach_settle_us`", "`attach_stuck_us`", "has no default",
+                     "only a value below 8 lowers it"):
+            self.assertIn(mark, code)
+        self.assertNotIn("`owner.registrant_max` (8)", code)
+        find = self.step("RB-attach-slots.md", "K1").partition("**Deviation:**")[2].partition(
+            "- **Retry or reconcile:**")[0]
+        for mark in ("the old pair is still the stall", "by the old entry's key"):
+            self.assertIn(mark, find)
+        self.assertNotIn("under a new entry: no stall", find)
+        capacity = self.capacity()
+        for mark in ("each pending replacement whose created volume's first attach event names it",
+                     "one for each census entry that names it"):
+            self.assertIn(mark, capacity)
+
+    def test_a_committed_outcome_covers_every_end_its_steps_allow(self):
+        def rows(name):
+            text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
+            found = []
+            for row in ("Outcome", "Verification"):
+                match = re.search(rf"^\| {row} \|.*$", text, re.M)
+                assert match is not None, (name, row)
+                found.append(match.group())
+            return found
+        outcome, verification = rows("RB-rollback.md")
+        self.assertIn("step 1's comparison fails", outcome)
+        self.assertIn("no rollback command was sent", verification)
+        outcome, verification = rows("RB-host-replacement.md")
+        self.assertIn("is eligible capacity of the zone", outcome)
+        self.assertNotIn("its replacement takes roles", outcome)
+        self.assertIn("where enrollment gave it a role", verification)
+        for mark in ("reads `active` in `{directory_file}`", "its instance reads running",
+                     "`live` under `verdicts` equals the number of hosts the directory lists short of `retired`",
+                     "at or above `MIN_ERA`"):
+            self.assertIn(mark, verification)
+        self.assertNotIn("`conflict` and `unknown` at 0", verification)
+        capacity = self.capacity()
+        for mark in ("`live` under `verdicts` equals the number of hosts the directory lists short of `retired`",
+                     "a count of `conflict` and `unknown` at 0 does not show it"):
+            self.assertIn(mark, capacity)
+        outcome, verification = rows("RB-handoff.md")
+        self.assertIn("restarted once on its own tenure", outcome)
+        for mark in ("at a higher attempt counter", "restarted once on its own tenure"):
+            self.assertIn(mark, verification)
+        compare = self.step("RB-zone-return.md", 2).partition("**Deviation:**")[2].partition(
+            "- **Retry or reconcile:**")[0]
+        for mark in ("Before the first batch", "In the repetition before a later batch"):
+            self.assertIn(mark, compare)
+
+    def test_a_committed_return_accepts_only_a_takeover_that_serves_and_a_cap_raise_names_a_masked_blocker(self):
+        start = self.step("RB-zone-return.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("`entries.recovery.outcome` `completed`", "`entries.serving` `serving`",
+                     "is no accepted takeover", "[RB-blocker](RB-blocker.md)"):
+            self.assertIn(mark, start)
+        verify = self.step("RB-zone-return.md", 4)
+        holds = verify.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        for mark in ("every owner entry of the batch reads `entries.recovery.outcome` `completed`",
+                     "`entries.serving` `serving`", "carries its load time `entries.times.loaded_us`"):
+            self.assertIn(mark, holds)
+        short = verify.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("An owner entry short of a completed recovery and `serving`", short)
+        census = (ROOT / rd.RUNBOOKS / "RB-census.md").read_text(encoding="utf-8")
+        rows = {}
+        for row in ("Outcome", "Verification", "Required access"):
+            match = re.search(rf"^\| {row} \|.*$", census, re.M)
+            assert match is not None, row
+            rows[row] = match.group()
+        self.assertIn("another blocker that the full census had masked", rows["Verification"])
+        self.assertIn("reads that blocker", rows["Outcome"])
+        for mark in ("each command's decision", "the gate's unreleased actions", rd.TBD):
+            self.assertIn(mark, rows["Required access"])
+        raised = self.step("RB-census.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for mark in ("names `CensusFull` before it tries a candidate", "the raise is irreversible"):
+            self.assertIn(mark, raised)
+
+    def test_a_committed_cleanup_proves_an_untagged_retired_volume_by_the_scan(self):
+        prove = self.step("RB-orphan-cleanup.md", 2)
+        target = prove.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        for mark in ("A retired volume with no create-token tag has no token to read, and its proof needs none",
+                     "every shard record and every receipt of the table"):
+            self.assertIn(mark, target)
+        self.assertNotIn("until a way to name its shard exists apart from the token", target)
+        holds = prove.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("no receipt of the table records it", holds)
+        delete = self.step("RB-orphan-cleanup.md", 4).partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        for mark in ("its token tag value where it carries one", "for a tagged volume, the token as its client token"):
+            self.assertIn(mark, delete)
+
+    def test_a_committed_retirement_reads_the_shard_records_again_after_the_hosts_processes_stop(self):
+        action = self.step("RB-host-replacement.md", 4).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        order = [action.find(mark) for mark in ("stop the old host's owner and standby processes",
+                                                "read every shard record of the zone again",
+                                                "set the old host `retired`")]
+        self.assertEqual(order, sorted(set(order) - {-1}))
+
+    def test_a_committed_host_change_verifies_every_host_it_starts_and_keeps_a_retired_host_stopped(self):
+        retire = self.step("RB-host-replacement.md", 4)
+        before = retire.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("replacement host reports: a report issued after step 3", before)
+        for mark in ("In a replacement,", "In a decommission with no replacement, step 3 is skipped",
+                     "no unreleased handoff whose target is the old host"):
+            self.assertIn(mark, before)
+        self.assertIn("keep them stopped", retire.partition("**Action:**")[2].partition("- **Expected invariant:**")[0])
+        verify = self.step("RB-zone-return.md", 4)
+        self.assertIn("every host of the batch", verify.partition("**Target proof:**")[2].partition("- **Action:**")[0])
+        action = verify.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("aws ec2 describe-instance-status", "a report issued after its start"):
+            self.assertIn(mark, action)
+
+    def test_a_committed_orphan_scan_lists_the_volumes_that_carry_no_create_token(self):
+        action = self.step("RB-orphan-cleanup.md", 1).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        for mark in ("Name=tag-key,Values=kestrike:create-token", "without the tag filter",
+                     "a shard's first volume carries no token", "whose record `volume#<volume id>` reads retired",
+                     "recorded short of retired leaves the scan"):
+            self.assertIn(mark, action)
+
+    def test_a_committed_rollback_rehearsal_submits_the_incompatible_artifact_to_the_gate(self):
+        text = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        rehearsal = " ".join(text.partition("## Rehearsal (game day GD-13)")[2].split())
+        for mark in ("step 2", "`Refused(Incompatible)`", "no host restarts"):
+            self.assertIn(mark, rehearsal)
+        self.assertIn("[the rehearsal](#rehearsal-game-day-gd-13)", self.step("RB-rollback.md", 1))
+        submitted = [e["id"] for e in LIVE["gamedays"]["entries"]
+                     if "submit a rollback wave whose artifact cannot read" in e["injection"]["action"]]
+        self.assertEqual(submitted, ["GD-13"])
+        self.assertIn("RB-rollback", package(LIVE["gamedays"], "GD-13")["runbooks"])
+
+    def test_a_committed_emergency_stop_holds_the_zones_dispatch_until_each_abandoned_action_is_accounted_for(self):
+        abandon, account = self.step("RB-emergency-stop.md", 2), self.step("RB-emergency-stop.md", 4)
+        self.assertIn("send `Abandon { id }` for each unreleased action", abandon)
+        stop = self.step("RB-emergency-stop.md", 1).partition("**Action:**")[2].partition(
+            "- **Expected invariant:**")[0]
+        held = account.partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        for command in ("every color", "`Start`", "`Rollback`", "`Handoff`", "`Resume`", "no new authorization"):
+            self.assertIn(command, stop)
+            self.assertIn(command, held)
+        close = self.step("RB-emergency-stop.md", 3)
+        self.assertIn(rd.TBD, close.partition("**Action:**")[2].partition("- **Expected invariant:**")[0])
+        self.assertIn("step 4 follows step 2 and does not wait on this step", close)
+        self.assertIn("whether or not step 3 ran", held)
+        action = account.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        for mark in ("keep the dispatch stopped", "`entries.exit.operation`", "`resumed-*`",
+                     "another generation or attempt counter", "serving at that tenure", "terminated",
+                     "Elapsed time is no proof"):
+            self.assertIn(mark, action)
+        self.assertLess(action.find("Elapsed time is no proof"), action.find("Then choose"))
+        self.assertIn(rd.TBD, account.partition("**Timeout:**")[2].partition("- **Deviation:**")[0])
+        self.assertIn("keep the dispatch stopped and escalate",
+                      account.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0])
+        for name in ("RB-wave.md", "RB-rollback.md", "RB-handoff.md"):
+            row = re.search(r"^\| Entry conditions \|.*$", (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8"),
+                            re.M)
+            assert row is not None, name
+            self.assertIn("[RB-emergency-stop](RB-emergency-stop.md) step 4", row.group(), name)
+
     def test_a_runbook_item_cites_an_index_entry(self):
         slug = SLUG
         record = edited(lambda r: item(r, "runbook-coverage").update(source=f"runbook:{slug}"))
@@ -1796,6 +2388,12 @@ GUARDS = ("any generation change", "any CreateVolume by the reconciler principal
 BUDGETS = {"planned-handoff-dark-time": "s", "fresh-host-recovery-time": "s", "re-enrollment-drain": "s",
            "origin-load": "requests/s", "alarm-delivery-time": "s"}
 NO_STAGING = "has neither a staging citation nor a written staging exclusion"
+
+
+READ_TOOLS = ("the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record "
+              "decoder, the host-report viewer, the sealed-status reader)")
+READ_TOOLS_EXEMPT = {"GD-7": "the steps its run walks read status.json, the journal and the EC2 CLI, which no README "
+                             "section marks blocked"}
 
 
 class Gamedays(unittest.TestCase):
@@ -1954,6 +2552,120 @@ class Gamedays(unittest.TestCase):
         self.refused(BASE, "GD-11 binds the budgets [('alarm-delivery-time', 'unknown-write-tabletop')]", packages(
             lambda c: package(c, "GD-11")["hypothesis"][0].update(bound="alarm-delivery-time")))
 
+    def test_a_committed_abort_that_stops_actuation_sends_its_abandon_only_after_actuation_starts_again(self):
+        stop, again, command = "stops the reconciler's actuation", "actuation starts again", "`Abandon`"
+        aborts = {e["id"]: e["restoration"]["steps"].partition("On an abort")[2] for e in CTX["gamedays"]["entries"]}
+        commanded = sorted(name for name, abort in aborts.items() if command in abort)
+        self.assertEqual(commanded, ["GD-1", "GD-12", "GD-13"])
+        for name in commanded:
+            order = [aborts[name].find(mark) for mark in (stop, again, command)]
+            self.assertEqual(order, sorted(set(order) - {-1}), name)
+            self.assertIn("is accounted for by its verification, read on the gate's record, before dispatch starts "
+                          "again", aborts[name], name)
+            self.assertTrue(aborts[name].endswith(
+                "Deploy dispatch in the zone stays stopped until each abandoned action is accounted for "
+                "(RB-emergency-stop step 4)."), name)
+
+    def test_a_committed_abort_stops_the_controllers_dispatch_first_and_accounts_for_each_command_sent(self):
+        aborts = {e["id"]: e["restoration"]["steps"].partition("On an abort")[2] for e in CTX["gamedays"]["entries"]}
+        for name in ("GD-1", "GD-12", "GD-13"):
+            dispatch = aborts[name].find("dispatch at the deployment controller")
+            actuation = aborts[name].find("stops the reconciler's actuation")
+            self.assertTrue(0 <= dispatch < actuation, name)
+            for mark in ("with the decision read for it", "counts as queued", "left queued",
+                         "a restart of the reconciler's process keeps no queue"):
+                self.assertIn(mark, aborts[name], name)
+            self.assertNotIn("takes no command", aborts[name], name)
+            self.assertIn("decides no command", aborts[name], name)
+        admitted = aborts["GD-1"]
+        for mark in ("reads each admitted handoff's outcome on its owner's report",
+                     "is outside the gate's reach and can still transfer ownership after that read",
+                     "The admitted handoffs stay unreleased meanwhile"):
+            self.assertIn(mark, admitted)
+
+    def test_a_committed_abort_that_keeps_a_hold_starts_actuation_again_before_the_hold_is_cleared(self):
+        abort = package(CTX["gamedays"], "GD-5")["restoration"]["steps"].partition("On an abort")[2]
+        order = [abort.find(mark) for mark in (
+            "reads the store's replacement receipts and shard records before any restart",
+            "starts the reconciler's actuation again with the operator zone hold in place",
+            "the hold the drill set while it still stands",
+            "an abort before the drill set it or after it cleared it",
+            "the hold the operator sets by RB-zone-hold's directory edit before that start",
+            "The first status after the start reads `holds.operator` true",
+            "RB-control-plane's checks after a restart",
+            "RB-zone-hold's two-person step clears it", "`holds.operator` false in the next status")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn(-1, order)
+
+    def test_a_committed_package_whose_restoration_stops_actuation_names_the_restarts_approvals(self):
+        restart = ("the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: "
+                   + rd.TBD)
+        entries = CTX["gamedays"]["entries"]
+        stopping = [e["id"] for e in entries if "stops the reconciler's actuation" in e["restoration"]["steps"]]
+        self.assertEqual(stopping, ["GD-1", "GD-2", "GD-3", "GD-4", "GD-5", "GD-7", "GD-8", "GD-10", "GD-12",
+                                    "GD-13"])
+        self.assertEqual([e["id"] for e in entries if restart in e["prerequisites"]], stopping)
+        for e in entries:
+            if e["id"] in stopping and e["id"] != "GD-7":
+                self.assertEqual(e["prerequisites"][-1], restart, e["id"])
+
+        def alone(c):
+            e = package(c, "GD-8")
+            e["prerequisites"] = [q if q == restart else q.replace(rd.TBD, "named in the filled package")
+                                  for q in e["prerequisites"]]
+            for budget in c["budgets"].values():
+                budget["value"] = 50
+        self.assertEqual(rd.check(BASE, packages(alone))["gamedays"]["GD-8"]["blocked"], [restart])
+
+    def test_a_committed_reach_observes_the_operator_hold_and_the_batches_its_injection_sets(self):
+        held = []
+        for e in CTX["gamedays"]["entries"]:
+            action, reach = e["injection"]["action"], e["oracle"]["reach"]
+            if "operator zone hold" in action:
+                held.append(e["id"])
+                self.assertIn("`holds.operator` true", reach, e["id"])
+                self.assertIn("`holds.operator` false", reach, e["id"])
+            if "in batches" in action:
+                self.assertIn("batch", reach, e["id"])
+                self.assertIn("failed to inject", reach.rpartition("batch")[2], e["id"])
+        self.assertEqual(held, ["GD-5"])
+        reach = package(CTX["gamedays"], "GD-5")["oracle"]["reach"]
+        for mark in ("and so does the status read before the first start request of every later batch",
+                     "no batch of a partition after a batch of a later one",
+                     "after the last batch is verified shows `holds.operator` false",
+                     "before the first start request of any batch", "those batches and that order"):
+            self.assertIn(mark, reach)
+
+    def test_a_committed_reach_reads_its_state_before_each_submission_and_binds_the_injections_order(self):
+        handoffs = package(CTX["gamedays"], "GD-1")["oracle"]["reach"]
+        for mark in ("read before each submission name its target as its shard's standby",
+                     "the first phase's request before every request of the second"):
+            self.assertIn(mark, handoffs)
+        rollback = package(CTX["gamedays"], "GD-13")["oracle"]["reach"]
+        self.assertTrue(rollback.startswith("before each submission the drill reads"), rollback[:60])
+        self.assertIn("the incompatible wave before the compatible one", rollback)
+
+    def test_a_committed_package_whose_runbooks_use_a_blocked_read_names_the_read_tools(self):
+        readme = (ROOT / rd.RUNBOOKS / "README.md").read_text(encoding="utf-8")
+        blocked = {"-".join(re.sub(r"[^a-z0-9 -]", "", title.lower()).split())
+                   for title, body in re.findall(r"^### ([^\n]+)\n(.*?)(?=^#|\Z)", readme, re.M | re.S)
+                   if rd.TBD in " ".join(body.split())}
+        self.assertEqual(blocked, {"reading-the-reconciler-status", "reading-a-host-report", "reading-a-store-record"})
+        try:
+            index = json.loads((ROOT / rd.RUNBOOKS / "index.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            self.fail(f"the runbook index does not load: {error}")
+        files = {entry["id"]: entry["file"] for entry in index["entries"]}
+        owed = []
+        for e in LIVE["gamedays"]["entries"]:
+            links = set()
+            for slug in e["runbooks"]:
+                text = (ROOT / files[slug]).read_text(encoding="utf-8")
+                links |= set(re.findall(r"\(README\.md#([a-z0-9-]+)\)", text))
+            if links & blocked and not any(p.startswith(READ_TOOLS) for p in e["prerequisites"]):
+                owed.append(e["id"])
+        self.assertEqual(owed, sorted(READ_TOOLS_EXEMPT))
+
     def test_a_package_that_stops_or_restarts_hosts_carries_the_volume_guardrails_and_a_manual_restoration(self):
         for name in HOST_STOPPING:
             with self.subTest(name):
@@ -2102,6 +2814,17 @@ class Gamedays(unittest.TestCase):
                      "GD-11 is a tabletop of a runbook, and its items ['unknown-write-tabletop'] lack the runbook "
                      "invalidator")
 
+    def test_an_item_of_a_package_whose_oracle_reads_the_runbook_index_is_invalidated_by_a_runbook_change(self):
+        indexed = sorted(e["id"] for e in CTX["gamedays"]["entries"] if rd.RUNBOOK_INDEX in e["oracle"]["expected"])
+        self.assertEqual(indexed, ["GD-14"])
+        for name in ("safety-alarm-routing-staging", "paging-route-drill-staging"):
+            self.assertIn("runbook", item(BASE, name)["invalidators"], name)
+        self.refused(
+            edited(lambda r: item(r, "paging-route-drill-staging").update(
+                invalidators=["revision", "catalog", "guardrail"])),
+            "GD-14's oracle reads the runbook index, and its items ['paging-route-drill-staging'] lack the runbook "
+            "invalidator")
+
     def test_a_package_item_is_invalidated_by_a_guardrail_and_by_the_manifest_of_its_profile(self):
         for name, package_id, label, owed in (
                 ("census-full-staging", "GD-9", "guardrail", ["guardrail"]),
@@ -2147,6 +2870,39 @@ class Gamedays(unittest.TestCase):
         report = rd.check(BASE, packages(mixed))
         self.assertEqual(report["gamedays"]["GD-2"]["blocked"], [missing, "budget re-enrollment-drain is null"])
         self.assertEqual(report["open"]["budgets"], [f"budget {b} is null" for b in BUDGETS if b != "origin-load"])
+
+        prerequisites = package(CTX["gamedays"], "GD-2")["prerequisites"]
+        self.assertEqual(len(prerequisites), rd.GAMEDAY_PREREQUISITES["GD-2"])
+        self.assertEqual(len(prerequisites), 6)
+        unbound = prerequisites[4]
+        self.assertTrue(unbound.startswith("the run's evidence is bound to sources its judge can check"), unbound)
+
+        def evidence_unbound(c):
+            ready(c)
+            e = package(c, "GD-2")
+            e["prerequisites"][4] = unbound
+        self.assertEqual(rd.check(BASE, packages(evidence_unbound))["gamedays"]["GD-2"]["blocked"], [unbound])
+
+        linked = [e["id"] for e in CTX["gamedays"]["entries"] if "`verified_revision`" in e["oracle"]["expected"]]
+        self.assertEqual(linked, ["GD-14"])
+        unverified = package(CTX["gamedays"], "GD-14")["prerequisites"][-1]
+        self.assertTrue(unverified.startswith("the pinned runbook index records a `verified_revision`"), unverified)
+
+        def index_unverified(c):
+            ready(c)
+            package(c, "GD-14")["prerequisites"][-1] = unverified
+        self.assertEqual(rd.check(BASE, packages(index_unverified))["gamedays"]["GD-14"]["blocked"], [unverified])
+
+        zone_return = package(CTX["gamedays"], "GD-5")["prerequisites"]
+        self.assertEqual(len(zone_return), rd.GAMEDAY_PREREQUISITES["GD-5"])
+        blocked = zone_return[3:]
+        self.assertTrue(blocked[0].startswith(READ_TOOLS), blocked[0])
+        self.assertIn("RB-zone-return step 3", blocked[1])
+
+        def return_blocked(c):
+            ready(c)
+            package(c, "GD-5")["prerequisites"][3:] = blocked
+        self.assertEqual(rd.check(BASE, packages(return_blocked))["gamedays"]["GD-5"]["blocked"], blocked)
 
         def met(c):
             for e in c["entries"]:

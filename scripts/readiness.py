@@ -96,12 +96,17 @@ the run shows it reached its intended fault, and the outcome it records), `guard
 operator step restores it, and `destructive` when state the run changed cannot be restored; a tabletop injects no
 profile and restores `automatic`, and a package of HOST_STOPS never restores `automatic`), `prerequisites` (as many
 distinct texts as GAMEDAY_PREREQUISITES counts: a missing one carries `TBD - BLOCKS EXECUTION` and a met one stays
-listed without it), `runbooks` (index ids) and `items` (the items whose source names the package). A clause with a bound
+listed without it; a prerequisite names the environment or a capability the runbooks mark blocked, and the access a
+runbook step states for itself is the runbook's), `runbooks` (index ids) and `items` (the items whose source names the
+package). A clause with a bound
 grades only items off the floors, so a missed budget is a gap an exception may cover, and each class with a staging
 safety floor item keeps its simulation safety item on the floor beside it. GAMEDAY_SAFETY fixes the items of each
 package that stay on the safety floor, so no exception covers a staged safety failure, each item of a package carries
 the `guardrail` invalidator and, where the package names a profile, the `manifest` one, and each item of a tabletop
-carries the `runbook` invalidator, since the tabletop walks a runbook. A package's digest is `canonical` of its entry,
+carries the `runbook` invalidator, since the tabletop walks a runbook; so does each item of a package whose oracle's
+`expected` names the runbook index (RUNBOOK_INDEX), since a runbook's new revision voids the link its run observed.
+The label declares the change and the digest below does not read the index. A package's digest is `canonical` of its
+entry,
 the run rule, the budgets its clauses name and, when it names a profile, the profile's row with the manifest fields the
 controller reads for it, so a change to one of them stales only the run records of the packages that read it. A row
 cites a package as `gameday:<GD-n>` under its mode's kind, only a package that grades one of the row's items, and every
@@ -463,8 +468,9 @@ GAMEDAY_BOUNDS = {"GD-1": {("planned-handoff-dark-time", "planned-handoff-stagin
                            ("re-enrollment-drain", "reconciler-stop-staging")},
                   "GD-14": {("alarm-delivery-time", "paging-route-drill-staging")}}
 GAMEDAY_ACTIONS = {"GD-8": "aws:ebs:pause-volume-io"}
-GAMEDAY_PREREQUISITES = {"GD-1": 5, "GD-2": 4, "GD-3": 6, "GD-4": 4, "GD-5": 3, "GD-6": 7, "GD-7": 6, "GD-8": 7,
-                         "GD-9": 4, "GD-10": 4, "GD-11": 4, "GD-12": 5, "GD-13": 5, "GD-14": 3}
+RUNBOOK_INDEX = "runbook index"
+GAMEDAY_PREREQUISITES = {"GD-1": 8, "GD-2": 6, "GD-3": 7, "GD-4": 5, "GD-5": 6, "GD-6": 7, "GD-7": 6, "GD-8": 8,
+                         "GD-9": 5, "GD-10": 6, "GD-11": 4, "GD-12": 7, "GD-13": 9, "GD-14": 4}
 GAMEDAY_SAFETY = {"GD-1": ["planned-handoff-staging-safety"], "GD-2": ["host-loss-multi-shard-staging-safety"],
                   "GD-3": ["owner-standby-loss-staging-safety"], "GD-4": ["partition-loss-staging-safety"],
                   "GD-5": ["az-loss-return-staging-safety"], "GD-6": ["store-outage-staging-safety"],
@@ -1358,6 +1364,10 @@ def check_gamedays(record, ctx):
              "no exception covers a staged safety failure")
         stale = [i for i in e["items"] if e["mode"] == "tabletop" and "runbook" not in items[i]["invalidators"]]
         need(not stale, f"{name} is a tabletop of a runbook, and its items {stale} lack the runbook invalidator")
+        unbound = [i for i in e["items"] if RUNBOOK_INDEX in e["oracle"]["expected"]
+                   and "runbook" not in items[i]["invalidators"]]
+        need(not unbound, f"{name}'s oracle reads the runbook index, and its items {unbound} lack the runbook "
+             "invalidator")
         owed = ["guardrail", *(["manifest"] if e["injection"]["profile"] is not None else [])]
         unlabeled = [i for i in e["items"] if not set(owed) <= set(items[i]["invalidators"])]
         need(not unlabeled, f"{name} items {unlabeled} lack the invalidators {owed} of a package's run")

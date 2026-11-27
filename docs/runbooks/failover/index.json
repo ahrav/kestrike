@@ -103,6 +103,60 @@
    "rehearsal": null
   },
   {
+   "id": "RB-attach-slots",
+   "file": "docs/runbooks/failover/RB-attach-slots.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub enum Closed",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub fn dropped",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn end_attach",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn release_attach",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+     "symbol": "pub(super) fn end",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/sources.rs",
+     "symbol": "pub enum AttachRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn crowded",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "attach-closed",
+    "attach-failed",
+    "registrant-ended"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
    "id": "RB-blocker",
    "file": "docs/runbooks/failover/RB-blocker.md",
    "kind": "procedure",
@@ -211,6 +265,45 @@
    "rehearsal": null
   },
   {
+   "id": "RB-census",
+   "file": "docs/runbooks/failover/RB-census.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub fn released",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/config.rs",
+     "symbol": "pub fn cap_below_shards",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub fn plan",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "census-cap-below-shards",
+    "census-near-cap",
+    "census-refused-full"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
    "id": "RB-control-plane",
    "file": "docs/runbooks/failover/RB-control-plane.md",
    "kind": "procedure",
@@ -307,6 +400,126 @@
    "alarms": [
     "replacement-held"
    ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-emergency-stop",
+   "file": "docs/runbooks/failover/RB-emergency-stop.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "pub enum Command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
+     "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/request.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/machine.rs",
+     "symbol": "pub fn step",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/sources.rs",
+     "symbol": "pub trait RequestSink",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-handoff",
+   "file": "docs/runbooks/failover/RB-handoff.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/planned/machine.rs",
+     "symbol": "pub fn requested",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn transferred",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub fn transfer",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/directory.rs",
+     "symbol": "pub enum DirectoryState",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/request.rs",
+     "symbol": "pub struct AuthenticatedRequest",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn retry",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "pub fn grade",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
+     "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod roll",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/lane.rs",
+     "symbol": "pub enum Job",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn reclaimable",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub fn need",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
    "status": "DRAFT",
    "verified_sha256": null,
    "verified_revision": null,
@@ -593,6 +806,71 @@
    "rehearsal": null
   },
   {
+   "id": "RB-host-replacement",
+   "file": "docs/runbooks/failover/RB-host-replacement.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/directory.rs",
+     "symbol": "pub fn succeeds",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/standbys.rs",
+     "symbol": "pub fn need_of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub enum Role",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn choose",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-orphan-cleanup",
+   "file": "docs/runbooks/failover/RB-orphan-cleanup.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike-aws/src/ec2/actions.rs",
+     "symbol": "pub const TOKEN_TAG",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub fn token",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "pub(super) fn retire_displaced",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
    "id": "RB-retirement",
    "file": "docs/runbooks/failover/RB-retirement.md",
    "kind": "procedure",
@@ -651,6 +929,36 @@
    "alarms": [
     "retirement-requested"
    ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-rollback",
+   "file": "docs/runbooks/failover/RB-rollback.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "pub enum Command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
    "status": "DRAFT",
    "verified_sha256": null,
    "verified_revision": null,
@@ -946,6 +1254,126 @@
    "alarms": [
     "volume-unnamed"
    ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-wave",
+   "file": "docs/runbooks/failover/RB-wave.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "pub enum Command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "pub enum State",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "pub fn deliverable",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "pub fn grade",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
+     "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/request.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/machine.rs",
+     "symbol": "pub fn step",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-zone-hold",
+   "file": "docs/runbooks/failover/RB-zone-hold.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/directory.rs",
+     "symbol": "pub fn zone_hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub struct Holds",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub fn plan",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "pub(super) fn retire_displaced",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-zone-return",
+   "file": "docs/runbooks/failover/RB-zone-return.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub enum Role",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
    "status": "DRAFT",
    "verified_sha256": null,
    "verified_revision": null,
