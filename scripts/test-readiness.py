@@ -10,12 +10,14 @@ none of them, a change to a file whose pin is not null still needs its pin updat
 line read the committed record and files. The class cases cover evidence-kind separation, one home per receipt, the
 delegated rows and the failure-class map over the live acceptance record's classes, sources, catalog records, packages
 and unrun kinds; the item cases cover the item table, floors, waves and authority, the runbook index and the alarm
-cross-check; the game-day cases cover the catalog's shape, its budgets, bindings and fault actions, each package's
-digest, the links between packages, items and class rows, and the gates the catalog keeps open. The judge cases run
-readiness.py judge over Fake owning-judge results the test supplies: the grade rules, aging, the exception register, the
-verdict, the gates a lift contradicts and the class cells, each grade row under the tests' ages and under the committed
-null ages. The adapter cases run the real owning-judge adapters over files in a temp directory, with a stub hardware
-lane where the lane must refuse or credit. One command case runs the script as a process."""
+cross-check, and the route-guide cases read the committed index, catalog and guides to hold every paging row to a
+procedure, each runbook header to its index entries and its paging entry points, and each guide's counter rows to the
+deviation of its first step; the game-day cases cover the catalog's shape, its budgets, bindings and fault actions,
+each package's digest, the links between packages, items and class rows, and the gates the catalog keeps open. The judge
+cases run readiness.py judge over Fake owning-judge results the test supplies: the grade rules, aging, the exception
+register, the verdict, the gates a lift contradicts and the class cells, each grade row under the tests' ages and under
+the committed null ages. The adapter cases run the real owning-judge adapters over files in a temp directory, with a
+stub hardware lane where the lane must refuse or credit. One command case runs the script as a process."""
 
 import copy
 import functools
@@ -349,13 +351,13 @@ class Check(unittest.TestCase):
         lifted = copy.deepcopy(record)
         lifted["gates"]["monitors"]["lifted"] = True
         self.refused(lifted, "gate monitors is lifted while the alarm catalog holds no row", present)
-        one = alarm_catalog(("a1", "page", SLUG))
+        one = alarm_catalog(("a1", "ticket", SLUG))
         lifted["pins"]["alarms_sha256"] = hashlib.sha256(one).hexdigest()
         report = rd.check(lifted, state(files={"alarms_sha256": one}))
         self.assertNotIn("monitors", report["gates"])
         self.assertNotIn("monitors", report["open"])
         for basis in (None, {}):
-            row = json.dumps({"rows": [{"id": "a1", "severity": "page", "runbook": SLUG,
+            row = json.dumps({"rows": [{"id": "a1", "severity": "ticket", "runbook": SLUG,
                                         "basis": basis}]}).encode()
             lifted["pins"]["alarms_sha256"] = hashlib.sha256(row).hexdigest()
             self.refused(lifted, "gate monitors is lifted while alarm rows ['a1'] state no basis",
@@ -1143,14 +1145,14 @@ class Runbooks(unittest.TestCase):
         self.assertIn("the alarm catalog is absent, so the alarm cross-check is skipped", report["open"]["monitors"])
         self.assertEqual(report["runbooks"], {SLUG: "DRAFT"})
 
-    def test_a_paging_slug_with_no_index_entry_is_an_open_runbooks_item(self):
+    def test_a_paging_slug_with_no_index_entry_is_refused(self):
         alarms = alarm_catalog(("hold-device", "page", "RB-missing"),
                                ("hold-recorded", "ticket", SLUG))
-        report = self.check(entry(alarms=["hold-recorded"]), alarms=alarms)
-        self.assertIn("page alarm hold-device names runbook RB-missing, which has "
-                      "no index entry", report["open"]["runbooks"])
-        self.assertFalse(any("hold-recorded" in why for why in report["open"]["runbooks"]))
-        self.assertEqual(report["alarm_cross_check"], "checked: 2 alarm rows against 1 index entries")
+        self.refuse("page alarm hold-device names runbook RB-missing, which has no index entry",
+                    entry(alarms=["hold-recorded"]), alarms=alarms)
+        named = alarm_catalog(("hold-device", "page", SLUG), ("hold-recorded", "ticket", SLUG))
+        self.assertEqual(self.check(entry(alarms=["hold-device", "hold-recorded"]), alarms=named)["runbooks"],
+                         {SLUG: "DRAFT"})
 
     def test_an_unpinned_alarm_catalog_keeps_the_runbooks_gate_open(self):
         slug = SLUG
@@ -1466,12 +1468,12 @@ class Runbooks(unittest.TestCase):
         empty = self.check(entry(**rehearsed(self.body)), alarms=alarm_catalog())
         self.assertEqual(empty["open"]["runbooks"], ["the alarm catalog holds no row", STANDING])
 
-    def test_every_row_without_an_entry_is_listed_whatever_its_severity(self):
-        alarms = alarm_catalog(("p", "page", "RB-p"),
+    def test_every_ticket_row_without_an_entry_is_listed(self):
+        alarms = alarm_catalog(("s", "ticket", "RB-s"),
                                ("t", "ticket", "RB-t"))
         report = self.check(entry(**rehearsed(self.body)), alarms=alarms)
         self.assertEqual(report["open"]["runbooks"], [
-            "page alarm p names runbook RB-p, which has no index entry",
+            "ticket alarm s names runbook RB-s, which has no index entry",
             "ticket alarm t names runbook RB-t, which has no index entry", STANDING])
 
     def test_an_entry_and_the_catalog_rows_that_link_it_name_each_other(self):
@@ -1480,7 +1482,7 @@ class Runbooks(unittest.TestCase):
         self.refuse("names alarms ['a1', 'a2'], but the alarm catalog rows that link it are ['a1']",
                     entry(alarms=["a1", "a2"]), alarms=alarms)
         self.refuse("names alarms [], but the alarm catalog rows that link it are ['a1']", entry(), alarms=alarms)
-        unnamed = self.check(entry(kind="investigation"), alarms=alarm_catalog(("a1", "page", "RB-other")))
+        unnamed = self.check(entry(kind="investigation"), alarms=alarm_catalog(("a1", "ticket", "RB-other")))
         self.assertEqual(unnamed["runbooks"], {SLUG: "DRAFT"})
         self.assertEqual(unnamed["alarm_cross_check"], "checked: 1 alarm rows against 1 index entries")
 
@@ -2388,6 +2390,274 @@ GUARDS = ("any generation change", "any CreateVolume by the reconciler principal
 BUDGETS = {"planned-handoff-dark-time": "s", "fresh-host-recovery-time": "s", "re-enrollment-drain": "s",
            "origin-load": "requests/s", "alarm-delivery-time": "s"}
 NO_STAGING = "has neither a staging citation nor a written staging exclusion"
+
+
+GUIDE_LINE = re.compile(r"\| `([a-z0-9][a-z0-9-]*)` \|")
+GUIDE_LINK = re.compile(r"\]\(([A-Za-z0-9_.-]+\.md)?(?:#([^)\s]*))?\)")
+FENCE_LINE = re.compile(r" {0,3}(```|~~~)")
+HEADER_ROW = re.compile(r"^\| (Status|Highest effect and overlays|Entry conditions|Entry points) \| (.*) \|$", re.M)
+STEP_EFFECT = re.compile(r"^- \*\*Effect:\*\* (.+)$", re.M)
+STEP_G1 = re.compile(r"^### Step G1: .*?(?=^#|\Z)", re.M | re.S)
+STEP_DEVIATION = re.compile(r"^- \*\*Deviation:\*\* (.*?)(?=^- \*\*|\Z)", re.M | re.S)
+NAMED_ID = re.compile(r"`([a-z0-9][a-z0-9-]*)`")
+SPAN_OR_TARGET = re.compile(r"`[^`]*`|\]\([^)]*\)")
+
+
+def table_lines(text):
+    """Each line of `text` outside fenced blocks that leads with a table cell holding one alarm id, as (id, line)."""
+    lines, fenced = [], False
+    for line in text.splitlines():
+        lead = GUIDE_LINE.match(line)
+        if FENCE_LINE.match(line):
+            fenced = not fenced
+        elif not fenced and lead:
+            lines.append((lead.group(1), line))
+    return lines
+
+
+def sentences(cell):
+    """The sentences of a table cell: `cell` cut after each period that a space follows, outside code spans and link
+    targets, each part stripped and the empty ones dropped."""
+    masked = SPAN_OR_TARGET.sub(lambda found: "x" * len(found.group()), cell)
+    cuts = [0, *(found.end() for found in re.finditer(r"\. ", masked)), len(cell)]
+    parts = (cell[cuts[i]:cuts[i + 1]].strip() for i in range(len(cuts) - 1))
+    return [part for part in parts if part]
+
+
+GUIDE_READS = (("{store_read_role}", ("(README.md#reading-a-store-record)", "shard record's standby")),
+               ("{report_viewer}", ("(README.md#reading-a-host-report)",)),
+               ("{state_dir}", ("`status.json`",)))
+
+
+def undeclared(text):
+    """The read roles a guide's text uses and its Required access row omits, in the order of `GUIDE_READS`. The whole
+    text is read, the decision table included, since a guide's rows name reads that no step repeats. A read is known
+    by its mark: the README section a link names, or the words of a record field no document prints."""
+    access = re.search(r"^\| Required access \|.*$", text, re.M)
+    assert access is not None
+    return [role for role, marks in GUIDE_READS
+            if any(mark in text for mark in marks) and role not in access.group()]
+
+
+def unrouted(rows, entries, read):
+    """Each alarm row, as (id, why), that its runbook index entry does not route: a row whose slug has no entry; a row
+    whose entry is an investigation guide and whose id leads no line, or more than one, of that guide's decision table
+    (a table line outside a fenced block starts `| `<id>` |`, its cells id, severity, meaning, first read and
+    procedure); a line whose severity cell differs from the row's; a link on the line to a file `read` cannot give or
+    to an anchor its target lacks (`rd.anchors`; a link with no file names the guide itself); a paging row whose
+    procedure cell starts as an observation, or holds a sentence (`sentences`) that links no file of a procedure
+    entry; and a paging row whose procedure cell holds `rd.TBD`, since a blocked act is a step of a procedure and a
+    guide's line ends no branch at one. The link rule holds for each sentence, so a branch of a page that waits and
+    watches is a read-only step of a procedure, with its timeout and escalation, and not the end of the line. It
+    does not reach inside a sentence: two conditions joined in one linked sentence pass together. A row whose own
+    entry is a procedure is routed. `read` maps a repository path under the runbook directory to its text, or raises
+    OSError or KeyError."""
+    by_id = {e["id"]: e for e in entries}
+    procedure_files = {e["file"] for e in entries if e["kind"] == "procedure"}
+    texts = {}
+
+    def text(path):
+        if path not in texts:
+            texts[path] = read(path)
+        return texts[path]
+
+    found = []
+    for row in rows:
+        entry = by_id.get(row["runbook"])
+        if entry is None:
+            found.append((row["id"], f"runbook {row['runbook']} has no index entry"))
+            continue
+        if entry["kind"] != "investigation":
+            continue
+        lines = [line for alarm, line in table_lines(text(entry["file"])) if alarm == row["id"]]
+        if len(lines) != 1:
+            found.append((row["id"], f"{entry['file']} holds {len(lines)} decision table lines for it"))
+            continue
+        cells = [cell.strip() for cell in lines[0].strip().strip("|").split("|")]
+        if len(cells) != 5 or cells[1] != row["severity"]:
+            found.append((row["id"], f"{entry['file']} reads no severity {row['severity']} in a five-cell line"))
+            continue
+        for name, anchor in GUIDE_LINK.findall(lines[0]):
+            path = f"{rd.RUNBOOKS}{name}" if name else entry["file"]
+            try:
+                target = text(path)
+            except (OSError, KeyError):
+                found.append((row["id"], f"{entry['file']} links {name}, which is no file"))
+                continue
+            if anchor and anchor not in rd.anchors(target):
+                found.append((row["id"], f"{entry['file']} links {name}#{anchor}, which is no anchor of it"))
+        unlinked = [part for part in sentences(cells[4]) or [""]
+                    if not {f"{rd.RUNBOOKS}{name}" for name, _ in GUIDE_LINK.findall(part) if name} & procedure_files]
+        if row["severity"] == "page" and (cells[4].startswith("Observation") or unlinked):
+            found.append((row["id"], f"{entry['file']} links no procedure entry for it"))
+        if row["severity"] == "page" and rd.TBD in cells[4]:
+            found.append((row["id"], f"{entry['file']} ends a branch of it at a blocked act"))
+    return found
+
+
+def still_counts(rows, entries, read):
+    """Each alarm row, as (id, file), that fires on a rise of a count (its condition's `op` is `delta`), whose index
+    entry is an investigation guide, and whose id the Deviation field of that guide's step G1 does not name. A count
+    that stands still shows no new event while its cause can stand, so the field states what a still count means for
+    each such row. `read` maps a guide's repository path to its text."""
+    guides = {e["id"]: e["file"] for e in entries if e["kind"] == "investigation"}
+    found = []
+    for row in rows:
+        path = guides.get(row["runbook"])
+        if path is None or row["condition"]["op"] != "delta":
+            continue
+        step = STEP_G1.search(read(path))
+        deviation = step and STEP_DEVIATION.search(step.group())
+        if not deviation or row["id"] not in NAMED_ID.findall(deviation.group(1)):
+            found.append((row["id"], path))
+    return found
+
+
+def committed(path):
+    """The committed bytes of repository `path`, decoded as UTF-8."""
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+class RouteGuides(unittest.TestCase):
+    def test_every_committed_alarm_row_is_routed_and_every_paging_row_reaches_a_procedure(self):
+        catalog = json.loads(committed(ALARMS))
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        self.assertEqual(unrouted(catalog["rows"], entries, committed), [])
+        guides = {f"RB-route-{route}": f"{rd.RUNBOOKS}RB-route-{route}.md" for route in catalog["routes"]}
+        self.assertEqual({e["id"]: e["file"] for e in entries if e["kind"] == "investigation"}, guides)
+        self.assertEqual([e["id"] for e in entries if e["kind"] != "investigation" and e["file"] in guides.values()],
+                         [])
+        self.assertTrue(any(r["severity"] == "page" and r["runbook"] in guides for r in catalog["rows"]))
+
+    def test_each_committed_guide_declares_the_read_role_of_each_read_its_text_makes(self):
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        guides = [e["file"] for e in entries if e["kind"] == "investigation"]
+        self.assertEqual({file: lacks for file in guides if (lacks := undeclared(committed(file)))}, {})
+        self.assertTrue(any("(README.md#reading-a-store-record)" in committed(file).partition("### Step")[0]
+                            for file in guides))
+        table = ("| Required access | `{report_viewer}`; `{state_dir}`. |\n| `handoff-due` | ticket | x | "
+                 "`entries.roll_due`, the shard record's standby | Observation |\n### Step G1\n")
+        self.assertEqual(undeclared(table), ["{store_read_role}"])
+        linked = table.replace("the shard record's standby", "[a record](README.md#reading-a-store-record)")
+        self.assertEqual(undeclared(linked), ["{store_read_role}"])
+        self.assertEqual(undeclared(table.replace("`{state_dir}`.", "`{state_dir}`; `{store_read_role}`.")), [])
+        self.assertEqual(undeclared(table.replace("`{report_viewer}`; ", "").replace("x", "`status.json`")
+                                    .replace("### Step G1", "([a report](README.md#reading-a-host-report))")),
+                         ["{store_read_role}", "{report_viewer}"])
+
+    def test_the_committed_fire_drill_walks_no_runbook_and_lists_none(self):
+        drill = package(LIVE["gamedays"], "GD-14")
+        self.assertIn("the response of a person", drill["not_claimed"])
+        self.assertEqual(drill["runbooks"], [])
+        self.assertIn("links the runbook its catalog row names", " ".join(h["clause"] for h in drill["hypothesis"]))
+        self.assertIn("every runbook a drilled alarm's catalog row names", " ".join(drill["prerequisites"]))
+
+    def test_each_committed_guide_names_its_counter_rows_in_the_deviation_of_step_g1(self):
+        catalog = json.loads(committed(ALARMS))
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        self.assertEqual(still_counts(catalog["rows"], entries, committed), [])
+        guides = {e["id"] for e in entries if e["kind"] == "investigation"}
+        self.assertTrue(any(r["condition"]["op"] == "delta" and r["runbook"] in guides for r in catalog["rows"]))
+
+    def test_a_guide_whose_step_g1_deviation_omits_a_counter_row_is_reported(self):
+        guide = f"{rd.RUNBOOKS}RB-route-telemetry.md"
+        entries = [{"id": "RB-route-telemetry", "file": guide, "kind": "investigation"},
+                   {"id": "RB-attach-slots", "file": f"{rd.RUNBOOKS}RB-attach-slots.md", "kind": "procedure"}]
+        rows = [{"id": a, "runbook": slug, "condition": {"op": op}} for a, slug, op in (
+            ("report-forged", "RB-route-telemetry", "delta"), ("host-silent", "RB-route-telemetry", "positive"),
+            ("attach-failed", "RB-attach-slots", "delta"))]
+        steps = ("### Step G1: Read\n\n- **Effect:** READ-ONLY\n- **Deviation:** {}\n- **Evidence:** {}\n\n"
+                 "### Step G2: Open\n\n- **Deviation:** {}\n")
+        named = "the condition ended.\n  `report-forged`: a still count does not end it."
+        self.assertEqual(still_counts(rows, entries, lambda path: steps.format(named, "the field", "none")), [])
+        for text in (steps.format("the condition ended.", "`report-forged`", "none"),
+                     steps.format("the condition ended.", "the field", "`report-forged`"),
+                     steps.format("`report-forgeds`", "the field", "none"),
+                     "### Step G1: Read\n\n- **Evidence:** the field\n\n### Step G2: Open\n\n- **Deviation:** "
+                     "`report-forged`\n",
+                     "`report-forged`\n"):
+            self.assertEqual(still_counts(rows, entries, lambda path, t=text: t), [("report-forged", guide)], text)
+
+    def test_each_committed_runbook_header_agrees_with_its_index_entries(self):
+        catalog = json.loads(committed(ALARMS))
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        severities = {r["id"]: r["severity"] for r in catalog["rows"]}
+        by_file = {}
+        for e in entries:
+            by_file.setdefault(e["file"], []).append(e)
+        for path, group in by_file.items():
+            text = committed(path)
+            header = dict(HEADER_ROW.findall(text))
+            self.assertEqual({header["Status"]}, {e["status"] for e in group}, path)
+            named = set(NAMED_ID.findall(header["Entry points"]))
+            self.assertLessEqual({a for e in group for a in e["alarms"]}, named, path)
+            admitted = set(NAMED_ID.findall(header["Entry conditions"])) & set(severities)
+            if admitted:
+                self.assertLessEqual({a for a in named if severities.get(a) == "page"}, admitted, path)
+            if all(e["kind"] == "investigation" for e in group):
+                self.assertEqual(header["Highest effect and overlays"], "READ-ONLY", path)
+                self.assertEqual(set(STEP_EFFECT.findall(text)), {"READ-ONLY"}, path)
+
+    def test_a_guide_that_drops_a_row_or_links_no_procedure_is_reported(self):
+        guide = f"{rd.RUNBOOKS}RB-route-store.md"
+        entries = [{"id": "RB-route-store", "file": guide, "kind": "investigation"},
+                   {"id": "RB-store-degraded", "file": f"{rd.RUNBOOKS}RB-store-degraded.md", "kind": "procedure"},
+                   {"id": "RB-hold-store", "file": f"{rd.RUNBOOKS}RB-blocker.md", "kind": "procedure"}]
+        rows = [{"id": a, "severity": s, "runbook": slug} for a, s, slug in (
+            ("store-regression", "page", "RB-route-store"), ("store-unread", "ticket", "RB-route-store"),
+            ("hold-store", "page", "RB-hold-store"), ("store-orphan", "page", "RB-missing"))]
+        routed = ("| `store-regression` | page | x | y | [RB-store-degraded](RB-store-degraded.md#store-restore) |\n"
+                  "| `store-unread` | ticket | x | y | Observation |\n")
+        files = {f"{rd.RUNBOOKS}RB-store-degraded.md": "# Store\n\n## Store restore\n",
+                 f"{rd.RUNBOOKS}RB-blocker.md": "# Blocker\n"}
+
+        def reader(table, extra=None):
+            pages = {**files, **(extra or {}), guide: table}
+            return lambda path: pages[path]
+
+        self.assertEqual(unrouted(rows, entries, reader(routed)), [
+            ("store-orphan", "runbook RB-missing has no index entry")])
+        renamed = {f"{rd.RUNBOOKS}RB-store-degraded.md": "# Store\n\n## Restoring the store\n"}
+        self.assertEqual(unrouted(rows[:2], entries, reader(routed, renamed)), [
+            ("store-regression", f"{guide} links RB-store-degraded.md#store-restore, which is no anchor of it")])
+        for table, why in (
+                ("| `store-unread` | ticket | x | y | Observation |\n", "holds 0 decision table lines"),
+                (routed + "| `store-regression` | page | again | y | z |\n", "holds 2 decision table lines"),
+                ("```\n" + routed.splitlines()[0] + "\n```\n" + routed.splitlines()[1] + "\n",
+                 "holds 0 decision table lines"),
+                (routed.replace("| page |", "| ticket |"), "reads no severity page"),
+                (routed.replace("RB-store-degraded](RB-store-degraded", "RB-route-store](RB-route-store"),
+                 "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "Observation; [RB-store-degraded](RB-store-degraded.md) |"), "links no procedure entry"),
+                (routed.replace("| y | [RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "| [RB-store-degraded](RB-store-degraded.md) | Escalate |"), "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                f"`a`: [RB-store-degraded](RB-store-degraded.md#store-restore). `b`: `{rd.TBD}`; "
+                                "escalate. |"), "ends a branch of it at a blocked act"),
+                (routed.replace("#store-restore) |", "#store-restore). `b`: observation. |"),
+                 "links no procedure entry"),
+                (routed.replace("#store-restore) |", "#store-restore). `b`: escalate to the owner. |"),
+                 "links no procedure entry"),
+                (routed.replace("#store-restore) |", "#store-restore). `b`: [RB-route-store](RB-route-store.md). |"),
+                 "links no procedure entry"),
+                (routed.replace("RB-store-degraded.md#store-restore", "RB-gone.md"), "links RB-gone.md, which is no file"),
+                (routed.replace("RB-store-degraded.md#store-restore", "RB-store-degraded.md) [x](#missing"),
+                 "links #missing, which is no anchor of it")):
+            found = "; ".join(w for a, w in unrouted(rows[:2], entries, reader(table)) if a == "store-regression")
+            self.assertIn(why, found, table)
+        served = routed.replace("RB-store-degraded.md#store-restore", "RB-blocker.md")
+        self.assertEqual(unrouted(rows[:2], entries, reader(served)), [])
+        for elsewhere in (routed.replace("| y | [RB-store-degraded]", f"| `{rd.TBD}` | [RB-store-degraded]"),
+                          routed.replace("| Observation |", f"| `{rd.TBD}`; escalate |"),
+                          routed.replace("#store-restore) |", "#store-restore). `b`: [RB-hold-store](RB-blocker.md). |"),
+                          routed.replace("[RB-store-degraded](", "`a. b`: [RB-store-degraded](")):
+            self.assertEqual(unrouted(rows[:2], entries, reader(elsewhere)), [], elsewhere)
+        self.assertEqual(sentences("`a. b`: [x](RB-x.md#a. b). Two. Three"),
+                         ["`a. b`: [x](RB-x.md#a. b).", "Two.", "Three"])
+        dropped = "| `store-regression` | page | x | y | [RB-store-degraded](RB-store-degraded.md) |\n"
+        self.assertEqual(unrouted(rows[:2], entries, reader(dropped)), [
+            ("store-unread", f"{guide} holds 0 decision table lines for it")])
 
 
 READ_TOOLS = ("the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record "

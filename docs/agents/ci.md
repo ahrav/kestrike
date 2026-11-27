@@ -737,9 +737,10 @@ runbook STALE), an action anchor in test code, a runbook file outside
 no anchor of the file, an index entry whose alarms are not the present
 catalog's rows that link it, a VERIFIED entry without a MET tabletop rehearsal
 naming at least one path, or without each action source's SHA-256, and a
-rehearsal executed by its author. It lists a runbook whose bytes, or whose action source's bytes,
+rehearsal executed by its author, and a paging catalog row whose `runbook`
+names no index entry. It lists a runbook whose bytes, or whose action source's bytes,
 changed after verification as STALE, a VERIFIED WITH LIMITATIONS entry with its
-limitations and a catalog row with no index entry as open under `runbooks`,
+limitations and a ticket row with no index entry as open under `runbooks`,
 where a standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
 against the runbook and operator-procedures items. It lists each null

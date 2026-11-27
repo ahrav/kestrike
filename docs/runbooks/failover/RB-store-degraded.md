@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
-| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. |
-| Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore). Excludes one shard whose records do not decode (the store guide's entry for `store-unread`) and a restart hold on one store error ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). |
+| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
+| Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`) and a restart hold on one store error ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, or bind `{store_table}` to another table while a process that opened it runs. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit and `entries.store.unknown` stops rising; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. |
+| Verification | Outage: `entries.invalidations` falls back below its limit and `entries.store.unknown` stops rising; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry still reads `entries.watermark` `log`, the shard record, or its raw item and `ver` while the decoder is blocked, reads as step L1 read it, and the escalation is acknowledged. |
 | Escalation | `{escalation_store}` |
-| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). |
+| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`. |
 
 ## What the code does during an outage
@@ -66,9 +66,9 @@
 - **Expected invariant:** no shard record changes owner on store evidence; host loss during the outage still ends
   in a takeover only through a committed compare-and-swap.
 - **Timeout:** `{store_wait}`.
-- **Deviation:** a host's store client withdraws during the outage (`entries.watermark` names `log`): read the
-  store guide `RB-route-store`. `{store_wait}` passes with no recovery: escalate again to `{escalation_owner}` and
-  keep observing.
+- **Deviation:** a host's store client withdraws during the outage (`entries.watermark` names `log`): follow
+  [a host owner's failed watermark log](#a-host-owners-failed-watermark-log). `{store_wait}` passes with no
+  recovery: escalate again to `{escalation_owner}` and keep observing.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the series of reads.
@@ -236,3 +236,50 @@ back to any version at or above them ([the reconciler guide](../../agents/reconc
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none after the service has run over the restored file.
 - **Evidence:** the copy's source, time and SHA-256, and both persons.
+
+## A host owner's failed watermark log
+
+`store-regression` with `entries.watermark` `log` (page, from the store guide): the owner's store client could not
+make a mark it raised durable in its own watermark log, so it withdrew and stays withdrawn (`record` in
+`storage/store/client.rs`, WATERMARK). Every later request of that client returns `withdrawn` at the client. A
+result whose mark the log did not record returns `log`, and the store may hold that write. The alarm shows a fault
+of the host's own log. It shows no change of the store, so it is no ground for the steps of
+[a store restore](#store-restore).
+
+### Step L1: Read the withdrawal
+
+- **Effect:** READ-ONLY
+- **Precondition:** a host report entry reads `entries.watermark` `log`.
+- **Target proof:** the host, shard and volume of the entry the alarm names.
+- **Action:** read `entries.watermark`, `entries.withdrawal` and `entries.serving` of the entry over several
+  reports ([reading a host report](README.md#reading-a-host-report)), and the shard record
+  ([reading a store record](README.md#reading-a-store-record)): a write the client answered `log` may have
+  committed, so the record decides which tenure stands. The command that decodes the record reads
+  `TBD - BLOCKS EXECUTION`: until it exists, record the raw item and its `ver`, read which tenure serves from
+  the fresh reports' entries of the shard (`entries.serving` and `entries.tenure`), and mark the record's tenure
+  not read.
+- **Expected invariant:** `entries.watermark` keeps `log`, the first cause that withdrew the client; the withdrawn
+  client issues no store request, so this host writes no record.
+- **Timeout:** none.
+- **Deviation:** `entries.watermark` reads `regression`, `checkpoint` or `namespace`: follow
+  [a store restore](#store-restore). Several hosts read `log` in the same window: escalate to
+  `{escalation_store}` with the hosts.
+- **Retry or reconcile:** read the next report.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the entry's fields, the shard record or its raw item, and its `ver`.
+
+### Step L2: Repair the host's watermark log
+
+- **Effect:** `TBD - BLOCKS EXECUTION`
+- **Precondition:** step L1.
+- **Target proof:** the host and its watermark log.
+- **Action:** `TBD - BLOCKS EXECUTION`: no owner process or supervisor ships on this tree, and no command repairs
+  a host's watermark log or starts a client over it. Escalate to `{escalation_store}` with step L1's evidence.
+  Never delete or reset the log: a log older than the client's last raise lowers the floor its reads are checked
+  against ([a lost watermark file](#a-lost-watermark-file)).
+- **Expected invariant:** the log holds every mark the client raised, or the client stays withdrawn.
+- **Timeout:** none.
+- **Deviation:** none.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the escalation record.

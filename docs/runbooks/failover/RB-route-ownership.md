@@ -1,0 +1,80 @@
+# RB-route-ownership: investigation guide for the ownership route
+
+| Row | Content |
+| --- | --- |
+| Owner | `{runbook_owner}` |
+| Revision | 1 |
+| Status | DRAFT |
+| Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
+| Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
+| Entry conditions | An ownership alarm fired. |
+| Global abort | A step would act: every action is a step of the procedure the table names. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
+| Decision authority | `{oncall}` |
+| Highest effect and overlays | READ-ONLY |
+| Execution ownership | `{oncall}` |
+| Verification | The procedure the table names is open, or the observation is recorded. |
+| Escalation | `{escalation_owner}` |
+| Entry points | `enumeration-foreign`, `registrant-foreign`, `stale-serving` (page); `budget-attempts`, `budget-generation`, `withdrawn-unverified` (ticket). |
+| Evidence | The alarm record and the fields read, in `{evidence_store}`. |
+
+An alarm confers no authority. A page names a condition for a person to read; it never licenses a takeover, a
+replacement, a retirement or a hold release (REPORTS-CONFER-NO-AUTHORITY in `failover/report.rs`).
+
+## Decision table
+
+| Alarm | Severity | Means | Read first | Procedure |
+| --- | --- | --- | --- | --- |
+| `enumeration-foreign` | page | The owner's attachment listing holds a record outside the admitted set or an instance the client could not read (`foreign`), or the own instance or an admitted peer's listed more than once (`duplicate`); both retire the volume (`attachments::Mismatch`). | `entries.enumeration`, then `entries.flip` | [RB-retirement](RB-retirement.md) |
+| `registrant-foreign` | page | A Report showed a holder other than the own pair, or a registrant outside the recorded and admitted pairs past its deferral, and the owner withdrew. The row also fires beside the holds that withdraw with no flip (`recorded-holder`, `unheld` and `unverified`) and beside any other withdrawal, since the entry keeps the last evaluated Report's label across a withdrawal it does not explain (CLOSED-LABELS in `failover/report.rs`). | `entries.registrants`, `entries.withdrawal`, `entries.flip`, `entries.hold` | `entries.flip` true: [RB-retirement](RB-retirement.md). False with `recorded-holder` or `unheld`: the owner's poll judges the holder after the withdrawal, and `retirement-requested` pages if it retires; the held owner: [RB-blocker](RB-blocker.md#a-recorded-holder-hold) for `recorded-holder`, [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding) for `unheld`. False with `unverified`: [RB-blocker](RB-blocker.md#a-tenure-withdrawn-on-an-unverified-registrant). False with any other withdrawal, a deposing status (`conflict`, `preempt-aborted`, with `entries.hold` `pending` or `superseded`) among them: [RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold). |
+| `stale-serving` | page | A fresh report of some host reads serving for a shard at a tenure below the shard record's for longer than the fresh window (STALE-SERVING in `report/status/build.rs`). | `zones.stale_serving` and `zones.stale_oldest_us`. The status names no host or shard: then each fresh host report's entries that read `entries.serving` `serving`, their `entries.tenure` against the shard record (step V1 of the procedure) | [RB-blocker](RB-blocker.md#a-host-that-serves-below-the-records-tenure) |
+| `budget-attempts` | ticket | The highest attempt counter `E` of the zone's shard records is at 90 % of `ATTEMPTS_MAX`. | `zones.budgets.attempts`, which names no shard. The shard whose `E` is the highest is named only by the shard records ([reading a store record](README.md#reading-a-store-record)), whose decoder is `TBD - BLOCKS EXECUTION` | Observation; escalate to `{escalation_owner}` with the gauge, which does not wait for the shard's name. At the bound a restart asks for a retirement: [RB-retirement](RB-retirement.md). |
+| `budget-generation` | ticket | The highest generation is at 90 % of the last one a replacement can activate. | `zones.budgets.generation`, which names no shard. The shard whose generation is the highest is named only by the shard records ([reading a store record](README.md#reading-a-store-record)), whose decoder is `TBD - BLOCKS EXECUTION` | Observation; escalate to `{escalation_owner}` with the gauge, which does not wait for the shard's name. At the bound read `replacement-exhausted` in the recovery guide `RB-route-recovery`. |
+| `withdrawn-unverified` | ticket | A lapsed registrant deferral withdrew the tenure with no flip request, for 30 reports; the owner's poll judges the registrant against a later volume-record read (LAPSE-UNVERIFIED). | `entries.withdrawal` `unverified`, `entries.flip`, `entries.registrants` | [RB-blocker](RB-blocker.md#a-tenure-withdrawn-on-an-unverified-registrant), which watches the owner's poll; if the poll flips, `retirement-requested` fires: [RB-retirement](RB-retirement.md). |
+
+### Step G1: Read the alarm's series
+
+- **Effect:** READ-ONLY
+- **Precondition:** an entry point fired.
+- **Target proof:** the series the alarm names: a host report entry (writer host, shard, volume) or a status part
+  (writer, zone).
+- **Action:** read the field in the table's "Read first" column
+  ([reading a host report](README.md#reading-a-host-report),
+  [reading the reconciler status](README.md#reading-the-reconciler-status)).
+- **Expected invariant:** the field reads the value the row's condition names.
+- **Timeout:** none.
+- **Deviation:** the field no longer reads it: the condition ended; record it.
+- **Retry or reconcile:** read the next report.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the field and the record's sequence.
+
+### Step G2: Open the procedure
+
+- **Effect:** READ-ONLY
+- **Precondition:** step G1.
+- **Target proof:** the table's row of the alarm.
+- **Action:** open the procedure the row names, at the section its link names.
+- **Expected invariant:** every action is that procedure's.
+- **Timeout:** none.
+- **Deviation:** the row reads "Observation": record the reading and escalate as it says.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the procedure opened.
+
+## The label `ended-registrant`
+
+`ended-registrant` is a label of `entries.registrants` in the report contract, a success label that the owner
+reads while it keeps serving. One reading is expected while a detached host's registration lapses. The row
+`registrant-ended` (ticket) fires on a serving owner that reads it over 6 reports and names
+[RB-attach-slots](RB-attach-slots.md#stall-3-a-host-keeps-registering-after-its-attach-ended) directly;
+`registrant-foreign` is the other row on that field. The label's two producers are told apart by whether the active
+volume's record still lists the pair
+(`VolumeRecord::registrant`, ENDED-NEVER-RETIRES in `failover/records.rs`):
+
+- **Listed:** a recorded pair of an ended attach (its host detached, its entry reads ended, or the host attached
+  again under a new entry). The owner past its fencing boundary drops it once a Report shows its key absent.
+- **Not listed:** an unrecorded pair under an ended attachment key: its key is that of an entry numbered below the
+  record's `next` that no live attach holds, so its registrant is a late Register of an ended attach.
+
+Neither retires the volume. Reading the volume record: [reading a store record](README.md#reading-a-store-record).
+A repeating ended-key registrant stalls the slot ([RB-attach-slots](RB-attach-slots.md#stall-3-a-host-keeps-registering-after-its-attach-ended)).

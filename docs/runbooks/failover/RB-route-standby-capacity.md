@@ -1,0 +1,77 @@
+# RB-route-standby-capacity: investigation guide for the standby-capacity route
+
+| Row | Content |
+| --- | --- |
+| Owner | `{runbook_owner}` |
+| Revision | 1 |
+| Status | DRAFT |
+| Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
+| Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
+| Entry conditions | A standby-capacity alarm fired. |
+| Global abort | A step would act: every action is a step of the procedure the table names. |
+| Required access | `{state_dir}`; `{report_viewer}`; `{store_read_role}`. |
+| Decision authority | `{oncall}` |
+| Highest effect and overlays | READ-ONLY |
+| Execution ownership | `{oncall}` |
+| Verification | The procedure the table names is open, or the observation is recorded. |
+| Escalation | `{escalation_owner}` |
+| Entry points | `no-standby-past-target`, `need-fresh`, `fresh-held-zone-host`, `fresh-held-operator` (ticket). |
+| Evidence | The alarm record and the fields read, in `{evidence_store}`. |
+
+An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
+
+## Decision table
+
+| Alarm | Severity | Means | Read first | Procedure |
+| --- | --- | --- | --- | --- |
+| `no-standby-past-target` | ticket | A shard's exposure clock (no live named standby) runs past `standby_target_us` (600 s). A displaced shard keeps its clock closed and never reads `past`. | the shard row's `exposure_us`, `overdue`, `state`, `blocker` | The blocker names it: `CensusFull` [RB-census](RB-census.md); `AttachClosed` [RB-attach-slots](RB-attach-slots.md); otherwise observation. |
+| `need-fresh` | ticket | A shard's owner reads lost (a retired host, host evidence, or an ended attach of the active volume) and its record names no standby or a lost one. | `zones.needs.fresh`, then the shard rows' `state` and `blocker`: `Enrolling` with `need` `Fresh`, or `NoCandidate` or `Closed`; a row prints `need` only for `Enrolling`. A `NoCandidate` or `Closed` row can stand for a standby need as well: for each, read the shard record and the record of its active volume ([reading a store record](README.md#reading-a-store-record)) and take the need as `need_of` does (`failover/standbys.rs`), as far as the records give it. The decoder of those records is `TBD - BLOCKS EXECUTION`: until it exists, every `NoCandidate` or `Closed` row stays undecided. It is fresh when `E` is above 0, the owner reads lost or holds no live attach of the active volume, and the record names no standby or one that reads lost or holds no live attach. The records give the attaches and not the hosts' verdicts: whether a host reads lost is the loop's judgment (`host_evidence` in `failover/zone_loop/evidence.rs`, from the directory's retirement of the host, its report silence and its instance's EC2 state), `status.json` prints it only as the zone's counts under `verdicts`, and no read of this guide rebuilds it for one host. So the records settle a row as fresh only when its owner holds no live attach of the active volume and its standby is absent or holds none. A row whose owner or named standby holds a live attach of the active volume stays undecided between the two needs, and `zones.needs.fresh`, less the rows already known fresh, bounds how many of the undecided rows are fresh | Observation; beside `owner-attach-ended`: [RB-route-recovery](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh); during a handoff the operator is running: [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target). An undecided row is recorded as undecided with its records, and read again by its blocker as the `no-standby-past-target` row reads it: both needs are observations here, and neither read licenses an act. |
+| `fresh-held-zone-host` | ticket | A fresh need stands while the zone host hold withholds new attaches: more non-retired hosts read lost or unknown than the largest partition holds, and more than `host_hold` of the active hosts read so. | `holds.zone_host`, `verdicts`, `complete.instances` | Observation. `complete.instances` false: the instance listing is incomplete, and every non-retired host then reads unknown whatever its reports show (`host_evidence` in `failover/zone_loop/evidence.rs`), so the hold shows no outage; read the `instances-unread` row of the control-plane guide [RB-route-control-plane](RB-route-control-plane.md). `complete.instances` true with hosts that read lost: a zone outage, [RB-zone-return](RB-zone-return.md). |
+| `fresh-held-operator` | ticket | A fresh need stands while the operator zone hold withholds new attaches. | `holds.operator` | [RB-zone-hold](RB-zone-hold.md) |
+
+### Step G1: Read the shard rows
+
+- **Effect:** READ-ONLY
+- **Precondition:** an entry point fired.
+- **Target proof:** the zone part the alarm names.
+- **Action:** read the field in the table's "Read first" column
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+- **Expected invariant:** the guide's reads move no ownership. A shard that lacks only a standby keeps its owner
+  and serves. A fresh need shows that the reconciler's evidence reads the owner lost (a retired host, host evidence,
+  or an ended attach of the active volume). That evidence fences nothing: the record names that owner until a
+  takeover commits its compare-and-swap, and a silent owner whose instance reads impaired can still serve. Read the
+  shard record ([reading a store record](README.md#reading-a-store-record)) and the owner's last host report before
+  concluding that no owner serves the shard.
+- **Timeout:** none.
+- **Deviation:** the field no longer reads it: record it.
+- **Retry or reconcile:** read the next document.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the rows.
+
+### Step G2: Open the procedure
+
+- **Effect:** READ-ONLY
+- **Precondition:** step G1.
+- **Target proof:** the table's row of the alarm.
+- **Action:** open the procedure the row names.
+- **Expected invariant:** every action is that procedure's.
+- **Timeout:** none.
+- **Deviation:** the row reads "Observation": record it and escalate.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the procedure opened.
+
+## Reading `need-fresh` beside `owner-attach-ended`
+
+When the named owner's attach of the active volume has ended, whichever write named it owner, the owner parks
+and publishes no status; no row names it. `need-fresh` fires for its shard while the record names no live standby,
+beside `owner-attach-ended` from the recovery route; the shard waits for a fresh host's attach and takeover, a
+reconciler step behind `StandbyGate` on this tree. The records do not show whether a planned transfer or a
+takeover named the owner
+([RB-route-recovery](RB-route-recovery.md#reading-owner-attach-ended-beside-need-fresh)); for a handoff the
+operator is running, [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target) states the case.
+
+On the reconciler service of this tree the report source answers `Unreachable` for every host, so every active or
+draining host reads `Unknown`. The zone host hold then reads on whenever the zone's hosts outnumber its largest
+partition and more than a quarter of its active hosts read unknown, and `fresh-held-zone-host` fires with any
+fresh need ([RB-activation](RB-activation.md#step-4-the-service-has-a-report-source)).

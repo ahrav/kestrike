@@ -1,0 +1,78 @@
+# RB-route-recovery: investigation guide for the recovery route
+
+| Row | Content |
+| --- | --- |
+| Owner | `{runbook_owner}` |
+| Revision | 1 |
+| Status | DRAFT |
+| Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
+| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. |
+| Entry conditions | A recovery alarm fired. |
+| Global abort | A step would act: every action is a step of the procedure the table names. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
+| Decision authority | `{oncall}` |
+| Highest effect and overlays | READ-ONLY |
+| Execution ownership | `{oncall}` |
+| Verification | The procedure the table names is open, or the observation is recorded. |
+| Escalation | `{escalation_owner}` |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket). |
+| Evidence | The alarm record and the fields read, in `{evidence_store}`. |
+
+An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
+
+## Decision table
+
+| Alarm | Severity | Means | Read first | Procedure |
+| --- | --- | --- | --- | --- |
+| `replacement-exhausted` | page | An active volume is lost at the last generation a replacement can activate (`ShardState::ReplacementExhausted`). | the shard row's `state`, `zones.budgets.generation` | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
+| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. The shard's class reads `blocked`; while its record is at `E = 0` it reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. |
+| `retention-damage` | ticket | The warm load's account names a first damage of the checkpoint slot, at its commit or when it ended after its stage (once per tenure). | `entries.retention` | Observation; escalate to `{escalation_owner}` with the counts. |
+| `chain-at-cap` | ticket | The last accepted shard record retains `MAX_CHAIN` (4) ancestry suffixes. | `entries.pressure.ancestry` | Observation; the next checkpoint publication shortens it (`publication-stuck` if it does not). |
+| `first-hit-slow` | ticket | The first complete read at live came more than 30 s after the tenure's attach (assumed number, once per tenure). | `entries.times` | Observation. |
+| `suffix-backlog-full` | ticket | The tenure's suffix blocks not yet durable reach the queue's bound: their delta writes to the device lag (a store outage refuses appends before the queue instead). | `entries.suffix.blocks`, `entries.suffix.flush_lag_us` | Observation. Compare the gauges across reports of this tenure; one full sample does not show a stall. A shard row that reads `VolumeImpaired`: [RB-hold-device](RB-hold-device.md#an-impaired-volume). Escalate to `{escalation_owner}` while the gauge stays full. |
+| `publication-stuck` | ticket | The tenure's suffix asks for a checkpoint publication on six reports in a row. | `entries.publication_due`, `entries.checkpoint_age_us` | Observation; a store outage is the usual cause: [RB-store-degraded](RB-store-degraded.md). |
+| `owner-attach-ended` | ticket | A shard record names an owner whose latest attach entry on the active volume reads ended or gone, whatever ended it. | `zones.owners_ended`, a count that names no shard. Naming the counted shards needs each shard record's owner and active volume and, on that volume's record, the owner's latest attach entry: the counted shards are those where it reads ended or gone ([reading a store record](README.md#reading-a-store-record)). The decoder of those records is `TBD - BLOCKS EXECUTION`, and the parked owner publishes no status, so until the decoder exists this row does not name its shards | Observation, whichever write named the owner: the records read the same after a planned transfer and after a takeover, so these reads do not show which it was. The owner's restart refuses `Local::Ended` and parks, and `need-fresh` fires beside this row while `E` is above 0 and no live standby is named (the section below). During a handoff the operator is running: [RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target). Until the decoder exists, stop at the count: record it with the `need-fresh` rows beside it, and escalate to `{escalation_owner}` while it stays above 0. |
+
+### Step G1: Read the alarm's series
+
+- **Effect:** READ-ONLY
+- **Precondition:** an entry point fired.
+- **Target proof:** the series the alarm names.
+- **Action:** read the field in the table's "Read first" column
+  ([reading a host report](README.md#reading-a-host-report),
+  [reading the reconciler status](README.md#reading-the-reconciler-status)).
+- **Expected invariant:** the field reads the value the row's condition names.
+- **Timeout:** none.
+- **Deviation:** the field no longer reads it: record it.
+- **Retry or reconcile:** read the next report.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the field and the record's sequence.
+
+### Step G2: Open the procedure
+
+- **Effect:** READ-ONLY
+- **Precondition:** step G1.
+- **Target proof:** the table's row of the alarm.
+- **Action:** open the procedure the row names.
+- **Expected invariant:** every action is that procedure's.
+- **Timeout:** none.
+- **Deviation:** the row reads "Observation": record the reading and escalate as it says.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the procedure opened.
+
+## Reading `owner-attach-ended` beside `need-fresh`
+
+The named owner of a shard whose attach of the active volume ended cannot restart: its restart refuses
+`Local::Ended`, and it parks and publishes no status. A planned transfer can commit to a target whose attach just
+ended, and a takeover leaves the same record: `transferred` and `taken_over` in `failover/flip.rs` both name the
+new owner, raise `E` by one and clear the standby. So the shard and volume records do not show which write named
+an owner whose attach has ended, and this guide routes the row by the state alone. In either case a third host
+recovers the shard through a fresh attach and takeover; its cost is the whole host's health bit
+([RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target)). No row names the parked owner. `owner-attach-ended`
+fires for its shard, and `need-fresh` fires beside it while `E` is above 0 and the record names no live standby,
+since `need_of` counts an owner whose attach is not live as lost (`failover/standbys.rs`). With a live named
+standby `need_of` returns no need, and only `owner-attach-ended` fires. At `E = 0` it returns no need either: a
+newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
+`owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no
+recovery for that shard: escalate to `{escalation_owner}` with the count and the `Initial` rows.

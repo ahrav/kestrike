@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
-| Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. |
-| Applies to / excludes | A restart or takeover that refused and holds or parks, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host and an owner that stalls while its health bit reads true. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
+| Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, or the next incarnation's restart. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. |
+| Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would release a hold, retire a volume or create one: those are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals. |
 | Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation. |
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of an owner process. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED among the classified steps (the stop of a stalled owner, step T2, moves every shard its host owns that names a standby on another host, and no step returns a committed takeover); the effects of steps U2 and X2 read `TBD - BLOCKS EXECUTION` |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED among the classified steps (the stop of an owner process, steps T2 and V2, can move every shard its host owns that names a standby on another host, and no step returns a committed takeover); the effects of steps U2, X2 and N2 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the stop step. |
-| Verification | Read on the owner entry of step 2, since a parked owner's shard row can read `Protected` with no blocker. A path that recovers: the entry no longer reads the refusal or withdrawal step 2 read, and the entry of the owner the shard record names reads `serving` on a later host report; for a stall, `entries.served` also rises over `{stall_window}`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, in a step or in a section's text: the entry still reads the check or withdrawal step 2 read, or the stalled counters of step T1, the shard record and the volume record read as before, and the escalation is acknowledged. |
-| Escalation | `{escalation_owner}` |
-| Entry points | `shard-blocked` and `recovery-stuck` (ticket, this slug); `hold-no-holder` (page, `RB-hold-no-holder`); `hold-store` (page, `RB-hold-store`); `suffix-only` (page, `RB-suffix-only`); the blocker `RecordedHolderHold` in `status.json`. No alarm row opens the stall section (steps T1 and T2): a flat `entries.served` on fresh reports shows it, and an alarm row or a monitor for it, with its window, is a condition of activation ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)). |
+| Verification | Read on the owner entry of step 2, since a parked owner's shard row can read `Protected` with no blocker. A path that recovers: the entry no longer reads the refusal or withdrawal step 2 read, and the entry of the owner the shard record names reads `serving` on a later host report; for a stall, `entries.served` also rises over `{stall_window}`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, in a step or in a section's text: the entry still reads the check or withdrawal step 2 read, or the stalled counters of step T1, the shard record and the volume record read as before, and the escalation is acknowledged. A host that serves below the record's tenure (steps V1 and V2): `zones.stale_serving` no longer counts the pair, and the host part's `health` is read after `RESTART_GRACE_US` has passed since the stop; where step V2 ends at its act marked `TBD - BLOCKS EXECUTION`, the pair still reads as step V1 read it and the escalation is acknowledged. A host that suspects itself (steps N1 and N2): `detector.self_suspect_us`, `detector.peers` and the shard rows whose blocker reads `SelfSuspect` are read, and the escalation to `{escalation_network}` is acknowledged. A tenure withdrawn on an unverified registrant (step L1): the entry reads `entries.flip` true and `retirement-requested` pages, or it no longer reads `unverified` and the owner the shard record names reads `serving` on a later report, or the escalation at the timeout is acknowledged. A tenure withdrawn with no flip request and no hold (step W1): the entry reads `entries.flip` true and `retirement-requested` pages, or `entries.ended` reads `deposed` or `rerun` and the owner the shard record names reads `serving` on a later report, or the escalation at the timeout is acknowledged. A lost owner whose standby cannot gather a quorum (steps Q1 and Q2): the shard row no longer reads `QuorumUnreachable`, or the escalation is acknowledged. |
+| Escalation | `{escalation_owner}`; `{escalation_network}` for a host that suspects itself. |
+| Entry points | `shard-blocked` and `recovery-stuck` (ticket, this slug); `stale-serving` and `self-suspect-host` (page, through the ownership and network guides); `registrant-foreign` with `entries.withdrawal` `unverified` (page) and `withdrawn-unverified` (ticket), through the ownership guide; `registrant-foreign` with `entries.flip` false and any other withdrawal that holds nothing (page), through the ownership guide; `hold-no-holder` (page, `RB-hold-no-holder`); `hold-store` (page, `RB-hold-store`); `suffix-only` (page, `RB-suffix-only`); `quorum-unreachable` (page, `RB-quorum-unreachable`); the blocker `RecordedHolderHold` in `status.json`. No alarm row opens the stall section (steps T1 and T2): a flat `entries.served` on fresh reports shows it, and an alarm row or a monitor for it, with its window, is a condition of activation ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)). |
 | Evidence | The host report entries, the `status.json` rows and the shard record read, in `{evidence_store}`. |
 
 The recorded-holder exits below rest on the restart's lineage arm (`failover/restart.rs`, `Check::Lineage`). The
@@ -102,7 +102,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   | --- | --- | --- |
   | none, with `entries.withdrawal` `unheld` and `entries.flip` false | | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | none, with `entries.withdrawal` `recorded-holder` | | [Recorded holder](#a-recorded-holder-hold) |
-  | none, with `entries.withdrawal` `unverified` | | The ownership guide `RB-route-ownership`, row `withdrawn-unverified`: a lapsed registrant deferral withdrew the tenure with no flip request. |
+  | none, with `entries.withdrawal` `unverified` | | [Unverified registrant](#a-tenure-withdrawn-on-an-unverified-registrant) |
   | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: escalate to `{escalation_owner}` with `entries.load_refusal`. |
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
@@ -193,7 +193,9 @@ acknowledged bump (NoEpochReuse).
     that principal's denied calls is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}` with the record
     and the class.
   - `regression`, `namespace`, `log` and `withdrawn`: the host's store client withdrew; read the host's
-    `entries.watermark` and the store route's rows (`store-regression`, `store-instance-change`).
+    `entries.watermark` and the store route's rows (`store-regression`, `store-instance-change`). Where
+    `entries.watermark` names `log`, follow
+    [RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log).
   - `absent` (no record under the key), `codec` (the bytes do not decode), `stale` (the record moved off the
     read), `successor` (the value to write breaks a record rule; no request was made), `flip` (the read value admits
     no flip; no request was made) and `attempts-exhausted` (`E` at `ATTEMPTS_MAX`, or a planned transfer at
@@ -284,6 +286,98 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report sequence and the record reads.
+
+## A tenure withdrawn on an unverified registrant
+
+`registrant-foreign` (page) and `withdrawn-unverified` (ticket), from the ownership guide: a registrant's deferral
+lapsed and the owner stopped serving with no flip request (`entries.withdrawal` `unverified`, `entries.flip` false;
+LAPSE-UNVERIFIED in `failover/serving.rs`). The owner's process keeps running and keeps its periodic Report, and
+the owner's poll judges the lapsed pair (`failover/poll.rs`). The shard is not served while the judgment is open.
+It ends in one of three ways (`withdrawn` in `host/serve.rs`):
+
+- The poll retires the volume: a Report inside its window lists the pair and a volume record read after it does
+  not admit the pair. The entry reads `entries.flip` true, and `retirement-requested` pages
+  ([RB-retirement](RB-retirement.md)).
+- The lapse verifies: the shard record names the tenure beside a volume record that admits every deferred pair,
+  or a conclusive Report in the window lists none of them. The incarnation ends `Rerun::Withdrawn`, and the next
+  one runs the same-host restart.
+- A later tenure shows: the process ends `Deposed`, and there is nothing to do.
+
+### Step L1: Watch the poll's judgment
+
+- **Effect:** READ-ONLY
+- **Precondition:** the owner's entry reads `entries.withdrawal` `unverified` with `entries.flip` false.
+- **Target proof:** the host, shard and volume of that entry.
+- **Action:** read `entries.withdrawal`, `entries.flip`, `entries.registrants`, `entries.serving` and
+  `entries.ended` of the entry on each report ([reading a host report](README.md#reading-a-host-report)), and the
+  shard record's `(g, owner, E)` across reads ([reading a store record](README.md#reading-a-store-record)). The
+  command that decodes the record reads `TBD - BLOCKS EXECUTION`; until it exists, a later tenure shows as
+  `entries.ended` `deposed`, or as an entry of the shard in a fresh report, this host's own included, that reads
+  `serving` at a later `entries.tenure`.
+- **Expected invariant:** the entry requests no flip and serves nothing until one of the three ends above; the
+  volume stays, and no step of an operator changes the registrants.
+- **Timeout:** 30 reports of `unverified`, the window of `withdrawn-unverified` (an assumed number of the alarm
+  catalog).
+- **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The entry reads a recovery check
+  after its rerun: return to step 3. `entries.ended` reads `deposed`, or a later tenure serves: the third end; the
+  entry can keep `unverified` and `entries.flip` false, and the poll's judgment is over. Stop when a fresh entry of
+  the shard reads `serving` at the later tenure; when none does past the timeout, begin this procedure again at step 1
+  for the shard. The withdrawal stays `unverified` past the timeout with neither: the poll needs a Report inside its
+  window and a volume-record read after it, so a store that fails those reads keeps the judgment open
+  (`entries.store`); escalate to `{escalation_owner}` with the entries and the record.
+- **Retry or reconcile:** none for the operator.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the report sequence and the record reads.
+
+## A tenure withdrawn with no flip request and no hold
+
+`registrant-foreign` (page), from the ownership guide, with `entries.flip` false and an `entries.withdrawal` other
+than `recorded-holder`, `unheld` and `unverified`. `entries.registrants` is the judgment of the last evaluated
+Report, and the entry keeps it across a withdrawal it does not explain (CLOSED-LABELS in `failover/report.rs`).
+The tenure holds no flip request: its cause requests none (`requests_flip` in `failover/serving.rs`), or a
+successor observation or a planned exit closed the flip first. It ends at its next serving turn by the rows of
+`ended` in `host/serve.rs`. `entries.hold` and `entries.withdrawal` tell the cases apart:
+
+- `entries.withdrawal` `conflict` or `preempt-aborted` with `entries.hold` `pending`: a deposing command status
+  withdrew the tenure, and the Report that judges its holder is owed (STATUS-REJUDGE). When that Report shows a
+  foreign holder while the flip is open, the entry reads `entries.flip` true and `retirement-requested` pages
+  ([RB-retirement](RB-retirement.md)). Otherwise the incarnation ends as a rerun, and the first Report of the
+  next incarnation's same-host restart judges the holder.
+- The same withdrawal with `entries.hold` `superseded`: a successor observation followed the status, and no
+  rejudge runs (`SupersededRequestsNoFlip`). The incarnation ends `deposed` when the observation named a later
+  tenure, and as a rerun otherwise.
+- `flipped`, `newer-fence` or `later-tenure`: the withdrawal itself observed a successor, with the same two ends.
+- `planned`: a planned exit withdrew the tenure and keeps the volume for the shard's next tenure; the exit's own
+  rows ticket (`exit-restarting`, `exit-stuck`), and [RB-handoff](RB-handoff.md#step-3-watch-the-exit) watches
+  it.
+- Any other label with `entries.flip` false: the incarnation ends `deposed` when one of its causes named a later
+  tenure, and as a rerun otherwise.
+
+### Step W1: Read how the withdrawn tenure ends
+
+- **Effect:** READ-ONLY
+- **Precondition:** the owner's entry reads `entries.registrants` `foreign-holder` or `foreign-registrant`,
+  `entries.flip` false and an `entries.withdrawal` other than `recorded-holder`, `unheld` and `unverified`.
+- **Target proof:** the host, shard and volume of that entry.
+- **Action:** read `entries.hold`, `entries.withdrawal`, `entries.flip`, `entries.ended` and `entries.recovery`
+  of the entry on each report ([reading a host report](README.md#reading-a-host-report)), and whether a fresh
+  report, this host's own included, holds an entry of the shard that reads `entries.serving` `serving` at a later
+  `entries.tenure`: a flip can name this host's spare, so the successor's entry can stand in the same report.
+- **Expected invariant:** one of three holds within the timeout. The entry reads `entries.flip` true. Or
+  `entries.ended` reads `deposed`, and a fresh report holds an entry of the shard that reads `serving` at a
+  later tenure. Or `entries.ended` reads `rerun` and `entries.recovery.kind` reads `restart`: the next
+  incarnation runs the same-host restart, whose first Report judges the holder.
+- **Timeout:** `{recovery_wait}`.
+- **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The restart refuses:
+  return to step 2 and take its check through step 3. `entries.withdrawal` reads `planned`: follow
+  [RB-handoff](RB-handoff.md#step-3-watch-the-exit). `entries.ended` reads `deposed` and no fresh report holds
+  an entry of the shard that reads `serving` at a later tenure past the timeout: the successor holds, parks or
+  has not started; begin this procedure again at step 1 for the shard, whose record now names the successor, and
+  route it by that owner's entry. The entry keeps the withdrawal with `entries.flip` false and no `entries.ended`
+  past the timeout: escalate to `{escalation_owner}` with the entries.
+- **Retry or reconcile:** none for the operator.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the report sequence.
 
 ## A held owner on a live host
 
@@ -423,3 +517,176 @@ safety", `failover/restart.rs`). Escalate to `{escalation_owner}` with the entry
 its standby wait and records no recovery status (`host/recover.rs`). No row fires. The detector nominates the
 standby again while the owner stays failed. No decision names an operator exit for a stopped takeover: any
 operator step reads `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` when the stops repeat.
+
+## A host that serves below the record's tenure
+
+`stale-serving` (page, from the ownership guide) counts a host whose fresh report reads serving for a shard at a
+tenure below the shard record's `(g, 2E)` for longer than the fresh window (STALE-SERVING in
+`failover/report/status/build.rs`), so a predecessor's last report from before a takeover or a restart ages out
+first. A serving tenure withdraws when its own shard read shows another `(g, owner, E)` (`Cause::Flipped` in
+`failover/serving.rs`; `entries.withdrawal` reads `flipped`); a host that keeps reporting serving has not read the
+record since.
+
+### Step V1: Compare the host with the record
+
+- **Effect:** READ-ONLY
+- **Precondition:** `zones.stale_serving` above 0.
+- **Target proof:** each stale pair of host and shard, found from the reports: the sealed status gives the zone's
+  count and `stale_oldest_us`, and neither it nor `status.json` names a host or a shard. A pair is a host entry
+  that reads `entries.serving` `serving` with an `entries.tenure` `(g, a)` below the `(g, 2E)` of the shard record
+  of its `entries.shard` ([reading a store record](README.md#reading-a-store-record)): a lower `g`, or the same `g`
+  and a lower `a`. The command that decodes the record reads `TBD - BLOCKS EXECUTION`. Until it exists, the
+  reports show a pair only where fresh reports, one or two, hold `serving` entries of one shard at different
+  tenures: the lower one is stale. One host's report holds both entries when a flip named that host's spare. A
+  pair with no such second entry stays unfound, and the Deviation's escalation applies.
+- **Action:** take the hosts the directory lists for the zone, a retired host included (the command that lists
+  them under the read role: `TBD - BLOCKS EXECUTION`; the directory file is unreadable to it), and keep those
+  whose report advanced within the fresh window ([reading a host report](README.md#reading-a-host-report)). On
+  each, list the entries that read `entries.serving` `serving`; read the shard record of each and compare the
+  tenures. For each pair found, read the host's `entries.serving`, `entries.store` and `entries.withdrawal` over
+  several reports; read `stale_oldest_us` in the sealed status.
+- **Expected invariant:** at least `zones.stale_serving` pairs, since a pair counts only after the loop has seen
+  it for longer than the fresh window. For each pair the record names a later generation, another owner or a
+  later `E`. A flip writes `g + 1` with `E = 0` and the spare's host as owner (`flipped` in `failover/flip.rs`),
+  which can be the host that owned the earlier generation, so a pair at the earlier generation is stale under
+  the same owner. The host's store reads fail or lag.
+- **Timeout:** `{stale_wait}`.
+- **Deviation:** the host withdraws on its next report: the condition ended; record it. No pair is found while the
+  next status still counts one: escalate to `{escalation_owner}` with the status and the reports read.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the record and the entries.
+
+### Step V2: Stop the stale process
+
+- **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
+- **Precondition:** step V1 holds past `{stale_wait}`; `{approver}`, not the requester, agrees.
+- **Target proof:** for one pair of step V1, a shard-record read and a host report, both issued right before the
+  stop, show the host's entry still serving the same volume at the tenure step V1 recorded, below the record's
+  `(g, 2E)`; the stop addresses that incarnation only. If the entry withdrew, changed tenure or volume, or the
+  stop cannot be bound to that incarnation apart from a newer one on the host, do not stop; return to step V1.
+  List the other shards the host owns whose records name a standby on another host. The host agent judges the
+  stopped process by its own last synced record (HOST-HEALTH in `host/agent.rs`): while that record names the host
+  owner of the volume and a standby on another host, the stop can turn the host-wide health bit false and move the
+  listed shards. The agent's record can read so when the shard record still names this host owner at a later `E`,
+  and when the shard record names another owner or a later generation while the agent's sync is behind it, as the
+  host's reads are in step V1. The host report holds no field of the agent's last synced records, so treat every
+  stop as this case. Abort when the list holds more than `{stall_stop_max}` shards or a shard whose standby is not
+  live: do not stop; escalate to `{escalation_owner}`.
+- **Action:** stop the host's owner process for that shard: `TBD - BLOCKS EXECUTION` (no owner process or
+  supervisor ships on this tree). A stop request ends the process `Exit::Stopped` after the turn's own status
+  publication, and its teardown publishes nothing (`serve` and `teardown` in `host/serve.rs`), so the agent keeps
+  the stopped process's last status, which reads `serving` for the process this step stops. Its next incarnation
+  reads its role from the records: a host the record names standby or in no role enters the standby wait, a host
+  the record still names owner at a later `E` runs the same-host restart, and a process whose volume a flip left
+  behind at the earlier generation reads that volume retired and ends (`Role::Retired` in `host/recover.rs`). In
+  the case the target proof names, the health bit reads false once that last status is older than
+  `RESTART_GRACE_US` (60 s, `healthy` in `host/agent.rs`) and no next incarnation has published a status of that
+  volume, or as soon as the next incarnation's restart reports a hold. The standbys then take the listed shards
+  over as in [a held owner on a live host](#a-held-owner-on-a-live-host).
+- **Expected invariant:** `stale-serving` falls to 0 for the host and shard; at most one takeover per nomination;
+  the volume stays. While the host part's `health` reads `healthy`, the owners of the host's other shards keep
+  serving.
+- **Timeout:** `RESTART_GRACE_US` plus `{takeover_wait}` for every stop: `health` can read `healthy` until the
+  grace has passed and fall after it. A reported hold can turn it `unhealthy` before the grace ends.
+- **Deviation:** `stale-serving` stays above 0: escalate to `{escalation_owner}`. `health` reads `unhealthy` and
+  no takeover follows: follow step H1's deviation.
+- **Retry or reconcile:** do not repeat the stop on another host.
+- **Rollback or roll-forward:** none. A committed takeover names the standby owner at `E + 1` with no standby
+  (`taken_over` in `failover/flip.rs`), and restarting the stopped process returns none of it. Roll forward: the
+  host's next incarnation reads its role from the records; a host the record no longer names owner takes no tenure.
+- **Evidence:** both persons, the list of affected shards, the host part's `health` read after
+  `RESTART_GRACE_US` has passed since the stop, the record before and after.
+
+## A lost owner whose standby cannot gather a quorum
+
+`quorum-unreachable` (page, slug `RB-quorum-unreachable`): a shard row reads `Protected` with the blocker
+`QuorumUnreachable`. The loop reads the shard's owner lost, and the hosts its named standby can draw probers from
+stand in fewer than two partitions (QUORUM-PREMISE in `failover/zone_loop/plan.rs`; `QUORUM_MIN` is 2). The
+possible probers are the hosts outside the owner's partition, other than the owner and the standby, that do not
+read lost; a retired host whose instance still runs counts as one. Every valid quorum counts at least two
+partitions, so the standby gathers fresh replies from fewer partitions than any quorum counts, and a nomination
+can form only from votes it already holds within their lifetime. The blocker names the condition: the loop plans
+no step for it and moves no ownership. The premise is the loop's view of the directory and the host evidence; it
+reads neither the configured quorum, the agent's probe keys, its accepted placement nor the votes it holds. A
+standby that suspects itself reads `SelfSuspect` ahead of this blocker
+([a host that suspects itself](#a-host-that-suspects-itself)).
+
+### Step Q1: Read the premise
+
+- **Effect:** READ-ONLY
+- **Precondition:** a shard row reads `Protected` with the blocker `QuorumUnreachable`.
+- **Target proof:** the shard, named by its row.
+- **Action:** read the shard's row and `verdicts` in `status.json` on later ticks
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). The zone's hosts and their
+  partitions are the directory's; the command that lists them under the read role reads
+  `TBD - BLOCKS EXECUTION`, since the directory file is unreadable to it.
+- **Expected invariant:** while the blocker stands, the loop plans no step for the shard and the record keeps
+  naming the lost owner. The blocker fences nothing.
+- **Timeout:** `{recovery_wait}`.
+- **Deviation:** the row no longer reads the blocker: a possible prober returned or the owner no longer reads
+  lost; record it, and route what the row reads next through step 3. The row reads `SelfSuspect`: follow
+  [a host that suspects itself](#a-host-that-suspects-itself). The blocker stands past the timeout: go to step
+  Q2.
+- **Retry or reconcile:** read the next document.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the rows and the verdict counts.
+
+### Step Q2: Restore the standby's probers
+
+- **Effect:** `TBD - BLOCKS EXECUTION`
+- **Precondition:** step Q1, with the blocker standing past its timeout.
+- **Target proof:** the zone's hosts and their partitions.
+- **Action:** `TBD - BLOCKS EXECUTION`. The remedy is open because the loop plans no step for this blocker and
+  restoring probers is the work of the host procedures: no command of this procedure moves the shard or gives the
+  standby a prober. The probers return when hosts of other partitions run again
+  ([RB-host-replacement](RB-host-replacement.md) for one host, [RB-zone-return](RB-zone-return.md) for hosts that
+  stopped together); choosing between them needs the directory's partitions, whose read is blocked. Escalate to
+  `{escalation_owner}` with step Q1's evidence.
+- **Expected invariant:** ownership stays as the records name it.
+- **Timeout:** none.
+- **Deviation:** none.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the escalation record.
+
+## A host that suspects itself
+
+`self-suspect-host` (page, from the network guide): at least `self_suspect` peers held a suspicion at one tick with
+no veto and no fresh declared reading, so the host suspects itself for the arbiter's dwell, publishes no
+nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). The
+shards it stands by for keep their owners; a failed owner among them gets no takeover from this host while the
+suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a shard.
+
+### Step N1: Read the suspicion and its reach
+
+- **Effect:** READ-ONLY
+- **Precondition:** `detector.self_suspect_us` above 0.
+- **Target proof:** the host part of the alarm's host.
+- **Action:** read `detector.peers`. Read the shard rows whose `blocker` is `SelfSuspect`, and keep those whose
+  shard record names the alarm's host as standby ([reading a store record](README.md#reading-a-store-record)):
+  the plan sets the blocker for the standby the record names (`host_side` in `zone_loop/plan.rs`), and the row
+  does not name that host, so the shards of another standby that suspects itself read the same. The command that
+  decodes the record reads `TBD - BLOCKS EXECUTION`: until it exists, keep every `SelfSuspect` row as possibly
+  this host's, and say in the escalation that the reach is the unfiltered rows.
+- **Expected invariant:** no takeover from the host while the dwell lasts.
+- **Timeout:** the arbiter's dwell.
+- **Deviation:** a shard with a failed owner reads `SelfSuspect` past the dwell: escalate to `{escalation_network}`
+  with the host's partition.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the fields.
+
+### Step N2: Repair the network
+
+- **Effect:** `TBD - BLOCKS EXECUTION`
+- **Precondition:** step N1.
+- **Target proof:** the host's partition and zone.
+- **Action:** `TBD - BLOCKS EXECUTION`: no code consumes the host's repair demand, and the network repair is
+  outside this repository. Escalate to `{escalation_network}`.
+- **Expected invariant:** ownership stays as the records name it.
+- **Timeout:** none.
+- **Deviation:** none.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the escalation record.

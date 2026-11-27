@@ -79,8 +79,8 @@ commit shape only. One file may serve several slugs, one entry each, and entries
 fields. A byte change of the file or of an action's source after its digest was recorded reads STALE. The alarm catalog
 is {rows: [...]}, each row carrying `id`, `severity` (page or ticket), `runbook` (a SLUG, the id of its runbook's index
 entry) and, when stated, `basis` (an object from each number of the row to the label of its basis; any other value but
-null is refused). An entry's `alarms` are exactly the rows whose `runbook` is its id, and a row whose `runbook` names no
-index entry is an open item of the `runbooks` gate.
+null is refused). An entry's `alarms` are exactly the rows whose `runbook` is its id. A paging row whose `runbook`
+names no index entry is refused, and a ticket row whose `runbook` names none is an open item of the `runbooks` gate.
 
 The game-day catalog `verification/readiness/gamedays.json` is {catalog, version, run_rule, budgets, entries}.
 `run_rule` is the text every run obeys. Its budgets are BUDGETS in order with the units it fixes, each {unit, meaning,
@@ -187,7 +187,7 @@ no grade, so an item with a source may still hold no evidence); each index entry
 differ from `verified_sha256`; and the alarm cross-check, `skipped` while the alarm catalog is absent. Under
 `evidence-age` each item with a null `max_age_days` reads POLICY UNDEFINED, under `authority` each null role, launch and
 risk naming one role, and each not-applicable item with no approver are open, and under `runbooks` each DRAFT, STALE or
-VERIFIED WITH LIMITATIONS entry (with its limitations) and each catalog row with no entry is open, as is an index with
+VERIFIED WITH LIMITATIONS entry (with its limitations) and each ticket row with no entry is open, as is an index with
 no entry, an absent catalog, a present catalog with a null pin and a catalog with no row. Under `gamedays` each
 package's TBD prerequisites, null budgets and a tabletop's empty `runbooks` block it; under `budgets` each null budget
 is open, as is a null game-day catalog pin and an absent catalog; the report lists each package's mode, kind, digest
@@ -1233,8 +1233,11 @@ def check_runbooks(record, ctx, alarms):
             reasons.append("pin alarms_sha256 is null, so the rows these entries answer are unpinned")
         if not alarms:
             reasons.append("the alarm catalog holds no row")
-        reasons += [f"{r['severity']} alarm {a} names runbook {r['runbook']}, which has no index entry"
-                    for a, r in alarms.items() if r["runbook"] not in statuses]
+        missing = [(r["severity"], f"{r['severity']} alarm {a} names runbook {r['runbook']}, which has no index entry")
+                   for a, r in alarms.items() if r["runbook"] not in statuses]
+        need_index(all(severity != "page" for severity, _ in missing),
+                   "; ".join(why for severity, why in missing if severity == "page"))
+        reasons += [why for _, why in missing]
         cross_check = f"checked: {len(alarms)} alarm rows against {len(entries)} index entries"
     return statuses, cross_check, {"runbooks": reasons}
 

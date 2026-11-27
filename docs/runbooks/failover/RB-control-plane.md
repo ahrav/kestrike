@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
-| Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was. |
-| Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, and a reconciler service that stopped or stopped publishing. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
+| Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
+| Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
-| Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`. |
-| Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration or the directory file in step 3. |
-| Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration or the directory file in step 3) |
-| Execution ownership | `{oncall}` executes. |
-| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. |
-| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service. |
-| Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`). |
+| Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, or send a mutating provider call by hand. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration or the directory file in step 3; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
+| Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration or the directory file in step 3); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
+| Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
+| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. A refused report (steps F1 and F2): the host's next report is accepted and `zones.events.refused.tag` stands still; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. |
+| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag. |
+| Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. |
 
 ## What the code does
@@ -187,3 +187,42 @@ clock. Keep `tick_us`, plus the tick's own duration and the collection delay, be
 step back across a restart, a verifier can refuse the new run's statuses as `Duplicate` until a new seal carries a
 stamp above the lowest it kept; correct the clock against a trusted source and keep the verifier's replay state
 ([the reconciler guide](../../agents/reconciler.md#status-output)).
+
+## A report the reconciler refused
+
+`report-forged` (page, from the telemetry guide): the loop refused a host report whose tag failed under the report
+key the directory holds for the report's host (`failover/report.rs`, `Reader::accept`). The cause is a key the
+directory and the host disagree on, after a key change on one side, or a report the host's key did not seal.
+
+### Step F1: Compare the keys
+
+- **Effect:** READ-ONLY
+- **Precondition:** `zones.events.refused.tag` rose.
+- **Target proof:** the host whose report was refused: `TBD - BLOCKS EXECUTION` (no output names the host of a
+  refused report; the sealed status carries only the count).
+- **Action:** compare the host's entry in `report_keys` of `{directory_file}` with the key the host derives
+  (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
+  key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
+  the tag check and `report-forged` cannot fire from the service.
+- **Expected invariant:** a refused report changes no state of the loop.
+- **Timeout:** none.
+- **Deviation:** the keys agree: treat the report as forged; escalate to `{escalation_security}`.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the directory versions and the journal line.
+
+### Step F2: Correct the directory key
+
+- **Effect:** REVERSIBLE, TWO-PERSON-REQUIRED
+- **Precondition:** step F1 found the directory's key stale; `{approver}` agrees.
+- **Target proof:** the host number and its current key from `{key_custodian}`, and the proof
+  [editing the directory file](README.md#editing-the-directory-file) asks.
+- **Action:** `TBD - BLOCKS EXECUTION` while step F1 cannot compare the keys. Once it can: write the host's key into
+  `report_keys` as [editing the directory file](README.md#editing-the-directory-file) states. The loop forgets the
+  report state of each host whose report key changed.
+- **Expected invariant:** the next report of the host is accepted.
+- **Timeout:** one report period.
+- **Deviation:** refused again: escalate to `{escalation_security}`.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** the previous key at a raised version.
+- **Evidence:** both version numbers and a SHA-256 of each key, never the key.
