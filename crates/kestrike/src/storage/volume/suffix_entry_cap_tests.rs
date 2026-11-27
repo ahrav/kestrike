@@ -67,7 +67,8 @@
 //! The first tenure's fills during its first pass follow the comment in `Storage::cut_intact`: a published proof
 //! makes the membership recoverable, so a fill acknowledged while the pass is in flight is in the checkpoint that
 //! publishes or the pass does not publish. Once an unrecorded change released a pass, a replacement pass holds the
-//! suffix required, so a fill attempted while it is in flight refuses `History` before its acknowledgment.
+//! suffix required, so a fill or an invalidation attempted while it is in flight refuses `History` before its
+//! acknowledgment.
 
 use super::super::sim_tests::{PREFIX, storage, storage_of};
 use super::super::tests::{live, tick};
@@ -99,8 +100,8 @@ use crate::storage::volume_fixture::{
     Device, MEDIA, arena_with, attach_under, bootstrap, fenced, read_back,
 };
 use crate::storage::{
-    CaptureError, FillPublishError, MetadataOutcome, ReadStatus, ServingAuthority, Storage,
-    WarmSource, WorkBudget,
+    CaptureError, FillPublishError, InvalidateError, MetadataOutcome, ReadStatus, ServingAuthority,
+    Storage, WarmSource, WorkBudget,
 };
 
 thread_local! {
@@ -848,9 +849,10 @@ fn a_fill_past_the_entry_cap_during_the_first_pass_leaves_no_pass_that_omits_it(
     );
 }
 
-/// Once a fill during the first pass released it, the replacement pass holds the suffix required: a fill attempted
-/// while it is in flight refuses `History` before its acknowledgment, the pass publishes, and once the suffix opens
-/// the next fill is acknowledged through it. The successor serves every acknowledged key.
+/// Once a fill during the first pass released it, the replacement pass holds the suffix required: a fill and an
+/// invalidation attempted while it is in flight each refuse `History` before their acknowledgment, the invalidated
+/// entry stays, the pass publishes, and once the suffix opens the next fill is acknowledged through it. The
+/// successor serves every acknowledged key.
 #[test]
 fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
     let storage = storage(1);
@@ -880,6 +882,17 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
     );
     let counter = replaced(&storage, first);
     let during = attempted(&storage, &mut dev, 3);
+    let removal = storage
+        .invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20))
+        .map(|done| done.removed.is_some());
+    let mut reader = storage.register().expect("premise: a reader registers");
+    let kept = lookup(&mut reader, &key(1), 4).is_ok();
+    drop(reader);
+    assert_eq!(
+        (removal, kept),
+        (Err(InvalidateError::History), true),
+        "the replacement pass refuses the invalidation of key 1 before its acknowledgment and keeps its entry"
+    );
     let committed = publish_pass(
         &storage,
         &mut dev,

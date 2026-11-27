@@ -2716,6 +2716,8 @@
         "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_tick_submit_that_found_it_full",
         "storage::volume::read_share_tests::a_read_admitted_after_the_share_frees_waits_behind_a_hand_off_submit_that_found_it_full",
         "storage::volume::read_share_tests::a_hand_off_retry_that_found_the_share_with_room_defers_no_newcomer",
+        "storage::volume::read_share_tests::a_retried_grant_whose_command_ahead_submits_defers_no_newcomer",
+        "storage::volume::read_share_tests::a_retried_grant_whose_command_ahead_is_refused_with_room_defers_no_newcomer",
         "storage::volume::read_share_tests::a_read_admitted_after_a_spent_submit_burst_waits_behind_the_read_the_burst_left_waiting",
         "storage::volume::read_share_tests::a_waiting_read_refused_with_room_in_the_share_submits_while_a_read_is_admitted_at_each_freed_command",
         "storage::volume::read_share_tests::a_read_first_refused_with_room_in_the_share_submits_while_a_read_is_admitted_at_each_freed_command",

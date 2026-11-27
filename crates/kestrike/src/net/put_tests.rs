@@ -10151,6 +10151,61 @@ fn a_receive_refused_for_an_empty_pool_for_the_peer_below_its_share_ends_the_len
     );
 }
 
+/// The write-command rule of the PUT core's module documentation, for a
+/// buffer wait at the end of an extent's first segment: a receive that
+/// copies to that end, which submits nothing until the extent's payload is
+/// complete, and finds no buffer for the next segment returns the bytes it
+/// took with no write command, and the next turn lends nothing. Two fill
+/// records give the scene four receive-write buffers. Peer 1's first four
+/// fragments leave its first segment staged, its second submitted and its
+/// third receiving, three buffers. Peer 0's upload of two fragments primes
+/// with the fourth and, in the second poll, copies to the end of its first
+/// segment inside its second fragment.
+#[test]
+fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lending() {
+    let at = request(1, 1);
+    let storage = crate::storage::owner_fixture::storage_filling(4, 2);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let large = payload(6 * FRAGMENT_LEN as usize, 43);
+        let small = payload(2 * FRAGMENT_LEN as usize, 44);
+        let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
+        let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
+        for index in 0..4 {
+            let (header, body) = scene.fragment_from(1, at, borrower, 5, &large, index);
+            scene.inject_edited(1, &header, &body, |_| {});
+        }
+        scene.polls(1);
+        assert_eq!(
+            (written_by(&scene, borrower).len(), scene.owner.put_lends()),
+            (1, true),
+            "premise: peer 1's first four fragments submitted one segment in a turn that lent"
+        );
+        for index in 0..2 {
+            let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        }
+        let waits = scene.owner.put_report().receive_waits;
+        scene.polls(1);
+        assert_eq!(
+            (
+                written_by(&scene, waiter).len(),
+                scene.owner.put_report().receive_waits - waits,
+                scene
+                    .owner
+                    .put_turn_copy_bytes()
+                    .is_multiple_of(FRAGMENT_LEN as usize),
+            ),
+            (0, 0, false),
+            "premise: peer 0's receive stopped inside its second fragment with no write command and no refused receive"
+        );
+        scene.polls(1);
+        assert!(
+            !scene.owner.put_lends(),
+            "the turn after peer 0's receive stopped for a buffer below its share lends nothing"
+        );
+    });
+}
+
 /// The write-command rule of the PUT core's module documentation: a turn in
 /// which a PUT with a write to submit, of a peer holding fewer commands than
 /// its share, finds no command it may take is followed by a turn that lends

@@ -1,6 +1,6 @@
 //! The read share: reads hold at most `read_commands` table slots concurrently, reads admitted past them wait under a kept grant for a slot, and the remaining slots stay available for writes.
 
-use super::super::device::PoolKind;
+use super::super::device::{PoolKind, RefusalReason, SubmitRefusal};
 use super::super::ledger::EngineBudget;
 use super::lifecycle_tests::{dones, step};
 use super::volume_tests::TestVolume;
@@ -542,6 +542,120 @@ fn a_read_admitted_after_the_share_frees_waits_behind_a_command_ahead_that_found
     );
     volume.poll_storage_prepared(0, &mut out);
     assert_eq!(volume.report().reads_submitted, submitted + 1);
+}
+
+/// A retried grant whose command ahead submits with room in the share leaves the waiting set and its share mark, so a read admitted after it submits in its own call.
+#[test]
+fn a_retried_grant_whose_command_ahead_submits_defers_no_newcomer() {
+    let storage = storage_shared_reading_ahead(4, 3);
+    let arena = arena_with(8, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let long = record(0, 0, 5 * CHUNK, SESSION, 1);
+    let shorts = [
+        record(40, 0, CHUNK, SESSION, 2),
+        record(50, 0, CHUNK, SESSION, 3),
+        record(60, 0, CHUNK, SESSION, 4),
+    ];
+    place(&storage, &control, &long);
+    for placed in &shorts {
+        place(&storage, &control, placed);
+    }
+    let op = volume.read_raw(&long.read, u64::MAX).expect("admitted");
+    control.hold(last_submitted(&control));
+    for placed in &shorts[..2] {
+        volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    }
+    assert!(
+        volume.share_full(),
+        "the long and two short reads hold every command"
+    );
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    assert_eq!(
+        (volume.report().reads_ahead, volume.waiting.shares(op.slot)),
+        (0, true),
+        "the command ahead waits for the share"
+    );
+    control.tick(8);
+    let out = Vec::with_capacity(16);
+    volume.poll_terminals(0, &out);
+    assert!(
+        !volume.share_full(),
+        "the short reads' terminals freed two commands"
+    );
+    assert_eq!(volume.grant_read(op), Ok(Grant::Merged));
+    assert_eq!(
+        (
+            volume.report().reads_ahead,
+            volume.share_full(),
+            volume.waiting.members()
+        ),
+        (1, false, 0),
+        "the retried grant submits its command ahead and leaves the waiting set"
+    );
+    let submitted = volume.report().reads_submitted;
+    let later = volume
+        .read_raw(&shorts[2].read, u64::MAX)
+        .expect("admitted");
+    assert_eq!(
+        (volume.report().reads_submitted, volume.waiting.members()),
+        (submitted + 1, 0),
+        "the later read {later:?} submits in its own call"
+    );
+}
+
+/// A retried grant whose command ahead the device refuses with room in the share keeps its grant in the waiting set and leaves the share subset, so a read admitted after it submits in its own call.
+#[test]
+fn a_retried_grant_whose_command_ahead_is_refused_with_room_defers_no_newcomer() {
+    let storage = storage_shared_reading_ahead(4, 3);
+    let arena = arena_with(8, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let long = record(0, 0, 5 * CHUNK, SESSION, 1);
+    let shorts = [
+        record(40, 0, CHUNK, SESSION, 2),
+        record(50, 0, CHUNK, SESSION, 3),
+        record(60, 0, CHUNK, SESSION, 4),
+    ];
+    place(&storage, &control, &long);
+    for placed in &shorts {
+        place(&storage, &control, placed);
+    }
+    let op = volume.read_raw(&long.read, u64::MAX).expect("admitted");
+    control.hold(last_submitted(&control));
+    for placed in &shorts[..2] {
+        volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    }
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    assert!(
+        volume.share_full() && volume.waiting.shares(op.slot),
+        "the command ahead waits for the share"
+    );
+    control.tick(8);
+    let out = Vec::with_capacity(16);
+    volume.poll_terminals(0, &out);
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    assert_eq!(volume.grant_read(op), Ok(Grant::Merged));
+    assert_eq!(
+        (
+            volume.report().reads_ahead,
+            volume.share_full(),
+            volume.waiting.members(),
+            volume.waiting.shares(op.slot)
+        ),
+        (0, false, 1, false),
+        "the refused command ahead found room in the share, so the read waits outside the share subset"
+    );
+    let submitted = volume.report().reads_submitted;
+    let later = volume
+        .read_raw(&shorts[2].read, u64::MAX)
+        .expect("admitted");
+    assert_eq!(
+        volume.report().reads_submitted,
+        submitted + 1,
+        "the later read {later:?} submits in its own call"
+    );
 }
 
 /// A kept grant whose read reaches its next command in a tick that finds every command of the share held waits for the share, so a read admitted after a terminal frees the share waits behind it.

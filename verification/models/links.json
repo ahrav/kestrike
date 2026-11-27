@@ -167,7 +167,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "34b37dc4c5b838201c1ba71c639b83f3b9e0e7f76469ae5dab4f4823797af697"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a49c7a5e7d6b81f7b3694f70fc6c01d01944863ac98b0f911f7ca49690bcc29b"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"}
@@ -290,7 +290,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RIssue",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn grant_read(&mut self, op: ReadOp) -> Result<Grant, ControlRefusal>", "digest": "5d41f0d05316df5f33bd88ae43f4827f50bc7a6cab7f2cc383a84e0a37184965"},
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn grant_read(&mut self, op: ReadOp) -> Result<Grant, ControlRefusal>", "digest": "110b89e1c84b79a865e9991db0b96103c7cd4af95db776a38502807a0c83db9d"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission", "digest": "399d9792ddb1aecc7cd19dbb10186c1b0ffbb46824032a02150ecd85f11eddf5"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub(super) fn can_read_ahead(&self, slot: u32) -> bool", "digest": "80dfd2366ec3e0f51c45910b4e78c10ebdaea173a72056a880bde000274aab5d"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn submit_next(&mut self, slot: u32) -> Submission", "digest": "264065b3596be774540dc2d699bd6f5b8d1484f55bd2791320c3a7b10f52cd42"}
