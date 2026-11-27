@@ -887,6 +887,10 @@ fn reads_standby(host: Host, volume: &VolumeRecord, shard: &ShardRecord) -> bool
 pub(super) type Returned =
     std::collections::BTreeMap<crate::storage::store::Key, crate::storage::store::Item>;
 
+/// The store version the last acknowledged `Committed` reply to a write of each key carried, by key.
+pub(super) type Written =
+    std::collections::BTreeMap<crate::storage::store::Key, crate::storage::store::Version>;
+
 /// Whether a device call that met `met`, the shard record's owner and standby (`None` for no decodable record of the
 /// shard), follows the committed takeover of `host`: the record names `host` owner with no standby, and `own`, the
 /// takeover period's last write of the shard record had an acknowledged `Committed` reply. A takeover write whose
@@ -952,9 +956,12 @@ impl<S: Store> Store for AckLogged<'_, S> {
 /// A store that keeps the first value a read of each key returned. A standby wait's client reads through it above
 /// the fault layer, so it holds the replies that client received, and a period's role read is its first read of each
 /// record: a later read of the same key in the period, such as `enroll_standby`'s, leaves the kept value as it is.
+/// It also keeps the store version of each key's last write that the store acknowledged as committed, as that reply
+/// carried it.
 pub(crate) struct Returning<S> {
     pub(crate) inner: S,
     pub(crate) returned: Rc<RefCell<Returned>>,
+    pub(crate) written: Rc<RefCell<Written>>,
 }
 
 impl<S: Store> Store for Returning<S> {
@@ -975,7 +982,11 @@ impl<S: Store> Store for Returning<S> {
         key: &crate::storage::store::Key,
         write: &crate::storage::store::Write,
     ) -> crate::storage::store::Outcome {
-        self.inner.write(key, write)
+        let outcome = self.inner.write(key, write);
+        if let crate::storage::store::Outcome::Committed(version) = outcome {
+            self.written.borrow_mut().insert(*key, version);
+        }
+        outcome
     }
 
     fn namespace(&self) -> crate::failover::records::Namespace {

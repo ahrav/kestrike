@@ -247,6 +247,9 @@ enum Phase {
 pub(crate) struct DegradedLog {
     pub(crate) planes: Vec<Plane>,
     pub(crate) windows: Vec<Window>,
+    /// Each episode's firing as the driver logged it when the trigger held (`Faults::firings`), the record a
+    /// window's firing round is judged against.
+    pub(crate) firings: Vec<super::faults::Firing>,
     pub(crate) ticks: Vec<Tick>,
     pub(crate) delayed: u32,
     pub(crate) charged: u64,

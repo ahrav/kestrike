@@ -2124,3 +2124,109 @@ fn drawn_store_windows_are_judged_against_their_drawn_kinds_and_targets() {
         assert_eq!(logged(target, None), Some(oracles::UNSCRIPTED), "{target}");
     }
 }
+
+/// A dependency-fault window is bound to the firing the driver logged when its episode's trigger held. A
+/// control-plane outage moved one round later with its heal and its zone's ticks, and a store outage moved one round
+/// later with its heal, each still match their scripted episode's zone or reach, action and length, and fail the
+/// unfired rule; so does each with its logged firing moved one round later too, since the hosts' log holds the
+/// episode's own round, and so does a logged firing whose read is not the one its episode's trigger gives.
+#[test]
+fn a_dependency_fault_window_is_bound_to_the_logged_firing_of_its_trigger() {
+    use super::faults::Read;
+    assert_eq!(
+        oracles::UNFIRED,
+        "a dependency-fault window fired in another round than the driver logged its episode's trigger holding"
+    );
+    let plane = run_shared(&Config::plane_outage(1)).expect("a run inside the limits");
+    assert_eq!(judged(&plane), None);
+    let (fired, healed, zone) = {
+        let row = &plane.degraded.planes[0];
+        (row.fired, row.healed.expect("a healed outage"), row.zone)
+    };
+    let firing = (plane.degraded.firings.iter())
+        .position(|firing| firing.round == fired && firing.read == Read::Held)
+        .expect("the outage's logged firing");
+    let mut moved = plane.clone();
+    let row = &mut moved.degraded.planes[0];
+    (row.fired, row.healed) = (fired + 1, Some(healed + 1));
+    for tick in &mut moved.degraded.ticks {
+        if tick.zone == zone && (fired..healed + RECOVERY_ROUNDS).contains(&tick.round) {
+            tick.round += 1;
+        }
+    }
+    assert_eq!(judged(&moved), Some(oracles::UNFIRED));
+    let mut relogged = moved.clone();
+    relogged.degraded.firings[firing].round += 1;
+    assert_eq!(judged(&relogged), Some(oracles::UNFIRED));
+    let mut misread = plane.clone();
+    misread.degraded.firings[firing].read = Read::At(fired);
+    assert_eq!(judged(&misread), Some(oracles::UNFIRED));
+    let mut unlogged = plane.clone();
+    unlogged.degraded.firings.remove(firing);
+    assert_eq!(judged(&unlogged), Some(oracles::UNFIRED));
+
+    let store = run_shared(&Config::store_outage(1)).expect("a run inside the limits");
+    assert_eq!(judged(&store), None);
+    let mut moved = store.clone();
+    let window = &mut moved.degraded.windows[0];
+    window.fired += 1;
+    let Close::Healed { round, .. } = &mut window.close else {
+        panic!("a healed window");
+    };
+    *round += 1;
+    assert_eq!(judged(&moved), Some(oracles::UNFIRED));
+    let episode = store.degraded.windows[0].episode;
+    let mut relogged = moved.clone();
+    let logged = (relogged.degraded.firings.iter_mut()).find(|firing| firing.episode == episode);
+    logged.expect("the window's logged firing").round += 1;
+    assert_eq!(judged(&relogged), Some(oracles::UNFIRED));
+}
+
+/// A logged firing's read is the one its episode's trigger gives, for an `After` trigger and under the drawn cycles
+/// too. The takeover-outage cell's window fires after the second takeover that returned a session: its firing
+/// logged at a count below that occurrence, at a count above the report's returned takeovers, and as a count of
+/// nominations each fail the unfired rule. A drawn store window's episode fires at the round its root draws for it:
+/// its firing logged as a predicate's holding and as another round's each fail the unfired rule.
+#[test]
+fn a_logged_firing_holds_the_read_its_episodes_trigger_gives() {
+    use super::faults::{Pattern, Read};
+    let misread = |report: &Report, read: Read| {
+        let episode = report.degraded.windows[0].episode;
+        let mut altered = report.clone();
+        let logged = (altered.degraded.firings.iter_mut()).find(|firing| firing.episode == episode);
+        logged.expect("the window's logged firing").read = read;
+        judged(&altered)
+    };
+    let logged = |report: &Report| {
+        let episode = report.degraded.windows[0].episode;
+        let mut firings = report.degraded.firings.iter();
+        let firing = firings.find(|firing| firing.episode == episode);
+        firing.expect("the window's logged firing").read
+    };
+
+    let cell = super::restarting::Takeover::Outage;
+    let taken = run_shared(&Config::takeover(1, cell)).expect("a run inside the limits");
+    assert_eq!(judged(&taken), None);
+    let Read::Count(Pattern::TakeOver, count) = logged(&taken) else {
+        panic!("a count of takeovers");
+    };
+    let returned = (taken.hosts.takeovers.iter()).filter(|attempt| attempt.refused.is_none());
+    let returned = returned.count() as u32;
+    assert!((2..=returned).contains(&count), "{count} of {returned}");
+    for read in [
+        Read::Count(Pattern::TakeOver, 1),
+        Read::Count(Pattern::TakeOver, returned + 1),
+        Read::Count(Pattern::Nominated, count),
+    ] {
+        assert_eq!(misread(&taken, read), Some(oracles::UNFIRED), "{read:?}");
+    }
+
+    let drawn = run_shared(&Config::large(1)).expect("a run inside the limits");
+    assert_eq!(judged(&drawn), None);
+    let Read::At(at) = logged(&drawn) else {
+        panic!("a drawn round");
+    };
+    for read in [Read::Held, Read::At(at + 1)] {
+        assert_eq!(misread(&drawn, read), Some(oracles::UNFIRED), "{read:?}");
+    }
+}

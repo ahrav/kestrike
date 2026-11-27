@@ -264,6 +264,12 @@ pub(crate) struct Incarnation {
     /// refuses, as a regressed read's is, is kept. `None` when no read of that record returned one, as when the
     /// store stopped every such read.
     pub(crate) replied: Option<ShardRecord>,
+    /// The store version of the reply `replied` holds, as the store returned it with that reply; `None` with
+    /// `replied`.
+    pub(crate) replied_version: Option<u64>,
+    /// The store version at which the run's last write of its shard's record committed, as the store's reply to
+    /// that write carried it; `None` when the store acknowledged no such write as committed.
+    pub(crate) wrote_version: Option<u64>,
     pub(crate) sent: Vec<(Key, Sent)>,
     pub(crate) commands: Vec<&'static str>,
     pub(crate) ending: Ending,
@@ -364,7 +370,8 @@ pub(super) struct Start {
 /// An incarnation whose process returned, before its ending is logged: its requests and commands since its start,
 /// `logged`, the length of the reservation log at that start, `to`, the shard record's attempt count at its return,
 /// the target its process returned with an acquired tenure (`returned`) or with a standby role (`standby`), and the
-/// shard record the first reply to its read of that record carried (`replied`).
+/// shard record the first reply to its read of that record carried (`replied`) with that reply's store version
+/// (`replied_version`), and the store version its write of that record committed at (`wrote_version`).
 pub(super) struct Closed {
     takeover: bool,
     member: usize,
@@ -374,6 +381,8 @@ pub(super) struct Closed {
     returned: Option<Target>,
     standby: Option<Target>,
     replied: Option<ShardRecord>,
+    replied_version: Option<u64>,
+    wrote_version: Option<u64>,
     pages: u16,
     sent: Vec<(Key, Sent)>,
     logged: usize,
@@ -463,6 +472,7 @@ impl Fleet<'_> {
         super::owners::Returning {
             inner: host,
             returned: std::rc::Rc::clone(&self.owner_replies),
+            written: std::rc::Rc::clone(&self.owner_writes),
         }
     }
 
@@ -483,8 +493,8 @@ impl Fleet<'_> {
 
     /// Begins the log of an incarnation of `member`'s owner process for cell `at`, `None` outside a restart,
     /// takeover or successive cell. It clears the owner actor's latency charge, so the charge read after the
-    /// incarnation is of its own requests, and the owner replies, so the replies read after it are of its own reads,
-    /// and samples the actor's counts, the reservation log's length and the shard record's attempt and page counts.
+    /// incarnation is of its own requests, and the owner replies and committed writes, so those read after it are of
+    /// its own reads and writes, and samples the actor's counts, the reservation log's length and the shard record's attempt and page counts.
     pub(super) fn restart_start(
         &mut self,
         (at, member): (usize, usize),
@@ -498,6 +508,7 @@ impl Fleet<'_> {
         let sent = faults.sent_by(owner_actor(member));
         drop(faults);
         self.owner_replies.borrow_mut().clear();
+        self.owner_writes.borrow_mut().clear();
         Some(Start {
             takeover,
             member,
@@ -529,17 +540,21 @@ impl Fleet<'_> {
     }
 
     /// Closes the incarnation `start` began once its process returned: the shard record the first reply to its read
-    /// of that record carried, read before the storm plants' reads; after those reads, the requests the owner actor
+    /// of that record carried and the store version its write of that record committed at, read before the storm
+    /// plants' reads; after those reads, the requests the owner actor
     /// sent and the reservation commands cell `at`'s table logged since the start, and the shard record's attempt
     /// count as the store holds it then.
     pub(super) fn restart_close(&mut self, at: usize, start: Option<Start>) -> Option<Closed> {
         let start = start?;
         let key = Key::Shard(self.cells[at].placement.shard);
         let replies = self.owner_replies.borrow();
-        let replied = replies
-            .get(&key)
-            .and_then(|item| ShardRecord::decode(&item.value).ok());
+        let reply = replies.get(&key).and_then(|item| {
+            let record = ShardRecord::decode(&item.value).ok()?;
+            Some((record, item.version.get()))
+        });
+        let (replied, replied_version) = reply.unzip();
         drop(replies);
+        let wrote_version = (self.owner_writes.borrow().get(&key)).map(|version| version.get());
         self.restart_storm(at, start.member);
         let after = self
             .faults
@@ -561,6 +576,8 @@ impl Fleet<'_> {
             returned: None,
             standby: None,
             replied,
+            replied_version,
+            wrote_version,
             pages: start.pages,
             sent: sent.collect(),
             logged: start.commands,
@@ -605,6 +622,8 @@ impl Fleet<'_> {
             returned: closed.returned,
             standby: closed.standby,
             replied: closed.replied,
+            replied_version: closed.replied_version,
+            wrote_version: closed.wrote_version,
             sent: closed.sent,
             commands: closed.commands,
             ending,

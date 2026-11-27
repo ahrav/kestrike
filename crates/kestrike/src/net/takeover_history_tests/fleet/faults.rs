@@ -45,6 +45,50 @@ pub(crate) enum Pattern {
     Nominated,
 }
 
+/// What an episode's trigger read in the round it held: the round an [`Trigger::AtTime`] trigger names, the count
+/// of its pattern in the fleet log that an [`Trigger::After`] trigger read, and the holding of a [`Trigger::When`]
+/// predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    At(u64),
+    Count(Pattern, u32),
+    Held,
+}
+
+impl Read {
+    /// The read of a trigger that holds with no count from its caller: an `After` trigger reads its own occurrence.
+    fn of(trigger: &Trigger) -> Self {
+        match *trigger {
+            Trigger::AtTime(at) => Self::At(at),
+            Trigger::After(pattern, occurrence) => Self::Count(pattern, occurrence),
+            Trigger::When(_) => Self::Held,
+        }
+    }
+
+    /// Whether `trigger` gives this read in a round at or past `round`'s start: an `AtTime` trigger reads its own
+    /// round at or before `round`, an `After` trigger its own pattern at a count at or past its occurrence, and a
+    /// `When` trigger its holding.
+    pub(super) fn of_trigger(self, trigger: &Trigger, round: u64) -> bool {
+        match (*trigger, self) {
+            (Trigger::AtTime(at), Self::At(read)) => at == read && at <= round,
+            (Trigger::After(pattern, occurrence), Self::Count(read, count)) => {
+                pattern == read && count >= occurrence
+            }
+            (Trigger::When(_), Self::Held) => true,
+            _ => false,
+        }
+    }
+}
+
+/// One episode's firing as the driver logged it when the episode's trigger held: the episode's index in the
+/// script, the round, and what the trigger read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Firing {
+    pub(crate) episode: usize,
+    pub(crate) round: u64,
+    pub(crate) read: Read,
+}
+
 /// Member indices of hosts. A store arm at a host's index reaches that host's agent, recovery and standby wait
 /// requests, its restarts and takeovers included, and a store outage at a host's index stops those and the serving
 /// duties of each tenure the host holds (`fleet::HostOut`). A store arm, outage, latency or unknown-reply window at
@@ -547,6 +591,8 @@ pub(super) struct Faults {
     pub(super) episodes: Vec<Episode>,
     /// The round each episode fired at, and whether its heal ran.
     pub(crate) fired: Vec<Option<(u64, bool)>>,
+    /// Each episode's firing with what its trigger read, in firing order.
+    pub(crate) firings: Vec<Firing>,
     pub(crate) store: Rc<RefCell<ActorFaults>>,
     /// The tickets of each store episode's arms, in scope order, from its firing to its heal.
     armed: Vec<Vec<u64>>,
@@ -564,6 +610,7 @@ impl Faults {
     pub(super) fn new(episodes: Vec<Episode>, members: usize) -> Self {
         Self {
             fired: vec![None; episodes.len()],
+            firings: Vec::new(),
             armed: vec![Vec::new(); episodes.len()],
             windows: Vec::new(),
             episodes,
@@ -649,11 +696,29 @@ impl Faults {
     /// first recovery window that fell due, then fires every episode whose trigger holds and heals every episode
     /// whose heal falls due at `round`, in script order, and returns the host effects in that order.
     pub(crate) fn step(&mut self, round: u64, holds: impl Fn(&Trigger) -> bool) -> Vec<Effect> {
+        self.fire(round, |trigger| holds(trigger).then(|| Read::of(trigger)))
+    }
+
+    /// [`Faults::step`] with each trigger's read: `reads` gives what a trigger that holds read, and `None` for one
+    /// that does not hold. Each firing logs its read ([`Faults::firings`]).
+    pub(crate) fn fire(
+        &mut self,
+        round: u64,
+        reads: impl Fn(&Trigger) -> Option<Read>,
+    ) -> Vec<Effect> {
         self.round(round);
         let mut effects = Vec::new();
         for at in 0..self.episodes.len() {
             let episode = self.episodes[at].clone();
-            if self.fired[at].is_none() && holds(&episode.trigger) {
+            let read = (self.fired[at].is_none())
+                .then(|| reads(&episode.trigger))
+                .flatten();
+            if let Some(read) = read {
+                self.firings.push(Firing {
+                    episode: at,
+                    round,
+                    read,
+                });
                 self.fired[at] = Some((round, false));
                 effects.extend(self.apply(at, true, round));
             }

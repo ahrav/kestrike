@@ -1397,7 +1397,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v62-deposed-reports";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v63-oracle-bindings";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1612,6 +1612,9 @@ pub(crate) struct FaultedDuty {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Evidence {
     pub(crate) histories: Vec<(crate::net::ownership::Shard, Vec<ShardRecord>)>,
+    /// The store version of each committed version of each shard record, by shard, in the order of `histories`:
+    /// the store double keeps each version a shard-record write commits with its store version.
+    pub(crate) shard_versions: Vec<(crate::net::ownership::Shard, Vec<u64>)>,
     /// Every committed version of each volume record the store holds, by volume, oldest first with its store
     /// version: the store double keeps each version a volume-record write commits, and the report reads them without
     /// a store request.
@@ -2864,6 +2867,14 @@ impl Cell {
         versions.iter().map(|item| self.decoded(item)).collect()
     }
 
+    /// The store version of each committed version of the shard record, oldest first, in the order of
+    /// [`Cell::history`].
+    fn history_versions(&self, store: &Shared) -> Vec<u64> {
+        let store = store.0.borrow();
+        let versions = store.versions(&Key::Shard(self.placement.shard));
+        versions.iter().map(|item| item.version.get()).collect()
+    }
+
     /// Samples the record's latest version and the client's route without a store request.
     fn seen(&self, store: &Shared) -> Seen {
         let store = store.0.borrow();
@@ -3192,6 +3203,10 @@ struct Fleet<'c> {
     /// ([`Fleet::restart_start`]): `owners::Returning` over every owner-process client keeps it, and
     /// [`Fleet::restart_close`] logs the shard record the incarnation's own reads received.
     owner_replies: std::rc::Rc<std::cell::RefCell<owners::Returned>>,
+    /// The store version each key's last write through an owner process's store committed at, as the store's reply
+    /// carried it, since the last incarnation began: `owners::Returning` keeps it beside `owner_replies`, and
+    /// [`Fleet::restart_close`] logs the version the incarnation's own write of its shard record committed at.
+    owner_writes: std::rc::Rc<std::cell::RefCell<owners::Written>>,
     /// Each open loss, by its id, and a cell it stopped watching: a later loss took the cell, or the cell's tenure
     /// ended while the loss watched it.
     released: BTreeSet<(usize, usize)>,
@@ -3477,6 +3492,7 @@ impl<'c> Fleet<'c> {
             rises: Vec::new(),
             restart_rises: Vec::new(),
             owner_replies: Default::default(),
+            owner_writes: Default::default(),
             released: BTreeSet::new(),
             loss_seq: 0,
             watching: None,
@@ -4876,6 +4892,7 @@ impl<'c> Fleet<'c> {
         let store = owners::Returning {
             inner: store,
             returned: counts.returned.clone(),
+            written: Default::default(),
         };
         let client = crate::storage::store::Client::open(store, self.hosts[member].log.clone());
         client.expect("a host's store client")
@@ -5084,6 +5101,9 @@ impl<'c> Fleet<'c> {
         let histories: Vec<_> = (self.cells.iter())
             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
             .collect();
+        let shard_versions: Vec<_> = (self.cells.iter())
+            .map(|cell| (cell.placement.shard, cell.history_versions(&self.store)))
+            .collect();
         let volume_histories = self.volume_histories();
         let attached = self.attached(&volume_histories);
         let standby_local = self.standby_local();
@@ -5175,6 +5195,7 @@ impl<'c> Fleet<'c> {
         };
         let mut evidence = Evidence {
             histories,
+            shard_versions,
             volume_histories,
             pair_reads: Vec::new(),
             activations,
@@ -5286,6 +5307,7 @@ impl<'c> Fleet<'c> {
             degraded: degraded::DegradedLog {
                 planes: self.planes(),
                 windows: self.store_windows(),
+                firings: self.faults.firings.clone(),
                 census_requests: self.census_requests(),
                 end: self.round - self.host_start,
                 serving: self.serving_log(),

@@ -55,7 +55,8 @@ fn unreached(report: &Report, witness: &'static str) -> bool {
     oracles::successive_witnesses(report, cell).contains(&(false, witness))
 }
 
-/// Exchanges the stories of shards `a` and `b` in `report`: their record versions, activations, incarnations with
+/// Exchanges the stories of shards `a` and `b` in `report`: their record versions with their store versions,
+/// activations, incarnations with
 /// their requests, and recoveries, each kept on its own shard's key, volume and placement.
 fn exchanged(report: &mut Report, a: u32, b: u32) {
     use crate::storage::store::Key;
@@ -89,6 +90,9 @@ fn exchanged(report: &mut Report, a: u32, b: u32) {
         for version in versions.iter_mut() {
             (version.shard, version.active) = (other(version.shard), moved(version.active));
         }
+    }
+    for (shard, _) in &mut report.evidence.shard_versions {
+        *shard = other(*shard);
     }
     for (shard, ..) in &mut report.evidence.activations {
         *shard = other(*shard);
@@ -3170,4 +3174,268 @@ fn a_returning_reply_that_is_no_version_of_the_record_reads_its_witness_unrun() 
         }
     };
     assert_eq!(missing(&waited), Some(hosts::RETURN_AFTER_COMMIT));
+}
+
+/// Appends to shard `shard`'s record history, under the next store version, a later version at `target` that names
+/// another standby than the version that first wrote `target`, and returns it with that store version.
+fn restandbyed(
+    r: &mut Report,
+    shard: u32,
+    target: crate::failover::retire::Target,
+) -> (crate::failover::records::ShardRecord, u64) {
+    use crate::failover::records::{Host, ShardRecord};
+    use crate::failover::retire::Target;
+    let histories = r.evidence.histories.iter_mut();
+    let (_, records) = (histories.into_iter())
+        .find(|(of, _)| of.get() == shard)
+        .expect("the shard's history");
+    let first = *(records.iter())
+        .find(|record| Target::of(record) == target)
+        .expect("the bump's version");
+    let standby = first.standby.map(Host::get);
+    let other = (H0 + 1..=H5).find(|&host| host != first.owner.get() && Some(host) != standby);
+    let later = ShardRecord {
+        standby: Host::new(other.expect("another host")),
+        ..first
+    };
+    assert_eq!(Target::of(&later), target);
+    records.push(later);
+    let stored = r.evidence.shard_versions.iter_mut();
+    let (_, versions) = (stored.into_iter())
+        .find(|(of, _)| of.get() == shard)
+        .expect("the shard's store versions");
+    let version = versions.last().expect("a stored version") + 1;
+    versions.push(version);
+    (later, version)
+}
+
+/// The returning cell's replies are the versions the bumps wrote, at their store versions. The takeovers after the
+/// restart's bump, and the waits of H0, each given as their reply a later committed version of the shard's record at
+/// the target the bump wrote, one that names another standby, read `return-before-commit` and `return-after-commit`
+/// `Unrun`, with the reply's store version kept and with it moved to the later version's. So does each reply left
+/// whole with its store version alone altered, to the next version and to none.
+#[test]
+fn a_returning_reply_of_a_later_version_at_the_bumps_target_reads_its_witness_unrun() {
+    use crate::failover::retire::Target;
+    let returning = passing(&Config::successive(1, Cell::Returning));
+    assert_eq!(hosts::expected(&returning), Verdict::Pass);
+    let missing = |alter: &dyn Fn(&mut Report)| {
+        let mut report = returning.clone();
+        alter(&mut report);
+        unrun(&report)
+    };
+    let log = returning.degraded.restarts.incarnations.iter();
+    let mut restarts = log.filter(|of| of.shard == SHARD && of.host == H0 && !of.takeover);
+    let bumped = restarts.next().and_then(|of| of.returned);
+    let bumped = bumped.expect("H0's returned target of s2");
+    for moved in [false, true] {
+        let lost = |r: &mut Report| {
+            let (later, version) = restandbyed(r, SHARD, bumped);
+            let log = r.degraded.restarts.incarnations.iter_mut();
+            let mut lost = log.filter(|of| {
+                let seen = of.replied.as_ref().map(Target::of);
+                of.shard == SHARD && of.takeover && of.host == H5 && seen == Some(bumped)
+            });
+            let first = lost.next().expect("a takeover after H0's bump");
+            for of in std::iter::once(first).chain(lost) {
+                of.replied = Some(later);
+                if moved {
+                    of.replied_version = Some(version);
+                }
+            }
+        };
+        assert_eq!(missing(&lost), Some(hosts::RETURN_BEFORE_COMMIT), "{moved}");
+        let waited = |r: &mut Report| {
+            let log = r.degraded.restarts.incarnations.iter();
+            let waits: Vec<(usize, u32, Target)> = (log.enumerate())
+                .filter(|(_, of)| of.host == H0 && of.ending == Ending::Unnamed)
+                .map(|(at, of)| {
+                    let reply = of.replied.as_ref().expect("the wait's reply");
+                    (at, of.shard, Target::of(reply))
+                })
+                .collect();
+            assert!(!waits.is_empty());
+            let mut written = std::collections::BTreeMap::new();
+            for (at, shard, target) in waits {
+                let (later, version) = *written
+                    .entry(shard)
+                    .or_insert_with(|| restandbyed(r, shard, target));
+                let of = &mut r.degraded.restarts.incarnations[at];
+                of.replied = Some(later);
+                if moved {
+                    of.replied_version = Some(version);
+                }
+            }
+        };
+        assert_eq!(
+            missing(&waited),
+            Some(hosts::RETURN_AFTER_COMMIT),
+            "{moved}"
+        );
+    }
+    // The reply's record kept and its store version alone altered: one above the version the bump wrote, and none.
+    for version in [|version: u64| Some(version + 1), |_| None] {
+        let lost = |r: &mut Report| {
+            let log = r.degraded.restarts.incarnations.iter_mut();
+            let mut lost = log.filter(|of| {
+                let seen = of.replied.as_ref().map(Target::of);
+                of.shard == SHARD && of.takeover && of.host == H5 && seen == Some(bumped)
+            });
+            let first = lost.next().expect("a takeover after H0's bump");
+            for of in std::iter::once(first).chain(lost) {
+                of.replied_version = version(of.replied_version.expect("the reply's version"));
+            }
+        };
+        assert_eq!(missing(&lost), Some(hosts::RETURN_BEFORE_COMMIT));
+        let waited = |r: &mut Report| {
+            let log = r.degraded.restarts.incarnations.iter_mut();
+            let mut waits = log.filter(|of| of.host == H0 && of.ending == Ending::Unnamed);
+            let first = waits.next().expect("a wait of H0");
+            for of in std::iter::once(first).chain(waits) {
+                of.replied_version = version(of.replied_version.expect("the reply's version"));
+            }
+        };
+        assert_eq!(missing(&waited), Some(hosts::RETURN_AFTER_COMMIT));
+    }
+}
+
+/// Rewrites shard `shard`'s story as one whose bump to `target` committed one store version later than it did:
+/// inserts, before the version that first wrote `target` and under that version's store version, a version at
+/// `target` that names another standby, moves each later version to the next store version, and moves with them the
+/// store versions the shard's incarnations read and wrote. Returns the inserted version with its store version.
+fn prewritten(
+    r: &mut Report,
+    shard: u32,
+    target: crate::failover::retire::Target,
+) -> (crate::failover::records::ShardRecord, u64) {
+    use crate::failover::records::{Host, ShardRecord};
+    use crate::failover::retire::Target;
+    let histories = r.evidence.histories.iter_mut();
+    let (_, records) = (histories.into_iter())
+        .find(|(of, _)| of.get() == shard)
+        .expect("the shard's history");
+    let at = (records.iter())
+        .position(|record| Target::of(record) == target)
+        .expect("the bump's version");
+    let first = records[at];
+    let standby = first.standby.map(Host::get);
+    let other = (H0 + 1..=H5).find(|&host| host != first.owner.get() && Some(host) != standby);
+    let earlier = ShardRecord {
+        standby: Host::new(other.expect("another host")),
+        ..first
+    };
+    records.insert(at, earlier);
+    let stored = r.evidence.shard_versions.iter_mut();
+    let (_, versions) = (stored.into_iter())
+        .find(|(of, _)| of.get() == shard)
+        .expect("the shard's store versions");
+    let version = versions[at];
+    versions.push(versions.last().expect("a stored version") + 1);
+    let log = r.degraded.restarts.incarnations.iter_mut();
+    for of in log.filter(|of| of.shard == shard) {
+        for stored in [&mut of.replied_version, &mut of.wrote_version] {
+            *stored = stored.map(|stored| stored + u64::from(stored >= version));
+        }
+    }
+    (earlier, version)
+}
+
+/// The returning cell's replies are bound to the store version the store acknowledged each bump's write at. In a
+/// story whose bump committed one store version later, behind an earlier version at the same target that names
+/// another standby, the takeovers after the restart's bump, and the waits of H0, each given that earlier version as
+/// their reply at its store version, read `return-before-commit` and `return-after-commit` `Unrun`. So does that
+/// story with the reply given at the bump's store version and the shard's store versions rewritten to pair the
+/// earlier version with it: a shard's store versions are one row, the store's first version and each next one.
+#[test]
+fn a_returning_reply_of_a_version_before_the_bumps_write_reads_its_witness_unrun() {
+    use crate::failover::retire::Target;
+    let returning = passing(&Config::successive(1, Cell::Returning));
+    assert_eq!(hosts::expected(&returning), Verdict::Pass);
+    let missing = |alter: &dyn Fn(&mut Report)| {
+        let mut report = returning.clone();
+        alter(&mut report);
+        unrun(&report)
+    };
+    let log = returning.degraded.restarts.incarnations.iter();
+    let mut restarts = log.filter(|of| of.shard == SHARD && of.host == H0 && !of.takeover);
+    let bumped = restarts.next().and_then(|of| of.returned);
+    let bumped = bumped.expect("H0's returned target of s2");
+    let lost = |r: &mut Report| {
+        let log = r.degraded.restarts.incarnations.iter();
+        let readers: Vec<usize> = (log.enumerate())
+            .filter(|(_, of)| {
+                let seen = of.replied.as_ref().map(Target::of);
+                of.shard == SHARD && of.takeover && of.host == H5 && seen == Some(bumped)
+            })
+            .map(|(at, _)| at)
+            .collect();
+        assert!(!readers.is_empty());
+        let (earlier, version) = prewritten(r, SHARD, bumped);
+        for at in readers {
+            let of = &mut r.degraded.restarts.incarnations[at];
+            (of.replied, of.replied_version) = (Some(earlier), Some(version));
+        }
+    };
+    assert_eq!(missing(&lost), Some(hosts::RETURN_BEFORE_COMMIT));
+    let waited = |r: &mut Report| {
+        let log = r.degraded.restarts.incarnations.iter();
+        let waits: Vec<(usize, u32, Target)> = (log.enumerate())
+            .filter(|(_, of)| of.host == H0 && of.ending == Ending::Unnamed)
+            .map(|(at, of)| {
+                let reply = of.replied.as_ref().expect("the wait's reply");
+                (at, of.shard, Target::of(reply))
+            })
+            .collect();
+        assert!(!waits.is_empty());
+        let mut written = std::collections::BTreeMap::new();
+        for (at, shard, target) in waits {
+            let (earlier, version) = *written
+                .entry(shard)
+                .or_insert_with(|| prewritten(r, shard, target));
+            let of = &mut r.degraded.restarts.incarnations[at];
+            (of.replied, of.replied_version) = (Some(earlier), Some(version));
+        }
+    };
+    assert_eq!(missing(&waited), Some(hosts::RETURN_AFTER_COMMIT));
+
+    // The same story with the takeovers' reply given at the store version the bump's write committed at, and the
+    // shard's store versions rewritten to pair the earlier version with it: by a second row placed before the
+    // shard's own, by that one entry of its row, and by its whole row moved one version up.
+    type Forge = fn(&mut Vec<(crate::net::ownership::Shard, Vec<u64>)>, usize, usize);
+    let forgeries: [Forge; 3] = [
+        |rows, row, _| {
+            let (shard, versions) = rows[row].clone();
+            let moved = versions.iter().map(|version| version + 1).collect();
+            rows.insert(row, (shard, moved));
+        },
+        |rows, row, at| rows[row].1[at] += 1,
+        |rows, row, _| rows[row].1.iter_mut().for_each(|version| *version += 1),
+    ];
+    for (which, forge) in forgeries.into_iter().enumerate() {
+        let forged = |r: &mut Report| {
+            let log = r.degraded.restarts.incarnations.iter();
+            let readers: Vec<usize> = (log.enumerate())
+                .filter(|(_, of)| {
+                    let seen = of.replied.as_ref().map(Target::of);
+                    of.shard == SHARD && of.takeover && of.host == H5 && seen == Some(bumped)
+                })
+                .map(|(at, _)| at)
+                .collect();
+            let (earlier, version) = prewritten(r, SHARD, bumped);
+            let rows = &mut r.evidence.shard_versions;
+            let row = rows.iter().position(|(of, _)| of.get() == SHARD);
+            let row = row.expect("the shard's store versions");
+            let at = rows[row].1.iter().position(|&stored| stored == version);
+            forge(rows, row, at.expect("the earlier version's store version"));
+            for at in readers {
+                let of = &mut r.degraded.restarts.incarnations[at];
+                (of.replied, of.replied_version) = (Some(earlier), Some(version + 1));
+            }
+        };
+        assert_eq!(
+            missing(&forged),
+            Some(hosts::RETURN_BEFORE_COMMIT),
+            "{which}"
+        );
+    }
 }

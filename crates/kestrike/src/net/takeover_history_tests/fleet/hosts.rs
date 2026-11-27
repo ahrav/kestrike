@@ -33,7 +33,7 @@ use crate::storage::warm_sim::share_of;
 
 use super::super::super::client::SessionState;
 use super::super::ROUND_US;
-use super::faults::{Action, Effect, Episode, Faults, Pattern, Trigger};
+use super::faults::{Action, Effect, Episode, Faults, Pattern, Read, Trigger};
 use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim, ReconcilerActor, Repair, Status};
 use super::zones::ZONE_DOWN_ROUNDS;
 use super::{Fleet, Live, Plant, Purpose, Recovered, Slots, Stopped};
@@ -3554,11 +3554,15 @@ impl<'c> Fleet<'c> {
         let mut faults = std::mem::replace(&mut self.faults, Faults::new(Vec::new(), 0));
         let effects = {
             let fleet: &Fleet<'_> = self;
-            faults.step(since, |trigger: &Trigger| match *trigger {
-                Trigger::AtTime(at) => since >= at && fleet.bounded(at),
-                Trigger::After(Pattern::Nominated, n) => log.0 >= n,
-                Trigger::After(Pattern::TakeOver, n) => log.1 >= n,
-                Trigger::When(predicate) => predicate(fleet),
+            faults.fire(since, |trigger: &Trigger| match *trigger {
+                Trigger::AtTime(at) => (since >= at && fleet.bounded(at)).then_some(Read::At(at)),
+                Trigger::After(pattern @ Pattern::Nominated, n) => {
+                    (log.0 >= n).then_some(Read::Count(pattern, log.0))
+                }
+                Trigger::After(pattern @ Pattern::TakeOver, n) => {
+                    (log.1 >= n).then_some(Read::Count(pattern, log.1))
+                }
+                Trigger::When(predicate) => predicate(fleet).then_some(Read::Held),
             })
         };
         self.faults = faults;
@@ -4459,6 +4463,7 @@ impl<'c> Fleet<'c> {
             inner: super::owners::Returning {
                 inner: self.owner_store(member, at),
                 returned: std::rc::Rc::clone(&returned),
+                written: Default::default(),
             },
             log: &acked,
         };
