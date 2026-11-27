@@ -265,6 +265,56 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct VolumeEntry",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/mod.rs",
+     "symbol": "pub enum MetadataOutcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/block.rs",
+     "symbol": "pub(crate) const VERSION",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const ROOT_UNITS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/persisted.rs",
+     "symbol": "pub enum AreaRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/profile.rs",
+     "symbol": "pub fn derive",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub struct WarmSource",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+     "symbol": "pub enum LoadRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -725,6 +775,56 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct VolumeEntry",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/mod.rs",
+     "symbol": "pub enum MetadataOutcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/block.rs",
+     "symbol": "pub(crate) const VERSION",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const ROOT_UNITS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/persisted.rs",
+     "symbol": "pub enum AreaRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/profile.rs",
+     "symbol": "pub fn derive",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub struct WarmSource",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+     "symbol": "pub enum LoadRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -846,6 +946,56 @@
     {
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct VolumeEntry",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/mod.rs",
+     "symbol": "pub enum MetadataOutcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/block.rs",
+     "symbol": "pub(crate) const VERSION",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const ROOT_UNITS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/persisted.rs",
+     "symbol": "pub enum AreaRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/profile.rs",
+     "symbol": "pub fn derive",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub struct WarmSource",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+     "symbol": "pub enum LoadRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
      "sha256": null
     }
    ],
@@ -1194,6 +1344,11 @@
      "path": "crates/kestrike/src/failover/report/status/build.rs",
      "symbol": "fn class",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1489,6 +1644,56 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct VolumeEntry",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/mod.rs",
+     "symbol": "pub enum MetadataOutcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/block.rs",
+     "symbol": "pub(crate) const VERSION",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const ROOT_UNITS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/persisted.rs",
+     "symbol": "pub enum AreaRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/profile.rs",
+     "symbol": "pub fn derive",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub struct WarmSource",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+     "symbol": "pub enum LoadRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1611,11 +1816,231 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct VolumeEntry",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/mod.rs",
+     "symbol": "pub enum MetadataOutcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/block.rs",
+     "symbol": "pub(crate) const VERSION",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const ROOT_UNITS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/persisted.rs",
+     "symbol": "pub enum AreaRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/profile.rs",
+     "symbol": "pub fn derive",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub struct WarmSource",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+     "symbol": "pub enum LoadRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
     }
    ],
    "alarms": [
     "quorum-unreachable"
    ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-unsupported-volume",
+   "file": "docs/runbooks/failover/RB-blocker.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub enum Next",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn restart_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub fn classify",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub fn class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn entry_class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub enum StoreError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub enum Refusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn host_side",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "pub struct Watch",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/arbiter.rs",
+     "symbol": "pub enum Decline",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn taken_over",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/serving.rs",
+     "symbol": "pub enum Cause",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/poll.rs",
+     "symbol": "pub fn poll",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub struct VolumeEntry",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/mod.rs",
+     "symbol": "pub enum MetadataOutcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/block.rs",
+     "symbol": "pub(crate) const VERSION",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const ROOT_UNITS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/persisted.rs",
+     "symbol": "pub enum AreaRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/profile.rs",
+     "symbol": "pub fn derive",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub fn report_entry_at",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/warm.rs",
+     "symbol": "pub struct WarmSource",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/load_guard.rs",
+     "symbol": "pub enum LoadRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
    "status": "DRAFT",
    "verified_sha256": null,
    "verified_revision": null,

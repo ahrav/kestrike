@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
-| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. |
-| Entry conditions | A recovery alarm fired. |
+| Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
+| Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
 | Decision authority | `{oncall}` |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_owner}` |
-| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket). |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported` on a host report, which no row reads (an observation with no alarm). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -25,7 +25,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `replacement-exhausted` | page | An active volume is lost at the last generation a replacement can activate (`ShardState::ReplacementExhausted`). | the shard row's `state`, `zones.budgets.generation` | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
-| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. The shard's class reads `blocked`; while its record is at `E = 0` it reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. |
+| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. The shard's class reads `blocked`; while its record is at `E = 0` it reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. `stale-write` on a volume last served by a build of another recovery-block version, or of an unread one: [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported). |
 | `retention-damage` | ticket | The warm load's account names a first damage of the checkpoint slot, at its commit or when it ended after its stage (once per tenure). | `entries.retention` | Observation; escalate to `{escalation_owner}` with the counts. |
 | `chain-at-cap` | ticket | The last accepted shard record retains `MAX_CHAIN` (4) ancestry suffixes. | `entries.pressure.ancestry` | Observation; the next checkpoint publication shortens it (`publication-stuck` if it does not). |
 | `first-hit-slow` | ticket | The first complete read at live came more than 30 s after the tenure's attach (assumed number, once per tenure). | `entries.times` | Observation. |
@@ -76,3 +76,21 @@ standby `need_of` returns no need, and only `owner-attach-ended` fires. At `E = 
 newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
 `owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no
 recovery for that shard: escalate to `{escalation_owner}` with the count and the `Initial` rows.
+
+## An owner entry that reads `entries.metadata` `unsupported`
+
+No row reads this label. `load-refused` reads `entries.load_refusal`, which an owner's entry carries only beside
+`entries.metadata` `unloadable` (`Owner::report_entry_at` in `net/owner.rs`). An entry that reads `unsupported`
+refused its volume's root blocks: the volume was formatted by a build of another root encoding version, and the host
+holds it without formatting it. The shard counts in `shard-blocked` while the entry reads `entries.phase` held, and
+that row names its procedure directly: open
+[RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) (index id `RB-unsupported-volume`). An
+entry that reads `unsupported` in another phase classes the shard `recovering` or `withdrawn` and fires no row; open
+the same section.
+
+A volume of another root encoding version whose shard record names a checkpoint does not read `unsupported`: its
+restart or takeover attaches warm, reads no root block, and the load ends `entries.metadata` `unloadable` with
+`entries.load_refusal` `stale-write`, so `load-refused` fires for it. For that label on a volume last served by
+a build whose `recovery block` version differs from the present build's, or cannot be read, open the same section
+of RB-blocker; its step M1 tells such a volume from a stale write on a slot of a volume of the present build's
+format, which stays this guide's observation.
