@@ -169,7 +169,13 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 A takeover that registered its own pair and then failed can leave one registrant over `owner.registrant_max` on
 the device: the takeover's Register has no room check (`failover/takeover.rs`), while the restart's lineage arm
 refuses before its Register at a full table. A later Report then reads
-`Excess` (`entries.registrants` `excess`), and a restart or a serving owner asks for the volume's retirement on it.
+`Excess` (`entries.registrants` `excess`), and a serving owner asks for the volume's retirement on it. The failed
+takeover's own restart reads that table as its own Register beside the full table and completes. A fresh host
+designated over that tenure holds on `Lineage::Full` with no retirement request and pages `hold-recorded-holder`
+([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
+designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request and
+pages `hold-device`. A restart asks for retirement on `excess` at two or more registrants over the bound, or at
+one over with a row of its own host ID under another key.
 That reading comes from the failed takeover's own registration, not from a fault of the volume. Treat a
 retirement request with `entries.registrants` `excess` after a failed takeover as this case in
 [RB-retirement](RB-retirement.md#step-2-read-the-cause), and do not declare the volume lost on it.

@@ -862,6 +862,8 @@ pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
     Refusal, Rejected, Stale, TableError, TableReport, Terminal,
@@ -890,8 +892,6 @@ pub use device::{
     StatisticsError, StatisticsFailure, StatisticsHandle, check_own_record, parse_extended_report,
     report_exhid,
 };
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::{held_by_recorded, parse_beside_own, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

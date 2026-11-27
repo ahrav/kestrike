@@ -30,7 +30,11 @@
 //!    ([`Lineage::Full`], REGISTER-ROOM), so the arm's own Register leaves at most `N_reg` registrants. Report #1
 //!    is parsed by [`parse_first`]: a count of `N_reg + 1` whose one row above the bound is the own pair's
 //!    registration, holding nothing, reads as the table at `N_reg` with the own pair registered, the state a
-//!    takeover's Register into a full table leaves until its preempt, so the arm takes it with no Register.
+//!    takeover's Register into a full table leaves until its preempt, so the arm takes it with no Register. A count
+//!    of `N_reg + 1` with no row of the own host ID, or whose one own-host row is the own pair holding, the table a
+//!    stopped takeover's Register leaves another host, is judged under `N_reg + 1` and refuses (FULL-ABOVE-HOLDS,
+//!    [`Restart::above`]): `Lineage::Full` with no flip where the arm would take it, [`Check::Unobserved`] with no
+//!    flip where the own pair holds beside admitted rows, and the judgment's own refusal otherwise.
 //!    A handoff target, a successor whose takeover write committed with an unknown reply, and a tenure that
 //!    withdrew under another host's recorded holder while the record still names it owner take this arm.
 //! 8. Report #2: the own pair as the one holder, with one own record and every other registrant a recorded pair of
@@ -125,7 +129,9 @@
 //!   takes the arm again at the next `E`. A [`Lineage::Full`] refusal consumed none and recurs on every rerun while
 //!   the table stays full: the ended-attach pair drop and reclaim need a serving owner past its fencing boundary, so
 //!   no automatic step of this tree ends it; it ends when an operator removes a registration or another host takes
-//!   over. The heartbeat producer's caller sends `healthy = false`
+//!   over. At `N_reg + 1` another host's takeover refuses at its Report #1 as well, so that hold ends when a
+//!   registration leaves the table: at `N_reg` a designated standby's takeover completes, and at `N_reg - 1` the
+//!   rerun takes the arm. The heartbeat producer's caller sends `healthy = false`
 //!   (`detect::beat::Header::healthy`) while this host's restart holds, so its standby's detector reads a declared
 //!   failure and nominates it on the ordinary quorum while its counted votes read silent or declared and its
 //!   brake on correlated declarations does not hold (DECLARED-BRAKE in `detect::host`); recovery of a held live
@@ -151,8 +157,8 @@ use crate::failover::records::{ATTEMPTS_MAX, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
-use crate::storage::parse_beside_own;
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::{AboveBound, parse_above_bound};
 use crate::storage::{
     DeviceStatus, Fenced, LineagePreempt, ReservationLimits, SelfPreempt, Session, SessionRefusal,
     SpdkAttachError, WarmSource, parse_extended_report,
@@ -330,9 +336,10 @@ pub enum Check {
     /// Step 5 or 8: the Report counts more registrants than `N_reg`, a bound below `MAX_REGISTRANTS`, and the pairs
     /// of the volume record it was judged against, the step-1 record or the record `admit` reread after the Report,
     /// with the own pair account for every listed pair and the count, so the Report is
-    /// no observation; holds (DEVICE-FAILURE-HOLD). The parser refuses such a count first when the reservation limits equal
-    /// `N_reg`, which attach requires, so a production restart refuses it with the flip, as `NotHolding(Excess)` after
-    /// Report #1 and `NotSole(Excess)` after Report #2.
+    /// no observation; holds (DEVICE-FAILURE-HOLD). A production restart, whose reservation limits equal `N_reg` as
+    /// attach requires, reaches it at Report #1 for a count of `N_reg + 1` with the own pair holding
+    /// (FULL-ABOVE-HOLDS). The parser refuses every other such count first, with the flip, as `NotHolding(Excess)`
+    /// after Report #1 and `NotSole(Excess)` after Report #2.
     Unobserved,
     /// Step 6: the bump returned no acknowledged success; holds (DEVICE-FAILURE-HOLD).
     Bump(StoreError),
@@ -355,8 +362,9 @@ pub enum Check {
 /// the bumped target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lineage {
-    /// REGISTER-ROOM: Report #1 lists no record of the own pair and counts `N_reg` registrants, so the arm's Register
-    /// would raise the table above the bound. The arm refuses before its bump: no
+    /// REGISTER-ROOM: Report #1 lists no record of the own pair and counts `N_reg` registrants, or `N_reg + 1` whose
+    /// every row the arm's checks admit (FULL-ABOVE-HOLDS), so the arm's Register would raise the table above the
+    /// bound. The arm refuses before its bump: no
     /// bump, no Register, no preempt and no session. The check reads the Report #1 sample and reserves no slot, so a
     /// registration that lands after Report #1 is outside it.
     Full,
@@ -543,8 +551,17 @@ impl Restart<'_> {
         let first = device
             .report()
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
-        let Parsed { report, beside } = parse_first(self.limits, own, &first, &mut entries)
+        let Parsed { report, room } = parse_first(self.limits, own, &first, &mut entries)
             .map_err(|refusal| refuse(Check::NotHolding(refusal)))?;
+        if room == Room::Above {
+            return Err(refuse(self.above(
+                client,
+                &report,
+                own,
+                &mut volume,
+                (shard.value(), read),
+            )));
+        }
         let lineage = self
             .admit(
                 client,
@@ -561,7 +578,8 @@ impl Restart<'_> {
                     "a Report whose admitted holder is the own pair admits the self preempt",
                 )),
                 Some(preempt) => {
-                    let registered = beside || report.entries.iter().any(|entry| entry.pair == own);
+                    let registered = room == Room::Beside
+                        || report.entries.iter().any(|entry| entry.pair == own);
                     // REGISTER-ROOM: the arm registers only into a table Report #1 shows below `N_reg`, so its own
                     // Register leaves at most `N_reg` registrants.
                     let full = !registered && report.regctl >= self.bounds.registrant_max();
@@ -851,6 +869,35 @@ impl Restart<'_> {
             .map_err(unparsed)
     }
 
+    /// FULL-ABOVE-HOLDS: the refusal of a Report #1 that counts `N_reg + 1` rows with no own Register beside them
+    /// ([`Room::Above`]). [`Restart::admit`] judges it under the bounds with `N_reg` one higher
+    /// ([`Bounds::one_above`]), with its volume reread and every check it makes of a Report #1: an unrecorded holder
+    /// refuses `ForeignHolder` and an unknown registrant `ForeignRegistrant`, each with the flip, and nobody holding
+    /// among admitted registrants refuses `Unheld`. A Report the lineage arm would take, a recorded holder of another
+    /// host with every other row admitted, refuses [`Lineage::Full`], which holds with no flip: the own Register has
+    /// no room. A Report the judgment would admit for the self preempt, the own pair holding with every other row
+    /// admitted, refuses [`Check::Unobserved`], which holds with no flip: the rerun takes the self preempt once the
+    /// table counts `N_reg`.
+    fn above<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        report: &Report<'_>,
+        own: Pair,
+        volume: &mut VolumeRecord,
+        tenure: (&ShardRecord, Target),
+    ) -> Check {
+        let excess = Check::NotHolding(NotSole::Excess);
+        let Some(bounds) = self.bounds.one_above() else {
+            return excess;
+        };
+        let widened = Restart { bounds, ..*self };
+        match widened.admit(client, report, own, volume, tenure, Check::NotHolding) {
+            Ok(Some(_)) => Check::Lineage(Lineage::Full),
+            Ok(None) => Check::Unobserved,
+            Err(check) => check,
+        }
+    }
+
     /// DEPOSE-ONLY-BY-SUCCESSOR: the shard record establishes ownership and the volume record's enrollment identifies
     /// the owner's pair. A shard reread at a later `(g, E)` than `tenure`, the tenure the Report was taken under, whose
     /// owner's enrolled pair in `volume`, the record `admit` reread after the Report, is the Report's one holder shows
@@ -936,32 +983,57 @@ pub(crate) fn parse<'e>(
 /// A Report #1 the restart parsed.
 struct Parsed<'e> {
     report: Report<'e>,
-    /// The own Register stands beside the Report's full table, so the own pair is registered though no row of
-    /// `report` lists it.
-    beside: bool,
+    room: Room,
 }
 
-/// The restart's parse of Report #1 under `limits` for `own`: [`parse`], except that a header
-/// count of `N_reg + 1` whose one row above the bound is the own pair's registration, holding nothing, reads as the
-/// table at `N_reg` beside the own Register ([`parse_beside_own`]). A takeover's Register into a full table leaves
-/// that state until its preempt removes the holder's registration. `entries` holds `limits.registrants() + 1` rows.
+/// Where a parsed Report #1 stands against the registrant bound `N_reg`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// The header counts at most `N_reg` rows, and the Report lists them.
+    Within,
+    /// The own Register stands beside the Report's full table ([`AboveBound::Beside`]), so the own pair is
+    /// registered though no row of the Report lists it.
+    Beside,
+    /// The header counts `N_reg + 1` rows with no own Register beside them ([`AboveBound::Full`]), and the Report
+    /// lists them all. Its judgment ends in a refusal: [`Lineage::Full`] where the lineage arm would take it and
+    /// [`Check::Unobserved`] where the own pair holds.
+    Above,
+}
+
+/// The restart's parse of Report #1 under `limits` for `own`: [`parse`], except that a header count of `N_reg + 1`
+/// reads through [`parse_above_bound`]. A takeover's Register into a full table leaves the own Register beside it
+/// until its preempt removes the holder's registration, and a stopped takeover's Register leaves another host a
+/// table above the bound. `entries` holds `limits.registrants() + 1` rows.
 fn parse_first<'e>(
     limits: ReservationLimits,
     own: Pair,
     bytes: &[u8],
     entries: &'e mut [Registrant],
 ) -> Result<Parsed<'e>, NotSole> {
-    let beside = bytes.get(..64).is_some_and(|header| {
+    let above = bytes.get(..64).is_some_and(|header| {
         u32::from(u16::from_le_bytes([header[5], header[6]])) == limits.registrants() + 1
     });
     #[cfg(test)]
-    let beside = beside && !tests::planted(tests::Plant::NoBeside);
-    let report = if beside {
-        parse_beside_own(bytes, limits, own, entries).map_err(|error| error.refusal())?
-    } else {
-        parse(limits, bytes, entries)?
-    };
-    Ok(Parsed { report, beside })
+    let above = above && !tests::planted(tests::Plant::NoBeside);
+    if !above {
+        let report = parse(limits, bytes, entries)?;
+        return Ok(Parsed {
+            report,
+            room: Room::Within,
+        });
+    }
+    Ok(
+        match parse_above_bound(bytes, limits, own, entries).map_err(|error| error.refusal())? {
+            AboveBound::Beside(report) => Parsed {
+                report,
+                room: Room::Beside,
+            },
+            AboveBound::Full(report) => Parsed {
+                report,
+                room: Room::Above,
+            },
+        },
+    )
 }
 
 /// What a restart refusal asks of the records. One classifier keeps the flip request and the recovery hint disjoint.

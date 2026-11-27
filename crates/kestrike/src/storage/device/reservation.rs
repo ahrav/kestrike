@@ -28,8 +28,8 @@ pub enum ReservationLimitsError {
 impl ReservationLimits {
     /// Validates `N_reg` in `1..=65535`, `N_resv >= 2`, and positive owner-clock deadlines.
     /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * (N_reg + 1)` bytes: the header,
-    /// `N_reg` rows and one row above the bound, which holds the own Register beside a full table
-    /// ([`parse_beside_own`]).
+    /// `N_reg` rows and one row above the bound, which holds the own Register beside a full table or another host's
+    /// registration above it ([`parse_above_bound`]).
     ///
     /// # Errors
     ///
@@ -648,23 +648,32 @@ pub fn parse_extended_report<'a>(
     parse_rows(bytes, limits.registrants(), submitted_at, entries)
 }
 
-/// The Report of the own Register beside a full table: `bytes` count `limits.registrants() + 1` rows, exactly one
-/// row carries `own.exhid`, and that row carries `own.key` and holds nothing. The Report lists the other
-/// `limits.registrants()` rows, in the order [`parse_extended_report`] gives, under that count: the table as it stood
-/// before the own Register. Every row is decoded and checked as [`parse_extended_report`] checks it. Under Exclusive
-/// Access the own registration that holds nothing grants no access.
+/// A Report whose header counts `limits.registrants() + 1` rows, one above the bound, every row decoded and checked
+/// as [`parse_extended_report`] checks it, in one of two states.
+pub(crate) enum AboveBound<'a> {
+    /// Exactly one row carries the own host ID, and that row carries the own key and holds nothing: the own Register
+    /// beside a full table. The Report lists the other `limits.registrants()` rows, in the order
+    /// [`parse_extended_report`] gives, under that count: the table as it stood before the own Register. Under
+    /// Exclusive Access the own registration that holds nothing grants no access.
+    Beside(Report<'a>),
+    /// No row carries the own host ID, or the one row that does carries the own key and holds the reservation: a
+    /// table above the bound with no own Register beside it. The Report lists every row under the header's count.
+    Full(Report<'a>),
+}
+
+/// The Report one row above the bound for `own` ([`AboveBound`]).
 ///
 /// # Errors
 ///
 /// `Truncated` when `bytes` lacks the 64-byte header, and `Inconclusive` with the header's count whenever the bytes
-/// are not that state, a row that fails decoding included, so a Report over the bound refuses as
-/// [`parse_extended_report`] refuses it.
-pub(crate) fn parse_beside_own<'a>(
+/// are neither state, a row that fails decoding included, so such a Report refuses as [`parse_extended_report`]
+/// refuses it.
+pub(crate) fn parse_above_bound<'a>(
     bytes: &[u8],
     limits: ReservationLimits,
     own: Pair,
     entries: &'a mut [Registrant],
-) -> Result<Report<'a>, ReportError> {
+) -> Result<AboveBound<'a>, ReportError> {
     let bound = limits.registrants();
     let refused = |regctl| Err(ReportError::Inconclusive { regctl });
     let header = bytes.get(..64).ok_or(ReportError::Truncated)?;
@@ -682,17 +691,27 @@ pub(crate) fn parse_beside_own<'a>(
         .enumerate()
         .filter(|(_, entry)| entry.pair.exhid == own.exhid);
     let at = match (own_rows.next(), own_rows.next()) {
-        (Some((at, entry)), None) if entry.pair.key == own.key && !entry.holder => at,
+        (None, _) => None,
+        (Some((_, entry)), None) if entry.pair.key == own.key && entry.holder => None,
+        (Some((at, entry)), None) if entry.pair.key == own.key => Some(at),
         _ => return refused(regctl),
     };
     let entries = &mut entries[..regctl as usize];
+    let Some(at) = at else {
+        return Ok(AboveBound::Full(Report {
+            submitted_at,
+            rtype,
+            regctl,
+            entries,
+        }));
+    };
     entries[at..].rotate_left(1);
-    Ok(Report {
+    Ok(AboveBound::Beside(Report {
         submitted_at,
         rtype,
         regctl: bound,
         entries: &entries[..bound as usize],
-    })
+    }))
 }
 
 /// [`parse_extended_report`] with `bound` the most rows the header may count.

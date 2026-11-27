@@ -11,7 +11,7 @@ use crate::failover::records::VolumeRecord;
 use crate::failover::restart::tests::{
     self as restart_tests, own, sample, shard_now, shard_record, store as records,
 };
-use crate::failover::restart::{Check, Driver, Failed, Refused, Restarted};
+use crate::failover::restart::{Check, Driver, Failed, Lineage, Refused, Restarted};
 use crate::failover::retire::Target;
 use crate::failover::takeover;
 use crate::failover::takeover::tests::{
@@ -625,15 +625,18 @@ fn a_takeover_over_its_own_register_beside_a_full_table_refuses_at_report_1_and_
     );
 }
 
-/// HOST-LOSS-KEEPS-VOLUME at a table a stopped successor left at `N_reg + 1`, through the fencer: C registered into
+/// FULL-ABOVE-HOLDS at a table a stopped successor left at `N_reg + 1`, through the fencer: C registered into
 /// a full table and its preempt failed, C's host is lost, and the reconciler designates the fresh host D over C's
 /// tenure. D's CAS commits, the driver's identity check withholds D's Report #1 for its count, and D's takeover
 /// refuses `FirstReport(Failed(None))` with Report #1 its one reservation command and names D's restart. That
-/// restart reads the refused bytes, which hold no row of D's pair, refuses `NotHolding(Excess)` with the flip
-/// request naming D's tenure, and leaves the table as it stood.
+/// restart reads the refused bytes, which hold no row of D's pair and whose every row the volume record admits,
+/// and refuses `Lineage(Full)` before its bump with no flip request and D's tenure as the recovery hint, on each
+/// of two runs, with the table and the shard record as they stood. With C's stale registration and one ended
+/// registration gone from the table, D's rerun registers, preempts A after its own bump and ends as the one
+/// holder.
 #[test]
-fn a_fresh_host_over_a_table_above_the_bound_refuses_at_report_1_and_its_restart_requests_the_flip()
-{
+fn a_fresh_host_over_a_table_above_the_bound_refuses_at_report_1_and_its_restart_holds_with_no_flip()
+ {
     let (store, registry, _) = a_full_table();
     c_registers_and_fails_its_preempt(&store, &registry);
     let left = registry.borrow().entries.clone();
@@ -663,15 +666,139 @@ fn a_fresh_host_over_a_table_above_the_bound_refuses_at_report_1_and_its_restart
     assert!(matches!(path.next(&refused), takeover::Next::Restart(_)));
     assert!(matches!(fencer.release(), Release::Driver(_)));
 
+    let committed = shard_now(&store);
+    for run in 0..2 {
+        let (restarted, issued) = restarts(&store, &registry, d_host(), &d_record);
+        let held = restarted.unwrap_err();
+        assert_eq!(
+            (held.check, held.flip, held.recovery),
+            (Check::Lineage(Lineage::Full), None, Some(d_target)),
+            "run {run}: D holds with no flip request"
+        );
+        assert_eq!(
+            issued,
+            ["report"],
+            "run {run}: Report #1 is the last command"
+        );
+        assert_eq!(registry.borrow().entries, left, "run {run}: A still holds");
+        assert_eq!(shard_now(&store), committed, "run {run}: no bump");
+    }
+
+    let ended = left
+        .iter()
+        .find(|entry| !entry.holder && entry.pair != c_pair())
+        .unwrap()
+        .pair;
+    registry
+        .borrow_mut()
+        .entries
+        .retain(|entry| entry.pair != c_pair() && entry.pair != ended);
     let (restarted, issued) = restarts(&store, &registry, d_host(), &d_record);
-    let rerun = restarted.unwrap_err();
-    assert_eq!(
-        (rerun.check, rerun.flip),
-        (Check::NotHolding(NotSole::Excess), Some(d_target)),
-        "the flip request names D's tenure"
+    let restarted = restarted.unwrap_or_else(|refused| panic!("D's rerun refused: {refused:?}"));
+    assert!(restarted.lineage(), "the rerun took the lineage arm");
+    assert_eq!(issued, ["report", "register", "lineage", "report"]);
+    assert!(
+        registry
+            .borrow()
+            .entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == d_record.pair())),
+        "D alone holds"
     );
-    assert_eq!(issued, ["report"], "Report #1 is the last command");
-    assert_eq!(registry.borrow().entries, left, "A still holds");
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        Target {
+            attempts: d_target.attempts + 1,
+            ..d_target
+        },
+        "the rerun bumped D's tenure once"
+    );
+}
+
+/// FULL-ABOVE-HOLDS for the predecessor whose own pair still holds, through the fencer: C registered into a full table
+/// and its preempt failed, C's host is lost, and A, live with its attach and enrollment, is designated over C's
+/// tenure. A's CAS commits, the driver's identity check withholds A's Report #1 for its count, and A's takeover
+/// refuses `FirstReport(Failed(None))` with Report #1 its one reservation command and names A's restart. That
+/// restart reads the refused bytes, A's own pair holding beside C's recorded registration and the ended attaches'
+/// registrations, and refuses `Unobserved` before its bump with no flip request and A's tenure as the recovery hint,
+/// on each of two runs, with the table and the shard record as they stood. With C's stale registration gone from
+/// the table, A's rerun takes the self preempt after its own bump and ends as the one holder at `N_reg`.
+#[test]
+fn the_predecessor_over_a_table_above_the_bound_holds_unobserved_and_serves_once_a_registration_leaves()
+ {
+    let (store, registry, n_reg) = a_full_table();
+    c_registers_and_fails_its_preempt(&store, &registry);
+    let left = registry.borrow().entries.clone();
+    assert!(
+        left.iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "A still holds"
+    );
+
+    let a_host = restart_tests::host();
+    let a_record = crate::failover::assignment_tests::record();
+    takeover_tests::designate(&store, Some(a_host));
+    let a_target = Target::of(&takeover_tests::taken(&shard_now(&store), a_host));
+    let before = commands(&registry).len();
+    let (disk, _control) = host(&registry, own(), 11);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, own(), &arena, &clock);
+    let path = takeover_of(&store, a_host);
+    let refused = path
+        .run(&mut client(&store), &sample(), &mut fencer)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (takeover::Check::FirstReport(Failed(None)), Some(a_target)),
+        "A's CAS committed and the driver withheld its Report #1"
+    );
+    assert_eq!(commands(&registry)[before..], ["report"]);
+    assert!(matches!(path.next(&refused), takeover::Next::Restart(_)));
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+
+    let committed = shard_now(&store);
+    for run in 0..2 {
+        let (restarted, issued) = restarts(&store, &registry, a_host, &a_record);
+        let held = restarted.unwrap_err();
+        assert_eq!(
+            (held.check, held.flip, held.recovery),
+            (Check::Unobserved, None, Some(a_target)),
+            "run {run}: A holds with no flip request"
+        );
+        assert_eq!(
+            issued,
+            ["report"],
+            "run {run}: Report #1 is the last command"
+        );
+        assert_eq!(registry.borrow().entries, left, "run {run}: A still holds");
+        assert_eq!(shard_now(&store), committed, "run {run}: no bump");
+    }
+
+    registry
+        .borrow_mut()
+        .entries
+        .retain(|entry| entry.pair != c_pair());
+    let (restarted, issued) = restarts(&store, &registry, a_host, &a_record);
+    let restarted = restarted.unwrap_or_else(|refused| panic!("A's rerun refused: {refused:?}"));
+    assert!(!restarted.lineage(), "the rerun took the self preempt");
+    assert_eq!(issued, ["report", "preempt", "report"]);
+    let entries = registry.borrow().entries.clone();
+    assert_eq!(entries.len(), n_reg);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "A alone holds"
+    );
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        Target {
+            attempts: a_target.attempts + 1,
+            ..a_target
+        },
+        "the rerun bumped A's tenure once"
+    );
 }
 
 /// Two host doubles on one volume's table: C's takeover registers and preempts A's key, after which C holds, A's

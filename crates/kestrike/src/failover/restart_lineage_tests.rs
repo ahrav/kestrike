@@ -839,6 +839,117 @@ fn a_full_table_without_the_own_pair_holds_before_the_bump() {
     }
 }
 
+/// FULL-ABOVE-HOLDS: a Report #1 one row above `N_reg` with no own Register beside it is judged under `N_reg + 1`
+/// and ends in a refusal before the bump, with no command after Report #1 and no write. Every row admitted, the
+/// predecessor's recorded holder beside registrations under ended attaches' keys, refuses `Lineage::Full` with no
+/// flip; the own pair holding beside admitted rows refuses `Unobserved` with no flip; nobody holding among admitted
+/// rows refuses `Unheld` with no flip; an unknown registrant beside the recorded
+/// holder and an unrecorded holder refuse `ForeignHolder`, and an own-host row under another key and a count two
+/// above the bound refuse `Excess`, each with its flip.
+#[test]
+fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
+    let unknown = Pair {
+        exhid: Exhid::new([0x5a; 16]).unwrap(),
+        key: crate::failover::records::attachment_key(900).unwrap(),
+    };
+    let at = Target::of(&shard_record(5));
+    type Row = (&'static str, u8, fn(&mut Card, Pair), Check, Option<Target>);
+    let rows: [Row; 7] = [
+        (
+            "every row admitted",
+            n_reg(),
+            |_, _| {},
+            Check::Lineage(Lineage::Full),
+            None,
+        ),
+        (
+            "the own pair holding",
+            n_reg(),
+            |card, _| {
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                let last = card.entries.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
+            Check::Unobserved,
+            None,
+        ),
+        (
+            "nobody holding",
+            n_reg(),
+            |card, _| {
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false)
+            },
+            Check::Unheld,
+            None,
+        ),
+        (
+            "an unknown registrant",
+            n_reg(),
+            |card, unknown| card.entries.last_mut().unwrap().pair = unknown,
+            Check::NotHolding(NotSole::ForeignHolder),
+            Some(at),
+        ),
+        (
+            "an unrecorded holder",
+            n_reg(),
+            |card, unknown| {
+                let holder = card.entries.iter_mut().find(|entry| entry.holder).unwrap();
+                holder.pair = unknown;
+            },
+            Check::NotHolding(NotSole::ForeignHolder),
+            Some(at),
+        ),
+        (
+            "an own-host row under another key",
+            n_reg(),
+            |card, unknown| {
+                card.entries.last_mut().unwrap().pair = Pair {
+                    key: unknown.key,
+                    ..own()
+                };
+            },
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+        (
+            "two above the bound",
+            n_reg() + 1,
+            |_, _| {},
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+    ];
+    for (case, ended, change, check, flip) in rows {
+        let (store, mut card) = table(ended, false);
+        change(&mut card, unknown);
+        assert_eq!(
+            card.entries.len(),
+            usize::from(ended) + 1,
+            "{case}: the table's rows"
+        );
+        let (result, trace) = traced(&store, &mut card);
+        let refused = result.unwrap_err();
+        assert_eq!((&refused.check, refused.flip), (&check, flip), "{case}");
+        assert_eq!(refused.recovery.is_some(), flip.is_none(), "{case}");
+        assert_eq!(
+            card.log,
+            UNLISTED[..4],
+            "{case}: no command after Report #1"
+        );
+        assert!(
+            !trace
+                .iter()
+                .any(|request| matches!(request, Request::Write(..))),
+            "{case}: no write: {trace:?}"
+        );
+        assert_eq!(shard_now(&store), shard_record(5), "{case}: no bump");
+    }
+}
+
 /// A full table that already lists the own pair needs no Register, and a table with room for it takes the Register:
 /// both take the arm, preempt the predecessor and reach FB at the bumped tenure.
 #[test]
@@ -896,7 +1007,7 @@ fn an_arm_that_registered_into_a_full_table_completes_on_its_rerun() {
 
 /// Control: with the parse of the own Register beside a full table planted away, the rerun over the table an arm
 /// left at `N_reg + 1` refuses Report #1 as `NotHolding(Excess)` and requests the flip of the healthy volume, the
-/// outcome `parse_beside_own` prevents.
+/// outcome `parse_above_bound` prevents.
 #[test]
 fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_a_rerun_with_no_beside_parse()
  {

@@ -1192,12 +1192,13 @@ fn report_output_identity_type_and_bound_refusals_are_distinct() {
     );
 }
 
-/// `parse_beside_own` under `N_reg = 3` reads a count of `N_reg + 1` whose one own-host row is the own pair holding
-/// nothing as the other three rows at count 3, in key order, and refuses every other such Report as
-/// `Inconclusive` with the header's count: the own row holding, an own-host row under another key beside the own
-/// row, no own row, a row that fails decoding, and a count of `N_reg` or `N_reg + 2`.
+/// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` whose one own-host row is the own pair holding
+/// nothing as the other three rows at count 3, in key order, and refuses as `Inconclusive` with the header's count:
+/// an own-host row under another key beside the own row, holding or not, a row that fails decoding, and a count of
+/// `N_reg` or `N_reg + 2`.
 #[test]
 fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
+    use crate::storage::AboveBound;
     let own = Pair {
         exhid: Exhid::new([9; 16]).unwrap(),
         key: key(9),
@@ -1218,7 +1219,11 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
         foreign(2, false),
         foreign(3, false),
     ]);
-    let report = crate::storage::parse_beside_own(&beside, bounds(), own, &mut entries).unwrap();
+    let Ok(AboveBound::Beside(report)) =
+        crate::storage::parse_above_bound(&beside, bounds(), own, &mut entries)
+    else {
+        panic!("the own Register beside a full table reads as the table at the bound");
+    };
     assert_eq!(
         (report.regctl, report.rtype),
         (3, ReservationType::ExclusiveAccess)
@@ -1240,11 +1245,11 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
     undecodable[64 + 16..64 + 32].fill(0);
     for (case, bytes, regctl) in [
         (
-            "the own row holds",
+            "the own row holds beside an own-host row under another key",
             rows_at(&[
                 foreign(1, false),
                 foreign(2, false),
-                foreign(3, false),
+                (21, 9, key(8), false),
                 own_row(true),
             ]),
             4,
@@ -1256,16 +1261,6 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
                 foreign(2, false),
                 (21, 9, key(8), false),
                 own_row(false),
-            ]),
-            4,
-        ),
-        (
-            "no own row",
-            rows_at(&[
-                foreign(1, true),
-                foreign(2, false),
-                foreign(3, false),
-                foreign(4, false),
             ]),
             4,
         ),
@@ -1287,12 +1282,115 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
             5,
         ),
     ] {
-        assert_eq!(
-            crate::storage::parse_beside_own(&bytes, bounds(), own, &mut entries),
-            Err(ReportError::Inconclusive { regctl }),
+        assert!(
+            matches!(
+                crate::storage::parse_above_bound(&bytes, bounds(), own, &mut entries),
+                Err(ReportError::Inconclusive { regctl: count }) if count == regctl
+            ),
             "{case}"
         );
     }
+}
+
+/// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` with no own-host row as a full table listing
+/// all four rows in key order under that count, and the own pair's row holding nothing as the own Register beside it.
+#[test]
+fn a_table_above_the_bound_with_no_own_row_lists_every_row() {
+    use crate::storage::AboveBound;
+    let own = Pair {
+        exhid: Exhid::new([9; 16]).unwrap(),
+        key: key(9),
+    };
+    let foreign = |n: u8, holder| (10 + u16::from(n), n, key(u64::from(n)), holder);
+    let mut entries = vec![
+        Registrant {
+            cntlid: 0,
+            holder: false,
+            pair: own,
+        };
+        5
+    ];
+    let full = rows_at(&[
+        foreign(4, false),
+        foreign(1, true),
+        foreign(2, false),
+        foreign(3, false),
+    ]);
+    let Ok(AboveBound::Full(report)) =
+        crate::storage::parse_above_bound(&full, bounds(), own, &mut entries)
+    else {
+        panic!("a table above the bound with no own row reads as full");
+    };
+    assert_eq!(
+        (report.regctl, report.rtype),
+        (4, ReservationType::ExclusiveAccess)
+    );
+    assert_eq!(
+        report
+            .entries
+            .iter()
+            .map(|entry| (entry.cntlid, entry.pair.key, entry.holder))
+            .collect::<Vec<_>>(),
+        [
+            (11, key(1), true),
+            (12, key(2), false),
+            (13, key(3), false),
+            (14, key(4), false)
+        ]
+    );
+    let beside = rows_at(&[
+        (20, 9, key(9), false),
+        foreign(1, true),
+        foreign(2, false),
+        foreign(3, false),
+    ]);
+    assert!(matches!(
+        crate::storage::parse_above_bound(&beside, bounds(), own, &mut entries),
+        Ok(AboveBound::Beside(report)) if report.regctl == 3
+    ));
+}
+
+/// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` whose one own-host row is the own pair holding
+/// the reservation as a full table listing all four rows in key order under that count.
+#[test]
+fn a_table_above_the_bound_with_the_own_row_holding_lists_every_row() {
+    use crate::storage::AboveBound;
+    let own = Pair {
+        exhid: Exhid::new([9; 16]).unwrap(),
+        key: key(9),
+    };
+    let foreign = |n: u8| (10 + u16::from(n), n, key(u64::from(n)), false);
+    let mut entries = vec![
+        Registrant {
+            cntlid: 0,
+            holder: false,
+            pair: own,
+        };
+        5
+    ];
+    let holding = rows_at(&[(20, 9, key(9), true), foreign(1), foreign(2), foreign(3)]);
+    let Ok(AboveBound::Full(report)) =
+        crate::storage::parse_above_bound(&holding, bounds(), own, &mut entries)
+    else {
+        panic!("a table above the bound with the own row holding reads as full");
+    };
+    assert_eq!(
+        (report.regctl, report.rtype),
+        (4, ReservationType::ExclusiveAccess)
+    );
+    assert_eq!(
+        report
+            .entries
+            .iter()
+            .map(|entry| (entry.cntlid, entry.pair.key, entry.holder))
+            .collect::<Vec<_>>(),
+        [
+            (11, key(1), false),
+            (12, key(2), false),
+            (13, key(3), false),
+            (20, key(9), true)
+        ]
+    );
 }
 
 /// Report bytes under reservation type 2: `rows` of `(controller ID, host ID byte, key, holder)`.

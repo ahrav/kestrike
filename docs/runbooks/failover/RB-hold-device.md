@@ -48,7 +48,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   ready wait; `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs with the
-  own pair account for every listed one, so the Report is no observation (`Check::Unobserved`).
+  own pair account for every listed one, so the Report is no observation (`Check::Unobserved`): the table
+  counts one above the bound with this host's own pair holding
+  ([a full registrant table](#a-full-registrant-table)).
 - **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the
   restart holds and the record names a standby on another host.
 - **Timeout:** none.
@@ -71,7 +73,10 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
 - **Expected invariant:** a rerun that bumps moves `E`, so a nomination of an earlier `E` refuses `Stale`; the
   volume stays active through every rerun.
 - **Timeout:** `{recovery_wait}`.
-- **Deviation:** the same check recurs on every rerun and no standby takes over: suspect the device; read the
+- **Deviation:** `unobserved` recurs on every rerun: a registration above the bound stands beside this host's
+  holding pair, and every takeover refuses at its Report #1 while it does; go to
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). Another check recurs on every rerun and no
+  standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
   ([step V3](#step-v3-open-the-provider-case)).
 - **Retry or reconcile:** none for the operator.
@@ -107,7 +112,7 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement. `E` stays
   where it was across reruns while the row keeps firing: the arm refused before its bump at a full table; go to
-  [step F1](#step-f1-find-the-registration-under-an-ended-key). The same
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). The same
   arm step refuses on three reruns: treat it as a device hold and go to
   [step D2](#step-d2-watch-the-hold-end).
 - **Retry or reconcile:** none for the operator.
@@ -131,20 +136,54 @@ has no room check (`failover/takeover.rs`, step 6): a takeover at a full table r
 its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
 row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,
 holding nothing, as that row: its own restart reads Report #1 as the own Register beside the full table
-(`parse_beside_own` in `storage/device/reservation.rs`), takes the lineage arm with no second Register, preempts the
-holder and serves. A fresh host designated over that tenure, whose own pair the table does not list, refuses at
+(`parse_above_bound` in `storage/device/reservation.rs`), takes the lineage arm with no second Register, preempts
+the holder and serves. A fresh host designated over that tenure, whose own pair the table does not list, refuses at
 its Report #1, which the driver withholds for its count above the bound, after its CAS and before any Register or
-preempt, and its restart requests the flip and parks (HOST-LOSS-KEEPS-VOLUME in `failover/takeover.rs`). No
-automatic step ends that case; the
-volume stays retained until the ruling of step F2 names who removes a registration, or the volume is lost. Read
-the retirement request on `Excess` (`entries.registrants` `excess`) as
-the false sign of a volume fault that
+preempt, and its restart reads the table one above the bound: where its checks admit every row, a recorded holder
+of another host beside recorded pairs and registrations under ended keys, it refuses `Lineage::Full` before its
+bump with no flip request (FULL-ABOVE-HOLDS in `failover/restart.rs`), and the volume stays retained. Read that
+hold with [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). The predecessor designated over that
+tenure while its own pair still holds the reservation reads its pair holding beside rows its checks admit and
+refuses `Unobserved` before its bump with no flip request: it pages `hold-device` with check `unobserved`, and its
+rerun takes the self preempt once the table counts `N_reg`. A table above the bound that holds an
+unrecorded holder or an unknown registrant, or counts two or more above the bound, still requests the flip on
+`Excess` or `ForeignHolder`; read a retirement request on `Excess` (`entries.registrants` `excess`) beside a table
+whose rows step F1 classes as recorded or ended as the false sign of a volume fault that
 [RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names.
+
+### Step F0: Tell a table at the bound from one above it
+
+- **Effect:** READ-ONLY
+- **Precondition:** `hold-recorded-holder` fired and `E` stays where it was across reruns (`Lineage::Full`), or
+  `hold-device` fired with check `unobserved` on every rerun.
+- **Target proof:** the shard record names the alarm's host owner at the same `(g, E)` across reruns.
+- **Action:** read the device's registrant count: `TBD - BLOCKS EXECUTION` (no production command reads a
+  reservation). A count of `N_reg` is the full table REGISTER-ROOM refuses: the hold ends by itself when the named
+  standby takes over, since the takeover registers into that table and preempts the holder. A count of
+  `N_reg + 1` is a table above the bound: a takeover that registered into a full table and whose host stopped
+  before its preempt left its registration, holding nothing, beside the holder, and this host was designated over
+  that tenure. The hold means the own Register has no room and no row shows a volume fault. With check
+  `unobserved` the count is `N_reg + 1` and this host's own pair holds beside that registration. Every host's
+  takeover over this tenure refuses at its Report #1 while the count stays there, so no automatic step ends it.
+- **Expected invariant:** no flip request; the registrant count stays the same across reruns; the stopped host's
+  attach entry and recorded pair stay in the volume record.
+- **Timeout:** none.
+- **Deviation:** the count is `N_reg + 1` and the stopped host's pair is not recorded, or another row reads
+  `Registration::Unknown`: the restart requests the flip and this step does not apply; escalate to
+  `{escalation_owner}`.
+- **Retry or reconcile:** what clears a hold at `N_reg + 1` is a registration leaving the table: removing the
+  stopped host's registration under step F2's ruling brings the count to `N_reg`, where the named standby's
+  takeover completes, and a count of `N_reg - 1` lets this host's rerun register and take the lineage arm. Where
+  this host's own pair holds, a count of `N_reg` lets its rerun take the self preempt. Go to
+  [step F1](#step-f1-find-the-registration-under-an-ended-key).
+- **Rollback or roll-forward:** none.
+- **Evidence:** the registrant count, the record's `(g, E)` across reruns.
 
 ### Step F1: Find the registration under an ended key
 
 - **Effect:** READ-ONLY
-- **Precondition:** the device's table is full and the restarting host's pair is not listed.
+- **Precondition:** the device's table is full, at `N_reg` or one above it (step F0), and the restarting host's pair
+  is not listed, or it holds and the check reads `unobserved`.
 - **Target proof:** the volume record of the shard's active volume ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the device's registrants: `TBD - BLOCKS EXECUTION` (no production command reads a
   reservation). For each registrant, class its pair as `VolumeRecord::registrant` does (ENDED-NEVER-RETIRES in

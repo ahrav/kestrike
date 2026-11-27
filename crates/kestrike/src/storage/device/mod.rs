@@ -146,13 +146,13 @@ pub use profile::{
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
+pub(crate) use reservation::{
+    AboveBound, held_by_recorded, own_record, parse_above_bound, unheld_among_recorded,
+};
 pub use reservation::{
     EndedPreempt, EndedRefusal, HolderRefusal, LineagePreempt, ReportError, ReservationCommand,
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
-};
-pub(crate) use reservation::{
-    held_by_recorded, own_record, parse_beside_own, unheld_among_recorded,
 };
 #[cfg(test)]
 pub use spdk::CanaryError;

@@ -27,7 +27,7 @@ pub(crate) enum Plant {
     NoFinalReread,
     /// The lineage arm registers into a Report #1 table at `N_reg` (REGISTER-ROOM removed).
     NoRoom,
-    /// The parse reads a count of `N_reg + 1` as over the bound whatever its rows (`parse_beside_own` removed).
+    /// The parse reads a count of `N_reg + 1` as over the bound whatever its rows (`parse_above_bound` removed).
     NoBeside,
 }
 
@@ -1920,8 +1920,10 @@ fn an_enrolled_standby_registration_survives_the_restart() {
 /// OVER-BOUND-NO-FLIP: under `N_reg = 1`, Report #1 lists the own holder and the enrolled standby, so it is over the
 /// bound with every registrant recorded. Under reservation limits wider than `N_reg` the parser reads the entries, and
 /// the restart refuses after Report #1 with `Check::Unobserved`, no flip, no bump and no later device command. An
-/// unrecorded second registrant under the same bound still refuses with `Excess` and the flip, and so does the
-/// recorded standby under limits equal to `N_reg`, whose parser refuses the count before reading the entries.
+/// unrecorded second registrant under the same bound still refuses with `Excess` and the flip. Under limits equal to
+/// `N_reg` the parser reads the one row above the bound, so the recorded standby beside the own holder refuses
+/// `Unobserved` with no flip as well (FULL-ABOVE-HOLDS), and a count two above the bound refuses `Excess` with the
+/// flip before the entries are read.
 #[test]
 fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() {
     let narrow = Restart {
@@ -1990,12 +1992,33 @@ fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() 
         .run(&mut client(&store), &sample(), &mut card)
         .unwrap_err();
     assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Unobserved, None, Some(Target::of(&shard_record(4)))),
+        "a parser at N_reg reads the one row above the bound, so every listed pair is shown recorded"
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4, "no bump");
+    let mut card = Card::new();
+    card.entries.extend([
+        Registrant {
+            holder: false,
+            ..holder(standby_pair(), 2)
+        },
+        Registrant {
+            holder: false,
+            ..holder(standby_pair(), 3)
+        },
+    ]);
+    let refused = parsed
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
         (refused.check, refused.flip),
         (
             Check::NotHolding(NotSole::Excess),
             Some(Target::of(&shard_record(4)))
         ),
-        "a parser at N_reg refuses the count before reading the entries, so no listed pair is shown recorded"
+        "a parser at N_reg refuses a count two above the bound before reading the entries"
     );
     assert_eq!(card.log, FULL[..4]);
 }

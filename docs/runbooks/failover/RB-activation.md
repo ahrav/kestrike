@@ -131,7 +131,8 @@ or edit its configuration or the directory file run on this tree, under their ow
   `min(registrant_max, MAX_REGISTRANTS)` is at least 3 (`ZoneConfig::validate`); no code checks room above that.
   A takeover's Register has no room check (`failover/takeover.rs`); the Report buffer holds one row above the
   bound, so a takeover that registered into a full table and stopped before its preempt completes on its own
-  restart, and a fresh host designated over that table still requests the flip.
+  restart, and a fresh host designated over that table holds with no flip until a registration leaves it
+  ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)).
 - **Expected invariant:** a full registrant table cannot arise from registrations the fleet makes in normal
   operation.
 - **Timeout:** none.
