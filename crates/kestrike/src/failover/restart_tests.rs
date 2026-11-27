@@ -27,6 +27,8 @@ pub(crate) enum Plant {
     NoFinalReread,
     /// The lineage arm registers into a Report #1 table at `N_reg` (REGISTER-ROOM removed).
     NoRoom,
+    /// The parse reads a count of `N_reg + 1` as over the bound whatever its rows (`parse_beside_own` removed).
+    NoBeside,
 }
 
 thread_local! {

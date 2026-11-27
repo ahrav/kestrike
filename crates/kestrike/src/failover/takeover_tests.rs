@@ -3439,7 +3439,9 @@ fn a_late_register_under_an_ended_key_is_admitted_at_both_takeover_reports() {
 /// pair: A holds, beside `ended` non-holding registrants under the keys of ended attaches, each an `Ended` entry of
 /// a host of its own that binds that host's instance, as the attach write leaves a record: one instance on at most
 /// one attach or ended entry.
-fn a_holds_beside_ended_registrants(ended: u8) -> (VolumeRecord, Rc<RefCell<Reservation>>) {
+pub(crate) fn a_holds_beside_ended_registrants(
+    ended: u8,
+) -> (VolumeRecord, Rc<RefCell<Reservation>>) {
     let mut volume = with_c();
     let reservation = holds_registered(owner_pair(), &[]);
     for at in 0..ended {
@@ -3470,12 +3472,11 @@ fn a_holds_beside_ended_registrants(ended: u8) -> (VolumeRecord, Rc<RefCell<Rese
 /// The takeover's Register at a full table. REGISTER-ROOM is the restart's lineage arm's check alone: at a Report #1
 /// of `N_reg` registrants that lists no record of C's pair, C's takeover registers, which leaves `N_reg + 1` until its
 /// preempt removes A's registration. With no fault the takeover reaches its capability and Report #2 reads `N_reg`.
-/// With the preempt failed the table stays at `N_reg + 1`, and C's same-host restart refuses Report #1 as
-/// `NotHolding(Excess)` with the flip request, which parks the process and which no automatic step serves. This test
-/// pins that limit of the registrant bound: a change of the bound's rule changes these expectations.
+/// With the preempt failed the table stays at `N_reg + 1`, and C's same-host restart reads Report #1 as the own
+/// Register beside the full table: it takes the lineage arm with no second Register, preempts A after its own bump and
+/// reaches its fencing boundary with C the one holder, with no flip request.
 #[test]
-fn a_takeover_registers_into_a_full_table_and_a_failed_preempt_leaves_its_restart_the_excess_refusal()
- {
+fn a_takeover_registers_into_a_full_table_and_its_restart_completes_after_a_failed_preempt() {
     let n_reg = usize::try_from(restart_tests::restart().bounds.registrant_max()).unwrap();
     let ended = u8::try_from(n_reg).unwrap() - 1;
     let registering = [
@@ -3530,24 +3531,70 @@ fn a_takeover_registers_into_a_full_table_and_a_failed_preempt_leaves_its_restar
     assert!(matches!(path.next(&refused), Next::Restart(_)));
     let mut restarting = restart_tests::Card::new();
     restarting.entries = reservation.borrow().entries.clone();
-    let rerun = restart_tests::restart_of(shard(), holder_of(c_host()))
+    let restarted = restart_tests::restart_of(shard(), holder_of(c_host()))
         .run(&mut client(&store), &stored_c(), &mut restarting)
-        .unwrap_err();
+        .unwrap_or_else(|refused| panic!("C's restart refused: {refused:?}"));
+    assert!(restarted.lineage(), "the restart took the lineage arm");
     assert_eq!(
-        rerun.check,
-        crate::failover::restart::Check::NotHolding(NotSole::Excess)
+        restarting.log,
+        ["start", "ready", "host", "report", "lineage", "report"],
+        "no second Register"
     );
     assert_eq!(
-        rerun.flip,
-        Some(own_target()),
-        "the flip request names C's tenure"
+        restarting.preempted,
+        [owner_pair().key],
+        "the arm preempted A"
+    );
+    assert_eq!(restarting.entries.len(), n_reg, "A's registration is gone");
+    assert!(
+        restarting
+            .entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == c_pair())),
+        "C alone holds"
+    );
+    let taken = taken(&shard_record(), c_host());
+    assert_eq!(
+        Target::of(&shard_now(&store)),
+        Target {
+            attempts: taken.attempts + 1,
+            ..Target::of(&taken)
+        },
+        "the restart bumped C's tenure once"
+    );
+}
+
+/// Control: with the parse of the own Register beside a full table planted away, C's restart after its takeover's
+/// Register into a full table and a failed preempt refuses Report #1 as `NotHolding(Excess)` with the flip request
+/// naming C's tenure, the outcome `parse_beside_own` prevents.
+#[test]
+fn control_a_restart_with_no_beside_parse_requests_the_flip_after_a_takeover_registered_into_a_full_table()
+ {
+    let n_reg = usize::try_from(restart_tests::restart().bounds.registrant_max()).unwrap();
+    let (volume, reservation) = a_holds_beside_ended_registrants(u8::try_from(n_reg).unwrap() - 1);
+    let store = restart_tests::store(shard_record(), volume);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    card.fault = Some(Fault::Preempt);
+    let refused = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(refused.check, Check::Preempt(Failed(Some(CONFLICT))));
+    assert_eq!(reservation.borrow().entries.len(), n_reg + 1);
+    let mut restarting = restart_tests::Card::new();
+    restarting.entries = reservation.borrow().entries.clone();
+    let rerun = restart_tests::with_plant(restart_tests::Plant::NoBeside, || {
+        restart_tests::restart_of(shard(), holder_of(c_host()))
+            .run(&mut client(&store), &stored_c(), &mut restarting)
+            .unwrap_err()
+    });
+    assert_eq!(
+        (rerun.check, rerun.flip),
+        (
+            crate::failover::restart::Check::NotHolding(NotSole::Excess),
+            Some(own_target())
+        )
     );
     assert_eq!(restarting.log, TO_REPORT, "no command after Report #1");
-    assert_eq!(
-        shard_now(&store),
-        taken(&shard_record(), c_host()),
-        "the restart bumped nothing"
-    );
 }
 
 /// HOST-LOSS-KEEPS-VOLUME at a table a stopped successor left at `N_reg + 1`: C registered into a full table and its
@@ -3555,7 +3602,8 @@ fn a_takeover_registers_into_a_full_table_and_a_failed_preempt_leaves_its_restar
 /// tenure. D's CAS commits and its Report #1 counts `N_reg + 1` registrants, above the reservation limits, so D's
 /// takeover refuses `Unparsed(Excess)` with Report #1 as its last device command and names D's same-host restart.
 /// That restart refuses Report #1 as `NotHolding(Excess)` with the flip request and leaves the shard record at D's
-/// takeover write, so the fresh host parks as C's restart does and A keeps the reservation on the retained volume.
+/// takeover write, so the fresh host parks and A keeps the reservation on the retained volume. The row above the
+/// bound is C's registration and not D's, so `parse_beside_own` leaves the count over the bound.
 #[test]
 fn a_fresh_host_designated_over_a_table_above_the_bound_refuses_the_excess_before_its_preempt() {
     let n_reg = usize::try_from(restart_tests::restart().bounds.registrant_max()).unwrap();

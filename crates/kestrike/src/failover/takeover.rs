@@ -22,9 +22,11 @@
 //!    under the own key, and every other registrant the own pair or a pair of `VolumeRecord::admitted`: a recorded
 //!    pair, or a non-holding registrant under the key of an ended or gone entry (ENDED-NEVER-RETIRES).
 //! 6. Register the own pair when Report #1 listed no record of it, whatever count that Report shows: at `N_reg`
-//!    registrants the table holds `N_reg + 1` until step 7's preempt removes the holder's registration, and a
-//!    sequence that stops between the two leaves this host's restart a Report over the bound, which refuses
-//!    `NotHolding(Excess)` with the flip request. The restart's lineage arm alone holds before such a Register
+//!    registrants the table holds `N_reg + 1` until step 7's preempt removes the holder's registration. A sequence
+//!    that stops between the two leaves the own registration, holding nothing, as the row above the bound. The
+//!    Report buffer holds that row, and this host's restart reads its Report #1 as the table at `N_reg` beside the
+//!    own Register (`restart::parse_first`) and takes its lineage arm over it with no second Register. The
+//!    takeover's Report #1 keeps the `N_reg` rule. The restart's lineage arm alone holds before such a Register
 //!    (REGISTER-ROOM in `failover::restart`).
 //! 7. Read the shard record and refuse `Superseded` unless it still names this tenure and active volume, then
 //!    Preempt-and-Abort naming the own key as CRKEY and the key of the holder Report #1 showed as PRKEY.
@@ -96,12 +98,16 @@
 //!   SUPERSEDED-TENURE-PREEMPT while every other registrant is a pair of `VolumeRecord::admitted`: a recorded pair,
 //!   or a non-holding registrant under the key of an ended or gone entry. One case differs: a successor that
 //!   registered into a table already at `N_reg` registrants (step 6) and stopped before its preempt leaves
-//!   `N_reg + 1`. Its restart's Report #1 is over the bound and refuses `NotHolding(Excess)` with the flip request,
-//!   and the process parks with the volume retained, since no automatic step serves that request
-//!   ([`Exit::Retire`](crate::host::Exit::Retire)). A fresh host designated over that tenure reads the same count:
-//!   its takeover refuses `Unparsed(Excess)` at Report #1, after its CAS and before any Register or preempt, and
-//!   its restart refuses `NotHolding(Excess)` and parks the same way. No automatic step ends that case: the volume
-//!   stays retained and the shard unavailable until an operator removes a registration or the volume is lost. A
+//!   `N_reg + 1`, with its own registration as the row above the bound. Its own restart reads that as the own
+//!   Register beside the full table and preempts the holder through its lineage arm. A takeover whose Report #1
+//!   counts more than `N_reg` refuses after its CAS and before any Register or preempt: the driver withholds a
+//!   Report above the bound, which refuses `FirstReport`, and the takeover's parse refuses `Unparsed(Excess)` for
+//!   such bytes that reach it. The successor nominated again over its own registration beside the full table
+//!   refuses so and completes on its restart. A fresh host designated over that tenure reads the count with no row
+//!   of its own: its takeover refuses the same way, and its restart refuses `NotHolding(Excess)` with the flip
+//!   request and parks with the volume retained, since no automatic step serves that request
+//!   ([`Exit::Retire`](crate::host::Exit::Retire)). No automatic step ends that case: the volume stays retained and
+//!   the shard unavailable until an operator removes a registration or the volume is lost. A
 //!   Report #1 with nobody holding refuses `Holder(Unresolved)`. When `unheld_among_recorded` accepts the successor's
 //!   restart Report, that restart refuses `Unheld` with no flip under NO-HOLDER-HOLD, so a registration that ended
 //!   without a preempt leaves the volume retained as well; an unrecorded registrant keeps the refusal and its flip. A

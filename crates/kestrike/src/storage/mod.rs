@@ -891,7 +891,7 @@ pub use device::{
     report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::{held_by_recorded, unheld_among_recorded};
+pub(crate) use device::{held_by_recorded, parse_beside_own, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

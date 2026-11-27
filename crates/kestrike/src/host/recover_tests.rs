@@ -641,6 +641,66 @@ fn a_recorded_holder_of_another_host_is_preempted_through_the_fencer() {
     );
 }
 
+/// The own Register beside a full table through the host fencer, whose Report buffer has room for one row above
+/// `N_reg`: the table lists C's recorded pair holding, `N_reg - 1` registrations under ended attaches' keys and the
+/// own pair's registration, holding nothing, `N_reg + 1` rows in all. The restart reads Report #1 as the own
+/// Register beside the full table, takes the lineage arm with no Register, preempts C after its own bump and returns
+/// a tenure at the bumped `E` with the own pair the one holder.
+#[test]
+fn the_own_register_beside_a_full_table_is_read_through_the_fencer_and_the_arm_completes() {
+    use crate::failover::records::{AttachmentEvent, ERA, EventKind, Host};
+    let n_reg = limits().registrants();
+    let mut volume = with_c();
+    let mut rows = vec![registrant(own(), 1, false), registrant(c_pair(), 2, true)];
+    for at in 0..u8::try_from(n_reg - 1).unwrap() {
+        let seq = volume.next;
+        volume.next += 1;
+        let host = Host::new(owner_host().get() + 7 + u64::from(at)).unwrap();
+        volume.events.push(AttachmentEvent {
+            seq,
+            kind: EventKind::Ended,
+            host,
+            era: ERA,
+            instance: Some(crate::failover::sim::instance_of_host(host)),
+        });
+        rows.push(registrant(
+            crate::failover::evidence::Pair {
+                exhid: crate::failover::identity::Exhid::new([0x70 + at; 16]).unwrap(),
+                key: crate::failover::records::attachment_key(seq).unwrap(),
+            },
+            3 + u16::from(at),
+            false,
+        ));
+    }
+    assert_eq!(rows.len(), n_reg as usize + 1);
+    let store = store(shard_record(4), volume);
+    let registry = shared_table(rows);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let tenure = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    assert!(tenure.lineage());
+    let entries = registry.borrow().entries.clone();
+    assert_eq!(
+        entries.len(),
+        n_reg as usize,
+        "the preempt removed C's registration"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.holder == (entry.pair == own())),
+        "the own pair alone holds"
+    );
+    assert_eq!(shard_now(&store), shard_record(5));
+}
+
 /// `recover` of `role` through `fencer`, with the host-local records `local`, the peers `peers` and the refusal
 /// tally `refusals`, over a client that traces `store`: the recovery and every store request in issue order.
 pub(super) fn traced_recovery<'a, C, R>(

@@ -128,13 +128,16 @@ the sole holder of the reservation (`EndedPreempt::resolve` in `storage/device/r
 this section another host's pair holds while the restarting host's pair is not registered, so that removal has no
 issuer here, and step F2 waits on an owner ruling that names one. The takeover's Register
 has no room check (`failover/takeover.rs`, step 6): a takeover at a full table registers, leaves `N_reg + 1` until
-its preempt removes the holder's registration, and completes when its preempt follows. A takeover that registered
-and then stopped before its preempt leaves one registrant over the bound: its own restart refuses
-`NotHolding(Excess)` with the flip request and parks, and a fresh host designated over that tenure refuses
-`Unparsed(Excess)` at its Report #1, after its CAS and before any Register or preempt (HOST-LOSS-KEEPS-VOLUME in
-`failover/takeover.rs`). No automatic step ends that case; the volume stays retained until the ruling of step F2
-names who removes a registration, or the volume is lost. Read the retirement request on `Excess`
-(`entries.registrants` `excess`) as
+its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
+row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,
+holding nothing, as that row: its own restart reads Report #1 as the own Register beside the full table
+(`parse_beside_own` in `storage/device/reservation.rs`), takes the lineage arm with no second Register, preempts the
+holder and serves. A fresh host designated over that tenure, whose own pair the table does not list, refuses at
+its Report #1, which the driver withholds for its count above the bound, after its CAS and before any Register or
+preempt, and its restart requests the flip and parks (HOST-LOSS-KEEPS-VOLUME in `failover/takeover.rs`). No
+automatic step ends that case; the
+volume stays retained until the ruling of step F2 names who removes a registration, or the volume is lost. Read
+the retirement request on `Excess` (`entries.registrants` `excess`) as
 the false sign of a volume fault that
 [RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names.
 

@@ -27,7 +27,9 @@ pub enum ReservationLimitsError {
 
 impl ReservationLimits {
     /// Validates `N_reg` in `1..=65535`, `N_resv >= 2`, and positive owner-clock deadlines.
-    /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * N_reg` bytes.
+    /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * (N_reg + 1)` bytes: the header,
+    /// `N_reg` rows and one row above the bound, which holds the own Register beside a full table
+    /// ([`parse_beside_own`]).
     ///
     /// # Errors
     ///
@@ -48,8 +50,8 @@ impl ReservationLimits {
             return Err(ReservationLimitsError::Deadline);
         }
         let bytes = registrants
-            .checked_mul(64)
-            .and_then(|entries| entries.checked_add(64))
+            .checked_add(2)
+            .and_then(|rows| rows.checked_mul(64))
             .ok_or(ReservationLimitsError::Registrants)?;
         Ok(Self {
             registrants,
@@ -643,11 +645,68 @@ pub fn parse_extended_report<'a>(
     submitted_at: u64,
     entries: &'a mut [Registrant],
 ) -> Result<Report<'a>, ReportError> {
+    parse_rows(bytes, limits.registrants(), submitted_at, entries)
+}
+
+/// The Report of the own Register beside a full table: `bytes` count `limits.registrants() + 1` rows, exactly one
+/// row carries `own.exhid`, and that row carries `own.key` and holds nothing. The Report lists the other
+/// `limits.registrants()` rows, in the order [`parse_extended_report`] gives, under that count: the table as it stood
+/// before the own Register. Every row is decoded and checked as [`parse_extended_report`] checks it. Under Exclusive
+/// Access the own registration that holds nothing grants no access.
+///
+/// # Errors
+///
+/// `Truncated` when `bytes` lacks the 64-byte header, and `Inconclusive` with the header's count whenever the bytes
+/// are not that state, a row that fails decoding included, so a Report over the bound refuses as
+/// [`parse_extended_report`] refuses it.
+pub(crate) fn parse_beside_own<'a>(
+    bytes: &[u8],
+    limits: ReservationLimits,
+    own: Pair,
+    entries: &'a mut [Registrant],
+) -> Result<Report<'a>, ReportError> {
+    let bound = limits.registrants();
+    let refused = |regctl| Err(ReportError::Inconclusive { regctl });
+    let header = bytes.get(..64).ok_or(ReportError::Truncated)?;
+    let regctl = u32::from(u16::from_le_bytes([header[5], header[6]]));
+    if regctl != bound + 1 {
+        return refused(regctl);
+    }
+    let Ok(report) = parse_rows(bytes, regctl, 0, entries) else {
+        return refused(regctl);
+    };
+    let (rtype, submitted_at) = (report.rtype, report.submitted_at);
+    let mut own_rows = report
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.pair.exhid == own.exhid);
+    let at = match (own_rows.next(), own_rows.next()) {
+        (Some((at, entry)), None) if entry.pair.key == own.key && !entry.holder => at,
+        _ => return refused(regctl),
+    };
+    let entries = &mut entries[..regctl as usize];
+    entries[at..].rotate_left(1);
+    Ok(Report {
+        submitted_at,
+        rtype,
+        regctl: bound,
+        entries: &entries[..bound as usize],
+    })
+}
+
+/// [`parse_extended_report`] with `bound` the most rows the header may count.
+fn parse_rows<'a>(
+    bytes: &[u8],
+    bound: u32,
+    submitted_at: u64,
+    entries: &'a mut [Registrant],
+) -> Result<Report<'a>, ReportError> {
     if bytes.len() < 64 {
         return Err(ReportError::Truncated);
     }
     let regctl = u32::from(u16::from_le_bytes([bytes[5], bytes[6]]));
-    if regctl > limits.registrants() {
+    if regctl > bound {
         return Err(ReportError::Inconclusive { regctl });
     }
     let count = regctl as usize;

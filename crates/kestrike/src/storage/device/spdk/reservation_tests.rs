@@ -288,7 +288,7 @@ fn owner_bounds_refuse_zero_insufficient_and_unrepresentable_values() {
             bounds().report_timeout(),
             bounds().preempt_timeout()
         ),
-        (3, 2, 256, 10, 20)
+        (3, 2, 320, 10, 20)
     );
 }
 
@@ -443,7 +443,7 @@ fn commands_encode_exact_keys_actions_and_extended_report_length() {
                 (Call::Acquire, 2, 2, 16),
                 (Call::Acquire, 2, 2, 16),
                 (Call::Acquire, 1, 2, 16),
-                (Call::Report, 0, 0, 256)
+                (Call::Report, 0, 0, 320)
             ][index]
         );
         assert_eq!(
@@ -874,7 +874,7 @@ fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffe
         report(1)
             .iter()
             .copied()
-            .chain(std::iter::repeat_n(0, 128))
+            .chain(std::iter::repeat_n(0, 192))
             .collect::<Vec<_>>()
     );
     let failed = table
@@ -1190,6 +1190,109 @@ fn report_output_identity_type_and_bound_refusals_are_distinct() {
         parse_extended_report(&bytes, bounds(), 0, &mut entries),
         Err(ReportError::Inconclusive { regctl: 4 })
     );
+}
+
+/// `parse_beside_own` under `N_reg = 3` reads a count of `N_reg + 1` whose one own-host row is the own pair holding
+/// nothing as the other three rows at count 3, in key order, and refuses every other such Report as
+/// `Inconclusive` with the header's count: the own row holding, an own-host row under another key beside the own
+/// row, no own row, a row that fails decoding, and a count of `N_reg` or `N_reg + 2`.
+#[test]
+fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
+    let own = Pair {
+        exhid: Exhid::new([9; 16]).unwrap(),
+        key: key(9),
+    };
+    let foreign = |n: u8, holder| (10 + u16::from(n), n, key(u64::from(n)), holder);
+    let own_row = |holder| (20, 9, key(9), holder);
+    let mut entries = vec![
+        Registrant {
+            cntlid: 0,
+            holder: false,
+            pair: own,
+        };
+        5
+    ];
+    let beside = rows_at(&[
+        own_row(false),
+        foreign(1, true),
+        foreign(2, false),
+        foreign(3, false),
+    ]);
+    let report = crate::storage::parse_beside_own(&beside, bounds(), own, &mut entries).unwrap();
+    assert_eq!(
+        (report.regctl, report.rtype),
+        (3, ReservationType::ExclusiveAccess)
+    );
+    assert_eq!(
+        report
+            .entries
+            .iter()
+            .map(|entry| (entry.cntlid, entry.pair.key, entry.holder))
+            .collect::<Vec<_>>(),
+        [(11, key(1), true), (12, key(2), false), (13, key(3), false)]
+    );
+    let mut undecodable = rows_at(&[
+        foreign(1, true),
+        foreign(2, false),
+        foreign(3, false),
+        own_row(false),
+    ]);
+    undecodable[64 + 16..64 + 32].fill(0);
+    for (case, bytes, regctl) in [
+        (
+            "the own row holds",
+            rows_at(&[
+                foreign(1, false),
+                foreign(2, false),
+                foreign(3, false),
+                own_row(true),
+            ]),
+            4,
+        ),
+        (
+            "an own-host row under another key",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                (21, 9, key(8), false),
+                own_row(false),
+            ]),
+            4,
+        ),
+        (
+            "no own row",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                foreign(3, false),
+                foreign(4, false),
+            ]),
+            4,
+        ),
+        ("a row that fails decoding", undecodable, 4),
+        (
+            "a count at the bound",
+            rows_at(&[foreign(1, true), foreign(2, false), own_row(false)]),
+            3,
+        ),
+        (
+            "a count two above the bound",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                foreign(3, false),
+                foreign(4, false),
+                own_row(false),
+            ]),
+            5,
+        ),
+    ] {
+        assert_eq!(
+            crate::storage::parse_beside_own(&bytes, bounds(), own, &mut entries),
+            Err(ReportError::Inconclusive { regctl }),
+            "{case}"
+        );
+    }
 }
 
 /// Report bytes under reservation type 2: `rows` of `(controller ID, host ID byte, key, holder)`.

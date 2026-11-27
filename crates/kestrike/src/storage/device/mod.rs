@@ -151,7 +151,9 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
-pub(crate) use reservation::{held_by_recorded, own_record, unheld_among_recorded};
+pub(crate) use reservation::{
+    held_by_recorded, own_record, parse_beside_own, unheld_among_recorded,
+};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;

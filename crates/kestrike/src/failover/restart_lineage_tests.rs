@@ -872,11 +872,47 @@ fn a_full_table_listing_the_own_pair_and_a_table_with_room_take_the_arm() {
     }
 }
 
-/// Control: with REGISTER-ROOM planted away, the arm registers into the full table, its reread fails and it holds;
-/// the rerun over the same table, now at `N_reg + 1`, refuses Report #1 as `NotHolding(Excess)` and requests the flip
-/// of the healthy volume, the outcome the check prevents.
+/// An arm that registered into a full table and held, with REGISTER-ROOM planted away so it registers: the table
+/// stands at `N_reg + 1` with the own pair's registration holding nothing, and the rerun reads Report #1 as the own
+/// Register beside the full table, issues no second Register, preempts the predecessor after its own bump and
+/// reaches FB at the next `E` with no flip.
 #[test]
-fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_its_rerun() {
+fn an_arm_that_registered_into_a_full_table_completes_on_its_rerun() {
+    let (store, mut card) = registered_into_a_full_table();
+    let (result, trace) = traced(&store, &mut card);
+    let restarted = result.unwrap_or_else(|refused| panic!("the rerun refused: {refused:?}"));
+    assert!(restarted.lineage());
+    assert_eq!(
+        card.log,
+        ["start", "ready", "host", "report", "lineage", "report"],
+        "no second Register"
+    );
+    assert_eq!(card.preempted, [standby_pair().key]);
+    assert!(own_bump_first(&trace), "{trace:?}");
+    assert!(reread_before_each_preempt(&trace), "{trace:?}");
+    assert_eq!(card.entries.len(), usize::from(n_reg()));
+    assert_eq!(shard_now(&store), shard_record(7));
+}
+
+/// Control: with the parse of the own Register beside a full table planted away, the rerun over the table an arm
+/// left at `N_reg + 1` refuses Report #1 as `NotHolding(Excess)` and requests the flip of the healthy volume, the
+/// outcome `parse_beside_own` prevents.
+#[test]
+fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_a_rerun_with_no_beside_parse()
+ {
+    let (store, mut card) = registered_into_a_full_table();
+    let rerun = with_plant(Plant::NoBeside, || {
+        restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err()
+    });
+    assert_eq!(rerun.check, Check::NotHolding(NotSole::Excess));
+    assert_eq!(rerun.flip, Some(Target::of(&shard_record(6))));
+}
+
+/// The arm's Register into a full table with REGISTER-ROOM planted away, then a failed reread before its preempt: the
+/// store at the bumped record and a card over the `N_reg + 1` registrations it left.
+fn registered_into_a_full_table() -> (Shared, Card) {
     let (store, mut card) = table(n_reg() - 1, false);
     let failing = store.clone();
     card.after_register = Some(Box::new(move |_| failing.schedule(Arm::Unavailable)));
@@ -893,9 +929,5 @@ fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_its_reru
     let entries = card.entries.clone();
     let mut card = Card::new();
     card.entries = entries;
-    let rerun = restart()
-        .run(&mut client(&store), &sample(), &mut card)
-        .unwrap_err();
-    assert_eq!(rerun.check, Check::NotHolding(NotSole::Excess));
-    assert_eq!(rerun.flip, Some(Target::of(&shard_record(6))));
+    (store, card)
 }
