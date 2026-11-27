@@ -1529,7 +1529,7 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     let texts = [
         (
             oracles::UNSCRIPTED,
-            "a dependency-fault run holds a store window or a control-plane outage that its script does not fire",
+            "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define",
         ),
         (
             oracles::UNPLANNED,
@@ -2008,4 +2008,119 @@ fn a_tick_bound_sums_the_rows_of_one_key() {
         snapshot.entry((actor, key)).or_default().reads += reads;
     }
     assert_eq!(judged(&slow), Some(oracles::FAULT_BOUND));
+}
+
+/// The store windows of the drawn cycles are judged against the episodes that the kinds and targets the run's root
+/// draws define, drawn anew from the report's configuration. On root 1, round 3 draws an outage of reconciler 1's
+/// store and round 10 a duty-store outage of zone 2. Each alteration changes the installed episode and its window
+/// alike, as a harness that installed another episode for the drawn round would record them: the reconciler outage
+/// aimed at reconciler 2's actor, the duty outage healing one round late, and the duty outage reaching one duty actor
+/// fewer each fail [`oracles::UNSCRIPTED`], and so does an installed script with one episode more than the drawn
+/// rounds fire. A second window logged at round 1's episode, which opens no window, with that episode's installed
+/// action and reach, fails the rule, and so do a report without the reconciler's window, one with no window at all
+/// and one with no window whose round 3 is installed as a crash. The volume impairment's episode, which opens no
+/// window, installed with another heal fails the rule. A log whose round 3 names reconciler 2, with the installed
+/// episode and the window aimed at that reconciler's actor, fails the rule as well, and so does a logged target of
+/// 0 or of `u64::MAX`. Root 1 draws no control-plane outage; the scheduled cycles sweep removes one from each run
+/// that holds one (`cycles::discover`).
+#[test]
+fn drawn_store_windows_are_judged_against_their_drawn_kinds_and_targets() {
+    use super::cycles::Kind;
+    let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+    assert_eq!(judged(&report), None);
+    assert_eq!(report.cycles.kinds[2], (Kind::ReconcilerOutage, 1));
+    assert_eq!(report.cycles.kinds[9], (Kind::DutyOutage, 2));
+    let at_episode = |episode: usize| {
+        let mut windows = report.degraded.windows.iter();
+        windows.position(|window| window.episode == episode)
+    };
+    let at = |episode: usize| at_episode(episode).expect("the drawn round's window");
+    let (reconciler, duty) = (at(2), at(10));
+    let installed = |window: usize, alter: &dyn Fn(&mut Reach, &mut Close)| {
+        let mut altered = report.clone();
+        let window = &mut altered.degraded.windows[window];
+        alter(&mut window.reach, &mut window.close);
+        let episode = &mut altered.cycles.script[window.episode];
+        episode.1 = window.reach.clone();
+        let fired = window.fired;
+        episode.2 = window.healed().map(|healed| healed - fired);
+        judged(&altered)
+    };
+    let members = report.config.shape.members();
+    assert_eq!(
+        report.degraded.windows[reconciler].reach,
+        Reach::Listed(vec![members])
+    );
+    let other = installed(reconciler, &|reach, _| {
+        *reach = Reach::Listed(vec![members + 1])
+    });
+    assert_eq!(other, Some(oracles::UNSCRIPTED));
+    let late = installed(duty, &|_, close| {
+        let Close::Healed { round, .. } = close else {
+            panic!("a healed window");
+        };
+        *round += 1;
+    });
+    assert_eq!(late, Some(oracles::UNSCRIPTED));
+    let fewer = installed(duty, &|reach, _| {
+        let Reach::Listed(actors) = reach else {
+            panic!("a listed reach");
+        };
+        actors.pop();
+    });
+    assert_eq!(fewer, Some(oracles::UNSCRIPTED));
+    let mut extra = report.clone();
+    let last = extra.cycles.script.last().expect("an episode").clone();
+    extra.cycles.script.push(last);
+    assert_eq!(judged(&extra), Some(oracles::UNSCRIPTED));
+    let logged = |target: u64, reach: Option<Reach>| {
+        let mut altered = report.clone();
+        altered.cycles.kinds[2] = (Kind::ReconcilerOutage, target);
+        if let Some(reach) = reach {
+            let window = &mut altered.degraded.windows[reconciler];
+            window.reach = reach.clone();
+            altered.cycles.script[window.episode].1 = reach;
+        }
+        judged(&altered)
+    };
+    // A window logged at an episode the drawn rounds define as no window, with that episode's installed action and
+    // reach: the installed script stands as the root draws it.
+    assert_eq!(report.cycles.kinds[0].0.episodes(), 1);
+    assert!(at_episode(0).is_none());
+    let mut second = report.clone();
+    let mut window = report.degraded.windows[reconciler].clone();
+    window.episode = 0;
+    let (action, reach, _) = report.cycles.script[0].clone();
+    (window.action, window.reach) = (action, reach);
+    second.degraded.windows.push(window);
+    assert_eq!(judged(&second), Some(oracles::UNSCRIPTED));
+    // A report that lacks the window of a drawn store-window round.
+    let mut windowless = report.clone();
+    windowless.degraded.windows.remove(reconciler);
+    assert_eq!(judged(&windowless), Some(oracles::UNSCRIPTED));
+    // An episode that opens no window is compared with the one its drawn round installs: the volume impairment
+    // installed with a heal one round later.
+    let mut rounds = report.cycles.kinds.iter();
+    let impaired = rounds.position(|(kind, _)| *kind == Kind::VolumeImpair);
+    let before = &report.cycles.kinds[..impaired.expect("a drawn volume impairment")];
+    let episode: usize = before.iter().map(|(kind, _)| kind.episodes()).sum();
+    let mut healed = report.clone();
+    let heal = &mut healed.cycles.script[episode].2;
+    *heal = heal.map(|heal| heal + 1);
+    assert_ne!(healed.cycles.script, report.cycles.script);
+    assert_eq!(judged(&healed), Some(oracles::UNSCRIPTED));
+    // A report that holds no window at all is still read against the drawn rounds: with round 3's episode installed
+    // as a crash, and with the installed script unchanged.
+    let mut bare = report.clone();
+    bare.degraded.windows.clear();
+    bare.degraded.planes.clear();
+    assert_eq!(judged(&bare), Some(oracles::UNSCRIPTED));
+    let down = Some(super::restarting::DOWN_ROUNDS);
+    bare.cycles.script[2] = (Action::Crash, Reach::Listed(vec![0]), down);
+    assert_eq!(judged(&bare), Some(oracles::UNSCRIPTED));
+    let retargeted = logged(2, Some(Reach::Listed(vec![members + 1])));
+    assert_eq!(retargeted, Some(oracles::UNSCRIPTED));
+    for target in [0, u64::MAX] {
+        assert_eq!(logged(target, None), Some(oracles::UNSCRIPTED), "{target}");
+    }
 }

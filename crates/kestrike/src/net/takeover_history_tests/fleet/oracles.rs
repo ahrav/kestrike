@@ -881,7 +881,7 @@ pub(crate) const PLANE_TICKED: &str = "witness plane-outage-tick missing";
 pub(crate) const RECOVERY_REQUEST: &str = "witness first-recovery-request missing";
 pub(crate) const PLANE_REPAIR: &str =
     "a zone loop planned a step other than a census release during its control-plane outage";
-pub(crate) const UNSCRIPTED: &str = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire";
+pub(crate) const UNSCRIPTED: &str = "a dependency-fault run holds a store window or a control-plane outage that its script does not fire; or in the drawn cycles its logged rounds or its installed episodes are not its root's draw, or it holds no window for a store window or a control-plane outage its drawn rounds define";
 pub(crate) const UNPLANNED: &str = "a reconciler tick's plan holds census reservations or releases that the reconcilers' log does not count";
 
 /// The most requests one count row of a report holds. A run sends far fewer, and the judgments' sums of rows at or
@@ -977,13 +977,14 @@ fn unclosed(report: &super::Report) -> Option<Verdict> {
     Some(fail(UNCOUNTED, at))
 }
 
-/// The episodes of the run's script as the dependency-fault judgments read them, each with its action, its store
-/// reach and its heal: the episodes the run plays (`Config::script`), the scenario's script less those its profile
-/// removes, so a window's episode index is the driver's, and under `Scenario::Cycles` the episodes of the rounds the
-/// run's root drew, one entry an episode in script order (`cycles::CycleLog::script`).
-fn scripted(
-    report: &super::Report,
-) -> Vec<(super::faults::Action, super::faults::Reach, Option<u64>)> {
+/// One episode of a run's script as the dependency-fault judgments read it: its action, its store reach and its heal.
+type Scripted = (super::faults::Action, super::faults::Reach, Option<u64>);
+
+/// The episodes of the run's script, each with its action, its store reach and its heal: the episodes the run plays
+/// (`Config::script`), the scenario's script less those its profile removes, so a window's episode index is the
+/// driver's, and under `Scenario::Cycles` the episodes the run installed for the rounds its root drew, one entry an
+/// episode in script order (`cycles::CycleLog::script`).
+fn scripted(report: &super::Report) -> Vec<Scripted> {
     if report.config.scenario == super::hosts::Scenario::Cycles {
         return report.cycles.script.clone();
     }
@@ -996,12 +997,157 @@ fn scripted(
     script.map(read).collect()
 }
 
+/// The episodes the store-window and control-plane judgments read, one entry an episode in script order: those of
+/// [`scripted`], and under `Scenario::Cycles` those the rounds the run's root draws define ([`drawn_rounds`],
+/// [`drawn_script`]), where an episode that opens no store or control-plane window reads `None`. `None` for a
+/// drawn-cycles report whose log lacks a drawn round, which the drawn-rounds witness leaves unrun
+/// (`cycles::CYCLE_ROUNDS`), and for one whose root refuses a draw, which fails [`uninstalled`].
+fn windowed(report: &super::Report) -> Option<Vec<Option<Scripted>>> {
+    if report.config.scenario == super::hosts::Scenario::Cycles {
+        let (topology, rounds, _) = drawn_rounds(report)?;
+        let logged = report.cycles.kinds.len() == super::cycles::ROUNDS;
+        return logged.then(|| drawn_script(&topology, &rounds));
+    }
+    Some(scripted(report).into_iter().map(Some).collect())
+}
+
+/// What a `Scenario::Cycles` run's root draws, drawn anew from the report's configuration in the order
+/// `Fleet::seeded` draws it: the topology of the shape, each round's kind and target, and the episodes those rounds
+/// install (`cycles::draw`), each as the run logs it in `cycles::CycleLog::script`. The rounds number
+/// [`ROUNDS`](super::cycles::ROUNDS). `None` when the root refuses a draw.
+fn drawn_rounds(report: &super::Report) -> Option<Redrawn> {
+    let config = &report.config;
+    let mut draws = super::draws::Draws::record(config.root);
+    let topology = super::topology::Topology::draw(&config.shape, &mut draws).ok()?;
+    let of = (&topology, config.shape.reconcilers);
+    let (episodes, rounds) = super::cycles::draw(of, &mut draws, config.drawn).ok()?;
+    let read = |episode: &super::faults::Episode| {
+        let reach = super::faults::Reach::of(episode);
+        (episode.action.clone(), reach, episode.heal)
+    };
+    let installs = episodes.iter().map(read).collect();
+    Some((topology, rounds, installs))
+}
+
+/// The topology, the rounds and the installed episodes of [`drawn_rounds`].
+type Redrawn = (
+    super::topology::Topology,
+    Vec<super::cycles::Drawn>,
+    Vec<Scripted>,
+);
+
+/// The episodes of drawn rounds `rounds` over `topology` ([`drawn_rounds`]), rebuilt from each round's kind and
+/// target, one entry an episode the round fires, in script order. A round's store or control-plane window holds the
+/// action, the reach and the heal its kind gives its target, each window healing
+/// [`FAULT_ROUNDS`](super::degraded::FAULT_ROUNDS) after it fired: a reconciler outage or latency reaches the store
+/// actor of reconciler `target`, numbered from 1 after the hosts' actors; a duty-store outage or latency reaches the
+/// duty actors of the cells the topology places in zone `target`; a restart under a store outage fires the host's
+/// crash and then the outage of its owner process's actor; and a control-plane outage takes zone `target`'s plane
+/// down. A latency delays each request [`LATENCY_ROUNDS`](super::degraded::LATENCY_ROUNDS) rounds. Every other
+/// episode opens no window and reads `None`: one for each other kind, two for a restart or a loss under an unknown
+/// reply and three for a released volume loss.
+fn drawn_script(
+    topology: &super::topology::Topology,
+    rounds: &[super::cycles::Drawn],
+) -> Vec<Option<Scripted>> {
+    use super::cycles::Kind;
+    use super::degraded::{FAULT_ROUNDS, LATENCY_ROUNDS};
+    use super::faults::{Action, Reach};
+    let members = topology.members.len() as u32;
+    let window = |action, actors| Some((action, Reach::Listed(actors), Some(FAULT_ROUNDS)));
+    let zone_duties = |zone: u64| -> Vec<u32> {
+        let cells = topology.placements.iter().enumerate();
+        let of_zone = cells.filter(|(_, placement)| u64::from(placement.zone.0) == zone);
+        of_zone.map(|(at, _)| super::duty_actor(at)).collect()
+    };
+    let mut script = Vec::new();
+    for &(kind, target) in rounds {
+        let reconciler = || vec![members + target as u32 - 1];
+        let latency = Action::Latency(LATENCY_ROUNDS);
+        let entries = match kind {
+            Kind::ReconcilerOutage => vec![window(Action::Outage, reconciler())],
+            Kind::ReconcilerLatency => vec![window(latency, reconciler())],
+            Kind::DutyOutage => vec![window(Action::Outage, zone_duties(target))],
+            Kind::DutyLatency => vec![window(latency, zone_duties(target))],
+            Kind::PlaneOutage => vec![window(Action::PlaneOutage(target as u16), Vec::new())],
+            Kind::RestartOutage => {
+                let owner = super::restarting::owner_actor(target as usize);
+                vec![None, window(Action::Outage, vec![owner])]
+            }
+            Kind::RestartUnknown | Kind::LossUnknown => vec![None, None],
+            Kind::VolumeLoss => vec![None, None, None],
+            Kind::Restart
+            | Kind::Loss
+            | Kind::Pause
+            | Kind::Isolation
+            | Kind::Stall
+            | Kind::ZoneLoss
+            | Kind::ReconcilerCrash
+            | Kind::LinkDrop
+            | Kind::LinkDelay
+            | Kind::VolumeImpair
+            | Kind::DeviceError => vec![None],
+        };
+        script.extend(entries);
+    }
+    script
+}
+
+/// The failure of a `Scenario::Cycles` run whose log or installed script is not its root's drawn rounds'
+/// ([`drawn_rounds`]): the root refuses a draw; a logged round (`cycles::CycleLog::kinds`) holds another kind or
+/// target than the root draws for it; or the installed script (`cycles::CycleLog::script`) holds another number of
+/// episodes than the drawn rounds fire, another action, reach or heal where they define a store or control-plane
+/// window ([`drawn_script`]), or an episode other than the one the drawn rounds install there. A log that lacks a
+/// drawn round reads no failure here: the drawn-rounds witness leaves it unrun (`cycles::CYCLE_ROUNDS`).
+fn uninstalled(report: &super::Report) -> Option<Verdict> {
+    if report.config.scenario != super::hosts::Scenario::Cycles {
+        return None;
+    }
+    let Some((topology, rounds, installs)) = drawn_rounds(report) else {
+        return Some(fail(UNSCRIPTED, "the root draws no rounds"));
+    };
+    let logged = &report.cycles.kinds;
+    if logged.len() != super::cycles::ROUNDS {
+        return None;
+    }
+    let mut redrawn = logged.iter().zip(&rounds).enumerate();
+    if let Some((at, (logged, drawn))) = redrawn.find(|(_, (logged, drawn))| logged != drawn) {
+        let at = format!("round {at}: {logged:?} logged, {drawn:?} drawn");
+        return Some(fail(UNSCRIPTED, at));
+    }
+    let drawn = drawn_script(&topology, &rounds);
+    let installed = &report.cycles.script;
+    if drawn.len() != installed.len() {
+        let at = format!(
+            "{} episodes installed, {} drawn",
+            installed.len(),
+            drawn.len()
+        );
+        return Some(fail(UNSCRIPTED, at));
+    }
+    // The windows by the judgment's own table, then every episode by the episodes the drawn rounds install.
+    let pairs = drawn.iter().zip(installed).zip(&installs).enumerate();
+    let mut differs = pairs.filter(|(_, ((drawn, installed), installs))| {
+        drawn.as_ref().is_some_and(|of| of != *installed) || installed != installs
+    });
+    let (at, ((_, (action, ..)), _)) = differs.next()?;
+    Some(fail(
+        UNSCRIPTED,
+        format!("episode {at}: {action:?} installed"),
+    ))
+}
+
 /// The failure of a run whose control-plane windows are not its script's: each names the zone of a plane-outage
-/// episode of the run's script ([`scripted`]) and, once healed, healed that episode's rounds after it fired, and no
-/// two name one episode.
+/// episode of the run's script ([`windowed`]) and, once healed, healed that episode's rounds after it fired, and no
+/// two name one episode. A `Scenario::Cycles` run whose log or installed script is not its root's drawn rounds' fails
+/// first ([`uninstalled`]), one whose log lacks a drawn round reads no failure here ([`windowed`]), and one that
+/// holds no outage for a plane-outage episode its drawn rounds define fails.
 fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
-    let script = scripted(report);
-    let mut zones: Vec<(u16, Option<u64>)> = (script.iter())
+    if let Some(failed) = uninstalled(report) {
+        return Some(failed);
+    }
+    let script = windowed(report)?;
+    let mut zones: Vec<(u16, Option<u64>)> = (script.iter().flatten())
         .filter_map(|(action, _, heal)| match action {
             super::faults::Action::PlaneOutage(zone) => Some((*zone, *heal)),
             _ => None,
@@ -1020,18 +1166,23 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
         };
         zones.remove(at);
     }
-    None
+    // Every drawn round fires, so each plane outage the drawn rounds define has its window.
+    let drawn = report.config.scenario == super::hosts::Scenario::Cycles;
+    let (zone, _) = zones.first().filter(|_| drawn)?;
+    Some(fail(UNSCRIPTED, format!("zone {zone}: no outage")))
 }
 
 /// The failure of a run whose store windows are not its script's: each names an episode of the run's script
-/// ([`scripted`]) and holds that episode's action and reach, an outage, latency or unknown-reply window that healed
+/// ([`windowed`]) and holds that episode's action and reach, an outage, latency or unknown-reply window that healed
 /// did so its episode's rounds after it fired, and no two name one episode. The serving judgment reads its own
-/// window against its scenario first (`owner_verdict`).
+/// window against its scenario first (`owner_verdict`). A drawn-cycles report whose log lacks a drawn round reads
+/// no failure here ([`windowed`]), and one that holds no window for a store-window episode its drawn rounds define
+/// fails.
 fn unscripted_window(report: &super::Report) -> Option<Verdict> {
-    let script = scripted(report);
+    let script = windowed(report)?;
     let mut fired = BTreeSet::new();
     for window in &report.degraded.windows {
-        let episode = script.get(window.episode);
+        let episode = script.get(window.episode).and_then(Option::as_ref);
         // A store window on the store's clock heals its episode's rounds after it fired.
         let timed = |heal: &Option<u64>| match window.healed() {
             Some(healed) if window.action.store_window() => *heal == Some(healed - window.fired),
@@ -1045,7 +1196,16 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
             return Some(fail(UNSCRIPTED, at));
         }
     }
-    None
+    // Every drawn round fires, so each store window the drawn rounds define has its window.
+    if report.config.scenario != super::hosts::Scenario::Cycles {
+        return None;
+    }
+    let mut episodes = script.iter().enumerate();
+    let (at, _) = episodes.find(|(at, episode)| {
+        let store = (episode.as_ref()).is_some_and(|(action, ..)| action.store_window());
+        store && !fired.contains(at)
+    })?;
+    Some(fail(UNSCRIPTED, format!("episode {at}: no window")))
 }
 
 /// The failure of a run whose ticks' plans hold other counts of reservation and census-release steps than the
@@ -1364,7 +1524,8 @@ fn window_verdict(
 /// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`]. The request bound is one request per intended operation of each tick, read from the
 /// reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run that is
 /// neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two apart by the scenario's
-/// witnesses.
+/// witnesses. A drawn-cycles run with no window is still read against its root's drawn rounds by the two
+/// [`UNSCRIPTED`] judgments ([`unscripted_plane`], [`unscripted_window`]).
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
@@ -1375,7 +1536,10 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     }
     let log = &report.degraded;
     if log.planes.is_empty() && log.windows.is_empty() {
-        return None;
+        // A drawn-cycles report that holds no window is still read against its root's drawn rounds.
+        let drawn = report.config.scenario == super::hosts::Scenario::Cycles;
+        let unscripted = || unscripted_plane(report).or_else(|| unscripted_window(report));
+        return drawn.then(unscripted).flatten();
     }
     if let Some(failed) = unscripted_plane(report) {
         return Some(failed);
@@ -3482,6 +3646,40 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         .then(|| fail(TAKEOVER_UNRECOVERED, format!("healed {healed:?}")))
 }
 
+/// Whether the report bears out `row`, a sweep row of [`HostLog::sweeps`](super::hosts::HostLog::sweeps), as the
+/// recovery sweep of a takeover of its shard: the shard's sweep rows and its takeover incarnations that returned a
+/// tenure are equal in number; the takeover at the row's place among them began no later than the sweep; the shard's
+/// report holds that tenure's recovery after a crash with a sweep; and the sweep ended no earlier than it started
+/// and lasted at most [`SETTLE_ROUNDS`](super::degraded::SETTLE_ROUNDS) rounds for each GET it sends, one for each
+/// object of the shape and one for a filled object.
+fn recovery_sweep(report: &super::Report, row: &(u32, u64, u64)) -> bool {
+    use super::restarting::Ending;
+    let &(shard, from, to) = row;
+    let rows: Vec<_> = (report.hosts.sweeps.iter())
+        .filter(|(of, ..)| *of == shard)
+        .collect();
+    let takes: Vec<_> = (report.degraded.restarts.incarnations.iter())
+        .filter(|of| of.takeover && of.shard == shard)
+        .filter_map(|of| match of.ending {
+            Ending::Tenure { tenure, .. } => Some((of.round, tenure)),
+            _ => None,
+        })
+        .collect();
+    let at = rows.iter().position(|of| *of == row);
+    let take = at.filter(|_| rows.len() == takes.len());
+    let Some(&(began, tenure)) = take.and_then(|at| takes.get(at)) else {
+        return false;
+    };
+    let mut recoveries = (report.shards.iter())
+        .filter(|of| of.placement.shard.get() == shard)
+        .flat_map(|of| of.recoveries.iter());
+    let recovered =
+        recoveries.any(|of| of.tenure == tenure && of.after_crash && of.sweep.is_some());
+    let gets = u64::from(report.config.shape.objects) + 1;
+    let bound = gets.saturating_mul(super::degraded::SETTLE_ROUNDS);
+    recovered && began <= from && to.checked_sub(from).is_some_and(|lasted| lasted <= bound)
+}
+
 /// The witnesses of a takeover cell: in a window cell, every fault healed and its first recovery window closed;
 /// under the outage, takeovers inside the window, one or two rounds apart from its first two rounds to its last
 /// two, each refused at its one stopped read of the volume record, the first takeover at or after the heal inside
@@ -3521,12 +3719,39 @@ pub(crate) fn takeover_witnesses(
             // The outage refuses every takeover inside it at its one request, the stopped read of the volume record.
             // The agent delivers its witness again each period, so the takeovers run one or two rounds apart from
             // the outage's first two rounds to its last two, with one longer gap: the fleet's host loop runs no
-            // standby period while it sweeps the recoveries of the lost host's other two shards.
+            // standby period while it sweeps the recoveries of the lost host's other shards. That gap is those
+            // sweeps (`HostLog::sweeps`): each of another shard's sweeps inside it starts at most two rounds after
+            // the takeover before the gap or the end of the sweep before it, and the takeover after the gap runs at
+            // most two rounds after the last one ends. A sweep row counts when the report bears it out as a
+            // takeover's recovery sweep (`recovery_sweep`).
             let within = of_shard.iter().filter(|of| of.takeover && inside(of.round));
             let within: Vec<_> = within.collect();
             let ran: Vec<u64> = within.iter().map(|of| of.round).collect();
-            let gaps = ran.windows(2).map(|pair| pair[1] - pair[0]);
-            let paced = gaps.filter(|gap| !(1..=2).contains(gap)).count() <= 1;
+            let taken = super::hosts::TAKEN as u32 + 1;
+            let swept = |pair: &[u64]| {
+                let (before, after) = (pair[0], pair[1]);
+                let sweeps = report.hosts.sweeps.iter();
+                let mut spans: Vec<(u64, u64)> = sweeps
+                    .filter(|&&(shard, from, to)| shard != taken && before < from && to <= after)
+                    .filter(|row| recovery_sweep(report, row))
+                    .map(|&(_, from, to)| (from, to))
+                    .collect();
+                spans.sort_unstable();
+                let mut reached = before;
+                for &(from, to) in &spans {
+                    if from > reached.saturating_add(2) {
+                        return false;
+                    }
+                    reached = reached.max(to);
+                }
+                !spans.is_empty() && after <= reached.saturating_add(2)
+            };
+            let mut longer = ran
+                .windows(2)
+                .filter(|pair| !(1..=2).contains(&(pair[1] - pair[0])));
+            let paced = longer
+                .next()
+                .is_none_or(|pair| swept(pair) && longer.next().is_none());
             let retried = rounds.as_ref().zip(ran.first().zip(ran.last()));
             let retried = retried.is_some_and(|(rounds, (first, last))| {
                 paced
@@ -4535,7 +4760,7 @@ pub(crate) fn successive_witnesses(
 
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
 pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
-pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
+pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
 
 /// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
 /// incarnation `Exit::Rerun(Rerun::Records)` as production's `restart_exit` ends one whose record read failed, or
@@ -4627,7 +4852,11 @@ fn restart_rerun(
 /// `of_shard`, the incarnations of the taken shard: the shard logged a takeover refused with its unknown reply,
 /// which left the record's attempt count as it read it and returned neither an owner target nor a standby target;
 /// after it and the next incarnation's standby wait, in a later round than that wait, the agent's repeated
-/// nomination runs a takeover of the same host, the shard's second and last over every host and process of the log,
+/// nomination, a witness for the shard that host's agent addressed (`HostLog::addressed_witnesses`) in the wait's
+/// round or later and before the takeover's round, naming the target of the record that takeover read
+/// (`Incarnation::replied`), among rows that number the hosts' count of addressed witnesses
+/// (`HostLog::addressed`), runs a takeover of the same host, the shard's second and last
+/// over every host and process of the log,
 /// that reads the predecessor's record and returns the tenure one attempt above it, in the boot tenure's generation,
 /// with a returned target that names that tenure and that host and no standby target; that tenure on that host is the shard's one activation after its boot tenure; the shard's
 /// takeover attempts (`HostLog::takeovers`) are that host's refused `TakeOver` and then that takeover, each with the
@@ -4677,6 +4906,30 @@ fn retake_verdict(
     let wait = of_shard.get(unknown + 1).map(|wait| wait.round);
     if !wait.is_some_and(|wait| refused.round <= wait && wait < retake.round) {
         let at = format!("round {}: the wait at {wait:?}", retake.round);
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
+    // Each addressed witness has its row: the fleet counts a witness and writes its row at the same delivery.
+    let rows = report.hosts.addressed_witnesses.len();
+    if u32::try_from(rows) != Ok(report.hosts.addressed) {
+        let at = format!("{rows} witness rows, {} addressed", report.hosts.addressed);
+        return Some(fail(TAKEOVER_RETAKEN, at));
+    }
+    // The agent of the retake's host addressed it a witness for the shard from the wait's round on, before the retake's
+    // round: the repeated nomination the retake read once the round that delivered it had ended. The witness names
+    // the target of the record the retake read, the predecessor's.
+    let read = (retake.replied.as_ref()).map(crate::failover::retire::Target::of);
+    let renominated =
+        (report.hosts.addressed_witnesses.iter()).any(|&(round, host, of, target)| {
+            (host, of) == (retake.host, shard)
+                && wait.is_some_and(|wait| wait <= round)
+                && round < retake.round
+                && read == Some(target)
+        });
+    if !renominated {
+        let at = format!(
+            "round {}: no witness addressed after the wait",
+            retake.round
+        );
         return Some(fail(TAKEOVER_RETAKEN, at));
     }
     // The shard's takeovers are the refused one and the retake, over every host and process of the log.

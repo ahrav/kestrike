@@ -1269,6 +1269,10 @@ pub(crate) struct HostLog {
     pub(crate) nominations: u32,
     /// The nomination witnesses the agents addressed to standby processes, re-sends of a kept nomination included.
     pub(crate) addressed: u32,
+    /// Each witness of [`HostLog::addressed`] in send order: the round since the hosts started, the host whose agent
+    /// addressed it to a standby process of its own, the witness's shard and the target it names, the `(g, owner, E)`
+    /// of the shard record the nomination was made on.
+    pub(crate) addressed_witnesses: Vec<(u64, u64, u32, crate::failover::retire::Target)>,
     pub(crate) vetoes: u32,
     /// Probe requests that one prober answered ALIVE and another DEAD, counted as the probers sent the replies.
     pub(crate) contested: u32,
@@ -1281,6 +1285,10 @@ pub(crate) struct HostLog {
     /// Takeover loads that started while another takeover load of the same member was in progress, so the round
     /// loop stepped both loads of that host in the same rounds.
     pub(crate) overlapped: u32,
+    /// Each recovery sweep of a tenure's retained objects (`Fleet::recovered`) once the hosts started, in sweep order:
+    /// the tenure's shard, the round since the hosts started in which the sweep sent its first GET and the round in
+    /// which its last GET had its outcome. The host loop runs no other process while a sweep drains its GETs.
+    pub(crate) sweeps: Vec<(u32, u64, u64)>,
     /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation, and the
     /// due fresh activations that waited for one, each counted once in every pass of the host loop it waits.
     pub(crate) unslotted: u32,
@@ -3043,6 +3051,9 @@ impl<'c> Fleet<'c> {
                 continue;
             };
             self.log.addressed += 1;
+            let round = self.round - self.host_start;
+            let row = (round, own_host, witness.shard.get(), witness.target);
+            self.log.addressed_witnesses.push(row);
             self.witness(member, witness.shard.get(), witness.target);
             self.deliver(member, volume, witness, t);
         }
@@ -4776,6 +4787,7 @@ impl<'c> Fleet<'c> {
             let fill = self.config.shape.objects + 1;
             let mut eligible = 0;
             self.swept = 0;
+            let from = self.round - self.host_start;
             for n in objects {
                 let cell = &self.cells[at];
                 let counted =
@@ -4791,6 +4803,10 @@ impl<'c> Fleet<'c> {
                 } else if self.swept == before {
                     self.cells[at].unserved.push((tenure, n));
                 }
+            }
+            if self.host_start > 0 {
+                let shard = self.cells[at].placement.shard.get();
+                (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }
             Some((eligible, self.swept))
         };

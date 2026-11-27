@@ -1395,7 +1395,7 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 
 /// Runs and replays each of `configs` and returns one line a run, the crash-window census, the drawn kinds' counts
 /// and the totals. The first passing run's report also goes through the boundary ledger's planted forms
-/// ([`controls`]).
+/// ([`controls`]), and every passing run's report through the window controls ([`unwindowed`]).
 ///
 /// # Errors
 ///
@@ -1446,6 +1446,7 @@ pub(crate) fn discover_by(
         if reports.is_empty() {
             controls(&report)?;
         }
+        unwindowed(&report)?;
         reports.push(Ran {
             identity: report.identity,
             reached: report.cycles.reached,
@@ -1846,6 +1847,34 @@ pub(crate) fn reconciled_discovery(
         "fleet: cycles-reconcilers: {runs} runs of {ROUNDS} rounds on two reconcilers a zone passed and replayed; reconciler faults {faults}, each reaching its named reconciler"
     ));
     Ok(lines)
+}
+
+/// The window controls of one passing run: the report without its first store window and the report without its
+/// first control-plane outage each fail [`UNSCRIPTED`](super::oracles::UNSCRIPTED), since every store window and
+/// every plane outage the run's drawn rounds define has its window. A report that holds neither runs no control.
+///
+/// # Errors
+///
+/// The verdict of an altered copy that reads another verdict.
+fn unwindowed(report: &Report) -> Result<(), String> {
+    let mut altered = Vec::new();
+    if !report.degraded.windows.is_empty() {
+        let mut windowless = report.clone();
+        windowless.degraded.windows.remove(0);
+        altered.push(windowless);
+    }
+    if !report.degraded.planes.is_empty() {
+        let mut planeless = report.clone();
+        planeless.degraded.planes.remove(0);
+        altered.push(planeless);
+    }
+    for report in altered {
+        let verdict = super::hosts::expected(&report);
+        if verdict.rule() != Some(super::oracles::UNSCRIPTED) {
+            return Err(format!("a report short of a drawn window read {verdict:?}"));
+        }
+    }
+    Ok(())
 }
 
 /// The boundary ledger's planted controls over a passing report: a transient at one sample fails by

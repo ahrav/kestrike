@@ -1402,6 +1402,84 @@ pub(super) fn takeover_outage_on(root: u64) {
     assert!(rounds.contains(&after.round), "{rounds:?}");
 }
 
+/// The one longer gap between the outage's refused takeovers is the host loop's sweeps of the lost host's other
+/// shards (`HostLog::sweeps`). On root 1 the refused takeovers of s2's successor run one or two rounds apart but for
+/// one gap, which the sweeps of s0 and then s1 fill: the first starts at most two rounds after the gap's first
+/// takeover, the second starts where the first ends, and the gap's last takeover runs at most two rounds after it
+/// ends. With the refused takeovers from the fourth one to twelve rounds past the gap removed, the request totals
+/// summed again, the one gap holds more than the sweeps, and with the sweep of s1 removed the gap is no longer
+/// filled: each reads the witness `takeover-refused-in-store-outage` missing. A sweep row fills the gap only as the
+/// recovery sweep of a takeover of its shard that the report bears out. The witness is missing as well when a second
+/// row for s0 spans the widened gap, when s1's row ends twelve rounds later over the takeovers removed there, when
+/// s1's row names a shard no host took over, when s1's report lacks the recovery of its takeover's tenure, and when
+/// s1's takeover began after its sweep.
+#[test]
+fn the_refused_takeovers_longer_gap_is_the_host_loops_sweeps() {
+    use super::restarting::Takeover;
+    let report = passing(&Config::takeover(1, Takeover::Outage));
+    let refused = |report: &Report| {
+        let witnesses = oracles::takeover_witnesses(report, Takeover::Outage);
+        (witnesses.iter()).any(|&(held, witness)| held && witness == hosts::TAKEOVER_REFUSED)
+    };
+    assert!(refused(&report));
+    let ran = |report: &Report| -> Vec<u64> {
+        let takeovers = takeovers(report);
+        takeovers.iter().map(|of| of.round).collect()
+    };
+    let longer = |rounds: &[u64]| -> Vec<(u64, u64)> {
+        let pairs = rounds.windows(2).map(|pair| (pair[0], pair[1]));
+        pairs.filter(|(before, after)| after - before > 2).collect()
+    };
+    let rounds = ran(&report);
+    let [(before, after)] = longer(&rounds)[..] else {
+        panic!("one longer gap: {rounds:?}");
+    };
+    let [(1, from, between), (2, then, to)] = report.hosts.sweeps[..2] else {
+        panic!("the sweeps of s0 and s1: {:?}", report.hosts.sweeps);
+    };
+    assert_eq!(between, then);
+    assert!(before < from && from <= before + 2, "{rounds:?}");
+    assert!(to <= after && after <= to + 2, "{rounds:?}");
+    // The takeovers after the third one, up to twelve rounds past the gap.
+    let kept = rounds[2];
+    assert!(kept < before);
+    let resumed = (rounds.iter().copied()).find(|&round| round >= after + 12);
+    let resumed = resumed.expect("a refused takeover twelve rounds past the gap");
+    let without = |rounds: std::ops::Range<u64>| {
+        let mut skipped = report.clone();
+        let incarnations = &mut skipped.degraded.restarts.incarnations;
+        incarnations.retain(|of| of.shard != TAKEN || !of.takeover || !rounds.contains(&of.round));
+        retotal(&mut skipped);
+        skipped
+    };
+    let skipped = without(kept + 1..resumed);
+    assert_eq!(longer(&ran(&skipped)), [(kept, resumed)]);
+    assert!(!refused(&skipped));
+    let mut unswept = report.clone();
+    unswept.hosts.sweeps.remove(1);
+    assert!(!refused(&unswept));
+    let mut fabricated = skipped.clone();
+    fabricated.hosts.sweeps.push((1, kept + 1, resumed - 2));
+    assert!(!refused(&fabricated));
+    let mut stretched = without(after..resumed);
+    assert_eq!(longer(&ran(&stretched)), [(before, resumed)]);
+    stretched.hosts.sweeps[1].2 = resumed;
+    assert!(!refused(&stretched));
+    let mut untaken = report.clone();
+    untaken.hosts.sweeps[1].0 = 4;
+    assert!(!refused(&untaken));
+    let mut unrecovered = report.clone();
+    let recoveries = &mut unrecovered.shards[1].recoveries;
+    assert_eq!(recoveries.len(), 2);
+    recoveries.pop();
+    assert!(!refused(&unrecovered));
+    let mut early = report.clone();
+    let mut incarnations = early.degraded.restarts.incarnations.iter_mut();
+    let taking = incarnations.find(|of| of.takeover && of.shard == 2);
+    taking.expect("the takeover of s1").round = then + 1;
+    assert!(!refused(&early));
+}
+
 #[test]
 fn a_takeover_under_store_latency_waits_its_charged_rounds_and_completes_later() {
     takeover_latency_on(1);
@@ -1606,10 +1684,14 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
 /// [`oracles::TAKEOVER_RETAKEN`], and a repeated takeover whose bring-up opened no session lacks the witness.
 /// Each clause of the retake also fails alone: a retake from another record whose tenure is one attempt above that
 /// record and one whose tenure is two attempts above the record it read fail the retake rule, and a retake logged
-/// under another host fails [`oracles::TAKEOVER_MINTED`].
+/// under another host fails [`oracles::TAKEOVER_MINTED`]. The retake also needs its repeated nomination: the
+/// witness the retake's host was addressed for s2 in the wait's round or later and before the retake's, named for
+/// another shard, logged a round before the wait, in the retake's round or under another host, or naming another
+/// attempt count, owner or generation than the record the retake read, fails the rule, and so do witness rows that
+/// number other than the hosts' count of addressed witnesses.
 fn retake_altered(report: &Report) {
     use super::restarting::Takeover;
-    let text = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover";
+    let text = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
     assert_eq!(oracles::TAKEOVER_RETAKEN, text);
     let cell = Takeover::Unknown { commit: false };
     let witnesses = oracles::takeover_witnesses(report, cell);
@@ -1825,6 +1907,67 @@ fn retake_altered(report: &Report) {
         }),
         Some(oracles::TAKEOVER_RETAKEN)
     );
+    // The retake runs on the repeated nomination: with no witness for s2 addressed by the retake's host in the wait's
+    // round or later and before the retake's round that names the target of the record the retake read, whether the
+    // repeated one is gone, logged before the wait, in the retake's own round or by another host, or names another
+    // attempt count, owner or generation, the retake fails the rule.
+    type Row = (u64, u64, u32, crate::failover::retire::Target);
+    let retaking = report.degraded.restarts.incarnations[retake].clone();
+    let waited = report.degraded.restarts.incarnations[wait].round;
+    let read = (retaking.replied.as_ref()).map(crate::failover::retire::Target::of);
+    let repeated = |row: &Row| {
+        let &(round, host, of, target) = row;
+        (host, of) == (retaking.host, TAKEN)
+            && waited <= round
+            && round < retaking.round
+            && read == Some(target)
+    };
+    let rows = &report.hosts.addressed_witnesses;
+    assert!(rows.iter().any(repeated), "{rows:?}");
+    let moved = |to: &dyn Fn(&mut Row)| {
+        rule(&|r| {
+            for row in r
+                .hosts
+                .addressed_witnesses
+                .iter_mut()
+                .filter(|row| repeated(row))
+            {
+                to(row);
+            }
+        })
+    };
+    let other = report.shards[0].owner.get();
+    assert_ne!(other, retaking.host);
+    let unread = crate::failover::records::Host::new(retaking.host).expect("the retake's host");
+    assert_ne!(Some(unread), read.map(|read| read.owner));
+    let alterations: [&dyn Fn(&mut Row); 7] = [
+        &|row| row.2 = u32::MAX,
+        &|row| row.0 = waited - 1,
+        &|row| row.0 = retaking.round,
+        &|row| row.1 = other,
+        &|row| row.3.attempts += 1,
+        &|row| row.3.owner = unread,
+        &|row| {
+            let next = row.3.generation.get() + 1;
+            row.3.generation =
+                crate::net::ownership::ShardGeneration::new(next).expect("a generation");
+        },
+    ];
+    for (clause, to) in alterations.into_iter().enumerate() {
+        assert_eq!(moved(to), Some(oracles::TAKEOVER_RETAKEN), "{clause}");
+    }
+    // Each addressed witness has one row: a second copy of the repeated row that the hosts' count lacks, and a count
+    // one below the rows, fail the rule.
+    assert_eq!(rows.len(), report.hosts.addressed as usize);
+    let uncounted = rule(&|r| {
+        let row = *(r.hosts.addressed_witnesses.iter())
+            .find(|row| repeated(row))
+            .expect("the repeated row");
+        r.hosts.addressed_witnesses.push(row);
+    });
+    assert_eq!(uncounted, Some(oracles::TAKEOVER_RETAKEN));
+    let short = rule(&|r| r.hosts.addressed -= 1);
+    assert_eq!(short, Some(oracles::TAKEOVER_RETAKEN));
 }
 
 /// The live controls of the two rules the fleet's reruns and repeated nominations reach, run by the scheduled
@@ -3536,9 +3679,9 @@ fn a_maximal_attempt_count_fails_its_rule_without_overflow() {
     assert_eq!(judged(&taken), Some(oracles::TAKEOVER_UNKNOWN));
 }
 
-/// The takeover outage's retry cadence reads its endpoints at the top of the round range: the cell's run moved so
-/// that its window heals at `u64::MAX` still reads `takeover-refused-in-store-outage` reached, with no arithmetic
-/// overflow.
+/// The takeover outage's retry cadence reads its endpoints at the top of the round range: the cell's run, its
+/// incarnations and its sweeps moved so that its window heals at `u64::MAX`, still reads
+/// `takeover-refused-in-store-outage` reached, with no arithmetic overflow.
 #[test]
 fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
     use super::restarting::Takeover;
@@ -3553,6 +3696,9 @@ fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
     *round += shift;
     let incarnations = report.degraded.restarts.incarnations.iter_mut();
     incarnations.for_each(|of| of.round = of.round.saturating_add(shift));
+    for (_, from, to) in &mut report.hosts.sweeps {
+        (*from, *to) = (from.saturating_add(shift), to.saturating_add(shift));
+    }
     let witnesses = oracles::takeover_witnesses(&report, Takeover::Outage);
     assert!(witnesses.contains(&(true, hosts::TAKEOVER_REFUSED)));
 }
