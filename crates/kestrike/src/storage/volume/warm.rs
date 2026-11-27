@@ -14,14 +14,17 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - READ-ONLY-PREFIX: the warm bootstrap's device commands are the slot reader's reads, each inside the records
-//!   layout's slots or delta region; it stages no probe or root write and reads no unit of the root area or the
-//!   activation unit, so the prefix and the predecessor's recovery evidence stay as they were through every outcome
-//!   of the attempt. The root encoding version is the cold probe's check. The warm load admits a checkpoint unit by
-//!   its shard, session, capture and unit index and a delta block by its shard, session and LSN, each under its crc,
-//!   so a unit that lies at another layout's position fails as damage: a named checkpoint with a data unit then
-//!   refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing block below a certified end opens
-//!   empty.
+//! - READ-ONLY-PREFIX: the warm bootstrap's device commands are the two root probes, of slot A and then slot B, and
+//!   then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write
+//!   and reads no other unit of the root area and not the activation unit, so the prefix and the predecessor's
+//!   recovery evidence stay as they were through every outcome of the attempt. The probes are the root gate
+//!   (ROOT-GATE in the `metadata` module): a root pair of another encoding version ends the attempt `ForeignFormat`
+//!   before any slot read, a whole root of another version beside a slot whose probe failed ends it `SlotUnreadable`,
+//!   and every other pair goes on to the load. Past the gate the warm load admits a checkpoint unit by its shard,
+//!   session, capture and unit index and a delta block by its shard, session and LSN, each under its crc, so a unit
+//!   that lies at another layout's position fails as damage: on a volume whose root pair does not show its format, a
+//!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
+//!   block below a certified end opens empty.
 //! - SOURCE-LICENSES: a volume stages a warm bootstrap only from a [`WarmSource`], which names the checkpoint, cut and
 //!   ancestry of the shard record a restart's or takeover's acknowledged write committed, under the tenure's complete
 //!   coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
@@ -1159,8 +1162,8 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Stages the warm bootstrap of `load`, a named slot's guarded load whose fingerprints are this storage's hasher's,
     /// under the tenure's fenced `coverage`, with `certified` as the predecessor suffixes'
-    /// certified ends. The read step stages it once the slot reader finishes; the test-only assumed load stages at the
-    /// gate's pass, before any probe. Expiry pairs convert under the shard's configured clock contract (ONE-CONTRACT).
+    /// certified ends. The read step stages it once the slot reader finishes; the test-only assumed load stages once its
+    /// root pair passed the root gate. Expiry pairs convert under the shard's configured clock contract (ONE-CONTRACT).
     ///
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
     /// suffix block went unread, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
@@ -1280,7 +1283,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Assumes a warm bootstrap of a finished `load` under the tenure's fenced `coverage`: the gate
-    /// passes, and the bootstrap stages at its pass in place of the first probe, with no read.
+    /// passes, the bootstrap probes both root slots as a warm one does, and once the root pair passes the root gate it
+    /// stages the load with no slot read.
     ///
     /// # Errors
     ///
@@ -1300,7 +1304,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Begins the warm bootstrap `source` names, under the attach's plan of it, in place of the first probe: builds the
+    /// Begins the warm bootstrap `source` names, under the attach's plan of it, once its root pair passed the root gate: builds the
     /// slot reader under the storage's hasher and enabled shards, charges its decode and replay estimate to the volume's
     /// share of the engine budget, the plan's envelope, starts the helpers and enters `Phase::Warm` reading. The reader
     /// checks its estimate against that budget, so the charge after it holds. The attempt ends `Unloadable(Memory)` when

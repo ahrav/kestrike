@@ -90,18 +90,103 @@ fn a_reset_root_carries_its_generation_as_incarnation_and_the_empty_range() {
     );
 }
 
-/// A root of version `0x8003` decodes `Unsupported` in either slot, so the bootstrap of a volume that version
-/// formatted refuses with the slot and the version and writes nothing.
+/// A whole root of version `0x8003` decodes `Foreign` in either slot, its role byte and crc checking under the shared
+/// header offsets; the same root with a damaged version field, which leaves its crc unmatched, or with another role
+/// byte decodes `Unsupported`.
 #[test]
-fn a_root_of_the_previous_version_decodes_unsupported() {
+fn a_root_of_the_previous_version_decodes_foreign_and_a_damaged_one_unsupported() {
+    let crc = Crc32c::detect();
     for bytes in PREVIOUS {
         for slot in [Slot::A, Slot::B] {
             assert_eq!(
-                decode(Crc32c::detect(), LAYOUT, bytes, slot),
+                decode(crc, LAYOUT, bytes, slot),
+                Err(Undecodable::Foreign { version: 0x8003 })
+            );
+            let mut version = bytes.to_vec();
+            version[8] = 0x02;
+            assert_eq!(
+                decode(crc, LAYOUT, &version, slot),
+                Err(Undecodable::Unsupported { version: 0x8002 })
+            );
+            let mut role = bytes.to_vec();
+            role[10] = 2;
+            assert_eq!(
+                decode(crc, LAYOUT, &role, slot),
                 Err(Undecodable::Unsupported { version: 0x8003 })
             );
         }
     }
+}
+
+/// FOREIGN-FORMAT: a whole root of another version decides the pair only while both slots were read and neither
+/// holds a valid root of this version, the first such slot named, A first; an invalid or damaged peer neither shows
+/// the format nor hides it, and an unreadable peer leaves the pair undecided. A cold decision checks an unreadable
+/// slot first, then this rule, then the version of a damaged root, so a foreign root beside a valid one refuses
+/// `Unsupported` and holds. The warm gate holds `SlotUnreadable` at the unreadable slot beside a whole root of
+/// another version, and passes every other pair `foreign` leaves undecided.
+#[test]
+fn a_foreign_root_decides_the_pair_unless_a_valid_root_of_this_version_stands_beside_it() {
+    use super::root::{foreign, warm_gate};
+    let crc = Crc32c::detect();
+    let probe = |bytes: &[u8], slot| Some(decode(crc, LAYOUT, bytes, slot));
+    let (old_a, old_b) = (probe(PREVIOUS[0], Slot::A), probe(PREVIOUS[1], Slot::B));
+    let valid_b = probe(ONE, Slot::B);
+    let invalid: Probed = Some(Err(Undecodable::Invalid));
+    let damaged: Probed = Some(Err(Undecodable::Unsupported { version: 0x8002 }));
+    let of = |slot| MetadataOutcome::ForeignFormat {
+        slot,
+        version: 0x8003,
+    };
+    assert!(matches!(valid_b, Some(Ok(_))));
+    for (a, b, expected) in [
+        (&old_a, &old_b, Some(of(Slot::A))),
+        (&old_a, &invalid, Some(of(Slot::A))),
+        (&invalid, &old_b, Some(of(Slot::B))),
+        (&damaged, &old_b, Some(of(Slot::B))),
+        (&None, &old_b, None),
+        (&old_a, &None, None),
+        (&old_a, &valid_b, None),
+        (&damaged, &invalid, None),
+        (&invalid, &invalid, None),
+    ] {
+        assert_eq!(foreign(a, b), expected, "{a:?} {b:?}");
+    }
+    let unreadable = |slot| MetadataOutcome::SlotUnreadable { slot };
+    for (a, b, expected) in [
+        (&old_a, &old_b, Some(of(Slot::A))),
+        (&old_a, &invalid, Some(of(Slot::A))),
+        (&damaged, &old_b, Some(of(Slot::B))),
+        (&None, &old_b, Some(unreadable(Slot::A))),
+        (&old_a, &None, Some(unreadable(Slot::B))),
+        (&old_a, &valid_b, None),
+        (&None, &valid_b, None),
+        (&None, &invalid, None),
+        (&None, &damaged, None),
+        (&invalid, &None, None),
+        (&None, &None, None),
+    ] {
+        assert_eq!(warm_gate(a, b), expected, "{a:?} {b:?}");
+    }
+    let decided = |a: &Probed, b: &Probed| decide(a, b, &session());
+    assert_eq!(decided(&old_a, &invalid), Decision::Refused(of(Slot::A)));
+    assert_eq!(
+        decided(&None, &old_b),
+        Decision::Refused(MetadataOutcome::SlotUnreadable { slot: Slot::A })
+    );
+    assert_eq!(
+        decided(&old_a, &valid_b),
+        Decision::Refused(MetadataOutcome::Unsupported {
+            slot: Slot::A,
+            version: 0x8003
+        })
+    );
+    assert_eq!(
+        decided(&damaged, &invalid),
+        Decision::Refused(MetadataOutcome::Unsupported {
+            slot: Slot::A,
+            version: 0x8002
+        })
+    );
 }
 
 /// A 16384-byte root block of version `0x8003` whose bytes past its first 4096 a checkpoint unit of that layout
@@ -144,7 +229,7 @@ fn decode_checks_each_header_field_in_the_whole_or_absent_order() {
         decode(crc, LAYOUT, &with(0, b'X'), Slot::A),
         Err(Undecodable::Invalid)
     );
-    // Another version may move the crc, so its block is unsupported whatever its crc says.
+    // A version change leaves the crc unmatched, so the block reads unsupported and not foreign.
     assert_eq!(
         decode(crc, LAYOUT, &with(8, 0x05), Slot::A),
         Err(Undecodable::Unsupported { version: 0x8005 })

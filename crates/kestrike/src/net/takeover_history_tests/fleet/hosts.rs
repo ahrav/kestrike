@@ -248,6 +248,15 @@ pub(crate) enum Scenario {
     Successive(super::successive::Cell),
     /// Sixteen rounds of fault episodes on `large` that the run's root draws from the legal profile (`cycles`).
     Cycles,
+    /// s3's volume holds the metadata prefix of an earlier build's layout under a whole `0x8003` root, and its record
+    /// names the boot checkpoint when `warm` and no checkpoint otherwise. The boot restart of s3 refuses the volume's
+    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once the loop's status names
+    /// the request, the operator serves it through RB-retirement exit B ([`Action::Retire`]): a spare on the named
+    /// standby's host, the flip to it and the refused volume's retirement, after which the standby's fresh activation
+    /// formats the spare and serves s3 from a cold start.
+    EarlierFormat {
+        warm: bool,
+    },
     /// H0 of `az` pauses for [`PAUSE_ROUNDS`] rounds, its three shards taken over by their standbys, and resumes with
     /// its deposed tenures withdrawn; once it has run for [`RESUMED_ROUNDS`] rounds, every host of zone 1 stops for
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
@@ -437,6 +446,7 @@ impl Scenario {
             Self::Successive(_) => 48,
             Self::Cycles => 80,
             Self::ZonePaused => 81,
+            Self::EarlierFormat { .. } => 50,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -448,6 +458,7 @@ impl Scenario {
             Self::Restart(cell) => cell.code(),
             Self::Takeover(cell) => cell.code(),
             Self::Successive(cell) => cell.code(),
+            Self::EarlierFormat { warm } => u8::from(warm),
             _ => 0,
         };
         [code, cell]
@@ -640,10 +651,15 @@ impl Scenario {
         let standby =
             !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5) && !unenrolled;
         let third = matches!(self, Self::AttachSurvivor | Self::AttachClosed) && at == ATTACH_CELL;
+        let earlier = match self {
+            Self::EarlierFormat { warm } if at == FAULTED => Some((warm, false)),
+            _ => None,
+        };
         super::Seed {
             standby,
             third: third.then_some(1),
             keyed: self.repairs(),
+            earlier,
         }
     }
 
@@ -845,6 +861,12 @@ impl Scenario {
                 },
                 zone(Trigger::When(h0_resumed)),
             ],
+            Self::EarlierFormat { .. } => vec![Episode {
+                trigger: Trigger::When(retirement_requested),
+                scope: Vec::new(),
+                action: Action::Retire(FAULTED),
+                heal: None,
+            }],
             Self::HostLoss
             | Self::StoreUnknown(_)
             | Self::PageRegressed
@@ -1006,6 +1028,17 @@ fn h0_resumed(fleet: &Fleet<'_>) -> bool {
     let sent = fleet.losses.iter().all(|loss| loss.episode.due.is_empty());
     let resumed = fleet.resumed.iter().find(|(member, _)| *member == 0);
     sent && resumed.is_some_and(|&(_, at)| fleet.round >= at + RESUMED_ROUNDS)
+}
+
+/// The rounds after which the operator of [`Scenario::EarlierFormat`] reads s3's state with no request raised.
+pub(crate) const RETIRE_READ_ROUNDS: u64 = 400;
+
+/// A process of s3 parked with a retirement request, or [`RETIRE_READ_ROUNDS`] rounds passed with none, and every open
+/// loss has sent its drawn GETs.
+fn retirement_requested(fleet: &Fleet<'_>) -> bool {
+    let sent = fleet.losses.iter().all(|loss| loss.episode.due.is_empty());
+    let requested = fleet.cells[FAULTED].flip_requests >= 1;
+    sent && (requested || fleet.round >= RETIRE_READ_ROUNDS)
 }
 
 /// H0 holds s3 with its takeover's tenure swept, and every open loss has sent its drawn GETs.
@@ -1458,6 +1491,7 @@ pub(crate) const PAST_TARGET: &str = "witness standby-past-target missing";
 pub(crate) const REDESIGNATED: &str = "witness redesignated-attached-host missing";
 pub(crate) const ATTACH_CLOSED: &str = "witness attach-reclaimed missing";
 pub(crate) const RETIREMENT: &str = "witness retirement-requested missing";
+pub(crate) const SPARE_SERVED: &str = "witness spare-fresh-start missing";
 pub(crate) const CONDITION: &str = "witness census-write-refused-condition missing";
 pub(crate) const STALE_DESIGNATION: &str = "witness stale-designation-refused missing";
 pub(crate) const CRASH_CELL: &str = "witness crash-cell missing";
@@ -2230,6 +2264,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::Foreign | Scenario::ForeignAttach => {
             vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)]
+        }
+        Scenario::EarlierFormat { .. } => {
+            // The operator served s3's request, and the named standby's fresh activation of the spare activated.
+            let shard = FAULTED as u32 + 1;
+            let standby = report.shards[FAULTED].standby;
+            let served = (volumes.served_retirements.iter())
+                .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
+            let activated =
+                (report.shards[FAULTED].activated.iter()).any(|&(_, host)| host == standby);
+            vec![(served, RETIREMENT), (served && activated, SPARE_SERVED)]
         }
         Scenario::Racing => vec![
             (recon.condition >= 1, CONDITION),
@@ -3523,6 +3567,7 @@ impl<'c> Fleet<'c> {
                     self.cells[at].erroring = self.cells[at].erroring.saturating_sub(1)
                 }
                 Effect::Release(at) => self.release_hold(at),
+                Effect::Retire(at) => self.serve_retirement(at),
                 Effect::Plane(zone, on) => self.plane(zone, on),
                 Effect::ReconcilerCrash(r) => self.crash_reconciler(r),
                 Effect::Rerun(at) => self.rerun_held(at),
@@ -3926,6 +3971,7 @@ impl<'c> Fleet<'c> {
                 && !waits
                 && !self.refused_first()
                 && !self.fresh_first()
+                && !self.double_win_due()
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.

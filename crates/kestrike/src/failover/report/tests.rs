@@ -1505,6 +1505,13 @@ fn fields_and_fixtures() {
             },
             "unsupported",
         ),
+        (
+            MetadataOutcome::ForeignFormat {
+                slot: crate::storage::Slot::A,
+                version: 0x8003,
+            },
+            "foreign-format",
+        ),
         (MetadataOutcome::Collided, "collided"),
         (
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),

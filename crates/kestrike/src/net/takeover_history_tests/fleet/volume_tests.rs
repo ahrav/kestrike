@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::hosts::{BESIDE, FAULTED, Scenario};
+use super::hosts::{self, BESIDE, FAULTED, Scenario};
 use super::oracles;
 use super::reconcile::Refused;
 use super::volumes::{Boundary, CrashPoint, ReplaceCell};
@@ -1449,5 +1449,81 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             "rerun first {rerun_first}"
         );
         report
+    }
+}
+
+/// STORED-FORMAT-RETIRES over the fleet, on `small` with one reconciler: s3's volume holds an earlier build's format,
+/// and its record names the boot checkpoint (`warm`) or none. s3's boot restart refuses `ForeignFormat` at its root
+/// probes and parks as `Retire` with no write; the operator's exit B names a spare on s3's named standby's host, flips
+/// the shard to it and retires the refused volume; and the standby's fresh activation formats the spare and serves s3
+/// cold. The scenario's outcome and both witnesses hold, no oracle fails, and the one flip moves s3 alone.
+#[test]
+fn a_volume_of_an_earlier_format_ends_in_a_retirement_request_and_a_fresh_start_on_the_spare() {
+    for warm in [true, false] {
+        let report = run_shared(&Config::earlier_format(1, warm)).expect("a run that ends");
+        let summary = report.summary();
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "warm {warm}: {summary}"
+        );
+        assert_eq!(report.credit().rule(), None, "warm {warm}: {summary}");
+        let shard = FAULTED as u32 + 1;
+        let refused = &report.shards[FAULTED].blockers;
+        assert_eq!(
+            refused,
+            &["ForeignFormat { slot: A, version: 32771 }"],
+            "warm {warm}"
+        );
+        assert_eq!(
+            report.volumes.served_retirements,
+            [(shard, 1, true)],
+            "warm {warm}"
+        );
+        for other in (1..=report.shards.len() as u32).filter(|&other| other != shard) {
+            assert_eq!(flips(&report, other), 0, "warm {warm}: shard {other}");
+        }
+        assert_eq!(flips(&report, shard), 1, "warm {warm}");
+    }
+}
+
+/// The generation changes of `shard`'s record history.
+fn flips(report: &Report, shard: u32) -> usize {
+    let windows = history(report, shard).windows(2);
+    windows
+        .filter(|pair| pair[0].generation != pair[1].generation)
+        .count()
+}
+
+/// The control of the earlier-format scenario: under `DamagedRoot` (code 89) s3's volume keeps this build's format
+/// with both roots' version fields damaged, so its root pair shows no other format. The warm boot restart goes on to its
+/// load and serves s3, and the cold one refuses `Unsupported` and holds; neither raises a retirement request, the
+/// operator serves none and s3's record never flips. The warm run earns no credit for want of the scenario's
+/// retirement witness.
+#[test]
+fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
+    assert_eq!(hosts::RETIREMENT, "witness retirement-requested missing");
+    for warm in [true, false] {
+        let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
+        let report = run_shared(&config).expect("a run that ends");
+        let summary = report.summary();
+        let blockers = &report.shards[FAULTED].blockers;
+        match warm {
+            true => {
+                assert!(blockers.is_empty(), "{blockers:?}");
+                assert_eq!(
+                    report.credit(),
+                    Verdict::Unrun(hosts::RETIREMENT),
+                    "{summary}"
+                );
+            }
+            false => assert!(
+                !blockers.is_empty()
+                    && (blockers.iter()).all(|b| b == "Unsupported { slot: A, version: 32771 }"),
+                "{blockers:?}"
+            ),
+        }
+        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
+        assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
     }
 }

@@ -1077,6 +1077,47 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     assert!(plan.steps.is_empty());
 }
 
+/// An owner entry whose attach refused a volume another build formatted (`foreign-format`) requests the active
+/// volume's retirement while its serving machine stands: the shard reads `RetirementRequested` and the plan has no
+/// step, as for a flip request. The same label on an entry whose machine withdrew with no flip request, or closed,
+/// requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in `host::serve`). An entry of `unsupported`, a
+/// root whose version field was damaged, requests nothing.
+#[test]
+fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
+    use crate::failover::report::Metadata;
+    use crate::failover::serving::State;
+    let foreign = Metadata::ForeignFormat;
+    for (metadata, serving, retires) in [
+        (foreign, None, true),
+        (foreign, Some(State::PreBoundary), true),
+        (foreign, Some(State::Recovering), true),
+        (foreign, Some(State::Serving), true),
+        (foreign, Some(State::Withdrawn), false),
+        (foreign, Some(State::Closed), false),
+        (Metadata::Unsupported, Some(State::Recovering), false),
+    ] {
+        let mut scene = Scene::standby_needs(1);
+        scene.shards[0].entries = vec![owner_entry(1, |entry| {
+            entry.metadata = Some(metadata);
+            entry.serving = serving;
+        })];
+        let plan = scene.plan();
+        let state = state_of(&plan, 1);
+        let retirement = (
+            ShardState::RetirementRequested,
+            Some(Blocker::RetirementRequested),
+        );
+        assert_eq!(
+            state == retirement,
+            retires,
+            "{metadata:?} {serving:?}: {state:?}"
+        );
+        if retires {
+            assert!(plan.steps.is_empty());
+        }
+    }
+}
+
 #[test]
 fn volume_and_owner_evidence_give_their_states() {
     let with = |change: fn(&mut Scene)| {

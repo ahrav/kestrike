@@ -40,8 +40,9 @@ pub enum Exit {
     Deposed,
     /// A sequence refused with a flip request: on observed evidence, exhausted counters or a retained host-local
     /// refusal, or a fresh first acquisition's refusal that requests its spare's flip. A bring-up whose authority
-    /// withdrew with a flip request also ends `Retire`, and so does a serving tenure that withdrew on a retirement
-    /// trigger. `target` is the `(g, owner, E)` the request names. The process
+    /// withdrew with a flip request also ends `Retire`, and so do a bring-up whose volume another build formatted
+    /// (`MetadataOutcome::ForeignFormat`), at the tenure's own `(g, owner, E)`, and a serving tenure that withdrew
+    /// on a retirement trigger. `target` is the `(g, owner, E)` the request names. The process
     /// parks with the volume retained; no automatic step serves the request.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a

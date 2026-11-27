@@ -466,10 +466,14 @@ pub(crate) enum Plant {
     /// that committed, leaves the zone's hosts on the record they read before it: no host reads the moved record
     /// until another write the host loop makes. The plant ignores the profile's index.
     UnreadBump,
+    /// In [`Scenario::EarlierFormat`], the cell's volume holds this build's format with both roots' version fields
+    /// damaged, in place of an earlier build's whole root: the root pair shows no other format, so no retirement is
+    /// requested.
+    DamagedRoot,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 83] = [
+    pub(crate) const ALL: [Self; 84] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -553,6 +557,7 @@ impl Plant {
         Self::ReturnPairDrop,
         Self::ErrorsWithheld,
         Self::UnreadBump,
+        Self::DamagedRoot,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -641,6 +646,7 @@ impl Plant {
             Self::ReturnPairDrop => 86,
             Self::ErrorsWithheld => 87,
             Self::UnreadBump => 88,
+            Self::DamagedRoot => 89,
         }
     }
 }
@@ -984,6 +990,12 @@ impl Config {
     /// The foreign attachment of s0's volume ([`Scenario::ForeignAttach`]).
     pub(crate) fn foreign_attach(root: u64) -> Self {
         Self::repair(root, Scenario::ForeignAttach)
+    }
+
+    /// s3's volume of an earlier build's format, attached warm when `warm` and cold otherwise
+    /// ([`Scenario::EarlierFormat`]).
+    pub(crate) fn earlier_format(root: u64, warm: bool) -> Self {
+        Self::repair(root, Scenario::EarlierFormat { warm })
     }
 
     /// The host loss of `small` under two reconciler actors.
@@ -1385,7 +1397,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v60-cycles";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v61-root-gate";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2525,6 +2537,33 @@ pub(crate) struct Seed {
     pub(crate) third: Option<usize>,
     /// Each seeded host's pair stands under its attach entry's key, as the zone loop's `end_attach` requires.
     pub(crate) keyed: bool,
+    /// The volume holds an earlier build's format ([`earlier_format`]), and the record names the boot checkpoint when
+    /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
+    /// format with root A's version field damaged in place of the earlier format.
+    pub(crate) earlier: Option<(bool, bool)>,
+}
+
+/// Root slot A's whole root of encoding version `0x8003`, which a volume an earlier build formatted carries.
+const EARLIER_ROOT: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range.block");
+
+/// Rewrites `media`, which a tenure wrote under the fixtures' records layout, as a volume an earlier build formatted
+/// holds the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k`
+/// starts at unit `1 + k·S`, the prefix's last units read zero, and root A's `0x8003` root takes unit 0. With
+/// `damaged`, the media keeps this build's format and both roots' version fields read `0x8003`, so neither root's crc
+/// checks and neither slot holds a valid root of this build's version.
+pub(crate) fn earlier_format(media: &crate::storage::device::sim::Media, damaged: bool) {
+    let mut bytes = media.borrow_mut();
+    if damaged {
+        for slot in [0, crate::storage::IO_UNIT] {
+            bytes[slot + 8] ^= 0x07;
+        }
+        return;
+    }
+    let from = crate::failover::records::ACTIVATION_UNIT as usize * crate::storage::IO_UNIT;
+    let end = layout().units as usize * crate::storage::IO_UNIT;
+    bytes.copy_within(from..end, 0);
+    bytes[end - from..end].fill(0);
+    bytes[..EARLIER_ROOT.len()].copy_from_slice(EARLIER_ROOT);
 }
 
 impl Cell {
@@ -2552,12 +2591,16 @@ impl Cell {
         let (mut own, mut other) = (local(placement.owner), local(placement.standby));
         let mut third = (seed.third).map(|member| (member, local(member)));
         let a = tenure_a_on(placement.shard, objects, |n| content(n, first(n)));
+        if let Some((_, damaged)) = seed.earlier {
+            earlier_format(&a.media, damaged);
+        }
+        let cold = seed.earlier.is_some_and(|(warm, _)| !warm);
         let record = ShardRecord {
             shard: placement.shard,
             active: placement.volume,
             owner,
             spare: None,
-            checkpoint: Some(a.named),
+            checkpoint: (!cold).then_some(a.named),
             standby: seed.standby.then_some(standby),
             ..restart_tests::shard_record(4)
         };
@@ -3345,7 +3388,11 @@ impl<'c> Fleet<'c> {
         let routes = Arc::new(routes.expect("the shard routes"));
         let cells: Vec<Cell> = (topology.placements.iter().enumerate())
             .map(|(at, placement)| {
-                let seed = (shape.objects, config.scenario.seed(at));
+                let mut seed = config.scenario.seed(at);
+                if config.planted_at(Plant::DamagedRoot, at) {
+                    seed.earlier = seed.earlier.map(|(warm, _)| (warm, true));
+                }
+                let seed = (shape.objects, seed);
                 Cell::new(&store, &routes, &topology, *placement, seed)
             })
             .collect();
@@ -4447,11 +4494,16 @@ impl<'c> Fleet<'c> {
                 share: share_of(serving.storage),
                 load: (serving.owner.recovery_report().io_peak_bytes).max(device_reads(serving)),
             };
+            // The close counts the flip request the authority carries. A bring-up that parks `Retire` with no such
+            // request, over a volume of another build's format, is the shard's request as well.
+            let withdrawn = serving.owner.authority_report().flip.is_some();
             cell.close(serving, false);
-            let blocker = match (outcome, short) {
+            let blocker = match (outcome, &short) {
                 (MetadataOutcome::Open, Some(exit)) => format!("{exit:?}"),
                 _ => format!("{outcome:?}"),
             };
+            let requested = !withdrawn && matches!(short, Some(crate::host::Exit::Retire(_)));
+            cell.flip_requests += usize::from(requested);
             cell.blockers.push(blocker);
             cell.blocked = true;
             live[at] = None;

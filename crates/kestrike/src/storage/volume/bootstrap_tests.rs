@@ -357,6 +357,48 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
     }
 }
 
+/// FOREIGN-FORMAT at the cold probe: a whole root of version `0x8003` in slot A beside an invalid slot B refuses
+/// `ForeignFormat` naming slot A and that version, and the same root with its version field damaged, which leaves its
+/// crc unmatched, refuses `Unsupported`; each writes nothing, a format request refuses with the outcome, and the media
+/// is unchanged.
+#[test]
+fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported()
+{
+    let arena = arena();
+    let previous = include_bytes!("../../sim/fixtures/root-empty-range.block");
+    let slot = Slot::A;
+    for (damaged, refused) in [
+        (
+            false,
+            MetadataOutcome::ForeignFormat {
+                slot,
+                version: 0x8003,
+            },
+        ),
+        (
+            true,
+            MetadataOutcome::Unsupported {
+                slot,
+                version: 0x8002,
+            },
+        ),
+    ] {
+        let store = media(MEDIA);
+        store.borrow_mut()[..previous.len()].copy_from_slice(previous);
+        if damaged {
+            store.borrow_mut()[8] = 0x02;
+        }
+        let before = store.borrow().clone();
+        let storage = plain(2);
+        let (disk, control) = over(&store);
+        let mut volume = attach(&storage, &arena, disk);
+        assert_eq!(run(&mut volume, &control), refused);
+        assert_eq!(volume.format(), Err(refused));
+        assert!(writes(&control).is_empty(), "{refused:?}");
+        assert!(*store.borrow() == before, "{refused:?} left the media");
+    }
+}
+
 /// A failed read at each position of the probe refuses `SlotUnreadable` for the slot it read, withholds the attempt,
 /// closes admission, installs and writes nothing, and a format request then refuses with that outcome: read 1 of the
 /// probe reads slot A, and read 2 reads slot B once read 1 succeeded. The probe with no failed read submits those two

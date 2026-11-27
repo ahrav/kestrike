@@ -6,8 +6,8 @@
 | Revision | 1 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
-| Applies to / excludes | A serving owner's flip request (`entries.flip`) and a restart or fresh acquisition that parked with a flip request (`Exit::Retire`). Excludes a loss the reconciler judged from EC2 evidence ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
-| Entry conditions | Alarm `retirement-requested` (a serving owner's `entries.flip`), a restart or fresh acquisition whose entry reads `entries.recovery.next` `flip` and `entries.ended` `retire` (its `entries.flip` reads false), or a shard row whose state reads `RetirementRequested`. |
+| Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). Excludes a loss the reconciler judged from EC2 evidence ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
+| Entry conditions | Alarm `retirement-requested` (a serving owner's `entries.flip`), a restart or fresh acquisition whose entry reads `entries.recovery.next` `flip` and `entries.ended` `retire` (its `entries.flip` reads false), an owner entry that reads `entries.metadata` `foreign-format` and `entries.ended` `retire`, or a shard row whose state reads `RetirementRequested`. |
 | Global abort | A step would create a volume, release a hold or declare a loss without its two approvals. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`. |
 | Decision authority | `{oncall}` requests and `{approver}` approves steps 4, 5, 6 and 7; `{oncall}` decides the rest. |
@@ -21,7 +21,8 @@
 ## What the code does
 
 A host asks for a retirement only on observed evidence or exhausted counters: a volume-record trigger, exhausted
-session counters, a retained refusal, or a Report that shows an unrecorded holder or registrant, a second own
+session counters, a retained refusal, a root pair whose whole root another encoding version wrote
+(STORED-FORMAT-RETIRES in `host/serve.rs`), or a Report that shows an unrecorded holder or registrant, a second own
 record, a reservation of another type, or a count the recorded pairs cannot account for (`failover/restart.rs`;
 `Cause::requests_flip` in `failover/serving.rs`). The process parks with the volume retained, and no automatic
 step serves the request: the volume, its generation and its records stay as they are (`host/exit.rs`, D11,
@@ -74,6 +75,10 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
     then the request stands.
   - `entries.withdrawal` `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`: the cause the
     label names.
+  - `entries.metadata` `foreign-format` with `entries.ended` `retire`: the bring-up refused a volume another build
+    formatted, after the restart's or takeover's checks passed, so `entries.recovery.check` names no check. The
+    volume itself cannot serve under this build: step 3 takes exit B, under the bounds of
+    [RB-unsupported-volume step M3](RB-blocker.md#step-m3-retire-the-refused-volume).
   - A restart or fresh acquisition that parked with `entries.recovery.next` `flip` sets no withdrawal label: its
     cause is `entries.recovery.check`. For a restart (`fn disposition` in `failover/restart.rs`): `volume` (a
     volume-record trigger), `exhausted` (the session counters), `local` (a retained refusal, which asks again on
@@ -125,7 +130,7 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
   registrant that an operator can end, a host-local fault). Choose exit B when the evidence shows the volume
   itself cannot serve, and for the late attachment that no volume-record entry binds, which step 2 sends to exit B
   and then to [step 7](#step-7-detach-a-stray-attachment-that-no-entry-binds): exit A's detach has no record
-  witness for it.
+  witness for it. A `foreign-format` request takes exit B: no act outside the volume changes its stored format.
   For a fresh acquisition's request (step 2):
   - A retained refusal (`bump` with `unknown`, `write`, `confirm`, `named`, `release`, a `persist` shown retained,
     and a restart's `local` with `next` `flip`) asks again on every start, and no operator act clears its marker:

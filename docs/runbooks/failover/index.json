@@ -392,6 +392,16 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/root.rs",
+     "symbol": "pub(crate) fn foreign",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn warm_rooting",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -907,6 +917,16 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/root.rs",
+     "symbol": "pub(crate) fn foreign",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn warm_rooting",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1084,6 +1104,16 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/root.rs",
+     "symbol": "pub(crate) fn foreign",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn warm_rooting",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1215,6 +1245,11 @@
     {
      "path": "crates/kestrike/src/bind/authority.rs",
      "symbol": "pub(crate) const REFUSAL_PREFIX",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "fn short_of_live",
      "sha256": null
     }
    ],
@@ -1786,6 +1821,16 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/root.rs",
+     "symbol": "pub(crate) fn foreign",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn warm_rooting",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1963,6 +2008,16 @@
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/root.rs",
+     "symbol": "pub(crate) fn foreign",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn warm_rooting",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2139,6 +2194,16 @@
     {
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/root.rs",
+     "symbol": "pub(crate) fn foreign",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/metadata.rs",
+     "symbol": "fn warm_rooting",
      "sha256": null
     }
    ],

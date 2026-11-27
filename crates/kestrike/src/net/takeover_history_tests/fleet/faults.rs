@@ -86,6 +86,10 @@ pub(crate) enum Action {
     Impair(usize),
     /// The operator releases the held replacement receipt of the shard at this cell index.
     Release(usize),
+    /// The operator serves the retirement request of the shard at this cell index through RB-retirement exit B: a
+    /// spare on the named standby's host, the flip to it and the displaced volume's retirement
+    /// (`Fleet::serve_retirement`).
+    Retire(usize),
     /// Each request by a scoped actor is charged the specified number of rounds, and a charged reconciler's next
     /// tick waits them. An empty scope includes every actor.
     Latency(u64),
@@ -247,7 +251,7 @@ impl Kind {
             | Action::Rerun(_)
             | Action::DeviceError(_)
             | Action::KeepCommand(_) => Self::Volume,
-            Action::Release(_) => Self::OperatorRelease,
+            Action::Release(_) | Action::Retire(_) => Self::OperatorRelease,
             Action::ReconcilerCrash(_) => Self::ReconcilerCrash,
             Action::Handoff { .. } => Self::Handoff,
             Action::ForgeReport => Self::Telemetry,
@@ -388,6 +392,7 @@ pub(crate) enum Effect {
     /// The zone double lists the cell's volume impaired when `true` and `ok` when `false`.
     Impair(usize, bool),
     Release(usize),
+    Retire(usize),
     Rerun(usize),
     KeepCommand(usize),
     /// The zone's control plane goes down when `true` and comes back when `false`.
@@ -846,6 +851,7 @@ impl Faults {
             Action::Impair(at) => vec![Effect::Impair(*at, on)],
             Action::DeviceError(at) => vec![Effect::DeviceError(*at, on)],
             Action::Release(at) if on => vec![Effect::Release(*at)],
+            Action::Retire(at) if on => vec![Effect::Retire(*at)],
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],
             Action::ReconcilerCrash(r) if on => vec![Effect::ReconcilerCrash(*r)],
             Action::KeepCommand(at) if on => vec![Effect::KeepCommand(*at)],
@@ -861,6 +867,7 @@ impl Faults {
             Action::Register(_)
             | Action::LoseVolume(_)
             | Action::Release(_)
+            | Action::Retire(_)
             | Action::Rerun(_)
             | Action::ReconcilerCrash(_)
             | Action::KeepCommand(_)

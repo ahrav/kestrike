@@ -3068,8 +3068,9 @@ pub(crate) fn admitted(report: &Report) -> Result<(), String> {
 
 /// The actual-volume-loss control, kept apart from every host-loss cycle: a standby takes the volume over warm and
 /// serves the cut; the volume is then lost, every unit after unit 0 zeroed, and the owner restarts and attaches
-/// with no warm source. Unit 0 keeps the activation record a volume of the shard's generation carries, since the
-/// cold attach here stands at that generation; provisioning a next-generation replacement is the reconciler's. With
+/// with no warm source. Unit 0 is root slot A's block at a 4096-byte unit and keeps the root a tenure of the shard
+/// wrote, so the cold attach probes a valid root A beside an invalid root B and RESETs both under its own session at
+/// the shard's generation; provisioning a next-generation replacement is the reconciler's. With
 /// the loss recorded as a whole-volume damage row, the cold start is legal and the run credits no retention; with no
 /// row, the same cold start is a host loss treated as a volume loss and fails retention. When the history rows pass,
 /// the ownership monitor's verdict is the safety verdict. Returns the safety and retention verdicts and how many

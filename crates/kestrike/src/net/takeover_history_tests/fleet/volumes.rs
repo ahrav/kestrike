@@ -205,7 +205,8 @@ pub(crate) struct VolumeLog {
     /// a displaced volume a crash between its replacement's flip and its retirement stranded. The operator clears
     /// it with `Reconciler::retire(shard, displaced)` and then `Reconciler::release_hold` for the latched receipt.
     pub(crate) stranded: Vec<VolumeId>,
-    /// The shards whose volume stalled, and those whose volume the injector marked lost.
+    /// The shards whose volume stalled, and those whose volume the injector marked lost or the operator retired
+    /// through RB-retirement exit B ([`Fleet::serve_retirement`]).
     pub(crate) stalled: Vec<u32>,
     pub(crate) lost: Vec<u32>,
     /// Each stall's shard, the versions its shard record held when the stall began and, once the stall closed, the
@@ -231,6 +232,9 @@ pub(crate) struct VolumeLog {
     pub(crate) provided: Vec<(String, VolumeId)>,
     /// Flips this run's reconcilers committed and were acknowledged for.
     pub(crate) flipped: u32,
+    /// Each retirement request the operator served through RB-retirement exit B ([`Fleet::serve_retirement`]), by
+    /// shard, with the shard's flip requests until then and whether the displaced volume's retirement committed.
+    pub(crate) served_retirements: Vec<(u32, usize, bool)>,
     /// The shards whose owner activated by the fresh path and attached cold.
     pub(crate) cold: Vec<u32>,
     /// Fresh activations that refused, by check.
@@ -466,6 +470,77 @@ impl Fleet<'_> {
             let shard = self.cells[at].placement.shard.get();
             self.volumes.cleared.push(shard);
         }
+    }
+
+    /// The operator's exit B of RB-retirement for cell `at`, whose owner parked with a retirement request on its
+    /// volume's stored format: once a shard read holds the parked tenure's `(g, owner, E)` with that volume active, the
+    /// zone double's provider creates a spare, which the reconciler provisions and records attached to the named
+    /// standby's host, and which the zone double then lists attached to that host's instance alone (LISTED-SPARE);
+    /// the reconciler names it the shard's spare, `flip_for` serves the request under the operator's release and
+    /// `retire` retires the refused volume. The flipped shard's owner then starts on the spare cold
+    /// ([`Fleet::activate_fresh`]). A step that refuses ends the act and leaves the request standing.
+    pub(super) fn serve_retirement(&mut self, at: usize) {
+        use crate::failover::loss::Provider as _;
+        use crate::failover::retire::{Retirement, Role, Target, Trigger};
+        // The operator serves a request a host raised, and nothing on a shard that raised none.
+        if self.cells[at].flip_requests == 0 {
+            return;
+        }
+        let record = self.record_now(at);
+        let (shard, target, refused) = (record.shard, Target::of(&record), record.active);
+        let Some(host) = record.standby else {
+            return;
+        };
+        let Some(layout) = self.volume_record(refused).map(|held| held.layout) else {
+            return;
+        };
+        let zone = self.zone_of(at);
+        let Some(double) = self.double(zone) else {
+            return;
+        };
+        let token = format!("spare-{}", shard.get());
+        let Ok(spare) = double.provider.create(&token, layout) else {
+            return;
+        };
+        let available = VolumeCondition {
+            state: ListedVolumeState::Available,
+            status: VolumeStatus::Ok,
+        };
+        double.volume(spare, available);
+        let mut reconciler = self.recon_client(0);
+        if reconciler.provision(spare, layout).is_err() {
+            return;
+        }
+        let era = crate::failover::records::ERA;
+        let Ok(attached) = reconciler.record_attach(spare, host, era) else {
+            return;
+        };
+        let instance = crate::failover::sim::instance_of_host(host);
+        if let Some(double) = self.double(zone) {
+            double.attach(spare, instance);
+        }
+        if reconciler.add_spare(shard, target, &attached).is_err() {
+            return;
+        }
+        let trigger = Trigger::Format { version: 0x8003 };
+        let Some(request) = Retirement::new(refused, Role::Active, target, trigger) else {
+            return;
+        };
+        let release = OperatorRelease::diagnosed();
+        if reconciler.flip_for(&release, shard, &request).is_err() {
+            return;
+        }
+        let retired = reconciler.retire(shard, refused);
+        let requests = self.cells[at].flip_requests;
+        self.volumes
+            .served_retirements
+            .push((shard.get(), requests, retired.is_ok()));
+        // The retired volume's cached objects are lost to the cache, as a lost volume's are, and the oracles judge
+        // the shard as one whose volume was replaced: by the create's token, and by the whole volume's damage in the
+        // shard's history.
+        self.volumes.lost.push(shard.get());
+        self.volumes.created.push((shard.get(), token));
+        self.cells[at].world.events.push(Event::VolumeLost);
     }
 
     /// The zone doubles' provider calls.

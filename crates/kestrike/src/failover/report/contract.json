@@ -793,7 +793,8 @@
       "entropy-unavailable",
       "metadata-failed",
       "collided",
-      "unloadable"
+      "unloadable",
+      "foreign-format"
     ],
     "load_refusal": [
       "limits",

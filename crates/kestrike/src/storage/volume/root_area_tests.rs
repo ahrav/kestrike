@@ -1,8 +1,8 @@
 //! At persistence-unit sizes of 4096 and 16384 bytes, both roots retain the tenure's session after checkpoint writes
 //! to slots 0 and 1. An attach under a lower session reports `StaleSession` and preserves both roots. A device whose
 //! persistence unit is above the root area's 16384 bytes refuses at attach before any device command, and a volume
-//! whose roots carry encoding version `0x8003`, the layout before the root area, refuses `Unsupported` at its probe
-//! and writes no byte of the device.
+//! whose roots carry encoding version `0x8003`, the layout before the root area, refuses at its probe, `ForeignFormat`
+//! over whole roots and `Unsupported` over overwritten ones, and writes no byte of the device.
 
 use super::super::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
 use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
@@ -11,6 +11,7 @@ use super::super::device::{Operation, TransferLimits};
 use super::super::ledger::EngineBudget;
 use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, storage_prefixed_as};
 use super::super::portable::scripted::ScriptedClock;
+use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Slot, session_at};
 use super::super::volume_fixture::{
@@ -206,20 +207,46 @@ fn previous_volume(unit: usize, tails: [Option<u8>; 2]) -> Media {
     store
 }
 
-/// Probes `store` at `unit` bytes under a session above the golden roots' generation: the bootstrap ends
-/// `Unsupported` naming slot A and version `0x8003`, a format request is refused with that outcome, the device
-/// accepts no write command over the probe and the refused format, and every byte of the media is as it was.
-fn refuses_unsupported_with_no_write(unit: u32, store: &Media) {
+/// Slot `slot`'s root block as the `0x8003` encoding sealed it at `unit` bytes: the golden root's head with the
+/// recorded block length `unit`, zeros, the golden root's trailer in the block's last 8 bytes, and the crc32c of the
+/// whole block at bytes 64..68 with those four bytes read as zero. At 4096 bytes it is the golden root.
+fn sealed_previous(unit: usize, slot: usize) -> Vec<u8> {
+    let golden = PREVIOUS[slot];
+    let mut block = vec![0; unit];
+    block[..144].copy_from_slice(&golden[..144]);
+    block[unit - 8..].copy_from_slice(&golden[golden.len() - 8..]);
+    block[12..16].copy_from_slice(&(unit as u32).to_le_bytes());
+    let mut running = Crc32c::detect().start();
+    running.update(&block[..64]);
+    running.update(&[0; 4]);
+    running.update(&block[68..]);
+    let sum = running.finish();
+    block[64..68].copy_from_slice(&sum.to_le_bytes());
+    block
+}
+
+/// Media holding the two whole `0x8003` roots at `unit` bytes, as that layout's format left a volume before its
+/// checkpoint units reached the root blocks; every other byte of the media reads `0xC3`.
+fn formatted_volume(unit: usize) -> Media {
+    let store = previous_volume(unit, [Some(0), Some(0)]);
+    let mut bytes = store.borrow_mut();
+    for slot in 0..2 {
+        bytes[slot * unit..(slot + 1) * unit].copy_from_slice(&sealed_previous(unit, slot));
+    }
+    drop(bytes);
+    store
+}
+
+/// Probes `store` at `unit` bytes under a session above the golden roots' generation: the bootstrap ends `refused`,
+/// which names slot A and version `0x8003`, a format request is refused with that outcome, the device accepts no
+/// write command over the probe and the refused format, and every byte of the media is as it was.
+fn refuses_with_no_write(unit: u32, store: &Media, refused: MetadataOutcome) {
     let before = store.borrow().clone();
     let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
     let arena = arena(16);
     let authority = ServingAuthority::fixture_under(session_at(9, 1));
     let (mut volume, control) =
         attach_under(&storage, &arena, store, authority).expect("the volume attaches");
-    let refused = MetadataOutcome::Unsupported {
-        slot: Slot::A,
-        version: 0x8003,
-    };
     let mut out = Vec::with_capacity(16);
     for _ in 0..64 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
@@ -255,13 +282,25 @@ fn refuses_unsupported_with_no_write(unit: u32, store: &Media) {
     );
 }
 
-/// A volume the code before the root area formatted, read from the `0x8003` golden roots, refuses `Unsupported` at
-/// its probe and keeps every byte: at 4096 bytes with both roots whole, and at 16384 bytes both as formatted and after
-/// that layout's checkpoint units overwrote root A past its first 4096 bytes and all of root B.
+/// A volume the code before the root area formatted, read from the `0x8003` golden roots, refuses at its probe and
+/// keeps every byte. As formatted, both roots are whole at 4096 and at 16384 bytes, each sealed over its whole block,
+/// so the pair reads `ForeignFormat` (FOREIGN-FORMAT). At 16384 bytes that layout's checkpoint units overwrote root A
+/// past its first 4096 bytes and all of root B, and a root block that keeps its first 4096 bytes over a zero rest
+/// fails its crc the same way: each pair reads `Unsupported`, the refusal of a root this build cannot tell from
+/// damage.
 #[test]
-fn a_volume_of_root_version_0x8003_refuses_unsupported_at_its_probe_and_writes_nothing() {
-    refuses_unsupported_with_no_write(4096, &previous_volume(4096, [Some(0), Some(0)]));
+fn a_volume_of_root_version_0x8003_refuses_at_its_probe_and_writes_nothing() {
+    let (slot, version) = (Slot::A, 0x8003);
+    let foreign = MetadataOutcome::ForeignFormat { slot, version };
+    let unsupported = MetadataOutcome::Unsupported { slot, version };
+    for (slot, golden) in PREVIOUS.iter().enumerate() {
+        assert_eq!(sealed_previous(4096, slot), *golden, "slot {slot}");
+    }
+    refuses_with_no_write(4096, &formatted_volume(4096), foreign);
     let _unit = Unit::hold(16_384);
-    refuses_unsupported_with_no_write(16_384, &previous_volume(16_384, [Some(0), Some(0)]));
-    refuses_unsupported_with_no_write(16_384, &previous_volume(16_384, [Some(0x5A), None]));
+    refuses_with_no_write(16_384, &formatted_volume(16_384), foreign);
+    let cut = previous_volume(16_384, [Some(0), Some(0)]);
+    refuses_with_no_write(16_384, &cut, unsupported);
+    let overwritten = previous_volume(16_384, [Some(0x5A), None]);
+    refuses_with_no_write(16_384, &overwritten, unsupported);
 }

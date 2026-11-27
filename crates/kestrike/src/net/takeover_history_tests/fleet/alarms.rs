@@ -329,6 +329,9 @@ const ZONE_LOST: &[&str] = &[
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
 /// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
 ///
+/// In the full-census case the standbys' takeover loads, each of which reads the root pair before its slot, run past
+/// three of their hosts' reports while those reports list no entry for the role (`producer-missing`).
+///
 /// Where a lost host's takeovers or a returning zone's restarts load at once, no shard stays without a live owner and
 /// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
 /// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
@@ -351,7 +354,8 @@ const ZONE_LOST: &[&str] = &[
 /// `owner-attach-ended`, `shard-silent`) and the gate halts on the takeover that no transfer explains
 /// (`wave-halted`); the loop designates the outgoing owner, which still holds its attach, within two statuses, short
 /// of the three that `need-fresh` counts. The refused wave case's stalled restart holds its device (`hold-device`)
-/// and halts the gate.
+/// and halts the gate, and its host's restarted processes, whose loads read the root pair before their slots, run past
+/// three of its reports with no entry (`producer-missing`).
 pub(crate) fn expected(config: &super::Config) -> Expected {
     use super::hosts::WaveCase;
     use super::reconcile::{Call, Ending};
@@ -394,7 +398,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled) => {
             &["producer-missing", "shard-silent"]
         }
-        WaveCase(WaveCase::Refused) => &["hold-device", "shard-silent", "wave-halted"],
+        WaveCase(WaveCase::Refused) => &[
+            "hold-device",
+            "producer-missing",
+            "shard-silent",
+            "wave-halted",
+        ],
         PlannedHandoff => &["shard-silent"],
         HandoffFault(fault) => handoff_fault_rows(fault),
         PlannedHandoffEnded => &[
@@ -403,9 +412,19 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "wave-halted",
         ],
-        PlaneOutage | StoreOutage | StoreLatency | EnrollOutage | ServingOutage
-        | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) | Successive(_) | Cycles
-        | ZonePaused => {
+        PlaneOutage
+        | StoreOutage
+        | StoreLatency
+        | EnrollOutage
+        | ServingOutage
+        | ServingLatency
+        | ServingUnknown
+        | Restart(_)
+        | Takeover(_)
+        | Successive(_)
+        | Cycles
+        | ZonePaused
+        | EarlierFormat { .. } => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)
@@ -448,6 +467,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "census-refused-full",
             "host-silent",
             "need-fresh",
+            "producer-missing",
             "shard-silent",
         ],
         AttachClosed => &[

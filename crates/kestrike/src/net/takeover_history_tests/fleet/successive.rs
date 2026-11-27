@@ -444,9 +444,17 @@ fn deposed(
 }
 
 impl Fleet<'_> {
+    /// Whether the `DoubleWinner` plant of a successive cell has yet to commit its competing write. The host loop's
+    /// settle waits for it, so a run whose last GET ends with the winner's sweep still takes the round the plant
+    /// needs.
+    pub(super) fn double_win_due(&self) -> bool {
+        self.successive().is_some() && self.config.planted(Plant::DoubleWinner) && !self.planted
+    }
+
     /// The `DoubleWinner` plant of a successive cell, once each round: once a write above s2's boot attempt
-    /// committed and the winner's tenure activated, with the script's faults settled, no recovery running, no GET
-    /// in flight and none still due, the store commits the competing write of the other host through its `DoubleWin` arm. That write names the
+    /// committed and the winner's tenure activated, with the script's faults settled, no recovery and no bring-up of
+    /// s2 running, no GET in flight and none still due, the store commits the competing write of the other host
+    /// through its `DoubleWin` arm. That write names the
     /// other host owner one attempt above the version the winning write replaced, and the arm applies it at the
     /// next version whatever its condition. The other host is s2's standby when the winner is the boot owner, and
     /// the boot owner otherwise. The winner's tenure then reads itself deposed with no GET waiting on it, so the
@@ -483,7 +491,14 @@ impl Fleet<'_> {
         // The script's faults have settled: the write lands after the cell's heal, so no later episode sends a GET
         // to the tenure it deposes.
         let open = !self.faults.settled();
-        if !activated || self.recovering.is_some() || !self.flights.is_empty() || due || open {
+        let rising = self.rises.iter().any(|rise| rise.at == at);
+        if !activated
+            || self.recovering.is_some()
+            || rising
+            || !self.flights.is_empty()
+            || due
+            || open
+        {
             return;
         }
         let seeded = self.topology.members[self.cells[at].placement.owner].host;

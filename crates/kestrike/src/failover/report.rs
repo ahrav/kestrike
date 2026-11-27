@@ -432,7 +432,7 @@ labels! {
     /// The attach's metadata outcome, one label per top-level variant of [`MetadataOutcome`].
     Metadata, METADATA, [
         Bootstrapping, Unformatted, Open, SlotUnreadable, Unsupported, FormatMismatch, TiedRoots, StaleSession,
-        Unfenced, EntropyUnavailable, MetadataFailed, Collided, Unloadable,
+        Unfenced, EntropyUnavailable, MetadataFailed, Collided, Unloadable, ForeignFormat,
     ]
 }
 
@@ -1011,6 +1011,7 @@ impl From<&MetadataOutcome> for Metadata {
             MetadataOutcome::MetadataFailed => Self::MetadataFailed,
             MetadataOutcome::Collided => Self::Collided,
             MetadataOutcome::Unloadable(_) => Self::Unloadable,
+            MetadataOutcome::ForeignFormat { .. } => Self::ForeignFormat,
         }
     }
 }

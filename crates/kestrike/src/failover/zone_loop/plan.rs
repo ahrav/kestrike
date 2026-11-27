@@ -110,8 +110,8 @@ use crate::failover::records::{
     EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::{
-    Gauge, Health as HostHealth, HostReport, Phase as OwnerPhase, RecoveryCheck, RecoveryKind,
-    VolumeEntry, Withdrawal,
+    Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
+    RecoveryKind, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
@@ -245,6 +245,18 @@ enum Work<'a> {
     Idle,
     InFlight(Need, Step),
     Start(Start<'a>),
+}
+
+/// Whether the owner entry requests the active volume's retirement: the serving machine holds a flip request, or the
+/// attach refused a volume another build formatted (`foreign-format`) while the entry's serving machine stands
+/// (STORED-FORMAT-RETIRES in `host::serve`). An entry whose machine withdrew with no flip request, or closed, held its
+/// bring-up over such a volume and requests nothing. Neither request plans a step: an operator serves it.
+fn requests_retirement(entry: &VolumeEntry) -> bool {
+    let stands = !matches!(
+        entry.serving,
+        Some(ServingState::Withdrawn | ServingState::Closed)
+    );
+    entry.flip || (stands && entry.metadata == Some(Metadata::ForeignFormat))
 }
 
 /// A recorded-holder hold: a withdrawal for a recorded holder, or a held restart refused `recorded-holder`. A held
@@ -737,7 +749,7 @@ impl<'a> Zone<'a> {
             (plan, Work::Idle)
         };
         let owner = Self::owner_entry(records);
-        if owner.is_some_and(|entry| entry.flip) {
+        if owner.is_some_and(requests_retirement) {
             return done(
                 ShardState::RetirementRequested,
                 Some(Blocker::RetirementRequested),

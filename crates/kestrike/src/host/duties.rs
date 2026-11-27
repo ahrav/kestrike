@@ -1533,7 +1533,7 @@ fn cause(trigger: &Trigger) -> Cause {
             ReportTrigger::new(*refusal).map_or(Cause::RestartCheck, Cause::Report)
         }
         Trigger::Modification => Cause::Modification,
-        Trigger::VolumeState | Trigger::Layout(_) => Cause::RestartCheck,
+        Trigger::VolumeState | Trigger::Layout(_) | Trigger::Format { .. } => Cause::RestartCheck,
         Trigger::Activation => Cause::ActivationRecord,
     }
 }
