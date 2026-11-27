@@ -1302,6 +1302,79 @@ fn production_fill_publishes_under_a_poisoned_capture_mutex() {
     assert_eq!(s.start_capture(8, true, 8), Err(CaptureError::Poisoned));
 }
 
+/// A capture mutex poisoned while a pass holds the suffix required ends the hold with the pass it abandons, for a
+/// holder's panic and for a walk's [`Capture::poison`] alike: the next fill publishes and the next invalidation
+/// removes its entry, both unrecorded, and no later pass starts.
+#[test]
+fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
+    use super::super::publication_tests::{DEADLINE, filled, ready_with};
+    use super::super::volume_fixture::{Device, arena_with};
+    use crate::storage::FillPublishError;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    for walk in [false, true] {
+        let s = ready_with(4, 16, 8);
+        let buffers = arena_with(4, 6);
+        let mut device = Device::new(&s, &buffers);
+        let mut publish = |n: u8| {
+            filled(&s, &mut device, &key(n), &[n; 20])
+                .publish(&mut device.volume, DEADLINE, TRIES, &mut budget())
+                .map(drop)
+        };
+        let first = s.start_capture(8, true, 8);
+        let raced = publish(1);
+        let released = s.cut_intact(tenure, 1).map(CutIntact::counter);
+        finish(&s, 1).unwrap();
+        let second = s.start_capture(8, true, 8);
+        let held = publish(2);
+        if walk {
+            s.pool().capture_lock().unwrap().poison();
+        } else {
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = s.pool().capture_lock().unwrap();
+                panic!("capture lock cut");
+            }));
+            assert!(cut.is_err());
+        }
+        assert_eq!(
+            (first, raced, released, second, held),
+            (
+                Ok(1),
+                Ok(()),
+                Err(CaptureError::Released),
+                Ok(2),
+                Err(FillPublishError::History)
+            ),
+            "premise: a fill released the first pass and the second pass refuses a fill while it holds the suffix"
+        );
+        let filled_after = publish(3);
+        let removed = s
+            .invalidate(&key(1), TRIES, &mut budget())
+            .map(|done| done.removed.is_some());
+        assert_eq!(
+            (filled_after, removed.ok(), s.start_capture(8, true, 8)),
+            (Ok(()), Some(true), Err(CaptureError::Poisoned)),
+            "after the poison (a walk's: {walk}) the tenure fills and removes unrecorded and starts no pass"
+        );
+    }
+}
+
+/// The test-only publication releases the pass in flight as the production fill's unrecorded insertion does: the
+/// member's step lies above `t0`, so a pass whose walk completed gives no proof.
+#[test]
+fn a_test_publication_during_a_pass_releases_it() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+    s.start_capture(4, true, 4).unwrap();
+    completed(&s, key(2)).publish(TRIES, &mut budget()).unwrap();
+    assert_eq!(drain(&s).len(), 1, "premise: the walk completes over key 1");
+    assert_eq!(
+        s.cut_intact((crate::net::ownership::Shard::new(7).unwrap(), 2), 1),
+        Err(CaptureError::Released),
+        "the cut omits key 2, which no suffix records"
+    );
+    finish(&s, 1).unwrap();
+}
+
 #[test]
 fn replacement_saves_the_unvisited_snapshot_member_before_reuse() {
     let mut s = storage(4, &index_config(&[4], (1, 1), 2));

@@ -873,6 +873,15 @@ pub(crate) fn forget_drain(storage: &Storage<TestPlatform>) -> bool {
         .is_ok()
 }
 
+/// A planted defect: clears the mark an unrecorded fill left on the capture pass in flight, so the storage proves
+/// that pass's cut; `false` when the lock is refused.
+pub(crate) fn forget_join(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
+    pool.capture_lock()
+        .map(|mut capture| capture.forget_join())
+        .is_ok()
+}
+
 /// The keys of `entries` that serve at `Live`, with every other key missing.
 fn hits<'s>(
     storage: &'s Storage<TestPlatform>,

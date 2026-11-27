@@ -17,10 +17,9 @@
 //!   warm load. For a record that names a checkpoint and suffixes of this tenure alone the bound is the extent rows of
 //!   the membership the publication leaves. Every entry a replay of that record keeps was a member when the last record
 //!   the replay reads was appended, and the tenure's next checkpoint holds every member at its cut, a row for each of
-//!   its extents, among them a member whose fill preceded the suffix's open and which the stored record does not hold.
-//!   A publication is therefore refused while the membership it leaves holds rows past the cap, also when a replay of
-//!   the stored record alone would stay within it. A tenure whose record names a checkpoint or a suffix of another
-//!   tenure ([`inherits`](SuffixLog::inherits)) cannot count what a later load rebuilds from them: its warm load omits
+//!   its extents. A publication is therefore refused while the membership it leaves holds rows past the cap, also when
+//!   a replay of the stored record alone would stay within it. A tenure whose record names a checkpoint or a suffix of
+//!   another tenure ([`inherits`](SuffixLog::inherits)) cannot count what a later load rebuilds from them: its warm load omits
 //!   entries the record keeps, and it takes a suffix block it misread for the unflushed tail, which a later load can
 //!   read with the removals and inserts it holds. Its bound is the slot count until a store step reads a record that
 //!   names a checkpoint and suffixes of this tenure alone, and at least the membership's rows, so under an entry cap
@@ -132,7 +131,8 @@ struct Sealed {
 /// The appender; see the module documentation. `Default` is the unopened, unrequired log, which refuses every append
 /// and seals a cut at LSN 0. A warm install and a proof `cut_intact` returns require the log, so every logical membership
 /// change is recorded or refused from then on, and the tenure opens it once its record names a checkpoint, which
-/// for a tenure with none is after its first Publish.
+/// for a tenure with none is after its first Publish. A capture pass that starts after an unrecorded change released an
+/// earlier pass [holds](Self::hold) the log required while it runs, so no unrecorded change can release it.
 #[derive(Debug, Default)]
 pub struct SuffixLog {
     /// The limits and the region's `J`, while admission is open.
@@ -140,6 +140,10 @@ pub struct SuffixLog {
     /// Whether the tenure's membership changes need this log: set by [`require`](Self::require) or an open and kept
     /// by a close, so while it is set every logical membership change is recorded or refused.
     required: bool,
+    /// Whether `required` stands only because the capture pass in flight holds the log required until it ends: set
+    /// by [`hold`](Self::hold), and cleared by [`require`](Self::require) and an open, whose requirement outlasts
+    /// the pass.
+    held: bool,
     /// The region's `J`, its first prefix unit, `1 + K·S`, and the flush interval, kept after a close so sealed
     /// blocks keep draining at the same pace.
     region: (u64, u64, u64),
@@ -191,7 +195,7 @@ impl SuffixLog {
         let valid = bounded && suffix.session != 0 && suffix.certified == suffix.start;
         if valid {
             self.open = Some((limits, j));
-            self.required = true;
+            (self.required, self.held) = (true, false);
             self.session = suffix.session;
             self.region = (j, layout.units - j, limits.flush_ns);
             self.identity = Some((crc, shard));
@@ -216,10 +220,21 @@ impl SuffixLog {
     /// Marks the tenure's history required before the log opens: from now on every logical membership change is
     /// recorded once the log opens, and refused `Closed` until then and after a close.
     pub fn require(&mut self) {
-        self.required = true;
+        (self.required, self.held) = (true, false);
     }
 
-    /// Whether every logical membership change must be recorded or refused: the log was required or opened.
+    /// Sets whether the capture pass in flight holds the log required. A hold on an unrequired log requires it, so
+    /// every logical membership change is recorded once the log opens and refused `Closed` until then. Ending the
+    /// hold withdraws that requirement and leaves one that [`require`](Self::require) or an open made.
+    pub fn hold(&mut self, held: bool) {
+        if held && !self.required {
+            (self.required, self.held) = (true, true);
+        } else if !held && self.held {
+            (self.required, self.held) = (false, false);
+        }
+    }
+
+    /// Whether every logical membership change must be recorded or refused: the log was required, opened or held.
     pub fn required(&self) -> bool {
         self.required
     }

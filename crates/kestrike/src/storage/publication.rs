@@ -618,6 +618,7 @@ fn install<'s, P: Platform>(
                 pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded);
             }
             pool.capture_insert(&capture, id.slot_index());
+            capture.joined(recorded);
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);

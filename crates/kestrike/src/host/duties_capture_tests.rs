@@ -316,6 +316,10 @@ enum Lands {
     /// In the cut: the FILL goes out once the open reached `Opened`, and the tenure runs until two passes published
     /// after it. The second pass started after the first's Publish, so its cut follows the FILL.
     Cut,
+    /// As `Cut`, in a cold tenure, whose record names no checkpoint: the FILL can commit unrecorded while the first
+    /// pass is in flight, which releases that pass, so one pass may end abandoned before the cut that holds the FILL
+    /// publishes.
+    ColdCut,
     /// In the certified suffix over the tenure's own checkpoint: the FILL goes out after the tenure's first
     /// Publish, and the tenure stops once the suffix is idle with no Publish after the FILL.
     Suffix,
@@ -356,7 +360,7 @@ fn fill_then_publish(
             let exit = duties.turn(owner, now);
             let opened = matches!(
                 lands,
-                Lands::Cut | Lands::SuffixOverLoaded | Lands::Unpublished
+                Lands::Cut | Lands::ColdCut | Lands::SuffixOverLoaded | Lands::Unpublished
             );
             let due = opened || published(&duties) >= 1;
             if duties.open == Open::Opened && due && fill.is_none() && !written {
@@ -384,7 +388,7 @@ fn fill_then_publish(
             let pass_idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
             let after = published(&duties) - published_at;
             let done = match lands {
-                Lands::Cut => after >= 2 && pass_idle,
+                Lands::Cut | Lands::ColdCut => after >= 2 && pass_idle,
                 Lands::Suffix | Lands::SuffixOverLoaded => true,
                 Lands::SuffixThenRemoval => removed.is_some(),
                 Lands::Unpublished => written,
@@ -400,7 +404,17 @@ fn fill_then_publish(
         "the INVALIDATE removed the FILL's object"
     );
     let capture = duties.capture.as_ref().unwrap();
-    assert_eq!((capture.refused, capture.abandoned), (0, 0));
+    // A FILL that commits while the cold tenure's pass is in flight releases the pass, which ends abandoned, and a
+    // later pass publishes the cut that holds it. The abandoned pass's slot stays quarantined after its unit writes,
+    // so one later start can find no free slot and wait a view period. A warm tenure records the FILL in its suffix,
+    // so no pass of it ends abandoned.
+    let raced = u64::from(lands == Lands::ColdCut);
+    assert!(
+        capture.abandoned <= raced && capture.refused <= capture.abandoned,
+        "{} passes ended abandoned and {} starts were refused",
+        capture.abandoned,
+        capture.refused
+    );
     let units = (removed.is_none() && (fill == Some(Ok(())) || written))
         .then(|| held_units(storage, id.expect("the FILL reserved")));
     Filled {
@@ -811,7 +825,12 @@ fn a_fill_past_one_extent_refuses_and_the_capturing_tenure_restarts_warm() {
             "{:?}",
             refused.err()
         );
-        fill_then_publish(&mut stage, (9, &content(9, 9), false), policy(), Lands::Cut)
+        fill_then_publish(
+            &mut stage,
+            (9, &content(9, 9), false),
+            policy(),
+            Lands::ColdCut,
+        )
     });
     assert_eq!(filled.fill, Some(Ok(())));
     let served = served_after_restart_on(filled.volume, filled.registry, wide_storage, &[9, 8]);
@@ -843,7 +862,7 @@ fn a_planted_arena_publishes_a_cut_of_two_extents_its_own_restart_refuses() {
     for payload in [content(9, 9), large] {
         let two = payload.len() - 4 > EXTENT_PAYLOAD as usize;
         let filled = staged_fresh_on(fresh_store(), sequence_storage, |mut stage| {
-            fill_then_publish(&mut stage, (9, &payload, false), policy(), Lands::Cut)
+            fill_then_publish(&mut stage, (9, &payload, false), policy(), Lands::ColdCut)
         });
         assert_eq!(filled.fill, Some(Ok(())), "two extents {two}");
         if !two {

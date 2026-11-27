@@ -84,7 +84,7 @@ impl Pool {
         }
         Ok(capture)
     }
-    /// One nonblocking try at the `capture` mutex for a membership change. A mutex whose holder called `Capture::poison` is poisoned here as well. A poisoned mutex yields its guard with the in-flight pass abandoned and the suffix log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a required log stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
+    /// One nonblocking try at the `capture` mutex for a membership change. A mutex whose holder called `Capture::poison` is poisoned here as well. A poisoned mutex yields its guard with the in-flight pass abandoned, that pass's [hold](super::recovery::suffix::SuffixLog::hold) of the suffix log ended and the log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a log that a warm install, a proof or an open required stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
     ///
     /// # Errors
     ///
@@ -101,6 +101,8 @@ impl Pool {
         };
         capture.abandon();
         capture.suffix.close();
+        // No pass starts or proves under a poisoned mutex, so no cut can omit a change the ended hold lets through.
+        capture.suffix.hold(false);
         Ok(capture)
     }
     /// `slot`'s checkpoint entry, copied from the tables under the caller's pool hold.

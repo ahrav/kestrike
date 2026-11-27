@@ -86,16 +86,6 @@ pub const KNOWN: &[Row] = &[
         obligation: 6,
         rule: "an eligible peer's GET starved behind a saturated share",
     },
-    // A fill acknowledged while a cold tenure's first capture pass is in
-    // flight is missing from both the checkpoint and the suffix.
-    Row {
-        issue: 316,
-        class: Bug::Safety,
-        pin: "wl2-fill-in-pass-lost",
-        profiles: &[],
-        obligation: 5,
-        rule: "a retained entry outside every damage set was lost on host loss",
-    },
     // On a device whose persistence unit is above 4096 bytes, two
     // checkpoints in two slots overwrite both root blocks, and an attach
     // under a lower session formats the media where it must refuse. The
