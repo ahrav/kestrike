@@ -12,10 +12,15 @@ use crate::storage::device::DeviceStatus;
 use super::{Fleet, Live, Plant};
 
 /// Rounds from H0's crash to its return in [`Cell::Returning`]. H3's takeovers of s0 and s1 run at round 5, which
-/// opens the store outage of H5's owner process for [`FAULT_ROUNDS`](super::degraded::FAULT_ROUNDS) rounds, to round
-/// 45; H5's takeovers of s2 run and are refused in rounds 5 to 17. H0 returns at round 15, during that outage and
-/// among those takeovers, on roots 1 to 8.
+/// opens the store outage of H5's owner process for [`RETURN_OUTAGE_ROUNDS`] rounds, to round 16; H5's takeovers of
+/// s2 run and are refused in rounds 5 to 17. H0 returns at round 15, during that outage and among those takeovers,
+/// on roots 1 to 8.
 pub(crate) const RETURN_ROUNDS: u64 = 15;
+
+/// The rounds the store outage of H5's owner process lasts in [`Cell::Returning`]. It heals at round 16, after H0's
+/// restart of s2 at round 15 and before H5's last takeovers of s2 in rounds 16 and 17, whose reads of s2's record
+/// return the record H0's bump wrote, on roots 1 to 8.
+pub(crate) const RETURN_OUTAGE_ROUNDS: u64 = 11;
 
 /// In [`Cell::Interrupted`], the reservation double completes the stopped command with Generic Command Status,
 /// Internal Error, in the completion's status field with its phase bit clear.
@@ -36,7 +41,8 @@ pub(crate) enum Cell {
     StaleView,
     /// H0 crashes once every owner acknowledged its workload and returns [`RETURN_ROUNDS`] rounds later: after H3's
     /// takeovers of s0 and s1 committed, and while a store outage of H5's owner process holds H5's takeover of s2
-    /// before its compare-and-swap.
+    /// before its compare-and-swap. The outage heals after H0's restart, and H5's next takeover reads the record
+    /// H0's bump wrote.
     Returning,
     /// H0 crashes once every owner acknowledged its workload and stays down. H5's first takeover of s2 meets a
     /// device failure of its reservation double after its ownership write: at its preempt, which then leaves the
@@ -528,6 +534,7 @@ pub(super) fn script(cell: Cell) -> Vec<super::faults::Episode> {
                 crash(Some(RETURN_ROUNDS)),
                 Episode {
                     trigger: Trigger::After(Pattern::TakeOver, 2),
+                    heal: Some(RETURN_OUTAGE_ROUNDS),
                     ..super::degraded::window(vec![actor], Action::Outage)
                 },
             ]

@@ -1594,10 +1594,12 @@ pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
 }
 
 /// The retake rule and its witness against altered reports of the takeover cell whose compare-and-swap did not
-/// commit: a repeated takeover whose bring-up opened no session, one from another record, a third attempt in the host
-/// log, a repeated takeover whose tenure the shard never activated, one logged in the round of the standby wait, a
-/// third takeover in the incarnation log alone, a returned target that names another host or generation, that tenure
-/// activated twice and a second activation of a tenure another incarnation returned each fail
+/// commit: a repeated takeover whose bring-up opened no session, one from another record, a refused takeover logged
+/// as a wait, or with the record one attempt above the one it read or with the retake's returned target, a
+/// reservation command on the refused attempt's row of the host log and the taken attempt's row with no command, a
+/// third attempt in the host log, a repeated takeover whose tenure the shard never activated, one logged in the round
+/// of the standby wait, a third takeover in the incarnation log alone, a returned target that names another host or
+/// generation, that tenure activated twice and a second activation of a tenure another incarnation returned each fail
 /// [`oracles::TAKEOVER_RETAKEN`], and a repeated takeover whose bring-up opened no session lacks the witness.
 /// Each clause of the retake also fails alone: a retake from another record whose tenure is one attempt above that
 /// record and one whose tenure is two attempts above the record it read fail the retake rule, and a retake logged

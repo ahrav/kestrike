@@ -2600,22 +2600,6 @@ impl<'c> Fleet<'c> {
         Client::open(faulted, self.hosts[member].log.clone()).expect("a host's store client")
     }
 
-    /// `member`'s store client for a takeover's period with its witness and for the incarnation after it: the
-    /// store of its owner process for cell `at` ([`Fleet::owner_store`]) under `owners::Returning`, which keeps in
-    /// `returned` the records the first role read through the client returned.
-    fn takeover_client(
-        &mut self,
-        member: usize,
-        at: usize,
-        returned: &std::rc::Rc<std::cell::RefCell<super::owners::Returned>>,
-    ) -> Client<super::owners::Returning<Faulted<Faulted<super::restarting::OnKey>>>, MemLog> {
-        let store = super::owners::Returning {
-            inner: self.owner_store(member, at),
-            returned: std::rc::Rc::clone(returned),
-        };
-        Client::open(store, self.hosts[member].log.clone()).expect("a host's store client")
-    }
-
     pub(super) fn detector_now(&self) -> u64 {
         self.round * H
     }
@@ -4425,7 +4409,7 @@ impl<'c> Fleet<'c> {
                 let start = self.restart_start((at, member), false);
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
-                let mut client = self.takeover_client(member, at, &std::rc::Rc::default());
+                let mut client = self.owner_client(member, at);
                 let cell = (&self.cells[at], of, pair);
                 let incarnation =
                     super::owners::incarnate(cell, self.round, ground.0, &mut client, sources);

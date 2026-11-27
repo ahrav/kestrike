@@ -4033,12 +4033,12 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 /// H0 for s2 that returned a tenure by one bump through its preempt ([`bumped_once`]), for a shard whose standby's
 /// takeover, on the seeded standby's host, ended before it in the log, refused by the store outage of H5's owner
 /// process inside that window, an outage window, with at least one request, every request stopped and no reservation
-/// command, and followed by a takeover of that standby for the shard that read the attempt count the restart's bump
-/// left, sent a request and returned no tenure, and a restart of H0 for every shard another host took over, and every
-/// restart of H0 that returned no tenure, waiting as an unnamed host (`Ending::Unnamed`) with no command, after a read
-/// of the volume record and of its shard's record, whose last version and whose version at the count the wait read
-/// name H0 in no role, and at the attempt count that a takeover of its shard on another host left when it returned its
-/// tenure by one bump through the lineage preempt ([`bumped_once`]), the target the shard's record ends at; in a
+/// command, and followed by a takeover of that standby for the shard whose own read of the shard's record returned
+/// the record the restart's bump wrote, at the restart's returned target, and that returned no tenure, and a restart
+/// of H0 for every shard another host took over, and every restart of H0 that returned no tenure, waiting as an
+/// unnamed host (`Ending::Unnamed`) with no command, after a read of the volume record and of its shard's record whose
+/// reply names H0 in no role and carries the target that a takeover of its shard on another host returned by one bump
+/// through the lineage preempt ([`bumped_once`]), the target the shard's record ends at; in a
 /// stopped-successor cell, a takeover refused at its stopped command after its compare-and-swap, with a restart on its
 /// host that returned a tenure as s2's next incarnation in the log; and in the third-host cell, s2's activations in
 /// order: its boot tenure, then the tenure of each of two takeovers that served by one bump through the lineage
@@ -4224,14 +4224,19 @@ pub(crate) fn successive_witnesses(
                 // H0's restart returned its tenure by one bump through its own preempt, between both Reports; the
                 // minted and cold rules judge that s2 activated that tenure on H0 under its boot generation.
                 let bumped = bumped_once(restart, resumed_commands(true));
-                // After the restart's bump H5 took s2 over again: a takeover that read the attempt count the bump
-                // left, sent a request and returned no tenure, which the loser rule judges.
+                // After the restart's bump H5 took s2 over again: a takeover that counted a read of s2's record, whose
+                // reply was the record the bump wrote, at the generation, owner H0 and attempt count of the restart's
+                // returned target, and that returned no tenure, which the loser rule judges.
                 let lost = incarnations.iter().any(|of| {
-                    let requested =
-                        (of.sent.iter()).any(|(_, sent)| sent.reads > 0 || sent.writes > 0);
                     let taker = of.takeover && of.host == standby;
-                    let after = of.from == restart.to && of.round >= restart.round;
-                    of.shard == restart.shard && taker && after && !tenure(of) && requested
+                    let read = (of.sent.iter()).any(|(key, sent)| {
+                        matches!(key, crate::storage::store::Key::Shard(at) if at.get() == of.shard)
+                            && sent.reads > 0
+                    });
+                    let seen = (of.replied.as_ref()).map(crate::failover::retire::Target::of);
+                    let seen = read && bumped.is_some_and(|(_, target)| seen == Some(target));
+                    let after = of.round >= restart.round;
+                    of.shard == restart.shard && taker && after && !tenure(of) && seen
                 });
                 let own = restart.shard == shard && restart.host == old && !restart.takeover;
                 own && bumped.is_some() && refused && lost
@@ -4258,9 +4263,8 @@ pub(crate) fn successive_witnesses(
                     })
                 })
                 .collect();
-            // Each wait read the attempt count that a takeover of its shard on another host left when it returned
-            // its tenure by one bump through the lineage preempt, and the shard's record ends at that takeover's
-            // target.
+            // Each wait's own read of its shard's record returned the target that a takeover of its shard on another
+            // host returned by one bump through the lineage preempt, and the shard's record ends at that target.
             let ended = |shard: u32| {
                 let mut histories = report.evidence.histories.iter();
                 let versions = histories.find(|(at, _)| at.get() == shard);
@@ -4271,11 +4275,13 @@ pub(crate) fn successive_witnesses(
             let after = !taken.is_empty()
                 && restarted == taken
                 && (waited.iter()).all(|of| {
+                    let seen = (of.replied.as_ref()).map(crate::failover::retire::Target::of);
                     let committed = incarnations.iter().any(|taker| {
                         let served = bumped_once(taker, stopped_commands(true));
                         let bound =
                             served.is_some_and(|(_, target)| Some(target) == ended(of.shard));
-                        let read = taker.to == of.from && taker.round <= of.round;
+                        let read = served.is_some_and(|(_, target)| seen == Some(target))
+                            && taker.round <= of.round;
                         taker.shard == of.shard && taker.takeover && taker.host != old && bound && read
                     });
                     let read = |record: &dyn Fn(&crate::storage::store::Key) -> bool| {
@@ -4285,14 +4291,8 @@ pub(crate) fn successive_witnesses(
                         && read(&|key| {
                             matches!(key, crate::storage::store::Key::Shard(at) if at.get() == of.shard)
                         });
-                    // The record the wait read, the last version at the count it read, names H0 in no role.
-                    let mut histories = report.evidence.histories.iter();
-                    let versions = histories.find(|(at, _)| at.get() == of.shard);
-                    let found = versions.and_then(|(_, versions)| {
-                        let mut found = versions.iter().filter(|version| version.attempts == of.from);
-                        found.next_back()
-                    });
-                    let unnamed = found.is_some_and(|found| {
+                    // The record the wait's read returned names H0 in no role.
+                    let unnamed = of.replied.is_some_and(|found| {
                         let standby = found.standby.map(|host| host.get());
                         found.owner.get() != old && standby != Some(old)
                     });

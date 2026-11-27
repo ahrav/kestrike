@@ -1363,7 +1363,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v57-reruns-66";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v58-witness";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3086,6 +3086,10 @@ struct Fleet<'c> {
     /// incarnation's place in the log, the rounds a latency window charged its requests and the rounds its bring-up
     /// waited (`Fleet::restart_rising`).
     restart_rises: Vec<(usize, usize, u64, u64)>,
+    /// The first value each read through an owner process's store returned since the last incarnation began
+    /// ([`Fleet::restart_start`]): `owners::Returning` over every owner-process client keeps it, and
+    /// [`Fleet::restart_close`] logs the shard record the incarnation's own reads received.
+    owner_replies: std::rc::Rc<std::cell::RefCell<owners::Returned>>,
     /// Each open loss, by its id, and a cell it stopped watching: a later loss took the cell, or the cell's tenure
     /// ended while the loss watched it.
     released: BTreeSet<(usize, usize)>,
@@ -3364,6 +3368,7 @@ impl<'c> Fleet<'c> {
             viewed: Default::default(),
             rises: Vec::new(),
             restart_rises: Vec::new(),
+            owner_replies: Default::default(),
             released: BTreeSet::new(),
             loss_seq: 0,
             watching: None,

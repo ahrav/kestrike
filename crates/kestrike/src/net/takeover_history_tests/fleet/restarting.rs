@@ -7,6 +7,7 @@
 //! one [`Incarnation`] for each run: the requests it sent by key, the reservation commands it logged and how it
 //! ended. `oracles::restart_verdict`, `oracles::takeover_verdict` and `oracles::successive_verdict` judge that log.
 
+use crate::failover::records::{Record, ShardRecord};
 use crate::failover::report::{RecoveryCheck, RecoveryRefusal, RecoveryStatus, StoreClass};
 use crate::failover::retire::Target;
 use crate::oracle::Tenure;
@@ -258,6 +259,11 @@ pub(crate) struct Incarnation {
     pub(crate) returned: Option<Target>,
     /// The target the run's role read returned with `Role::Standby`, for a run that ended [`Ending::Waits`].
     pub(crate) standby: Option<Target>,
+    /// The shard record the first reply to the run's own read of its shard's record carried, as the store returned
+    /// it to the run's client above every fault layer and before the client's own checks: a reply the client then
+    /// refuses, as a regressed read's is, is kept. `None` when no read of that record returned one, as when the
+    /// store stopped every such read.
+    pub(crate) replied: Option<ShardRecord>,
     pub(crate) sent: Vec<(Key, Sent)>,
     pub(crate) commands: Vec<&'static str>,
     pub(crate) ending: Ending,
@@ -339,6 +345,11 @@ impl Armed for OnKey {
     }
 }
 
+/// The store of a host's owner process ([`Fleet::owner_store`]).
+pub(super) type OwnerStore = super::owners::Returning<
+    crate::storage::store::sim::Faulted<crate::storage::store::sim::Faulted<OnKey>>,
+>;
+
 /// What [`Fleet::restart_start`] samples as an incarnation begins.
 pub(super) struct Start {
     takeover: bool,
@@ -352,7 +363,8 @@ pub(super) struct Start {
 
 /// An incarnation whose process returned, before its ending is logged: its requests and commands since its start,
 /// `logged`, the length of the reservation log at that start, `to`, the shard record's attempt count at its return,
-/// and the target its process returned with an acquired tenure (`returned`) or with a standby role (`standby`).
+/// the target its process returned with an acquired tenure (`returned`) or with a standby role (`standby`), and the
+/// shard record the first reply to its read of that record carried (`replied`).
 pub(super) struct Closed {
     takeover: bool,
     member: usize,
@@ -361,6 +373,7 @@ pub(super) struct Closed {
     to: u32,
     returned: Option<Target>,
     standby: Option<Target>,
+    replied: Option<ShardRecord>,
     pages: u16,
     sent: Vec<(Key, Sent)>,
     logged: usize,
@@ -407,10 +420,7 @@ impl Fleet<'_> {
         &mut self,
         member: usize,
         at: usize,
-    ) -> crate::storage::store::Client<
-        crate::storage::store::sim::Faulted<crate::storage::store::sim::Faulted<OnKey>>,
-        crate::storage::store::sim::MemLog,
-    > {
+    ) -> crate::storage::store::Client<OwnerStore, crate::storage::store::sim::MemLog> {
         let store = self.owner_store(member, at);
         crate::storage::store::Client::open(store, self.hosts[member].log.clone())
             .expect("a host's store client")
@@ -420,12 +430,9 @@ impl Fleet<'_> {
     /// outside that reach, under the host's index. The call takes the member's pending arm (`Faults::restart_arms`)
     /// and aims it at cell `at`'s shard record, so the first store opened for the member after the arm's episode
     /// carries it, whatever run opens it. An unavailable arm passes the first shard-record read, the role read of
-    /// `host::survey`, and takes the second, the step-1 read of `host::recover`.
-    pub(super) fn owner_store(
-        &mut self,
-        member: usize,
-        at: usize,
-    ) -> crate::storage::store::sim::Faulted<crate::storage::store::sim::Faulted<OnKey>> {
+    /// `host::survey`, and takes the second, the step-1 read of `host::recover`. Above both reaches,
+    /// `owners::Returning` keeps in the fleet's owner replies the first value each read returned to the process.
+    pub(super) fn owner_store(&mut self, member: usize, at: usize) -> OwnerStore {
         let arm = self.faults.restart_arms.remove(&member).map(|arm| {
             let key = Key::Shard(self.cells[at].placement.shard);
             let read = matches!(
@@ -448,10 +455,14 @@ impl Fleet<'_> {
         // reaches its restarts and takeovers too, and one at the owner actor reaches them alone. A store arm at the
         // host's index reaches a request of theirs that the owner actor arms with nothing; where both arm one
         // request, the owner actor's arm applies and the host's is withdrawn untaken.
-        crate::storage::store::sim::Faulted {
+        let host = crate::storage::store::sim::Faulted {
             inner: owner,
             actor: member as u32,
             faults: self.faults.store.clone(),
+        };
+        super::owners::Returning {
+            inner: host,
+            returned: std::rc::Rc::clone(&self.owner_replies),
         }
     }
 
@@ -472,8 +483,8 @@ impl Fleet<'_> {
 
     /// Begins the log of an incarnation of `member`'s owner process for cell `at`, `None` outside a restart,
     /// takeover or successive cell. It clears the owner actor's latency charge, so the charge read after the
-    /// incarnation is of its own requests, and samples the actor's counts, the reservation log's length and the
-    /// shard record's attempt and page counts.
+    /// incarnation is of its own requests, and the owner replies, so the replies read after it are of its own reads,
+    /// and samples the actor's counts, the reservation log's length and the shard record's attempt and page counts.
     pub(super) fn restart_start(
         &mut self,
         (at, member): (usize, usize),
@@ -486,6 +497,7 @@ impl Fleet<'_> {
         let _ = faults.charge(owner_actor(member));
         let sent = faults.sent_by(owner_actor(member));
         drop(faults);
+        self.owner_replies.borrow_mut().clear();
         Some(Start {
             takeover,
             member,
@@ -516,11 +528,18 @@ impl Fleet<'_> {
             .charge(owner_actor(closed.member))
     }
 
-    /// Closes the incarnation `start` began once its process returned: after the storm plants' reads, the requests
-    /// the owner actor sent and the reservation commands cell `at`'s table logged since the start, and the shard
-    /// record's attempt count as the store holds it then.
+    /// Closes the incarnation `start` began once its process returned: the shard record the first reply to its read
+    /// of that record carried, read before the storm plants' reads; after those reads, the requests the owner actor
+    /// sent and the reservation commands cell `at`'s table logged since the start, and the shard record's attempt
+    /// count as the store holds it then.
     pub(super) fn restart_close(&mut self, at: usize, start: Option<Start>) -> Option<Closed> {
         let start = start?;
+        let key = Key::Shard(self.cells[at].placement.shard);
+        let replies = self.owner_replies.borrow();
+        let replied = replies
+            .get(&key)
+            .and_then(|item| ShardRecord::decode(&item.value).ok());
+        drop(replies);
         self.restart_storm(at, start.member);
         let after = self
             .faults
@@ -541,6 +560,7 @@ impl Fleet<'_> {
             to: self.record_now(at).attempts,
             returned: None,
             standby: None,
+            replied,
             pages: start.pages,
             sent: sent.collect(),
             logged: start.commands,
@@ -584,6 +604,7 @@ impl Fleet<'_> {
             to: closed.to,
             returned: closed.returned,
             standby: closed.standby,
+            replied: closed.replied,
             sent: closed.sent,
             commands: closed.commands,
             ending,

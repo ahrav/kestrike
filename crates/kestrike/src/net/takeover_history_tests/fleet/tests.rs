@@ -428,8 +428,8 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_67_95_to_105_110_118_and_119()
- {
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_67_80_to_88_95_to_105_110_118_and_119()
+{
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
