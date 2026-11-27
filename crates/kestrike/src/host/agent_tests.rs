@@ -4320,3 +4320,85 @@ fn the_control_whose_latch_keeps_the_freshness_rule_drops_the_held_restart_s_ent
         "the planted fresh latch drops the held restart's entry: {entries:?}"
     );
 }
+
+/// A prober that reads suspect 11 declared answers DEAD declared after its observed declaring close. When a pause
+/// spans the next window, the late close reads the declaration gray, though that window admitted an unhealthy
+/// heartbeat, as a prober that ticked on time reads it after the empty window that follows.
+#[test]
+fn a_prober_whose_pause_spans_a_window_answers_a_declaration_gray() {
+    use crate::failover::detect::Failure;
+    // Prober 50 admits an unhealthy heartbeat of suspect 11 in each window to 40 and ticks at each close to 30.
+    let declaring = || {
+        let mut prober = probing_agent(50);
+        for (sequence, t) in [1, 2, 3, 4].into_iter().zip([5, 15, 25, 35]) {
+            let beat = Header {
+                healthy: false,
+                ..header(11, 1, sequence)
+            };
+            let out = prober.turn(
+                t,
+                Inputs {
+                    heartbeats: &[&sealed(&beat, &[], 50)],
+                    clock: clock(t),
+                    ..Inputs::NONE
+                },
+            );
+            assert!(out.refused.is_empty(), "{:?}", out.refused);
+            if t < 35 {
+                at(&mut prober, t + 5, &[]);
+            }
+        }
+        prober
+    };
+    let mut paused = declaring();
+    assert_eq!(
+        answered(&mut paused, 36, &[]).0,
+        Reading::Dead(Failure::Declared),
+        "the close at 30 read three declaring windows"
+    );
+    assert_eq!(
+        answered(&mut paused, 55, &[]).0,
+        Reading::Dead(Failure::Gray),
+        "the tick at 55 closes the window opened at 30 unobserved"
+    );
+    let mut on_time = declaring();
+    assert_eq!(
+        answered(&mut on_time, 40, &[]).0,
+        Reading::Dead(Failure::Declared),
+        "an observed declaring close"
+    );
+    at(&mut on_time, 50, &[]);
+    assert_eq!(
+        answered(&mut on_time, 55, &[]).0,
+        Reading::Dead(Failure::Gray),
+        "the window closed at 50 admitted no heartbeat"
+    );
+}
+
+/// The real reply path carries the detector's declared reading: after three declaring windows prober 50 answers
+/// DEAD declared, and once it admits a healthy heartbeat of suspect 11 it answers DEAD gray.
+#[test]
+fn a_prober_answers_a_declaration_declared_until_a_healthy_heartbeat_then_gray() {
+    use crate::failover::detect::Failure;
+    let mut prober = probing_agent(50);
+    for (sequence, t) in [1, 2, 3].into_iter().zip([5, 15, 25]) {
+        let beat = Header {
+            healthy: false,
+            ..header(11, 1, sequence)
+        };
+        let (_, refused) = answered(&mut prober, t, &[sealed(&beat, &[], 50)]);
+        assert!(refused.is_empty(), "{refused:?}");
+        at(&mut prober, t + 5, &[]);
+    }
+    assert_eq!(
+        answered(&mut prober, 31, &[]).0,
+        Reading::Dead(Failure::Declared),
+        "the close at 30 read three declaring windows"
+    );
+    let healthy = sealed(&header(11, 1, 4), &[], 50);
+    assert_eq!(
+        answered(&mut prober, 32, &[healthy]),
+        (Reading::Dead(Failure::Gray), vec![]),
+        "a healthy heartbeat admitted since the close"
+    );
+}

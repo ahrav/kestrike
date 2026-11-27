@@ -263,9 +263,11 @@ progress values 0 to 2, either health bit, a seven-turn safety bound,
 three-window suspicion, two-window grace, two-window exit and two-tick dwell.
 Three observed windows whose every heartbeat reports the sender unhealthy read
 a declared failure; a healthy heartbeat resets that count and turns a declared
-suspicion gray, and a window with no heartbeat reads it gray. The free
-scheduler varies the local kind, the counted gray and declared votes and a
-second observer class independently. `HealthyWindowNeverDeclares`,
+suspicion gray, and a window with no heartbeat or an unobserved close reads
+it gray. The free scheduler varies the local kind, the counted gray vote and a
+second observer class independently, and a counted declared vote where two
+votes stand, the count the verdict's quorum rule passes before it reads vote
+kinds. `HealthyWindowNeverDeclares`,
 `DeclaredNeedsOnsetCount` and `GrayNominationHasSecondClass` hold: a gray kind
 or a counted gray vote nominates only with a second class, and declared or
 silent evidence nominates on one. Controls break the first by counting a
@@ -273,7 +275,16 @@ healthy flat window as declared and the last by letting a declared vote mask a
 gray one, and further controls break `DeclaredNeedsOnsetCount` by starting the
 declared kind at two windows and `HealthyWindowNeverDeclares` by keeping a
 declared suspicion across a healthy heartbeat. A window with no heartbeat keeps
-the declared count, and a healthy heartbeat in a gap ends it. A nomination
+the declared count, and a healthy heartbeat in a gap ends it.
+`DeclaredCountFollowsWindows` states the count at every observed close: one
+more, up to the onset count, after a window that admitted a heartbeat and no
+healthy one, zero after a healthy heartbeat, the same after a window with
+none. A control breaks it by
+zeroing the count at an observed window with no heartbeat.
+`DeclaredReadingIsFresh` holds: a declared reading comes only from an observed
+close of a window that admitted a heartbeat and no healthy one. A control
+breaks it by reading a held declaration declared at an unobserved close. A
+nomination
 reads the last window close's reading. The host detector's DECLARED-FRESH and
 DECLARED-BRAKE rules, which read declared evidence gray after a healthy
 heartbeat and under correlated declarations, and its SELF-SUSPICION exemption
@@ -281,12 +292,16 @@ of fresh and recovering declarations lie outside the model: after a healthy
 heartbeat the model still nominates on the last close's declared reading,
 where the host detector refuses. The Rust tests and controls of
 `declared-hold-nominates-on-the-ordinary-quorum` check those rules.
-`detect-safety-after-declared` and `detect-safety-after-gray` run the free
-scheduler for three turns after a declared and a gray prefix, past the
-seven-turn bound's reach. The gray prefix admits sequences 0 and 1 and the
-declared prefix 1 to 3, and `detect-reach-heartbeat-after-declared` and
-`detect-reach-heartbeat-after-gray` show that the scheduler admits a heartbeat
-after each prefix and closes its window. `UnhealthyWindowKeepsSilentExit`
+`detect-safety-after-declared`, `detect-safety-after-gray` and
+`detect-safety-after-gray-declaring` run the free scheduler for three turns
+after a declared prefix, a gray prefix and the gray prefix extended by two
+declaring windows, past the seven-turn bound's reach. The gray prefix admits
+sequences 0 and 1, its extension 0 to 3 and the declared prefix 1 to 3, and
+the three `detect-reach-heartbeat-after-` cases show that the scheduler admits
+a heartbeat after each prefix and closes its window. The extended prefix ends
+one declaring window short of the onset count, and
+`detect-reach-promotion-after-gray-declaring` shows that the scheduler turns
+the gray suspicion declared after it. `UnhealthyWindowKeepsSilentExit`
 holds: a silent suspicion ends after two windows with a healthy heartbeat, a
 window whose every heartbeat reports the sender unhealthy keeps that count,
 and a window with no heartbeat restarts it. A control breaks it by restarting

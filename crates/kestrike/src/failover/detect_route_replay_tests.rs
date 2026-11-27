@@ -273,8 +273,14 @@ fn replay_detect(json: &str) -> Result<usize, String> {
                 }
                 .into();
             }
-            // The model records the probe; the nomination below builds the votes from its evidence flags.
-            "probe" => {}
+            "probe" => {
+                result = if matches!(liveness, Liveness::Dead(_)) {
+                    "Dead"
+                } else {
+                    "NotSuspect"
+                }
+                .into();
+            }
             "nominate" => {
                 let evidence = &ev["evidence"];
                 let mut suspicion = match liveness {

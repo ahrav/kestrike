@@ -40,8 +40,14 @@
 //!   an empty vote list never arises here, because a peer with no DEAD vote is not judged.
 //! - DECLARED-FRESH: a peer's declared reading counts, in its local evidence, in [`Watch::liveness`] and so in the
 //!   reading a prober answers with, only from the window close that read it until a heartbeat that reports the
-//!   peer healthy is admitted; the declared reading then reads gray. The SELF-SUSPICION count uses the fresh
-//!   declaration from the close before an exhausted probe cycle's UNKNOWN mask.
+//!   peer healthy is admitted; the declared reading then reads gray. An unobserved close reads a declaration gray.
+//!   The SELF-SUSPICION count uses the fresh declaration from the close before that gray mask and before an
+//!   exhausted probe cycle's UNKNOWN mask.
+//!   The declared count reads the health bit of each admitted heartbeat in sequence order, whatever its age: an
+//!   unhealthy heartbeat delivered late counts until a newer healthy one is admitted, and the replay floor refuses
+//!   every older one after it. A sender whose newer heartbeats trail older unhealthy ones by `D` windows can
+//!   therefore read declared after it recovered, which costs an avoidable move and leaves ownership to the takeover
+//!   compare-and-swap.
 //! - DECLARED-BRAKE: while the declarations of at least `self_suspect` peers stand, every declared suspicion and
 //!   declared vote reads gray to the arbiter, so a correlated declaration nominates only with a second observer
 //!   class, and silent peers still nominate. A peer's declaration stands from its first declared reading until a

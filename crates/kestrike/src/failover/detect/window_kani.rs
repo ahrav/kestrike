@@ -4,7 +4,7 @@
 //! - a heartbeat whose sequence is at or below the held sequence leaves the peer unchanged;
 //! - a gap, a window closed with `observed = false`, keeps the empty and stalled counts, keeps the declared count
 //!   and the suspicion unless it admitted a healthy heartbeat, which ends the count and turns a declared suspicion
-//!   gray, and reports `Dead` only for a suspicion the peer already held;
+//!   gray, reports `Dead` only for a suspicion the peer already held and reads a declared suspicion gray;
 //! - an observed window keeps a gray suspicion while the window saw no progress, which turns declared only in a
 //!   declaring window at a declared count of at least `D`;
 //! - an observed window that admitted a healthy heartbeat neither sets nor keeps a declared suspicion and reads no
@@ -136,6 +136,7 @@ mod verification {
                 (held.empty, held.stalled, count, kept)
             );
             assert!(!matches!(liveness, Liveness::Dead(_)) || held.suspicion.is_some());
+            assert!(!matches!(liveness, Liveness::Dead(s) if s.failure == Failure::Declared));
             // A gap resets the exit count, so no peer recovers across it.
             assert!(!peer.recovers());
         }
