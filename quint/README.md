@@ -4150,8 +4150,8 @@ conflict; the conflict ends the attach with the command's refusal and, as a
 deposing status, withdraws the serving machine with no flip request.
 `report` completes the Report with one of nine views. The view of the own
 pair as the one holder and registrant of a type-2 reservation passes the
-gate: the driver admits medium commands once, the machine crosses the
-boundary, the readiness word loads and the bootstrap submits its first
+gate: the machine crosses the boundary, the driver admits medium commands
+once, the readiness word loads and the bootstrap submits its first
 medium command. A foreign registrant, a foreign holder, another reservation
 type and an own pair that does not hold refuse and withdraw the machine with
 the flip request. A second record of the own host ID, withheld bytes and a
@@ -4171,6 +4171,11 @@ Abstractions:
   reservation commands, the fencing-boundary values of the restart, the
   fresh acquisition and the takeover, and a standby without a token are
   outside the model.
+- The model covers the pass under a machine that accepts the crossing: the
+  sole view completes in one step while the machine is before its boundary,
+  the one state in which `pass_gate` runs. Under a machine that rejects the
+  crossing, `pass_gate` records `AuthorityRefusal::Boundary`, keeps the
+  driver's medium gate shut and ends the attach as lost authority.
 - The bootstrap after the gate is one flag, `medium`. `sole` is history the
   invariants read; production keeps the Report's evidence in `Fenced`.
 
