@@ -475,8 +475,12 @@ impl Fleet<'_> {
 
     /// The provider calls of `zone`'s double, zero in a fleet without zone doubles.
     pub(super) fn zone_provider_calls(&self, zone: crate::failover::standbys::Zone) -> usize {
+        if self.zones.is_empty() {
+            return 0;
+        }
         let double = self.zones.iter().find(|double| double.zone == zone);
-        double.map_or(0, |double| double.provider.calls)
+        let double = double.expect("a repairing fleet's zone double for the zone");
+        double.provider.calls
     }
 
     /// Keeps the hold of a restart or takeover of cell `at` by `member` whose incarnation ended `Exit::Held`, with its

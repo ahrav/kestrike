@@ -1288,14 +1288,11 @@ impl Fleet<'_> {
                 }
                 _ => None,
             };
-            if let Some((_, need)) = cell {
-                self.recon.crash_aim = Some((placement.shard.get(), need));
-            }
-            let cell = cell.map(|(cell, _)| cell);
+
             let key = crate::storage::store::Key::Volume(placement.volume);
             let before = self.store.0.borrow().commit_count(&key);
             // The cell's arm stands behind every write arm an episode queued for the member, under its own ticket.
-            let armed = cell.map(|cell| {
+            let armed = cell.map(|(cell, _)| {
                 let mut faults = self.faults.store.borrow_mut();
                 faults.arm_write(member as u32, cell.ending.arm())
             });
@@ -1334,11 +1331,12 @@ impl Fleet<'_> {
                 "host {member}'s view period of s{at} read values the layer cannot decode under their keys: {:?}",
                 failed.borrow()
             );
-            if let (Some(cell), Some(ticket)) = (cell, armed) {
+            if let (Some((cell, need)), Some(ticket)) = (cell, armed) {
                 // The period's enrollment took the cell's arm when its ticket is gone from the queue. An arm it left
                 // is withdrawn by that ticket, and an episode's arms for the member stay queued.
                 let untaken = (self.faults.store.borrow_mut()).withdraw(member as u32, ticket);
                 if !untaken {
+                    self.recon.crash_aim = Some((placement.shard.get(), need));
                     let after = self.store.0.borrow().commit_count(&key);
                     self.recon.crashed.push(cell.name());
                     self.recon.crash_writes.push((before, after));

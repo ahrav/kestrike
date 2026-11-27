@@ -21,7 +21,7 @@
 //! `keeps_volume` that no record, receipt or flip request moves the volume, `retained` RETAINED-OR-REFUSED over
 //! each sweep and `World::judged`, `settles` the [`SETTLE_ROUNDS`] bound of a restart run and fleet oracle F5 over
 //! `reconcile::REPAIR_SETTLE_ROUNDS` in a reconciler scenario, `within_share` HOST-SHARE over each host's seeded
-//! roles, or in a reconciler scenario over the shape's static roles bound and the most roles each host held,
+//! roles, or in a reconciler scenario over the shape's static roles bound and each host's round-sampled peak of roles,
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
 //! duties' record views and, in a host scenario, their standby's wait, at most two record reads and no write a view
 //! period, and `census` fleet oracle F4 in a reconciler scenario.
@@ -252,6 +252,20 @@ pub(crate) enum Plant {
     /// census with the value it holds through loop 0's store, one store write of a settled zone. The plant ignores
     /// the profile's index.
     SettledWrite,
+    /// Once the fixpoint count of a reconciler scenario has started, every reconciler actor drops its loop and stays
+    /// down for the rest of the run. The plant ignores the profile's index.
+    LoopsDown,
+    /// Once the fixpoint count of a reconciler scenario has started, `Fleet::plant_settled_call` sends one create
+    /// request through loop 0's effects while zone 1's control plane reads down, one mutating call of a settled zone.
+    /// The plant ignores the profile's index.
+    SettledCall,
+    /// While a crash cell's designation aim stands, `Fleet::plant_aimed_rewrite` rewrites the aimed shard's record at
+    /// its version with the value it holds, through loop 0's store. The plant ignores the profile's index.
+    AimedRewrite,
+    /// Before the actuation that holds the exhausted-attach case's planned `Detach` of H1 from s2,
+    /// `Fleet::plant_detach_unlisted` sends the zone double a detach request of H1's instance from s2's volume, which
+    /// the double logs and which drops the instance from the volume's listing. The plant ignores the profile's index.
+    DetachUnlisted,
     /// Once a loss or a crash episode is open, the serving duties' store of the untouched shard at the index reads its
     /// shard record once more, beside its record views.
     ExtraRead,
@@ -455,7 +469,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 79] = [
+    pub(crate) const ALL: [Self; 83] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -475,6 +489,10 @@ impl Plant {
         Self::EnrollBack,
         Self::EarlyAdmission,
         Self::SettledWrite,
+        Self::LoopsDown,
+        Self::SettledCall,
+        Self::AimedRewrite,
+        Self::DetachUnlisted,
         Self::ExtraRead,
         Self::DutyRewrite,
         Self::AckOnUnknown,
@@ -559,6 +577,10 @@ impl Plant {
             Self::EnrollBack => 40,
             Self::EarlyAdmission => 45,
             Self::SettledWrite => 50,
+            Self::LoopsDown => 68,
+            Self::SettledCall => 69,
+            Self::AimedRewrite => 70,
+            Self::DetachUnlisted => 71,
             Self::ExtraRead => 51,
             Self::DutyRewrite => 52,
             Self::AckOnUnknown => 53,
@@ -1363,7 +1385,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v58-witness";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v59-witnesses";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1609,12 +1631,12 @@ pub(crate) struct Evidence {
     pub(crate) replaced: Vec<(u64, usize)>,
     /// Each shard's replacement receipt when the run ended.
     pub(crate) receipts: Vec<Option<crate::failover::loss::Receipt>>,
-    /// Each shard's largest number of listings of one instance in its volume's attachment listing in the zone
-    /// double, zero with no zone double.
-    pub(crate) listed: Vec<(crate::net::ownership::Shard, usize)>,
-    /// Each shard's largest number of attach requests the zone double logged for one instance on its volume, zero
+    /// Each shard's volume's attachment listing in the zone double, every row's instances in listing order, empty
     /// with no zone double.
-    pub(crate) requests: Vec<(crate::net::ownership::Shard, usize)>,
+    pub(crate) listed: Vec<(crate::net::ownership::Shard, Vec<String>)>,
+    /// Each shard's attach requests the zone double logged on its volume: each instance with its request count, in
+    /// the order of each instance's first request, empty with no zone double.
+    pub(crate) requests: Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)>,
     /// Each shard whose final record names a standby, and whether the cell holds a local record for that standby
     /// whose pair is the pair its volume record enrolls for it.
     pub(crate) standby_local: Vec<(crate::net::ownership::Shard, bool)>,
@@ -2675,7 +2697,10 @@ impl Cell {
 
     /// Keeps `member`'s enrolled pair and local record for its takeover.
     fn enrolled(&mut self, member: usize, pair: Pair, local: Stored) {
-        if self.local_of(member).is_none_or(|(held, _)| held != pair) {
+        let kept = |(held, local): (Pair, Stored)| {
+            held == pair && (local.0).is_ok_and(|record| record.pair() == held)
+        };
+        if !self.local_of(member).is_some_and(kept) {
             self.enrolled.push((member, pair, local));
         }
     }
@@ -3100,8 +3125,10 @@ struct Fleet<'c> {
     raced: reconcile::Raced,
     /// The slot-moved case's witness, which the census read hook of loop 0 writes once its move committed.
     moved: std::rc::Rc<std::cell::RefCell<Option<(u32, u64, u64)>>>,
-    /// The reconciler whose survey of this round the race superseded.
-    superseded: Option<usize>,
+    /// Reconciler 1's survey of the round, queued for the race inside reconciler 0's census read, and the steps of
+    /// the survey the race took.
+    race_queue: Option<crate::failover::zone_loop::plan::Survey>,
+    race_steps: Option<Vec<crate::failover::zone_loop::plan::Step>>,
     volumes: volumes::VolumeLog,
     /// The cells whose stall cleared and whose named owner is due its restart.
     restarts: VecDeque<usize>,
@@ -3374,7 +3401,8 @@ impl<'c> Fleet<'c> {
             watching: None,
             raced: Default::default(),
             moved: Default::default(),
-            superseded: None,
+            race_queue: None,
+            race_steps: None,
             volumes: Default::default(),
             restarts: VecDeque::new(),
             host_lost: BTreeSet::new(),
@@ -5218,24 +5246,25 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    fn requests(&self) -> Vec<(crate::net::ownership::Shard, usize)> {
+    fn requests(&self) -> Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)> {
         use crate::failover::zone_loop::tests::world::Event;
         (self.cells.iter())
             .map(|cell| {
-                let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+                let mut counts: Vec<(String, usize)> = Vec::new();
                 for zone in &self.zones {
                     for event in zone.log.borrow().iter() {
                         if let Event::Attach(volume, instance) = event
                             && *volume == cell.placement.volume
                         {
-                            *counts.entry(instance.as_str().to_owned()).or_default() += 1;
+                            let instance = instance.as_str();
+                            match counts.iter_mut().find(|(of, _)| of == instance) {
+                                Some((_, count)) => *count += 1,
+                                None => counts.push((instance.to_owned(), 1)),
+                            }
                         }
                     }
                 }
-                (
-                    cell.placement.shard,
-                    counts.into_values().max().unwrap_or(0),
-                )
+                (cell.placement.shard, counts)
             })
             .collect()
     }
@@ -5245,7 +5274,12 @@ impl<'c> Fleet<'c> {
             let standby = self.record_now(at).standby?;
             let member = self.member_of(standby)?;
             let enrolled = self.volume_now(at).enrolled(standby);
-            let local = self.cells[at].local_of(member).map(|(pair, _)| pair);
+            let readable = |(pair, local): (Pair, Stored)| {
+                (local.0)
+                    .is_ok_and(|record| record.pair() == pair)
+                    .then_some(pair)
+            };
+            let local = self.cells[at].local_of(member).and_then(readable);
             Some((
                 self.cells[at].placement.shard,
                 enrolled.is_some() && local == enrolled,
@@ -5254,16 +5288,13 @@ impl<'c> Fleet<'c> {
         at.collect()
     }
 
-    fn listed(&self) -> Vec<(crate::net::ownership::Shard, usize)> {
+    fn listed(&self) -> Vec<(crate::net::ownership::Shard, Vec<String>)> {
         (self.cells.iter())
             .map(|cell| {
                 let volumes = self.zones.iter().flat_map(|zone| zone.volumes.iter());
                 let listing = volumes.filter(|listed| listed.volume == cell.placement.volume);
-                let attachments = listing.flat_map(|listed| listed.attachments.iter());
-                let most = (attachments.clone())
-                    .map(|instance| attachments.clone().filter(|of| *of == instance).count())
-                    .max();
-                (cell.placement.shard, most.unwrap_or(0))
+                let attachments = listing.flat_map(|listed| listed.attachments.iter().cloned());
+                (cell.placement.shard, attachments.collect())
             })
             .collect()
     }
@@ -5304,7 +5335,10 @@ impl<'c> Fleet<'c> {
     }
 
     /// Each member's roles in the shard records and censuses the store holds now: the shards whose record names the
-    /// member owner or standby, and the census slots of the member for shards whose record names it in no role.
+    /// member owner or standby, and the census slots of the member for shards whose record names it in no role. A
+    /// shard counts once for a member its record names and its census slot also names, and an attach a pending
+    /// replacement plans for the member counts nothing, so this count reads shard roles and can stay below the
+    /// zone planner's charge of the member.
     fn roles_now(&self) -> Vec<u32> {
         let store = self.store.0.borrow();
         let records: Vec<ShardRecord> = (self.cells.iter())
@@ -5317,19 +5351,22 @@ impl<'c> Fleet<'c> {
                 crate::failover::standbys::Census::decode(&item.value).expect("a stored census")
             })
             .collect();
+        let slots: Vec<(&ShardRecord, Host)> = (censuses.iter())
+            .flat_map(|census| {
+                let slot = |record: &ShardRecord| census.slot(record.shard).map(|slot| slot.host);
+                records
+                    .iter()
+                    .filter_map(move |record| Some((record, slot(record)?)))
+            })
+            .collect();
         (self.topology.members.iter())
             .map(|of| {
                 let host = of.host;
                 let named =
                     |record: &ShardRecord| record.owner == host || record.standby == Some(host);
                 let roles = records.iter().filter(|record| named(record)).count();
-                let slots = (censuses.iter())
-                    .flat_map(|census| {
-                        records
-                            .iter()
-                            .filter_map(|r| census.slot(r.shard).map(|s| (r, s)))
-                    })
-                    .filter(|(record, slot)| !named(record) && slot.host == host)
+                let slots = (slots.iter())
+                    .filter(|(record, slot)| !named(record) && *slot == host)
                     .count();
                 (roles + slots) as u32
             })
@@ -5347,12 +5384,14 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Each host's roles (in a reconciler scenario the largest count the role samples read), the shares of the loads
+    /// Each host's roles (in a reconciler scenario the round-sampled peak, the largest count the role samples read),
+    /// the shares of the loads
     /// it ran, and the sum over its shards of each shard's largest load on it, a load counting the larger of its
     /// storage's peak window and its device double's read bytes and a load that did not open included. Loads of one
     /// shard never run together, so one shard adds one load. The loads of different shards may lie in different
     /// windows, so the sum is an upper bound of the host's window.
     fn host_use(&self) -> Vec<HostUse> {
+        let now = self.roles_now();
         (self.topology.members.iter().enumerate())
             .map(|(member, of)| {
                 let loads = |cell: &Cell| {
@@ -5364,7 +5403,7 @@ impl<'c> Fleet<'c> {
                     roles: match self.config.scenario.repairs() {
                         true => (self.peak_roles.get(member).copied())
                             .unwrap_or(0)
-                            .max(self.roles_now()[member]),
+                            .max(now[member]),
                         false => self.topology.roles(member),
                     },
                     shares: (self.cells.iter())

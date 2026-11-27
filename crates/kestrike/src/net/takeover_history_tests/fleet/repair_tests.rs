@@ -106,9 +106,9 @@ fn the_boot_survey_lists_every_named_standby_and_the_fleet_settles_with_six_cens
     );
 }
 
-/// Control: one census write through loop 0's store once the fixpoint count started fails LOOP-FIXPOINT by its rule
-/// text, and the quiet sibling passes over its counted ticks; a run whose count covers fewer ticks reads the
-/// witness unrun.
+/// Control: one census write through loop 0's store once the fixpoint count started, and one create request through
+/// loop 0's effects, each counted by the loop actuation's fold, fail LOOP-FIXPOINT by its rule text, and the quiet
+/// sibling passes over its counted ticks; a run whose count covers fewer ticks reads the witness unrun.
 #[test]
 fn a_store_write_of_a_settled_zone_fails_the_fixpoint_rule_and_the_quiet_sibling_passes() {
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
@@ -119,12 +119,43 @@ fn a_store_write_of_a_settled_zone_fails_the_fixpoint_rule_and_the_quiet_sibling
     let writes = written.recon.after_settle.map(|(writes, _)| writes);
     assert_eq!(writes, Some(1));
     assert_eq!(hosts::expected(&written).rule(), Some(fixpoint));
+    let called = planted(Config::settle(1), Plant::SettledCall, 0);
+    assert_eq!(called.recon.after_settle, Some((0, 1)));
+    assert_eq!(hosts::expected(&called).rule(), Some(fixpoint));
     let mut short = quiet.clone();
     short.recon.fixpoint_ticks = reconcile::FIXPOINT_TICKS - 1;
     assert_eq!(
         hosts::expected(&short),
         Verdict::Unrun(hosts::FIXPOINT_TICKS)
     );
+}
+
+/// Control: every reconciler actor down once the fixpoint count started counts no tick, so the settle run ends with
+/// its fixpoint witness unrun.
+#[test]
+fn a_settle_run_whose_loops_are_all_down_counts_no_fixpoint_tick() {
+    let down = planted(Config::settle(1), Plant::LoopsDown, 0);
+    assert_eq!(down.recon.fixpoint_ticks, 0);
+    let unrun = Verdict::Unrun("witness ticks-after-settle missing");
+    assert_eq!(hosts::expected(&down), unrun);
+}
+
+/// Control: a settled zone whose loop keeps planning steps and writing never starts the fixpoint count, and the
+/// settled run takes no credit, here over an altered root-1 census-full report; the unaltered report passes.
+#[test]
+fn a_settled_run_whose_loop_keeps_planning_takes_no_credit() {
+    let full = passing(&Config::census_full(1));
+    assert_eq!(hosts::expected(&full), Verdict::Pass);
+    let mut planning = full.clone();
+    planning.recon.sample(false, false);
+    for _ in 0..2 * reconcile::FIXPOINT_TICKS {
+        planning.recon.effects.0 += 1;
+        planning.recon.sample(true, false);
+        planning.recon.tick_after_settle();
+    }
+    assert_eq!(planning.recon.fixpoint_ticks, 0);
+    let unrun = Verdict::Unrun("witness ticks-after-settle missing");
+    assert_eq!(hosts::expected(&planning), unrun);
 }
 
 /// A fixpoint count that held a store write keeps it as a breach of LOOP-FIXPOINT when a later unsettled sample ends
@@ -184,6 +215,64 @@ fn after_a_host_loss_the_reconciler_reenrolls_four_standbys_and_every_shard_sett
     assert_eq!(report.evidence.volumes, Volumes::default());
 }
 
+/// Controls of the standby-silence verdict over altered root-1 reports: a later version of s2's record naming another
+/// standby, a designation and a second census version each fail SILENT-MOVED; a silence below the window reads the
+/// witness unrun; the unaltered report passes.
+#[test]
+fn the_standby_silence_verdict_fails_each_moved_record_and_reads_a_short_silence_unrun() {
+    let silent = passing(&Config::standby_silent(1));
+    assert_eq!(hosts::expected(&silent), Verdict::Pass);
+    let judged = |edit: &dyn Fn(&mut Report)| {
+        let mut report = silent.clone();
+        edit(&mut report);
+        hosts::expected(&report)
+    };
+    let restandby = |report: &mut Report| {
+        let versions = &mut report.evidence.histories[2].1;
+        let mut moved = *versions.last().unwrap();
+        moved.standby = Some(crate::failover::sim::host(H1));
+        versions.push(moved);
+    };
+    let designated = |report: &mut Report| {
+        (report.recon.designations).push(reconcile::Designation {
+            shard: 3,
+            host: H1,
+            repair: Repair::Need(Need::Standby),
+            attached: false,
+            after_loss: false,
+            round: 0,
+        });
+    };
+    let resized = |report: &mut Report| report.evidence.censuses.push(6);
+    for edit in [&restandby as &dyn Fn(&mut Report), &designated, &resized] {
+        assert_eq!(judged(edit).rule(), Some(hosts::SILENT_MOVED));
+    }
+    let window = reconcile::SILENT_ROUNDS / reconcile::TICK_ROUNDS;
+    let short = judged(&|report: &mut Report| report.recon.paused_ticks = window as u32 - 1);
+    assert_eq!(short, Verdict::Unrun(hosts::SILENT_WINDOW));
+}
+
+/// Control: H4 paused past the window beside a two-round pause of H5 counts no silent tick past H5's own pause, so
+/// H5's silence witness reads only H5.
+#[test]
+fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
+    use super::faults::{Action, Episode, Trigger};
+    let pause = |member: usize, rounds: u64| Episode {
+        trigger: Trigger::When(hosts::booted),
+        scope: vec![member],
+        action: Action::Pause,
+        heal: Some(rounds),
+    };
+    let script = vec![
+        pause(hosts::SILENT_MEMBER, 2),
+        pause(4, hosts::PAUSE_ROUNDS),
+    ];
+    let config = Config::standby_silent(1);
+    let report = super::host_tests::scripted_with(&config, script, false);
+    let silent = u64::from(report.recon.paused_ticks) * reconcile::TICK_ROUNDS;
+    assert!(silent < reconcile::SILENT_ROUNDS, "{silent} silent rounds");
+}
+
 /// H5 stands by for s2 and s4 and owns nothing. While its reports stop and its instance runs, its slots stay; its loss
 /// moves the two census slots to running hosts, each designated once, with no takeover and no tenure change, and every
 /// untouched shard serves its GETs.
@@ -196,7 +285,20 @@ fn a_lost_standby_host_moves_its_slots_to_running_hosts_with_no_takeover_on(root
     // LOST-NEEDS-TWO-CLASSES: while H5's reports stop and the zone double lists its instance running with healthy
     // checks, past twice the loop's silence window, no census slot, shard record or designation changes.
     let silent = passing(&Config::standby_silent(root));
-    assert!(u64::from(silent.recon.paused_ticks) * reconcile::TICK_ROUNDS >= reconcile::AGE_ROUNDS);
+    assert!(
+        silent.recon.silent_live,
+        "a warmed survey read H5 live before its pause"
+    );
+    let config = reconcile::zone_config(crate::failover::standbys::Zone(1), 6, 6);
+    let window = u64::from(config.silent_periods) * hosts::REPORT_ROUNDS;
+    assert_eq!(
+        2 * window,
+        reconcile::SILENT_ROUNDS,
+        "twice the loop's silence window"
+    );
+    assert!(
+        u64::from(silent.recon.paused_ticks) * reconcile::TICK_ROUNDS >= reconcile::SILENT_ROUNDS
+    );
     assert_eq!(silent.evidence.censuses, [6]);
     assert!(silent.recon.designations.is_empty());
     for shard in [3, 5] {
@@ -354,6 +456,38 @@ fn a_lost_partition_takes_five_designations_above_the_threshold_and_names_self_s
 #[test]
 fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_recover_warm() {
     a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_recover_warm_on(1);
+}
+
+/// Controls of the census-full witnesses over altered root-1 reports: s5's fresh designation and takeover credited to
+/// s1 read the fresh-host witness unrun, and s5's `CensusFull` rows removed read the refusal witness unrun.
+#[test]
+fn the_census_full_witnesses_read_only_s5() {
+    let full = passing(&Config::census_full(1));
+    assert_eq!(hosts::expected(&full), Verdict::Pass);
+    let s5 = hosts::CENSUS_FULL_SHARD;
+    let mut elsewhere = full.clone();
+    let fresh = Repair::Need(Need::Fresh);
+    for designation in &mut elsewhere.recon.designations {
+        if designation.shard == s5 && designation.repair == fresh {
+            designation.shard = 2;
+        }
+    }
+    for takeover in &mut elsewhere.hosts.takeovers {
+        if takeover.shard == s5 {
+            takeover.shard = 2;
+        }
+    }
+    assert_eq!(
+        hosts::expected(&elsewhere),
+        Verdict::Unrun(hosts::FRESH_HOSTS)
+    );
+    let mut unrefused = full.clone();
+    unrefused.recon.fulls.retain(|full| full.0 != s5);
+    assert!(unrefused.recon.refused_full >= 2);
+    assert_eq!(
+        hosts::expected(&unrefused),
+        Verdict::Unrun(hosts::REFUSED_FULL)
+    );
 }
 
 fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_recover_warm_on(
@@ -644,14 +778,36 @@ fn two_reconcilers_over_one_census_converge_on_one_designation_per_need_on(root:
     }
 }
 
+/// Control of the stale-designation witness over an altered root-1 racing report: reconciler 1's held designations
+/// discarded as `Superseded` in place of `Overrun` read the witness unrun; the unaltered report passes.
+#[test]
+fn a_held_designation_discarded_for_another_reason_reads_the_stale_witness_unrun() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let racing = passing(&Config::racing(1));
+    assert_eq!(hosts::expected(&racing), Verdict::Pass);
+    assert!(racing.recon.expired() >= 1);
+    let mut superseded = racing.clone();
+    for (_, _, refused) in &mut superseded.recon.refusals {
+        if let Refused::Discarded(_, discard) = refused {
+            *discard = Discard::Superseded;
+        }
+    }
+    assert!(superseded.recon.stale() >= 1);
+    assert_eq!(
+        hosts::expected(&superseded),
+        Verdict::Unrun(hosts::STALE_DESIGNATION)
+    );
+}
+
 /// The crash boundary sits above the tally: a dead incarnation's read and write reach neither the tally nor the
-/// store, while a live incarnation's requests count once each. A census write that commits the census it found counts
-/// as a rewrite, an acknowledged one and one that committed with an unknown reply alike, and a changed census does
-/// not.
+/// store, while each request of a live incarnation counts once in the tally and once in the store's own request
+/// count. A committed census version that holds the value of the version before it counts as a rewrite: an
+/// acknowledged write, one that committed with an unknown reply, and a delayed one that applies at the incarnation's
+/// next read; a changed census and an unchanged write that never commits count none.
 #[test]
 fn a_dead_incarnation_reaches_no_tally_and_a_committed_unchanged_census_counts_as_a_rewrite() {
     use crate::failover::standbys::{Census, Zone};
-    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::sim::{Arm, Armed, Shared};
     use crate::storage::store::{Key, Outcome, Store, Write};
     use reconcile::{Counted, Crashing, Effected};
     let shared = Shared::new();
@@ -666,32 +822,58 @@ fn a_dead_incarnation_reaches_no_tally_and_a_committed_unchanged_census_counts_a
     };
     let key = Key::Standbys(Zone(1));
     let census = Census::empty(Zone(1)).encode();
+    let rewrites = || reconcile::unchanged_versions(&shared, &key, 0);
     let created = crashing.write(&key, &Write::Create(census.clone()));
     assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
-    let same = |version| Write::Exact {
-        expect: version,
+    let version = |shared: &Shared| shared.0.borrow().current(&key).map(|item| item.version);
+    let same = |shared: &Shared| Write::Exact {
+        expect: version(shared).expect("the census"),
         value: census.clone(),
     };
-    let version = |shared: &Shared| shared.0.borrow().current(&key).map(|item| item.version);
-    let first = version(&shared).expect("the census");
-    crashing.write(&key, &same(first));
-    assert_eq!(effects.borrow().rewrites, 1, "an acknowledged rewrite");
-    let second = version(&shared).expect("the census");
-    let held =
-        crate::storage::store::sim::Armed::arm_next(&mut crashing, Arm::Timeout { commit: true });
-    let unknown = crashing.write(&key, &same(second));
-    crate::storage::store::sim::Armed::disarm(&mut crashing, held);
+    crashing.write(&key, &same(&shared));
+    assert_eq!(rewrites(), 1, "an acknowledged rewrite");
+    let armed = |crashing: &mut Crashing, arm: Arm, write: &Write| {
+        let held = Armed::arm_next(crashing, arm);
+        let outcome = crashing.write(&key, write);
+        Armed::disarm(crashing, held);
+        outcome
+    };
+    let unknown = armed(&mut crashing, Arm::Timeout { commit: true }, &same(&shared));
     assert_eq!(unknown, Outcome::Unknown);
     assert_eq!(
-        effects.borrow().rewrites,
+        rewrites(),
         2,
         "a rewrite that committed with an unknown reply"
     );
+    let delayed = armed(&mut crashing, Arm::Delay, &same(&shared));
+    assert_eq!(delayed, Outcome::Unknown);
+    assert_eq!(rewrites(), 2, "a delayed rewrite before it applies");
+    assert!(crashing.read(&key).is_ok());
+    assert_eq!(rewrites(), 3, "a delayed rewrite applied at the next read");
+    // The lost write carries the value the key holds, so a count of unchanged requests would count it.
+    let lost = armed(
+        &mut crashing,
+        Arm::Timeout { commit: false },
+        &same(&shared),
+    );
+    assert_eq!(lost, Outcome::Unknown);
+    let changed = Write::Exact {
+        expect: version(&shared).expect("the census"),
+        value: Census::empty(Zone(2)).encode(),
+    };
+    let written = crashing.write(&key, &changed);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    assert_eq!(
+        rewrites(),
+        3,
+        "an uncommitted unchanged write and a changed census count none"
+    );
     let counted = tally.borrow().get(&key).copied();
     let requests = shared.0.borrow().requests(&key);
+    assert_eq!((counted, requests), (Some(7), 7), "the live requests");
     effects.borrow_mut().dead = true;
     assert!(crashing.read(&key).is_err());
-    assert_eq!(crashing.write(&key, &same(second)), Outcome::Unknown);
+    assert_eq!(crashing.write(&key, &same(&shared)), Outcome::Unknown);
     assert_eq!(
         tally.borrow().get(&key).copied(),
         counted,
@@ -702,6 +884,73 @@ fn a_dead_incarnation_reaches_no_tally_and_a_committed_unchanged_census_counts_a
         requests,
         "the store after the crash"
     );
+}
+
+/// A reservation arm fires on a census write of its zone that names a new host in its shard's slot, and on no other
+/// census write: a write that names another shard's slot alone, one over a prior value that decodes as no census, and
+/// one whose census belongs to another zone each leave the arm aimed.
+#[test]
+fn a_reservation_arm_fires_only_on_its_shards_new_slot_in_its_zones_census() {
+    use crate::failover::standbys::{Census, Zone, tests::listing};
+    use crate::net::ownership::Shard;
+    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::{Key, Store, Write};
+    use reconcile::{Aim, Counted, Crashing, Effected};
+    let (zone, s1, s2) = (Zone(1), Shard::new(1).unwrap(), Shard::new(2).unwrap());
+    let entry = |owner: u64, standby: u64| crate::failover::standbys::Entry {
+        target: Target {
+            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+            owner: crate::failover::sim::host(owner),
+            attempts: 1,
+        },
+        host: crate::failover::sim::host(standby),
+    };
+    let key = Key::Standbys(zone);
+    let aimed = |seed: Vec<u8>, value: Vec<u8>| {
+        let shared = Shared::new();
+        let effects = std::rc::Rc::new(std::cell::RefCell::new(Effected {
+            aim: Some((Aim::Reserve(zone, s1), Arm::Pass)),
+            ..Effected::default()
+        }));
+        let mut crashing = Crashing {
+            store: Counted {
+                inner: shared.clone(),
+                counts: std::rc::Rc::default(),
+            },
+            effects: effects.clone(),
+        };
+        Store::write(&mut shared.clone(), &key, &Write::Create(seed));
+        let version = shared
+            .0
+            .borrow()
+            .current(&key)
+            .expect("the seeded value")
+            .version;
+        crashing.write(
+            &key,
+            &Write::Exact {
+                expect: version,
+                value,
+            },
+        );
+        effects.borrow().dead
+    };
+    let empty = Census::empty(zone).encode();
+    let s1_slot = listing(zone, s1, entry(1, 2)).encode();
+    assert!(
+        aimed(empty.clone(), s1_slot.clone()),
+        "the shard's new slot"
+    );
+    assert!(
+        !aimed(empty.clone(), listing(zone, s2, entry(3, 4)).encode()),
+        "another shard's slot"
+    );
+    assert!(
+        !aimed(b"no census".to_vec(), s1_slot.clone()),
+        "a prior value that is no census"
+    );
+    let other = listing(Zone(2), s1, entry(1, 2)).encode();
+    assert!(!aimed(empty, other), "a census of another zone");
 }
 
 /// `Crashing` and `DutyCounted` propagate an unavailable shard read and retain the stale-read aim for the next read
@@ -821,10 +1070,20 @@ fn crash_cell_converges(cell: CrashCell) -> String {
     );
     let volume = &report.evidence.attached[0];
     assert_eq!(volume.1, 3, "{name}: the repair's attach stays recorded");
-    let listed = &report.evidence.listed[0];
+    let (_, listing) = &report.evidence.listed[0];
+    let mut once = listing.clone();
+    once.sort_unstable();
+    once.dedup();
     assert_eq!(
-        listed.1, 1,
+        once.len(),
+        listing.len(),
         "{name}: the zone double lists each attachment once"
+    );
+    let standby = last_records(&report)[0].standby.expect("s0's standby");
+    let instance = crate::failover::sim::instance_of_host(standby);
+    assert!(
+        listing.iter().any(|id| id == instance.as_str()),
+        "{name}: the zone double lists s0's standby's attach: {listing:?}"
     );
     let need = if cell.fresh {
         Need::Fresh
@@ -836,12 +1095,11 @@ fn crash_cell_converges(cell: CrashCell) -> String {
         Some((1, need)),
         "{name}: the cut effect belongs to s0's repair"
     );
-    let lost_attach =
-        cell.call == reconcile::Call::Attach && cell.ending == reconcile::Ending::Lost;
-    assert_eq!(
+    assert!(
+        requests_as_planned(cell, &report),
+        "{name}: one attach request per candidate, and a retry only after a lost one: {:?}, planned {:?}",
         report.evidence.requests[0].1,
-        1 + usize::from(lost_attach),
-        "{name}: one attach request per candidate, and a retry only after a lost one"
+        requests_of(cell, &report)
     );
     assert!(
         (report.evidence.standby_local.iter()).any(|&(shard, held)| shard.get() == 1 && held),
@@ -849,6 +1107,32 @@ fn crash_cell_converges(cell: CrashCell) -> String {
     );
     assert_eq!(replay(&config, &report.recording()), Ok(report), "{name}");
     name
+}
+
+/// The attach requests a converged crash cell's s0 volume takes, each instance with its count in first-request
+/// order. The instances are those of the hosts `report`'s record history designates standby of s0, in designation
+/// order: the cut need's candidate first, requested twice after a lost attach request, and a `Fresh` cell's standby
+/// once after it.
+fn requests_of(cell: CrashCell, report: &Report) -> Vec<(String, usize)> {
+    let lost_attach =
+        cell.call == reconcile::Call::Attach && cell.ending == reconcile::Ending::Lost;
+    let cut = 1 + usize::from(lost_attach);
+    let counts = if cell.fresh { vec![cut, 1] } else { vec![cut] };
+    let candidates = designated(report, 1);
+    assert_eq!(candidates.len(), counts.len(), "one candidate per need");
+    let instance = |host: u64| {
+        let host = Host::new(host).expect("a host");
+        crate::failover::sim::instance_of_host(host)
+            .as_str()
+            .to_owned()
+    };
+    let instances = candidates.into_iter().map(instance);
+    instances.zip(counts).collect()
+}
+
+/// Whether the attach requests `report` logged on s0's volume are the ones [`requests_of`] gives for `cell`.
+fn requests_as_planned(cell: CrashCell, report: &Report) -> bool {
+    report.evidence.requests[0].1 == requests_of(cell, report)
 }
 
 /// Whether `cell` is one of the fast tier's enrollment cells: one cell of each call, the ending turning with the
@@ -949,6 +1233,66 @@ fn one_crash_cell_after_an_attach_record_is_reached_and_converges() {
 #[test]
 fn one_crash_cell_after_an_attach_request_is_reached_and_converges() {
     crash_cells_converge(reconcile::Call::Attach);
+}
+
+/// Control: an unchanged write of s0's record while the designation cell's aim stands leaves the arm to the
+/// designation, so the crash's cut version names a standby the version before it did not.
+#[test]
+fn an_unchanged_write_of_the_aimed_record_leaves_the_crash_arm_to_the_designation() {
+    let cell = CrashCell {
+        fresh: false,
+        call: reconcile::Call::Designate,
+        ending: reconcile::Ending::Committed,
+    };
+    let report = planted(Config::crash(1, cell), Plant::AimedRewrite, 0);
+    assert_eq!(report.recon.crashed, [cell.name()]);
+    let [(before, at_crash)] = report.recon.crash_writes[..] else {
+        panic!("{:?}", report.recon.crash_writes);
+    };
+    assert_eq!(at_crash, before + 1);
+    let versions = &report.evidence.histories[0].1;
+    let (earlier, cut) = (versions[at_crash - 2], versions[at_crash - 1]);
+    assert!(
+        cut.standby.is_some() && cut.standby != earlier.standby,
+        "the cut version names a new standby: {earlier:?} then {cut:?}"
+    );
+}
+
+/// Control: the crash cells' request check judges a passing report altered two ways. Two attach requests to a later
+/// candidate beside the lost attach's retry leave the largest per-instance count at two and fail the check. The lost
+/// attach's two requests sent to an instance other than the designated standby's keep every count and fail it by the
+/// instance.
+#[test]
+fn two_requests_to_a_later_candidate_fail_the_crash_cells_request_counts() {
+    let cell = CrashCell {
+        fresh: false,
+        call: reconcile::Call::Attach,
+        ending: reconcile::Ending::Lost,
+    };
+    let report = passing(&Config::crash(1, cell));
+    assert!(requests_as_planned(cell, &report));
+    let counts = |report: &Report| -> Vec<usize> {
+        let requests = report.evidence.requests[0].1.iter();
+        requests.map(|(_, count)| *count).collect()
+    };
+    let owner = last_records(&report)[0].owner;
+    let other = crate::failover::sim::instance_of_host(owner)
+        .as_str()
+        .to_owned();
+    let requested = report.evidence.requests[0].1.iter();
+    assert!(
+        requested
+            .into_iter()
+            .all(|(instance, _)| *instance != other)
+    );
+    let mut later = report.clone();
+    later.evidence.requests[0].1.push((other.clone(), 2));
+    assert_eq!(counts(&later).iter().max(), counts(&report).iter().max());
+    assert!(!requests_as_planned(cell, &later));
+    let mut misdirected = report.clone();
+    misdirected.evidence.requests[0].1[0].0 = other;
+    assert_eq!(counts(&misdirected), counts(&report));
+    assert!(!requests_as_planned(cell, &misdirected));
 }
 
 #[test]
@@ -1398,8 +1742,20 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
     let four = rule(&double, |report| report.evidence.attached[0].1 = 4);
     assert_eq!(four.rule(), Some(over));
     let early = "an attach request preceded its attach record or a detach preceded its pair's drop";
-    let unrecorded = rule(&double, |report| report.recon.unordered = 1);
+    let unrecorded = rule(&double, |report| {
+        report.recon.unordered = 1;
+        report.recon.breaks = vec!["attach of i-1 to vol-1 before its entry".into()];
+    });
     assert_eq!(unrecorded.rule(), Some(early));
+    let create = "create of a-token before its issue write";
+    let unissued = rule(&double, |report| {
+        report.recon.unordered = 1;
+        report.recon.breaks = vec!["create of a-token before its issue write".into()];
+    });
+    assert_eq!(
+        unissued,
+        Verdict::Fail(hosts::UNISSUED_CREATE, create.into())
+    );
     let again = "a reconciler's census write committed the census it found";
     let rewritten = rule(&double, |report| report.recon.rewrites = 1);
     assert_eq!(rewritten.rule(), Some(again));
@@ -1992,7 +2348,7 @@ fn the_scheduled_row_lists_each_enrollment_crash_cell_the_fast_tier_leaves_out()
 }
 
 /// F6 in a reconciler scenario divides each recovery share over the shape's static roles bound and compares it with
-/// the most roles each host held: the re-enrollment run passes, and its evidence altered to a share built over one
+/// each host's round-sampled peak of roles: the re-enrollment run passes, and its evidence altered to a share built over one
 /// owner on the standby that takes s3 over, and the double loss's altered so on the fresh host its reconciler
 /// designated and that took its shard over, fail by the roles rule. The scheduled case runs the live `WholeShare` controls ([`whole_share_on`]) on root 1.
 #[test]
@@ -2032,6 +2388,16 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
         "the designated fresh host took its shard over"
     );
     assert_eq!(whole(&double, at), roles);
+    // H0 held four roles until its loss and holds none at the end: its roles are the sampled peak, and a share built
+    // over three owners fails by the roles rule through that peak alone.
+    let mut evidence = double.evidence.clone();
+    let used = (evidence.host_use.iter_mut()).find(|used| used.host.get() == H0);
+    let used = used.expect("H0's share");
+    assert_eq!(used.roles, 4, "H0's sampled peak");
+    assert!(!used.shares.is_empty());
+    used.shares.iter_mut().for_each(|share| share.owners = 3);
+    let judged = oracles::within_share(&evidence.host_use);
+    assert_eq!(judged.rule(), Some(roles), "{judged:?}");
 }
 
 /// The live `WholeShare` controls on `root`: a share built over one owner fails by the roles rule on the standby
@@ -2066,4 +2432,23 @@ fn a_slot_moved_inside_a_designation_designates_the_slot_s_host_over_the_named_s
     assert_eq!(report.verdicts.census, Some(Verdict::Pass));
     assert_eq!(blocked(&report, shard), None);
     assert_eq!(report.verdicts.settles, Verdict::Pass);
+}
+
+/// A repairing fleet reads a member's instance from its zone's double: with no double for the member's zone in a
+/// fleet that holds a zone double, the read panics, and the member's loss reads from no fallback listing.
+#[test]
+#[should_panic(expected = "a repairing fleet's zone double")]
+fn a_repairing_fleet_with_no_double_for_a_members_zone_reads_no_loss() {
+    let config = Config::zone_loss(1);
+    let mut draws = super::draws::Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, super::WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    let removed = fleet.topology.members[0].zone;
+    fleet.zones.retain(|double| double.zone != removed);
+    let zones: Vec<_> = fleet.zones.iter().map(|double| double.zone).collect();
+    let unlisted = (fleet.topology.members.iter()).find(|of| !zones.contains(&of.zone));
+    let host = unlisted.expect("a member of a zone with no double").host;
+    assert!(!zones.is_empty(), "the fleet holds a zone double");
+    fleet.lost(host);
 }

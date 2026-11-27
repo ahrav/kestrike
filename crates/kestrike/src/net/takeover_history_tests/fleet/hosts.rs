@@ -47,6 +47,10 @@ pub(crate) const TAIL_ROUNDS: u64 = 60;
 pub(super) const HORIZON_ROUNDS: u64 = 4_000;
 pub(crate) const HANDOFF_GRACE_ROUNDS: u64 = 100;
 pub(super) const PAUSE_ROUNDS: u64 = 240;
+/// The member the standby-silence scenario pauses, H5, which stands by for s2 and s4 and owns nothing.
+pub(crate) const SILENT_MEMBER: usize = 5;
+/// The census-full scenario's s5, the shard of cell 5.
+pub(crate) const CENSUS_FULL_SHARD: u32 = 6;
 const DETECT_HOSTS: usize = 12;
 /// The attachment slots of every fleet instance.
 const ATTACH_SLOTS: u64 = 64;
@@ -865,8 +869,8 @@ impl Scenario {
             Self::Reenroll | Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
             Self::StandbyLoss => vec![crash(vec![5], Trigger::When(booted))],
             Self::StandbySilent => vec![Episode {
-                trigger: Trigger::When(booted),
-                scope: vec![5],
+                trigger: Trigger::When(|fleet| booted(fleet) && fleet.recon.silent_live),
+                scope: vec![SILENT_MEMBER],
                 action: Action::Pause,
                 heal: Some(PAUSE_ROUNDS),
             }],
@@ -1437,6 +1441,7 @@ pub(crate) const REFUSED_INPUT: &str =
 pub(crate) const OVER_ATTACHED: &str = "a volume record holds more live attaches than MAX_ATTACHED";
 pub(crate) const UNRECORDED_ATTACH: &str =
     "an attach request preceded its attach record or a detach preceded its pair's drop";
+pub(crate) const UNISSUED_CREATE: &str = "a create request preceded its receipt's issue write";
 pub(crate) const REWRITE: &str = "a reconciler's census write committed the census it found";
 pub(crate) const STANDBY_LOSS_TAKEOVER: &str = "a shard whose owner survived was taken over";
 pub(crate) const PROBER_PREMISE: &str = "premise prober-quorum missing";
@@ -1772,7 +1777,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         return Err(failed);
     }
     if report.recon.unordered > 0 {
-        let at = format!("{} requests", report.recon.unordered);
+        let breaks = &report.recon.breaks;
+        if let Some(create) = breaks.iter().find(|of| of.starts_with("create of ")) {
+            return Err(Verdict::Fail(UNISSUED_CREATE, create.clone()));
+        }
+        let at = format!("{} requests: {}", report.recon.unordered, breaks.join("; "));
         return Err(Verdict::Fail(UNRECORDED_ATTACH, at));
     }
     if config_provisions(report) {
@@ -1898,11 +1907,17 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
     }
     let census_versions = report.evidence.censuses.len();
+    let roles = |record: &ShardRecord| (record.owner, record.standby);
+    let changed = (report.evidence.histories.iter())
+        .filter(|(_, versions)| {
+            (versions.windows(2)).any(|pair| roles(&pair[0]) != roles(&pair[1]))
+        })
+        .count();
     if config.scenario == Scenario::StandbySilent
-        && (!recon.designations.is_empty() || census_versions > 1)
+        && (!recon.designations.is_empty() || census_versions > 1 || changed > 0)
     {
         let at = format!(
-            "{} designations, {census_versions} census versions",
+            "{} designations, {census_versions} census versions, {changed} shard records with a changed owner or standby",
             recon.designations.len()
         );
         return Err(Verdict::Fail(SILENT_MOVED, at));
@@ -1923,13 +1938,15 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             .count()
     };
     let needed = after_loss(Repair::Need(Need::Standby)) + after_loss(Repair::Need(Need::Fresh));
-    let fresh_hosts = (taken.iter())
+    let fresh_taken: Vec<u32> = (taken.iter())
         .filter(|(shard, host)| {
             (recon.designations.iter()).any(|d| {
                 d.shard == *shard && d.host == *host && d.repair == Repair::Need(Need::Fresh)
             })
         })
-        .count();
+        .map(|(shard, _)| *shard)
+        .collect();
+    let fresh_hosts = fresh_taken.len();
     let blocked = |blocker| {
         (recon.blockers.iter())
             .filter(|(_, _, b, _)| *b == blocker)
@@ -2119,7 +2136,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::StandbySilent => {
             let silent = u64::from(recon.paused_ticks) * super::reconcile::TICK_ROUNDS;
-            vec![(silent >= super::reconcile::AGE_ROUNDS, SILENT_WINDOW)]
+            vec![(silent >= super::reconcile::SILENT_ROUNDS, SILENT_WINDOW)]
         }
         Scenario::Reenroll => vec![(taken.len() >= 3, TAKEOVERS), (needed >= 4, REENROLLED)],
         Scenario::SlotMoved => vec![(recon.slot_moved.is_some(), SLOT_MOVED)],
@@ -2166,11 +2183,17 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (taken.len() >= 3, TAKEOVERS),
             (needed >= 5, FIVE_DESIGNATIONS),
         ],
-        Scenario::CensusFull => vec![
-            (recon.at_cap >= 1, AT_CAP),
-            (recon.refused_full >= 2, REFUSED_FULL),
-            (fresh_hosts >= 1, FRESH_HOSTS),
-        ],
+        Scenario::CensusFull => {
+            // Both witnesses name s5: its own `CensusFull` rows and its own fresh host's takeover.
+            let s5 = CENSUS_FULL_SHARD;
+            let refused = (recon.fulls.iter()).filter(|full| full.0 == s5).count();
+            let fresh = fresh_taken.iter().filter(|&&shard| shard == s5).count();
+            vec![
+                (recon.at_cap >= 1, AT_CAP),
+                (refused >= 2, REFUSED_FULL),
+                (fresh >= 1, FRESH_HOSTS),
+            ]
+        }
         Scenario::PastTarget => vec![
             (recon.refused_full >= 1, REFUSED_FULL),
             (recon.past_target >= 1, PAST_TARGET),
@@ -2210,7 +2233,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::Racing => vec![
             (recon.condition >= 1, CONDITION),
-            (recon.stale() >= 1, STALE_DESIGNATION),
+            (recon.expired() >= 1, STALE_DESIGNATION),
             (recon.contended >= 1, CONTENDED),
         ],
         Scenario::Crash(_) => vec![(!recon.crashed.is_empty(), CRASH_CELL)],
@@ -2456,6 +2479,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     };
     if let Some(failed) = super::oracles::degraded(report) {
         return Err(failed);
+    }
+    // A settled run earns credit once its fixpoint count covered the window, over which LOOP-FIXPOINT judged its
+    // loops' writes and calls.
+    let mut witnesses = witnesses;
+    let settled = (recon.settle).is_some_and(|phase| phase.turns.is_some());
+    let counted = recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS;
+    if settled && !counted && scenario != Scenario::Settle {
+        witnesses.push((false, FIXPOINT_TICKS));
     }
     Ok(witnesses)
 }

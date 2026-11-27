@@ -497,9 +497,9 @@ fn a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_o
     others_keep_serving(&report, &[S3]);
 }
 
-/// s3's volume is lost while s4's is impaired: the receipt latches held, `create_replacement` refuses `Held` and the
-/// shard carries `CorrelatedHold` with no provider call, until the operator's release; the replacement then runs as
-/// for a lone loss. s4 keeps serving under `VolumeImpaired`.
+/// s3's volume is lost while s4's is impaired: the receipt latches held, the loop's replacement step waits `Held` and
+/// the shard carries `CorrelatedHold` with no provider call, until the operator's release; the replacement then runs
+/// as for a lone loss. s4 keeps serving under `VolumeImpaired`.
 #[test]
 fn a_loss_beside_an_impaired_volume_holds_until_the_operator_release() {
     a_loss_beside_an_impaired_volume_holds_until_the_operator_release_on(1);
@@ -537,9 +537,9 @@ fn held_until_the_release(report: &Report) {
 }
 
 /// s3's volume is lost with every other volume healthy, so `Reconciler::replacement` starts an unheld receipt. The
-/// control plane then reports s4's volume impaired before the create step runs. `create_replacement` latches the
-/// receipt held and refuses `Held` with no provider call, and the shard carries `CorrelatedHold` until the operator's
-/// release; the replacement then runs as for a lone loss. The run has its own identity and replays to an equal
+/// control plane then reports s4's volume impaired before the create step runs. The loop's replacement step latches
+/// the receipt held before its create and then waits `Held`, with no provider call, and the shard carries
+/// `CorrelatedHold` until the operator's release; the replacement then runs as for a lone loss. The run has its own identity and replays to an equal
 /// report.
 #[test]
 fn a_volume_that_turns_impaired_after_the_receipt_holds_the_create_until_the_operator_release() {

@@ -38,7 +38,7 @@ use crate::failover::zone_loop::sources::{
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
-use crate::storage::store::sim::{Arm, Armed, AsReconciler, Faulted, MemLog, Shared};
+use crate::storage::store::sim::{Arm, Armed, AsReconciler, Faulted, MemLog, Sent, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome as Written, Refusal as StoreRefusal, Store, Unavailable, Write,
 };
@@ -59,8 +59,15 @@ pub(crate) const REPAIR_SETTLE_ROUNDS: u64 = 600;
 pub(crate) const AGE_ROUNDS: u64 = 2 * 3 * REPORT_ROUNDS;
 /// The ticks of zone host hold after which the exhausted-attach case's operator retires the lost hosts.
 pub(crate) const RETIRE_TICKS: u32 = 20;
-/// A settled run may end when the fixpoint count reaches `FIXPOINT_TICKS`.
-pub(crate) const FIXPOINT_TICKS: u32 = 3;
+/// The report periods of the loops' silence window.
+pub(crate) const SILENT_PERIODS: u32 = 3;
+/// The rounds of twice the loops' silence window, which the standby-silence scenario's witness requires H5 to stay
+/// silent past.
+pub(crate) const SILENT_ROUNDS: u64 = 2 * SILENT_PERIODS as u64 * REPORT_ROUNDS;
+/// A settled run may end when the fixpoint count reaches `FIXPOINT_TICKS`, ticks that span more than one report period,
+/// so every running host seals a newer report inside the count.
+pub(crate) const FIXPOINT_TICKS: u32 = 6;
+const _: () = assert!(FIXPOINT_TICKS as u64 * TICK_ROUNDS > REPORT_ROUNDS);
 
 /// The effect of a need repair that a crash-table cell cuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -186,6 +193,8 @@ pub(crate) struct ReconcilerActor {
     pub(crate) planned: usize,
     pub(crate) started: u64,
     pub(crate) held: Option<Survey>,
+    /// The round of the actor's last survey; an actor surveys at most once a round.
+    pub(crate) surveyed: Option<u64>,
     /// The round before which a latency charge defers the actor's next tick.
     pub(crate) waits: u64,
     pub(crate) log: MemLog,
@@ -202,6 +211,7 @@ impl ReconcilerActor {
             zone_loop: None,
             effects: Rc::new(RefCell::new(Effected::default())),
             ran: 0,
+            surveyed: None,
             planned: 0,
             started: 0,
             held: None,
@@ -318,6 +328,8 @@ pub(crate) struct ReconLog {
     pub(crate) crashed: Vec<String>,
     pub(crate) crash_writes: Vec<(usize, usize)>,
     pub(crate) crash_aim: Option<(u32, Need)>,
+    /// The shard and need of the cut the loop's armed effect stands for, until the arm fires on that effect.
+    pub(crate) crash_aimed: Option<(u32, Need)>,
     pub(crate) restarts: u32,
     pub(crate) raced: bool,
     pub(crate) uncovered: Option<(u32, u64)>,
@@ -332,11 +344,22 @@ pub(crate) struct ReconLog {
     pub(crate) first_nomination: Option<u64>,
     pub(crate) orders: u32,
     pub(crate) unordered: u32,
+    /// Each zone double's order breaks, in its words: an attach before its entry, a detach before its pair's drop
+    /// and a create before its receipt's issue write.
+    pub(crate) breaks: Vec<String>,
+    /// The committed census versions that hold the value of the version before them, counted from each zone's census
+    /// as the first reconciler round found it, a delayed write that applies at a later request included.
     pub(crate) rewrites: u32,
+    /// Each zone's committed census versions that `rewrites` has judged, by zone number.
+    pub(crate) census_judged: BTreeMap<u16, usize>,
     pub(crate) after_settle: Option<(u64, u64)>,
     pub(crate) breach: Option<(u64, u64)>,
     pub(crate) fixpoint_ticks: u32,
+    /// The ticks a loop ran while the standby-silence scenario's paused host sent no report and the zone double listed
+    /// its instance running with healthy checks.
     pub(crate) paused_ticks: u32,
+    /// Whether a warmed survey of the standby-silence scenario read H5 live on a report it held.
+    pub(crate) silent_live: bool,
     pub(crate) zone_held: u32,
     /// The rounds since the hosts started, the clock of [`Designation::round`], of the ticks whose status reported the
     /// zone host hold, over the whole run.
@@ -398,6 +421,18 @@ impl ReconLog {
         self.fixpoint_ticks += u32::from(self.settled_effects.is_some());
     }
 
+    /// The held designation surveys a later tick's actuation discarded as `Overrun`.
+    pub(crate) fn expired(&self) -> usize {
+        let refused = self.refusals.iter();
+        let overrun = |refused: &&(u64, u32, Refused)| {
+            matches!(
+                refused.2,
+                Refused::Discarded(Step::Designate { .. }, Discard::Overrun)
+            )
+        };
+        refused.filter(overrun).count()
+    }
+
     pub(crate) fn stale(&self) -> usize {
         let refused = self.refusals.iter();
         refused
@@ -410,6 +445,14 @@ impl ReconLog {
             })
             .count()
     }
+}
+
+/// The committed versions of `key` past its first `from` whose value equals the version before it.
+pub(crate) fn unchanged_versions(store: &Shared, key: &Key, from: usize) -> u32 {
+    let store = store.0.borrow();
+    let versions = store.versions(key);
+    let pairs = versions.windows(2).skip(from.saturating_sub(1));
+    pairs.filter(|pair| pair[0].value == pair[1].value).count() as u32
 }
 
 /// Counts each request it forwards in `counts`, by key.
@@ -453,14 +496,50 @@ pub(crate) enum Aim {
     Write(Key, u32),
     Spare(u32),
     Reserve(Zone, crate::net::ownership::Shard),
+    /// An attach request on the volume for an instance an attach record of that volume by the incarnation named.
     Attach(VolumeId),
+    /// A write of the volume's record that adds an attach entry.
+    AttachRecord(VolumeId),
+    /// A write of the shard's record that names a standby the current record does not name.
+    Designation(crate::net::ownership::Shard),
+}
+
+/// The value a write commits.
+fn written(write: &Write) -> &[u8] {
+    match write {
+        Write::Create(value) | Write::Exact { value, .. } => value,
+    }
+}
+
+/// The attach entry `write` adds to the volume record `before` holds: its volume and instance, `None` for a write
+/// that adds none or a value that does not decode.
+fn recorded_attach(before: Option<&Item>, write: &Write) -> Option<(VolumeId, InstanceId)> {
+    use crate::failover::records::{EventKind, Record};
+    let after = VolumeRecord::decode(written(write)).ok()?;
+    let earlier = before.and_then(|item| VolumeRecord::decode(&item.value).ok());
+    let seen = |seq: u32| {
+        (earlier.iter()).any(|record| record.events.iter().any(|event| event.seq == seq))
+    };
+    let added =
+        (after.events.iter()).find(|event| event.kind == EventKind::Attach && !seen(event.seq))?;
+    Some((after.volume, added.instance?))
+}
+
+/// Whether `write` names a standby on the shard record that `before`, the current record, does not name.
+fn designates(before: Option<&Item>, write: &Write) -> bool {
+    use crate::failover::records::Record;
+    let Ok(after) = ShardRecord::decode(written(write)) else {
+        return false;
+    };
+    let earlier = before.and_then(|item| ShardRecord::decode(&item.value).ok());
+    after.standby.is_some() && after.standby != earlier.and_then(|record| record.standby)
 }
 
 /// The effect state of one loop incarnation. `writes` and `calls` count its store writes and its attach, detach and
 /// create calls since the last actuation; `taken` holds the (before, after) counts of the effect the arm cut, in
 /// commits of the written key for a store write and in attachment-listing length for an attach request; `dead` is set
-/// once the arm fired, after which every request of the incarnation fails; `condition` and `rewrites` count census
-/// writes refused on their version condition and census writes that committed the value they found. `hook` runs once
+/// once the arm fired, after which every request of the incarnation fails; `condition` counts census writes refused
+/// on their version condition. `hook` runs once
 /// at the first read of its key, after a read of `after` when that is set; `read` is the key the incarnation last
 /// read.
 #[derive(Default)]
@@ -472,7 +551,8 @@ pub(crate) struct Effected {
     pub(crate) taken: Option<(usize, usize)>,
     pub(crate) dead: bool,
     pub(crate) condition: u32,
-    pub(crate) rewrites: u32,
+    /// The volume and instance of each attach entry a write of this incarnation added while an `Attach` aim stood.
+    pub(crate) recorded: Vec<(VolumeId, InstanceId)>,
     pub(crate) hook: Option<(Key, Box<dyn FnOnce()>)>,
     pub(crate) after: Option<Key>,
     pub(crate) read: Option<Key>,
@@ -490,17 +570,30 @@ pub(crate) struct Crashing {
     pub(crate) effects: Rc<RefCell<Effected>>,
 }
 
-/// Whether `write` names a new host in `shard`'s slot of the census `current` holds.
-fn reserves(current: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
-    let value = match write {
-        Write::Create(value) | Write::Exact { value, .. } => value,
+/// Whether `write` names a new host in `shard`'s slot of the census `current` holds, both values decoding as censuses
+/// of `zone`; a prior value that decodes as no census of `zone` makes no reservation.
+fn reserves(
+    current: Option<&Item>,
+    write: &Write,
+    (zone, shard): (Zone, crate::net::ownership::Shard),
+) -> bool {
+    let census = |bytes: &[u8]| {
+        Census::decode(bytes)
+            .ok()
+            .filter(|census| census.zone() == zone)
     };
-    let host = |bytes: &[u8]| {
-        let census = Census::decode(bytes).ok()?;
-        census.slot(shard).map(|entry| entry.host)
+    let Some(proposed) = census(written(write)) else {
+        return false;
     };
-    let proposed = host(value);
-    proposed.is_some() && proposed != current.and_then(|item| host(&item.value))
+    let prior = match current {
+        None => None,
+        Some(item) => match census(&item.value) {
+            Some(prior) => prior.slot(shard).map(|entry| entry.host),
+            None => return false,
+        },
+    };
+    let host = proposed.slot(shard).map(|entry| entry.host);
+    host.is_some() && host != prior
 }
 
 impl Store for Crashing {
@@ -566,15 +659,34 @@ impl Store for Crashing {
         let arm = {
             let mut effects = self.effects.borrow_mut();
             effects.writes += 1;
+            if matches!(effects.aim, Some((Aim::Attach(_), _)))
+                && matches!(key, Key::Volume(_))
+                && let Some(added) = recorded_attach(before.as_ref(), write)
+            {
+                effects.recorded.push(added);
+            }
             let spare = matches!(key, Key::Volume(volume) if !effects.known.contains(volume));
             let aimed = match &mut effects.aim {
                 Some((Aim::Write(at, skip), arm)) if at == key => Some((Some(skip), *arm)),
                 Some((Aim::Spare(skip), arm)) if spare => Some((Some(skip), *arm)),
                 Some((Aim::Reserve(zone, shard), arm))
-                    if *key == Key::Standbys(*zone) && reserves(before.as_ref(), write, *shard) =>
+                    if *key == Key::Standbys(*zone)
+                        && reserves(before.as_ref(), write, (*zone, *shard)) =>
                 {
                     Some((None, *arm))
                 }
+                Some((Aim::AttachRecord(volume), arm))
+                    if *key == Key::Volume(*volume)
+                        && recorded_attach(before.as_ref(), write).is_some() =>
+                {
+                    Some((None, *arm))
+                }
+                Some((Aim::Designation(shard), arm))
+                    if *key == Key::Shard(*shard) && designates(before.as_ref(), write) =>
+                {
+                    Some((None, *arm))
+                }
+
                 _ => None,
             };
             match aimed {
@@ -602,17 +714,10 @@ impl Store for Crashing {
             }
             None => self.store.write(key, write),
         };
-        let shared = &self.store.inner;
-        let committed = shared.0.borrow().commit_count(key) > commits;
         let mut effects = self.effects.borrow_mut();
         let condition = Written::NotCommitted(StoreRefusal::Condition);
         let census = matches!(key, Key::Standbys(_));
         effects.condition += u32::from(census && outcome == condition);
-        if census && committed {
-            let value = |item: Option<Item>| item.map(|item| item.value);
-            let unchanged = before.is_some() && value(before) == value(current(shared));
-            effects.rewrites += u32::from(unchanged);
-        }
         outcome
     }
 
@@ -651,7 +756,7 @@ impl Effects<'_> {
     /// Counts an attach, detach or create call of a live incarnation and returns the arm aimed at it, or `None` for
     /// a call that fails unknown: every call of a dead incarnation, and every call while the control plane is down,
     /// which counts as refused and leaves the arm aimed.
-    fn call(&mut self, attaching: Option<VolumeId>) -> Option<Option<Arm>> {
+    fn call(&mut self, attaching: Option<(VolumeId, &InstanceId)>) -> Option<Option<Arm>> {
         let mut effects = self.effects.borrow_mut();
         if effects.dead {
             return None;
@@ -661,8 +766,13 @@ impl Effects<'_> {
             self.refused += 1;
             return None;
         }
+        let recorded = |volume: VolumeId, instance: &InstanceId| {
+            (effects.recorded.iter()).any(|(of, by)| *of == volume && by == instance)
+        };
         match (effects.aim, attaching) {
-            (Some((Aim::Attach(at), arm)), Some(volume)) if at == volume => {
+            (Some((Aim::Attach(at), arm)), Some((volume, instance)))
+                if at == volume && recorded(volume, instance) =>
+            {
                 effects.aim = None;
                 effects.dead = true;
                 Some(Some(arm))
@@ -697,9 +807,12 @@ impl Attacher for Effects<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         use crate::failover::zone_loop::tests::world::AttachFault;
         self.sent[1] += 1;
-        let listed =
-            |zone: &mut ZoneDouble| ControlPlane::attachments(zone, &volume).map_or(0, |l| l.len());
-        let arm = match self.call(Some(volume)) {
+        let listed = |zone: &mut ZoneDouble| {
+            ControlPlane::attachments(zone, &volume)
+                .ok()
+                .map(|l| l.len())
+        };
+        let arm = match self.call(Some((volume, &instance))) {
             None => return AttachReply::Unknown,
             Some(None) => return Attacher::attach(self.zone, volume, instance),
             Some(Some(arm)) => arm,
@@ -714,7 +827,8 @@ impl Attacher for Effects<'_> {
             self.zone.faults.attach.push_front(fault);
         }
         let reply = Attacher::attach(self.zone, volume, instance);
-        self.effects.borrow_mut().taken = Some((before, listed(self.zone)));
+        // The cut's effect is the change of a listing both reads returned.
+        self.effects.borrow_mut().taken = before.zip(listed(self.zone));
         reply
     }
 
@@ -727,23 +841,26 @@ impl Attacher for Effects<'_> {
     }
 }
 
+/// The calls of an actuation that reaches no zone double, a held survey's and the race's: each call panics with its
+/// method's name, so a plan that calls the control plane, the provider, the request sink or the attacher there fails
+/// the run.
 struct Unreached;
 
 impl ControlPlane for Unreached {
     fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        Err(Unlisted)
+        panic!("an unreached control plane's attachment listing was called")
     }
 }
 
 impl Provider for Unreached {
     fn create(&mut self, _: &str, _: Layout) -> Result<VolumeId, CreateError> {
-        Err(CreateError::Unknown)
+        panic!("an unreached provider's create was called")
     }
 }
 
 impl RequestSink for Unreached {
     fn deliver(&mut self, _: Host, _: &[u8; REQUEST_LEN]) -> Delivery {
-        Delivery::Unknown
+        panic!("an unreached request sink's delivery was called")
     }
 }
 
@@ -758,11 +875,11 @@ impl RequestSink for Effects<'_> {
 
 impl Attacher for Unreached {
     fn attach(&mut self, _: VolumeId, _: InstanceId) -> AttachReply {
-        AttachReply::Unknown
+        panic!("an unreached attacher's attach was called")
     }
 
     fn detach(&mut self, _: Witness<'_>) -> DetachReply {
-        DetachReply::Unknown
+        panic!("an unreached attacher's detach was called")
     }
 }
 
@@ -807,7 +924,7 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     let rounds = |n: u64| n * ROUND_US;
     config.tick_us = rounds(TICK_ROUNDS);
     config.fresh_periods = 2;
-    config.silent_periods = 3;
+    config.silent_periods = SILENT_PERIODS;
     config.stopped_dwell_us = rounds(20);
     config.impaired_dwell_us = rounds(20);
     config.attach_settle_us = rounds(5);
@@ -902,9 +1019,69 @@ impl Fleet<'_> {
         let member = (self.topology.members.iter()).find(|of| of.host == host);
         member.is_none_or(|of| {
             let double = self.zones.iter().find(|double| double.zone == of.zone);
-            let instances = double.map_or(&[][..], |double| double.instances.as_slice());
-            let instance = instances.iter().find(|i| i.instance == of.instance);
+            let double = double.expect("a repairing fleet's zone double for the member's zone");
+            let instance = (double.instances.iter()).find(|i| i.instance == of.instance);
             instance.is_none_or(|i| i.state != InstanceState::Running)
+        })
+    }
+
+    /// Notes in [`ReconLog::silent_live`] a warmed survey that reads the standby-silence scenario's H5 live on a report
+    /// it holds.
+    fn observe_silent(&mut self, survey: &Survey) {
+        if self.config.scenario != Scenario::StandbySilent || survey.status.holds.warm_up {
+            return;
+        }
+        let Some(of) = self.topology.members.get(super::hosts::SILENT_MEMBER) else {
+            return;
+        };
+        let Ok(zone) = &survey.observation.zone else {
+            return;
+        };
+        let live = (zone.hosts.iter()).any(|view| {
+            use crate::failover::zone_loop::evidence::HostEvidence;
+            view.entry.host == of.host
+                && view.verdict == HostEvidence::Live
+                && view.report.is_some()
+        });
+        self.recon.silent_live |= live;
+    }
+
+    /// The detach requests zone double `double` logged from log position `from` on, each with its volume and
+    /// instance.
+    fn detaches_since(&self, double: usize, from: usize) -> Vec<(VolumeId, InstanceId)> {
+        use crate::failover::zone_loop::tests::world::Event;
+        let log = self.zones[double].log.borrow();
+        let sent = log.iter().skip(from).filter_map(|event| match event {
+            Event::Detach(volume, instance) => Some((*volume, *instance)),
+            _ => None,
+        });
+        sent.collect()
+    }
+
+    /// Whether `sent`, the detach requests a zone double logged during one actuation, hold a detach of `host`'s
+    /// instance from cell `at`'s volume or its record's active volume.
+    fn detach_sent(&self, sent: &[(VolumeId, InstanceId)], at: usize, host: Host) -> bool {
+        let Some(member) = self.member_of(host) else {
+            return false;
+        };
+        let instance = self.topology.members[member].instance;
+        let volumes = [self.cells[at].placement.volume, self.record_now(at).active];
+        (sent.iter()).any(|(volume, of)| volumes.contains(volume) && *of == instance)
+    }
+
+    /// Whether the zone double lists `member`'s instance running with healthy checks.
+    fn listed_healthy(&self, member: usize) -> bool {
+        use crate::failover::zone_loop::evidence::StatusCheck;
+        let Some(of) = self.topology.members.get(member) else {
+            return false;
+        };
+        let Some(double) = self.zones.iter().find(|double| double.zone == of.zone) else {
+            return false;
+        };
+        (double.instances.iter()).any(|listed| {
+            listed.instance == of.instance
+                && listed.state == InstanceState::Running
+                && listed.checks() == StatusCheck::Ok
         })
     }
 
@@ -1242,12 +1419,14 @@ impl Fleet<'_> {
                 self.recon.restarts += 1;
             }
         }
+        self.plant_loops_down();
+        self.fold_rewrites();
         let mut ready: Vec<usize> = (0..self.reconcilers.len())
             .filter(|&r| self.reconcilers[r].status == Status::Running)
             .collect();
         let running = ready.len();
         ready.retain(|&r| !self.deferred(r));
-        let waited = ready.is_empty() && running > 0;
+        let waited = ready.is_empty();
         let mut order = Vec::new();
         while ready.len() > 1 {
             let values: Vec<u64> = ready.iter().map(|&r| r as u64).collect();
@@ -1272,6 +1451,8 @@ impl Fleet<'_> {
         }
         order.extend(ready);
         self.plant_loss();
+        self.plant_settled_write();
+        self.plant_settled_call();
         let mut surveyed = Vec::new();
         for r in order {
             self.reconcilers[r].ran = round;
@@ -1280,41 +1461,70 @@ impl Fleet<'_> {
             self.actuate_held(r);
             surveyed.push((r, self.survey_turn(r), before));
         }
-        // The race runs reconciler 1's actuation inside reconciler 0's census read, so on a round it can fall due
-        // reconciler 0 actuates first; reconciler 1's own survey of the round is then superseded.
+        // The race runs reconciler 1's actuation of its survey of the round inside reconciler 0's census read, so on a
+        // round it can fall due reconciler 0 actuates first, with reconciler 1's survey queued for the race; a round
+        // whose race does not fire actuates that survey after reconciler 0's.
         let racing = self.config.scenario == Scenario::Racing && !self.recon.raced;
         if racing && let Some(at) = surveyed.iter().position(|(r, ..)| *r == 0) {
             let first = surveyed.remove(at);
             surveyed.insert(0, first);
         }
+        let mut queued = None;
+        if racing && let Some(at) = surveyed.iter().position(|(r, ..)| *r == 1) {
+            let (_, survey, before) = surveyed.remove(at);
+            self.race_queue = Some(survey);
+            queued = Some(before);
+        }
         for (r, survey, before) in surveyed {
-            if self.reconcilers[r].status != Status::Running {
-                self.ticked(r, before, None);
-                continue;
+            self.turn_of(r, survey, before);
+        }
+        if let Some(before) = queued {
+            match self.race_queue.take() {
+                Some(survey) => self.turn_of(1, survey, before),
+                None => {
+                    let steps = self.race_steps.take();
+                    self.ticked(1, before, steps.as_deref());
+                }
             }
-            if self.hold(r, &survey) {
-                self.reconcilers[r].held = Some(survey);
-                self.ticked(r, before, None);
-                continue;
-            }
-            let steps = survey.plan.steps.clone();
-            self.plant_storm(r);
-            self.actuate_turn(r, survey);
-            self.check_census(r);
-            self.ticked(r, before, Some(&steps));
         }
         self.unnamed_waits();
         self.charge_latency();
         self.provided();
-        let breaks: usize = self.zones.iter().map(|double| double.breaks.len()).sum();
-        self.recon.unordered = breaks as u32;
-        // A round on which every running loop waited out a latency charge is no tick of the fixpoint count.
+        let breaks = self
+            .zones
+            .iter()
+            .flat_map(|double| double.breaks.iter().cloned());
+        self.recon.breaks = breaks.collect();
+        self.recon.unordered = self.recon.breaks.len() as u32;
+        // A tick of the fixpoint count is a round on which at least one loop ran.
         if !waited {
             self.recon.tick_after_settle();
         }
-        self.plant_settled_write();
-        let paused = self.hosts.iter().any(|host| host.up == Up::Paused);
-        self.recon.paused_ticks += u32::from(paused);
+        self.fold_rewrites();
+        // A silent tick: a loop ran this round while the standby-silence scenario's paused host sent no report and the
+        // zone double listed its instance running with healthy checks.
+        let member = super::hosts::SILENT_MEMBER;
+        let paused = (self.hosts.get(member)).is_some_and(|host| host.up == Up::Paused);
+        let silent = running > 0 && paused && self.listed_healthy(member);
+        self.recon.paused_ticks += u32::from(silent);
+    }
+
+    /// Reconciler `r`'s actuation of its tick's `survey`, or its hold of that survey.
+    fn turn_of(&mut self, r: usize, survey: Survey, before: Option<Vec<(Key, Sent)>>) {
+        if self.reconcilers[r].status != Status::Running {
+            self.ticked(r, before, None);
+            return;
+        }
+        if self.hold(r, &survey) {
+            self.reconcilers[r].held = Some(survey);
+            self.ticked(r, before, None);
+            return;
+        }
+        let steps = survey.plan.steps.clone();
+        self.plant_storm(r);
+        self.actuate_turn(r, survey);
+        self.check_census(r);
+        self.ticked(r, before, Some(&steps));
     }
 
     fn with_draws<T>(&mut self, f: impl FnOnce(&mut Draws) -> T) -> T {
@@ -1379,6 +1589,9 @@ impl Fleet<'_> {
     }
 
     fn survey_turn(&mut self, r: usize) -> Survey {
+        let round = self.round;
+        let again = self.reconcilers[r].surveyed.replace(round) == Some(round);
+        assert!(!again, "reconciler {r} surveyed twice in round {round}");
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
@@ -1410,6 +1623,7 @@ impl Fleet<'_> {
             return tick.survey;
         }
         let mut survey = tick.survey;
+        self.observe_silent(&survey);
         self.plant_listings(zone);
         self.plant_survey(&mut survey);
         survey
@@ -1420,6 +1634,8 @@ impl Fleet<'_> {
         let zone = self.reconcilers[r].zone;
         let at = self.double_at(zone);
         self.aim(r);
+        self.plant_aimed_rewrite(r);
+        self.plant_detach_unlisted(zone, &survey);
         self.race(r, &survey, now);
         self.move_slot(r, &survey);
         let gate = StandbyGate::qualified();
@@ -1468,6 +1684,7 @@ impl Fleet<'_> {
             .collect();
         let held = survey.status.holds.zone_host;
         let detach = self.plant_down_detach(zone);
+        let log_from = self.zones[at].log.borrow().len();
         let (outcomes, refused, sent) = {
             let (actors, zones) = (&mut self.reconcilers, &mut self.zones);
             let zone_loop = actors[r].zone_loop.as_mut().expect("an open loop");
@@ -1536,15 +1753,12 @@ impl Fleet<'_> {
         self.plane_tick(zone, refused, (complete.instances, complete.volumes));
         let outcomes = match outcomes {
             Ok(outcomes) => outcomes,
-            Err(Discard::Superseded) if self.superseded == Some(r) => Vec::new(),
             Err(discard) => panic!("reconciler {r}'s actuation of its tick's survey: {discard:?}"),
         };
-        if self.superseded == Some(r) {
-            self.superseded = None;
-        }
         self.raced_back();
         self.log_wave(r, &survey);
-        self.logged(r, &survey, &outcomes);
+        let detaches = self.detaches_since(at, log_from);
+        self.logged(r, &survey, &outcomes, &detaches);
         self.step_commits = total(self) - committed;
         let after = commits(self);
         for at in (0..self.cells.len()).filter(|&at| after[at] != before[at]) {
@@ -1552,16 +1766,14 @@ impl Fleet<'_> {
         }
         self.reconcilers[r].planned = survey.plan.steps.len();
         let status = survey.status;
-        let (dead, taken, condition, rewrites) = {
+        let (dead, taken, condition) = {
             let mut held = effects.borrow_mut();
             let condition = std::mem::take(&mut held.condition);
-            let rewrites = std::mem::take(&mut held.rewrites);
             self.recon.effects.0 += std::mem::take(&mut held.writes);
             self.recon.effects.1 += std::mem::take(&mut held.calls);
-            (held.dead, held.taken.take(), condition, rewrites)
+            (held.dead, held.taken.take(), condition)
         };
         self.recon.condition += condition;
-        self.recon.rewrites += rewrites;
         if dead && let Some(taken) = taken {
             self.crashed(r, taken);
         }
@@ -1633,12 +1845,12 @@ impl Fleet<'_> {
         }
         let (at, need) = self.repaired()?;
         let placement = self.cells[at].placement;
-        self.recon.crash_aim = Some((placement.shard.get(), need));
+        self.recon.crash_aimed = Some((placement.shard.get(), need));
         Some(match cell.call {
             Call::Reserve => Aim::Reserve(placement.zone, placement.shard),
-            Call::Record => Aim::Write(Key::Volume(placement.volume), 0),
+            Call::Record => Aim::AttachRecord(placement.volume),
             Call::Attach => Aim::Attach(placement.volume),
-            Call::Enroll | Call::Designate => Aim::Write(Key::Shard(placement.shard), 0),
+            Call::Enroll | Call::Designate => Aim::Designation(placement.shard),
         })
     }
 
@@ -1656,6 +1868,9 @@ impl Fleet<'_> {
             }
             _ => String::new(),
         };
+        if let Some(aimed) = self.recon.crash_aimed.take() {
+            self.recon.crash_aim = Some(aimed);
+        }
         self.recon.crashed.push(name);
         self.recon.crash_writes.push(taken);
         self.drop_loop(r);
@@ -1677,8 +1892,33 @@ impl Fleet<'_> {
         self.recon.retired = crashed.map(|host| host.host.get()).collect();
     }
 
+    /// Counts in `rewrites` each census version committed since the last fold that holds the value of the version
+    /// before it; the first fold of a zone sets its baseline.
+    fn fold_rewrites(&mut self) {
+        for zone in (1..=self.config.shape.zones).map(Zone) {
+            let key = Key::Standbys(zone);
+            let len = self.store.0.borrow().commit_count(&key);
+            let judged = *self.recon.census_judged.entry(zone.0).or_insert(len);
+            self.recon.rewrites += unchanged_versions(&self.store, &key, judged);
+            self.recon.census_judged.insert(zone.0, len);
+        }
+    }
+
+    /// The loops-down plant: once the fixpoint count has started, every reconciler actor drops its loop and stays down.
+    fn plant_loops_down(&mut self) {
+        if !self.config.planted(Plant::LoopsDown) || self.recon.after_settle.is_none() {
+            return;
+        }
+        for actor in &mut self.reconcilers {
+            actor.zone_loop = None;
+            actor.status = Status::Down { until: u64::MAX };
+        }
+        self.planted = true;
+    }
+
     /// The settled-write plant: on the first reconciler round inside the fixpoint count, loop 0's store rewrites zone
-    /// 1's census at its version with the value it holds, a store write the loop's effect counters count.
+    /// 1's census at its version with the value it holds, a store write the loop's effect counters count when its
+    /// actuation of the round folds them.
     fn plant_settled_write(&mut self) {
         let planted = self.config.planted(Plant::SettledWrite);
         if !planted || self.planted || self.recon.fixpoint_ticks == 0 {
@@ -1694,8 +1934,74 @@ impl Fleet<'_> {
         };
         let outcome = Store::write(&mut self.recon_store(0), &key, &write);
         self.planted = matches!(outcome, Written::Committed(_));
-        let effects = self.reconcilers[0].effects.clone();
-        self.recon.effects.0 += std::mem::take(&mut effects.borrow_mut().writes);
+    }
+
+    /// The aimed-rewrite plant: while a crash cell's designation aim stands, loop 0's store rewrites the aimed shard's
+    /// record at its version with the value it holds, a write of the aimed key that names no new standby.
+    fn plant_aimed_rewrite(&mut self, r: usize) {
+        if r != 0 || self.planted || !self.config.planted(Plant::AimedRewrite) {
+            return;
+        }
+        let aimed = self.reconcilers[r].effects.borrow().aim;
+        let Some((Aim::Designation(shard), _)) = aimed else {
+            return;
+        };
+        let key = Key::Shard(shard);
+        let Some(item) = self.store.0.borrow().current(&key).cloned() else {
+            return;
+        };
+        let write = Write::Exact {
+            expect: item.version,
+            value: item.value,
+        };
+        let outcome = Store::write(&mut self.recon_store(r), &key, &write);
+        self.planted = matches!(outcome, Written::Committed(_));
+    }
+
+    /// The detach-unlisted plant: before the actuation that holds the exhausted-attach case's planned `Detach` of H1
+    /// from s2, the zone double takes a detach request of H1's instance from s2's volume, logs it and drops the
+    /// instance from the volume's listing. The step then advances with no detach request of its own, and the double's
+    /// log holds the earlier one.
+    fn plant_detach_unlisted(&mut self, zone: Zone, survey: &Survey) {
+        if self.planted || !self.config.planted(Plant::DetachUnlisted) {
+            return;
+        }
+        let shard = super::hosts::ATTACH_CELL as u32 + 1;
+        let h1 = self.topology.members.get(1).map(|of| of.host);
+        let detached = (survey.plan.steps.iter()).any(|step| {
+            matches!(step, Step::Detach { shard: of, host } if of.get() == shard && Some(*host) == h1)
+        });
+        if !detached {
+            return;
+        }
+        let member = 1;
+        let volume = self.cells[super::hosts::ATTACH_CELL].placement.volume;
+        let instance = self.topology.members[member].instance;
+        let at = self.double_at(zone);
+        let reply = self.zones[at].detached(volume, instance);
+        assert_eq!(reply, DetachReply::Accepted, "the plant's own detach");
+        self.planted = true;
+    }
+
+    /// The settled-call plant: on the first reconciler round inside the fixpoint count, loop 0's effects send one
+    /// create request while zone 1's control plane reads down, a mutating call the loop's effect counters count.
+    fn plant_settled_call(&mut self) {
+        let planted = self.config.planted(Plant::SettledCall);
+        if !planted || self.planted || self.recon.fixpoint_ticks == 0 {
+            return;
+        }
+        let at = self.double_at(Zone(1));
+        let mut calls = Effects {
+            zone: &mut self.zones[at],
+            effects: self.reconcilers[0].effects.clone(),
+            requests: None,
+            down: true,
+            refused: 0,
+            sent: [0; 3],
+        };
+        let layout = crate::storage::warm_sim::layout();
+        let created = Provider::create(&mut calls, "a settled zone's create", layout);
+        self.planted = calls.refused == 1 && matches!(created, Err(CreateError::Unknown));
     }
 
     /// The loss-evidence plant: once the planted shard's host is lost and its takeover's load has swept, the zone
@@ -1766,11 +2072,19 @@ impl Fleet<'_> {
         let Some(shard) = reserves else {
             return;
         };
-        let surveyed = self.survey_turn(1);
-        // A withdrawn second loop dropped at its survey and races nothing.
-        let Some(mut other) = self.reconcilers[1].zone_loop.take() else {
+        // A second loop that surveyed nothing this round, or that a withdrawal dropped at its survey, races nothing.
+        if self.race_queue.is_none() || self.reconcilers[1].zone_loop.is_none() {
             return;
-        };
+        }
+        let surveyed = self
+            .race_queue
+            .take()
+            .expect("reconciler 1's survey of the round");
+        self.race_steps = Some(surveyed.plan.steps.clone());
+        let mut other = self.reconcilers[1]
+            .zone_loop
+            .take()
+            .expect("reconciler 1's loop");
         let raced = self.raced.clone();
         let then = move || {
             let gate = StandbyGate::qualified();
@@ -1824,6 +2138,11 @@ impl Fleet<'_> {
             assert_eq!(slot.host, host, "the slot names the designation's host");
             let rehosted = crate::failover::standbys::tests::rehosted(&census, shard, other);
             let rehosted = rehosted.expect("the designation's census slot");
+            assert_eq!(
+                (census.zone(), rehosted.zone()),
+                (zone, zone),
+                "the moved census belongs under its key's zone"
+            );
             let write = Write::Exact {
                 expect: item.version,
                 value: rehosted.encode(),
@@ -1842,7 +2161,7 @@ impl Fleet<'_> {
     }
 
     /// Clears loop 0's read hook after its actuation, takes the slot-moved witness if that hook's write committed,
-    /// and returns reconciler 1's loop from the race, whose survey of the round it superseded.
+    /// and returns reconciler 1's loop from the race, which actuated its survey of the round.
     fn raced_back(&mut self) {
         if self.reconcilers.is_empty() {
             return;
@@ -1861,11 +2180,20 @@ impl Fleet<'_> {
         };
         self.reconcilers[1].zone_loop = Some(other);
         self.recon.raced = true;
-        self.superseded = Some(1);
-        self.logged(1, &survey, &outcomes);
+        // The race's actuation runs on `Unreached` effects, so its detach list is empty.
+        self.logged(1, &survey, &outcomes, &[]);
     }
 
-    fn logged(&mut self, r: usize, survey: &Survey, outcomes: &[Outcome]) {
+    /// Logs reconciler `r`'s actuation of `survey`: `outcomes` are its steps' results and `detaches` the detach
+    /// requests its zone double logged during that actuation. A `Detach` step enters the reclaim log only with its
+    /// request among `detaches`.
+    fn logged(
+        &mut self,
+        r: usize,
+        survey: &Survey,
+        outcomes: &[Outcome],
+        detaches: &[(VolumeId, InstanceId)],
+    ) {
         let after_loss = self.log.host_losses > 0;
         let round = self.round - self.host_start;
         let status = &survey.status;
@@ -1924,7 +2252,9 @@ impl Fleet<'_> {
                 (Step::End { host, .. }, Verdict::Advance) => {
                     (self.recon.reclaims).push((shard.get(), Reclaim::End, host.get()));
                 }
-                (Step::Detach { host, .. }, Verdict::Advance) => {
+                (Step::Detach { host, .. }, Verdict::Advance)
+                    if self.detach_sent(detaches, at, host) =>
+                {
                     (self.recon.reclaims).push((shard.get(), Reclaim::Detach, host.get()));
                 }
                 (Step::ReleaseAttach { host, .. }, Verdict::Advance) => {

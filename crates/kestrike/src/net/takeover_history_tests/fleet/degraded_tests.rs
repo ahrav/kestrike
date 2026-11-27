@@ -1208,6 +1208,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
     double.attach(volume, instance(1));
     let effects = Rc::new(RefCell::new(Effected {
         aim: Some((Aim::Attach(volume), Arm::Pass)),
+        recorded: vec![(volume, instance(2))],
         ..Effected::default()
     }));
     let ended = Detachable::forged(volume, host(1), 1, instance(1));

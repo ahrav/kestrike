@@ -156,8 +156,23 @@ fn az_settles_with_no_fault_on(root: u64) {
     provisions_nothing(&report);
 }
 
+/// The coverage pages of the returning tenures, each counted from its first admitted operation's page counts.
+fn returning_pages(report: &Report) -> usize {
+    let admissions = report.evidence.admissions.iter();
+    let pages = |shard: u32, tenure| {
+        let admitted = admissions
+            .clone()
+            .find(|of| of.shard.get() == shard && of.tenure == tenure);
+        admitted.map_or(0, |of| of.pages.len())
+    };
+    let restarts = report.zones.restarts.iter();
+    restarts
+        .map(|&(shard, _, tenure, _)| pages(shard, tenure))
+        .sum()
+}
+
 /// HOST-LOSS-KEEPS-VOLUME: every host of zone 1 stops while the store and both reconcilers stay
-/// up. No takeover starts in zone 1, its six shards carry `NoEligibleHost` behind the candidate choice's refusal, and
+/// up. No takeover starts in zone 1, its six shards carry `NoEligibleHost` entered from the loop's status rows, and
 /// the outage writes no shard record, volume record or receipt for zone 1 and calls no provider. Zone 2's records,
 /// census and tenures stay as they were and its GETs settle. On return each owner restarts by an attempt bump,
 /// commits its last coverage fence before its first admitted operation and serves its retained set warm, in an
@@ -197,8 +212,9 @@ fn keeps_its_volumes_and_returns_fenced_and_warm(report: &Report) {
     six_owners_returned_warm(report);
     assert!(zones.deposed.is_empty());
     assert_eq!(
-        zones.fence_writes, 12,
-        "two pages for each returning tenure"
+        zones.fence_writes,
+        returning_pages(report),
+        "one fence write for each coverage page of each returning tenure"
     );
     let settled_in = zones
         .settled_in
@@ -208,7 +224,8 @@ fn keeps_its_volumes_and_returns_fenced_and_warm(report: &Report) {
         "{settled_in}"
     );
     let printed = report.lines().join("\n");
-    assert!(printed.contains(" fence-writes 12 "), "{printed}");
+    let tally = format!(" fence-writes {} ", zones.fence_writes);
+    assert!(printed.contains(&tally), "{printed}");
     let settled = report.evidence.settled.iter();
     assert!(
         settled
@@ -707,6 +724,14 @@ fn an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again() {
     };
     // s2 took its blocker before the outage and carries it through.
     enter(&mut fleet, 1);
+    let create = |fleet: &mut Fleet<'_>, zone: u16| {
+        let double = fleet.double(Zone(zone)).expect("the zone's double");
+        let token = "a create during the outage";
+        (double.provider.create(token, layout())).expect("a created volume");
+    };
+    // A create before the outage is the down zone's baseline, and zone 2's creates are another zone's: zone 1's
+    // count reads its one create of the outage.
+    create(&mut fleet, 1);
     for member in 0..6 {
         fleet.hosts[member].up = hosts::Up::Down;
     }
@@ -724,12 +749,8 @@ fn an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again() {
         .replacement(&gate, down.shard, lost, 0, layout())
         .expect("a receipt write");
     assert!(receipt.is_some());
-    let create = |fleet: &mut Fleet<'_>, zone: u16| {
-        let double = fleet.double(Zone(zone)).expect("the zone's double");
-        let token = "a create during the outage";
-        (double.provider.create(token, layout())).expect("a created volume");
-    };
     create(&mut fleet, 1);
+    create(&mut fleet, 2);
     create(&mut fleet, 2);
     rewrite(&fleet, Key::Shard(other.shard));
     rewrite(&fleet, Key::Volume(fleet.cells[7].placement.volume));
@@ -985,8 +1006,9 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
     assert!(report.zones.other_moved.is_empty() && report.zones.other_censuses.is_empty());
     six_owners_returned_warm(&report);
     assert_eq!(
-        zones.fence_writes, 12,
-        "two pages for each returning tenure"
+        zones.fence_writes,
+        returning_pages(&report),
+        "one fence write for each coverage page of each returning tenure"
     );
     each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
     // The hold witness pairs each committed end with one planned tick of its shard and host: a tick of another host

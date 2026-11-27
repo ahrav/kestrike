@@ -8074,3 +8074,28 @@ fn overlapping_takeover_loads_report_the_rounds_until_their_own_sessions_became_
     let rounds = [0, 1, 2].map(|at| report.shards[at].recoveries.last().unwrap().rounds);
     assert_eq!(rounds, [22, 22, 22], "{}", report.summary());
 }
+
+/// A cell whose standby's local record reads unreadable beside its enrolled pair holds no local record for the
+/// standby witness, and a readable record of that pair takes its place at enrollment.
+#[test]
+fn an_unreadable_local_record_beside_the_enrolled_pair_reads_unheld_and_yields_to_a_readable_one() {
+    use crate::failover::restart::{Local, tests::Stored};
+    let config = Config::reenroll(1);
+    let (mut fleet, _draws) = hosted_unstarted(&config);
+    let shard = fleet.cells[0].placement.shard;
+    let held = |fleet: &Fleet<'_>| {
+        let held = fleet.standby_local().into_iter();
+        held.into_iter().any(|(of, held)| of == shard && held)
+    };
+    assert!(held(&fleet), "the seeded standby holds its local record");
+    let good = fleet.cells[0].standby_local.0.clone();
+    let good = good.expect("the seeded standby's local record");
+    fleet.cells[0].standby_local = Stored(Err(Local::Unreadable));
+    assert!(!held(&fleet), "an unreadable local record beside the pair");
+    let (member, pair) = (
+        fleet.cells[0].placement.standby,
+        fleet.cells[0].standby_pair,
+    );
+    fleet.cells[0].enrolled(member, pair, Stored(Ok(good)));
+    assert!(held(&fleet), "the readable record of the same pair");
+}

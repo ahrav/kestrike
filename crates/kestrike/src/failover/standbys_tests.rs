@@ -46,10 +46,14 @@ pub(crate) fn listing(zone: Zone, shard: Shard, entry: Entry) -> Census {
 }
 
 /// `census` with `shard`'s slot naming `host` and its target, every other row and the entry count unchanged, as a
-/// writer that moved the slot over `census`'s version wrote it; `None` when `census` lists no slot for `shard`.
+/// writer that moved the slot over `census`'s version wrote it; `None` when `census` lists no slot for `shard` or
+/// `host` is the slot target's owner.
 pub(crate) fn rehosted(census: &Census, shard: Shard, host: Host) -> Option<Census> {
     let at = census.at(shard).ok()?;
     let entry = parsed(&census.rows()[at])?;
+    if host == entry.target.owner {
+        return None;
+    }
     Some(census.spliced(at, 1, Some(row(shard, Entry { host, ..entry }))))
 }
 
@@ -937,4 +941,16 @@ fn a_prefix_of_an_empty_census_under_another_magic_refuses_for_its_length() {
             "the first {len} bytes"
         );
     }
+}
+
+/// `rehosted` refuses a slot host that is the slot target's owner, the one host a standby slot never names.
+#[test]
+fn rehosted_refuses_the_slot_targets_owner() {
+    let zone = Zone(1);
+    let shard = Shard::new(1).unwrap();
+    let record = shard_record(1, 1, Some(2));
+    let census = listing(zone, shard, entry(&record, 2).expect("an entry"));
+    let target = census.slot(shard).expect("the listed slot").target;
+    assert!(rehosted(&census, shard, target.owner).is_none());
+    assert!(rehosted(&census, shard, host(3)).is_some());
 }
