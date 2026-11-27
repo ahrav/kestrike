@@ -395,6 +395,7 @@ ROW_LINES = {
         "fleet: scheduled roots-and-replays: 7 checks passed",
         *(f"fleet: scheduled zone-rule {check} root 1: pass"
           for check in ("paused", "control role-end", "control pair-drop", "control detach")),
+        "fleet: scheduled open-finding unknown-bump root 2: pass",
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"
           for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "record-namespace", "settle", "forged", "reconciler-namespace", "reconciler-regressed", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "quorum-loss", "unknown-bump", "partition-repair", "partition-repair-at", "census-full", "past-target", "attach-survivor", "attach-closed", "foreign", "foreign-attach", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed",
                            "impaired", "impaired-brief", "stall", "lost-alone", "correlated", "correlated-late",
@@ -2054,7 +2055,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 326)
+        self.assertEqual(len(scheduled), 327)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -2314,6 +2315,158 @@ class SelectTests(unittest.TestCase):
         code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, [*cycles, ninth])
         self.assertEqual((code, blocked), (4, {"fleet-cycles": ["the totals line names 8 runs and 1 untouched passes, the lines 9 and 1"]}),
                          report)
+
+    def test_each_check_of_the_fleet_scenarios_judge_blocks_its_row_with_its_own_reasons(self):
+        """Each edit of the catalog's lines blocks the row with exactly the reasons listed, so each check of
+        `judge_fleet_scenarios` is shown to refuse an input, beside the row's member check where the edited line
+        names its member no longer: an edit that also moved a count the judge sums is made beside the matching edit
+        of the situations line."""
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        row = next(row for row in rows if row["id"] == "fleet-scenarios")
+        others = [line for row in rows if row["id"] != "fleet-scenarios" for line in ROW_LINES[row["id"]]]
+        scenarios = ROW_LINES["fleet-scenarios"]
+        situations = next(line for line in scenarios if line.startswith("fleet: situations reached: "))
+        counted, _, _ = (f"missing witness {witness!r}" for witness in row["witnesses"])
+        unrun = "credit unrun [a hostile profile earns no credit]"
+        regressed = next(line for line in scenarios if " page-regressed root 5 " in line)
+        self.assertIn(f"{unrun}; situations 4 of 4", regressed)
+        total = sum(int(item.rsplit(" ", 1)[1]) for item in situations.split(": ", 2)[2].split(", "))
+        legal = sum(" profile legal: " in line for line in scenarios)
+        self.assertIn("situations 3 of 3", next(line for line in scenarios if " stall root 3 " in line))
+
+        def edited(at, old, new, lines=scenarios):
+            after = [line.replace(old, new, 1) if at in line else line for line in lines]
+            self.assertNotEqual(after, lines)
+            return after
+
+        def judges(verdicts, required):
+            kept = ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"]
+            return f"stall root 3 judges {verdicts} of {required} situations, the row {kept} of 3"
+
+        def counts(legals, hostile):
+            return f"the count line names {legal} legal and 80 hostile runs, the lines {legals} and {hostile}"
+
+        def unnamed(scenario, root):
+            return [f"skipped members ['{scenario} root {root}']", f"unexpected members ['{scenario}']"]
+
+        def strays(stray):
+            return f"79 hostile runs, {stray} among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80"
+
+        def sums(counted, reached):
+            return f"the situations line counts {total + counted}, the lines reached {total + reached}"
+
+        stall = ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"]
+        one_fewer = edited(situations, "veto 16", "veto 15")
+        for name, lines, reasons in (
+            ("a skipped root", [line for line in scenarios if " host-loss root 7 " not in line],
+             ["skipped members ['host-loss root 7']", counts(legal - 1, 80), sums(0, -5)]),
+            ("a short legal count", edited("fleet: scenarios: ", f"{legal} legal runs", f"{legal - 1} legal runs"),
+             [counted, f"the count line names {legal - 1} legal and 80 hostile runs, the lines {legal} and 80"]),
+            ("a short hostile count", edited("fleet: scenarios: ", "80 hostile runs", "79 hostile runs"),
+             [counted, f"the count line names {legal} legal and 79 hostile runs, the lines {legal} and 80"]),
+            ("a verdict removed", edited(" stall root 3 ", "volume kept pass; ", ""), [judges(stall[:1] + stall[2:], 3)]),
+            ("another scenario's verdict", edited(" stall root 3 ", "untouched shards pass", "census cap pass"),
+             [judges(stall[:5] + ["census cap"], 3)]),
+            ("fewer situations reached than required, and counted so",
+             edited(" stall root 3 ", "situations 3 of 3", "situations 2 of 3", one_fewer),
+             unnamed("stall", 3) + ["stall root 3 reached 2 of 3 situations"]),
+            ("fewer situations required than the scenario's, and counted so",
+             edited(" stall root 3 ", "situations 3 of 3", "situations 2 of 2", one_fewer), [judges(stall, 2)]),
+            ("a skipped hostile root", [line for line in scenarios if " page-regressed root 5 " not in line],
+             ["skipped members ['page-regressed root 5']", counts(legal, 79), strays([]), sums(0, -4)]),
+            ("a hostile root run twice in another's place", edited(" page-regressed root 5 ", "root 5", "root 6"),
+             ["skipped members ['page-regressed root 5']", "repeated members ['page-regressed root 6']",
+              strays([("page-regressed", 6)])]),
+            ("a hostile run that passed", edited(" record-regressed root 2 ", unrun, "credit pass"),
+             unnamed("record-regressed", 2)
+             + ["record-regressed root 2 ends in credit pass under hostile:store-kill, not its required outcome"]),
+            ("a hostile run under another profile", edited(" page-regressed root 5 ", "hostile:store-kill", "hostile:foreign-registrant"),
+             unnamed("page-regressed", 5)
+             + ["page-regressed root 5 ends in credit unrun [a hostile profile earns no credit] under hostile:foreign-registrant, "
+                "not its required outcome"]),
+            ("a hostile run that reached fewer situations, and counted so",
+             edited(" page-regressed root 5 ", "situations 4 of 4", "situations 3 of 4", one_fewer),
+             unnamed("page-regressed", 5) + ["page-regressed root 5 reached 3 of 4 situations"]),
+            ("a hostile run that requires fewer situations than the row's, and counted so",
+             edited(" page-regressed root 5 ", "situations 4 of 4", "situations 3 of 3", one_fewer),
+             ["page-regressed root 5 requires 3 situations, the row 4"]),
+            ("a situations line that disagrees with its lines", edited(situations, "veto 16", "veto 17"), [sums(1, 0)]),
+        ):
+            with self.subTest(edit=name):
+                code, report, blocked = self.blocked_in_row("long-run", "fleet-scenarios", others, lines)
+                self.assertEqual((code, blocked), (4, {"fleet-scenarios": reasons}), report)
+
+        # The judge alone, over a row whose table lacks a scenario the lines run: each of its lines is refused.
+        judge = select_tests.judge_fleet_scenarios
+        self.assertEqual(judge(row, scenarios), [])
+        unlisted = dict(row, judged=[dict(group, scenarios=[name for name in group["scenarios"] if name != "stall"])
+                                     for group in row["judged"]])
+        self.assertEqual(judge(unlisted, scenarios), [f"stall root {root} is no legal scenario of the row" for root in range(1, 17)])
+
+    def test_each_check_of_the_fleet_cycles_judge_blocks_its_row_with_its_own_reasons(self):
+        """Each edit of the drawn cycles' lines blocks the row with exactly the reasons listed, so each check of
+        `judge_fleet_cycles` is shown to refuse an input, beside the witness the edit also misses."""
+        rows = INVENTORY["qualified"]["long-run"]["rows"]
+        row = next(row for row in rows if row["id"] == "fleet-cycles")
+        others = [line for row in rows if row["id"] != "fleet-cycles" for line in ROW_LINES[row["id"]]]
+        cycles = ROW_LINES["fleet-cycles"]
+        census, composed, totals = (f"missing witness {witness!r}" for witness in row["witnesses"])
+
+        def edited(old, new):
+            lines = [line.replace(old, new, 1) for line in cycles]
+            self.assertNotEqual(lines, cycles)
+            return lines
+
+        def counted(runs, passes, lines, untouched):
+            return f"the totals line names {runs} runs and {passes} untouched passes, the lines {lines} and {untouched}"
+
+        def placed(covered, gaps):
+            return f"the census places {covered} covered and 2 gap of 2 sites and lists gaps {gaps}"
+
+        gaps = ["HostOrDevice/qualified-persistence", "HostOrDevice/external-response-observation"]
+        for name, lines, reasons in (
+            ("a skipped root", cycles[1:], ["skipped members ['root 1']", counted(8, 1, 7, 1)]),
+            ("a run count that disagrees with its lines", edited("fleet: cycles: 8 runs", "fleet: cycles: 7 runs"),
+             [totals, counted(7, 1, 8, 1), "the composed kinds count 128 rounds, 7 runs of 16 rounds"]),
+            ("an untouched total that disagrees with its lines", edited("passed in 1 runs", "passed in 2 runs"), [counted(8, 2, 8, 1)]),
+            ("a kind never drawn", edited("zone-loss 8", "zone-loss 0"), [composed, "the composed kinds count 120 rounds, 8 runs of 16 rounds"]),
+            ("composed kinds that miss a round", edited("host-restart 10", "host-restart 9"),
+             ["the composed kinds count 127 rounds, 8 runs of 16 rounds"]),
+            ("a census that places a third site", edited("covered 0 gap 2", "covered 1 gap 2"), [census, placed(1, gaps)]),
+            ("a census that lists one gap of two", edited('["HostOrDevice/qualified-persistence", ', '['), [placed(0, gaps[1:])]),
+            ("a census that lists one gap twice", edited('"HostOrDevice/external-response-observation"',
+                                                        '"HostOrDevice/qualified-persistence"'), [placed(0, gaps[:1] * 2)]),
+        ):
+            with self.subTest(edit=name):
+                code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
+                self.assertEqual((code, blocked), (4, {"fleet-cycles": reasons}), report)
+
+    def test_the_fleet_scenarios_table_refuses_each_malformed_entry(self):
+        """The row's table of judged verdicts and hostile outcomes is refused when a scenario stands in two groups or
+        in both tables, a group's verdicts, scenarios or situations are malformed, or a hostile outcome names the
+        legal profile or no credit."""
+        self.assertIsNone(select_tests.check_inventory(COMMITTED))
+        refusal = "row fleet-scenarios needs a judged table of unique scenarios and the hostile outcomes"
+        edits = {
+            "a scenario in two groups": lambda row: row["judged"][1]["scenarios"].append(row["judged"][0]["scenarios"][0]),
+            "a scenario judged and hostile": lambda row: row["judged"][0]["scenarios"].append("foreign"),
+            "a group with a repeated verdict": lambda row: row["judged"][0]["verdicts"].append(row["judged"][0]["verdicts"][0]),
+            "a group without scenarios": lambda row: row["judged"][0].pop("scenarios"),
+            "a group with a negative situation count": lambda row: row["judged"][0].update(situations=-1),
+            "a group with a situation count that is no number": lambda row: row["judged"][0].update(situations="3"),
+            "an empty judged table": lambda row: row.update(judged=[]),
+            "an empty hostile table": lambda row: row.update(hostile={}),
+            "a hostile outcome under the legal profile": lambda row: row["hostile"]["foreign"].update(profile="legal"),
+            "a hostile outcome with no credit": lambda row: row["hostile"]["foreign"].update(credit=""),
+            "a hostile outcome that is no table": lambda row: row["hostile"].update(foreign="FAIL"),
+            "a hostile outcome with a negative situation count": lambda row: row["hostile"]["foreign"].update(situations=-1),
+            "a hostile outcome with no situation count": lambda row: row["hostile"]["foreign"].pop("situations"),
+        }
+        for name, edit in edits.items():
+            with self.subTest(edit=name):
+                inventory = copy.deepcopy(COMMITTED)
+                edit(fleet_row(inventory, "fleet-scenarios"))
+                self.assertEqual((select_tests.check_inventory(inventory) or "")[:len(refusal)], refusal)
 
     def test_an_edited_slot_reuse_line_blocks_only_its_row(self):
         rows = INVENTORY["qualified"]["long-run"]["rows"]

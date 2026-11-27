@@ -1166,8 +1166,9 @@ fn a_control_plane_outage_is_admitted_once_a_zone_and_only_for_a_zone_with_a_dou
 }
 
 /// While a zone's control plane is down the loop's effect boundary fails each create, attach and detach unknown,
-/// counts it as refused and hands none to the zone double, and an attach the crash arm aims at stays aimed with the
-/// incarnation alive. With the plane up each call reaches the double, and the aimed attach then fires its arm once.
+/// counts it as refused and as sent and hands none to the zone double, and an attach the crash arm aims at stays aimed
+/// with the incarnation alive. With the plane up each call reaches the double and counts as sent under its own kind,
+/// and the aimed attach then fires its arm once.
 #[test]
 fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_crash_arm() {
     use super::reconcile::{Aim, Effected, Effects};

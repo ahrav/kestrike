@@ -486,6 +486,23 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
             .ends_with("; profile hostile:foreign-registrant")
     );
     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
+    // The catalog's entry requires the flip-request failure and the retirement blocker of the same run: a copy
+    // whose log names no such blocker keeps the failure as its credit and does not meet the entry.
+    let entry = (super::catalog::catalog().into_iter()).find(|entry| entry.name == "foreign");
+    let entry = entry.expect("the catalog's foreign entry");
+    assert_eq!(
+        entry.required,
+        super::catalog::Required::Fails(oracles::FLIP_REQUEST)
+    );
+    assert!(entry.met(&report));
+    let mut unrequested = report.clone();
+    (unrequested.recon.blockers).retain(|blocker| blocker.2 != Blocker::RetirementRequested);
+    assert_eq!(unrequested.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert_eq!(
+        hosts::expected(&unrequested),
+        Verdict::Unrun(hosts::RETIREMENT)
+    );
+    assert!(!entry.met(&unrequested));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();

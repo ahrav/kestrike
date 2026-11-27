@@ -1616,6 +1616,19 @@ fn a_cycles_shape_below_the_ledgers_object_floor_is_refused_before_any_draw() {
     }
 }
 
+/// A drawn reconciler fault names its zone's one reconciler, so a cycles shape with two reconcilers a zone is
+/// refused before any draw.
+#[test]
+fn a_cycles_shape_of_two_reconcilers_a_zone_is_refused_before_any_draw() {
+    let mut config = Config::large(1);
+    config.shape.reconcilers = 2;
+    let refused = run(&config).map(|report| report.summary());
+    assert_eq!(
+        refused,
+        Err(Stopped::Shape(bounds::Refused::Reconcilers(2)))
+    );
+}
+
 /// A host scenario's owners each acknowledge an INVALIDATE of object 1, so a shape of one object leaves a GET
 /// draw no object and is refused before any draw. The same shape runs when the scenario draws no GET.
 #[test]
@@ -3672,7 +3685,9 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
     for root in 1..=64 {
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
-        let (_, rounds) = super::cycles::draw(&topology, &mut draws).expect("a drawn script");
+        let drawn = super::cycles::Kinds::DRAWN;
+        let (_, rounds) =
+            super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
         let handed = |kind: Kind| matches!(kind, Kind::Loss | Kind::Pause | Kind::Isolation);
         let Some(&(kind, target)) = rounds.iter().find(|(kind, _)| handed(*kind)) else {
             continue;
@@ -3683,6 +3698,113 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
             "root {root}: {} of member {target}, which owns no shard",
             kind.name()
         );
+    }
+}
+
+#[test]
+fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
+    use super::cycles::{Kind, Kinds, LOSS_ROUNDS};
+    use super::restarting::{DOWN_ROUNDS, owner_actor};
+    use super::topology::Topology;
+    let hands_over = |kind: Kind| {
+        matches!(
+            kind,
+            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
+        )
+    };
+    let time = |episode: &Episode| match episode.trigger {
+        Trigger::AtTime(at) => Some(at),
+        _ => None,
+    };
+    for composed in [Kind::RestartOutage, Kind::RestartUnknown, Kind::LossUnknown] {
+        let mut judged = 0;
+        for root in 1..=64 {
+            let mut draws = Draws::record(root);
+            let topology =
+                Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+            let drawn = Kinds::DRAWN.with(composed);
+            let (episodes, rounds) =
+                super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
+            let fired = |rounds: &[(Kind, u64)]| -> usize {
+                rounds.iter().map(|(kind, _)| kind.episodes()).sum()
+            };
+            assert_eq!(episodes.len(), fired(&rounds), "root {root}");
+            let Some(round) = rounds.iter().position(|(kind, _)| *kind == composed) else {
+                continue;
+            };
+            let boot_roles = !rounds[..round].iter().any(|(kind, _)| hands_over(*kind));
+            if composed == Kind::LossUnknown && !boot_roles {
+                continue;
+            }
+            judged += 1;
+            let target = rounds[round].1 as usize;
+            let first = fired(&rounds[..round]);
+            let (crash, fault) = (&episodes[first], &episodes[first + 1]);
+            let what = format!("{} of member {target} on root {root}", composed.name());
+            assert!(
+                time(crash).is_some() && time(crash) == time(fault),
+                "{what}"
+            );
+            assert_eq!(
+                (&crash.scope, &crash.action),
+                (&vec![target], &Action::Crash),
+                "{what}"
+            );
+            let (down, scope, heal) = match composed {
+                Kind::RestartOutage => {
+                    let window = Some(super::degraded::FAULT_ROUNDS);
+                    (DOWN_ROUNDS, owner_actor(target) as usize, window)
+                }
+                Kind::RestartUnknown => (DOWN_ROUNDS, target, None),
+                _ => {
+                    let mut owned = topology.placements.iter().filter(|p| p.owner == target);
+                    let taker = owned.next().expect("an owned shard").standby;
+                    (LOSS_ROUNDS, taker, None)
+                }
+            };
+            assert_eq!(crash.heal, Some(down), "{what}");
+            assert_eq!((&fault.scope, fault.heal), (&vec![scope], heal), "{what}");
+            let armed = matches!(fault.action, Action::RestartArm(Arm::Timeout { .. }));
+            match composed {
+                Kind::RestartOutage => assert_eq!(fault.action, Action::Outage, "{what}"),
+                _ => assert!(armed, "{what}: {:?}", fault.action),
+            }
+        }
+        assert!(judged > 0, "{} judged on no root of 64", composed.name());
+    }
+}
+
+#[test]
+fn a_composed_restart_targets_a_host_that_owns_a_shard() {
+    use super::cycles::{Kind, Kinds};
+    use super::topology::Topology;
+    let hands_over = |kind: Kind| {
+        matches!(
+            kind,
+            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
+        )
+    };
+    for composed in [Kind::RestartOutage, Kind::RestartUnknown] {
+        let mut judged = 0;
+        for root in 1..=64 {
+            let mut draws = Draws::record(root);
+            let topology =
+                Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+            let drawn = Kinds::DRAWN.with(composed);
+            let (_, rounds) =
+                super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
+            let boot_roles = rounds.iter().take_while(|(kind, _)| !hands_over(*kind));
+            for &(_, target) in boot_roles.filter(|(kind, _)| *kind == composed) {
+                judged += 1;
+                let mut owners = topology.placements.iter().map(|p| p.owner as u64);
+                assert!(
+                    owners.any(|owner| owner == target),
+                    "root {root}: {} of member {target}, which owns no shard",
+                    composed.name()
+                );
+            }
+        }
+        assert!(judged > 0, "{} judged on no root of 64", composed.name());
     }
 }
 

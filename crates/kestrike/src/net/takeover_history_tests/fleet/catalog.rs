@@ -14,7 +14,9 @@ use super::super::cycles::Verdict;
 use super::hosts::{self, Unknown};
 use super::reconcile::CrashCell;
 use super::volumes::ReplaceCell;
-use super::{Config, HOSTILE, Profile, Report, alike, replay, restarting, run, successive};
+use super::{
+    Config, HOSTILE, Profile, Report, Stopped, alike, replay, restarting, run, successive,
+};
 
 /// The outcome a catalog entry's runs must end in: credit pass, a hostile profile's unrun credit with every
 /// witness reached, or the failure of the named rule.
@@ -29,12 +31,14 @@ pub(crate) enum Required {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) name: String,
-    config: Config,
+    pub(crate) config: Config,
     pub(crate) required: Required,
 }
 
 impl Entry {
-    fn new(name: impl Into<String>, config: Config) -> Self {
+    /// The entry of `config` under `name`, requiring credit pass of a legal profile and the hostile outcome of any
+    /// other.
+    pub(crate) fn new(name: impl Into<String>, config: Config) -> Self {
         let required = match config.profile {
             Profile::Legal => Required::Pass,
             Profile::Hostile(..) | Profile::Arm(_) => Required::Hostile,
@@ -53,6 +57,9 @@ impl Entry {
         }
     }
 
+    /// Whether `report` ends in the entry's required outcome. For a hosted scenario, a hostile entry and a required
+    /// failure also require `hosts::expected(report)` to pass, except that `Required::Fails(rule)` also accepts a
+    /// failure with the same `rule`.
     pub(crate) fn met(&self, report: &Report) -> bool {
         let credit = report.credit();
         let reached = || !report.config.scenario.hosted() || hosts::expected(report).passed();
@@ -63,6 +70,25 @@ impl Entry {
                 let outcome = || hosts::expected(report).rule() == Some(rule);
                 (reached() || outcome()) && credit.rule() == Some(rule)
             }
+        }
+    }
+
+    /// Credits one run of the entry: `report` meets the required outcome and `replayed`, the replay of its recording,
+    /// is an equal report.
+    ///
+    /// # Errors
+    ///
+    /// The replay's result when it stopped or differs, as `alike` words it, and otherwise the credit of a report that
+    /// misses the required outcome.
+    pub(crate) fn credited(
+        &self,
+        report: &Report,
+        replayed: &Result<Report, Stopped>,
+    ) -> Result<(), String> {
+        alike(&self.name, report, replayed)?;
+        match self.met(report) {
+            true => Ok(()),
+            false => Err(report.credit().word()),
         }
     }
 }
@@ -182,12 +208,31 @@ pub(crate) fn verdict_line(head: &str, report: &Report, shown: impl Fn(&str) -> 
 /// entry on the first root, as [`root_digests`] prints it.
 pub(crate) type Swept = (Vec<String>, Vec<String>);
 
+/// Runs and replays every entry of the catalog on each of `roots`, as [`swept`] does.
+///
+/// # Errors
+///
+/// As [`swept`].
 pub(crate) fn every_scenario(roots: std::ops::RangeInclusive<u64>) -> Result<Swept, String> {
+    swept(&catalog(), roots)
+}
+
+/// Runs and replays each of `entries` on each of `roots` and returns one line a run, the count line and the
+/// situations line, with the digest line of each entry on the first root.
+///
+/// # Errors
+///
+/// When a run stops, misses its entry's required outcome or replays to another report: the count of such runs, each
+/// with its entry, its root and its reason ([`Entry::credited`]), then the report lines of the first that ran.
+pub(crate) fn swept(
+    entries: &[Entry],
+    roots: std::ops::RangeInclusive<u64>,
+) -> Result<Swept, String> {
     let (mut lines, mut digests, mut failed, mut first) =
         (Vec::new(), Vec::new(), Vec::new(), None);
     let mut reached: BTreeMap<String, u32> = BTreeMap::new();
     let (mut runs, mut legal, mut hostile) = (0u32, 0u32, 0u32);
-    for entry in catalog() {
+    for entry in entries {
         for root in roots.clone() {
             runs += 1;
             let config = entry.on(root);
@@ -199,13 +244,11 @@ pub(crate) fn every_scenario(roots: std::ops::RangeInclusive<u64>) -> Result<Swe
                 }
             };
             let replayed = replay(&config, &report.recording());
-            let alike = alike(&entry.name, &report, &replayed);
             for (hit, text) in hosts::situations(&report) {
                 *reached.entry(situation(text)).or_default() += u32::from(hit);
             }
             lines.push(line(&entry.name, &report));
-            if !entry.met(&report) || alike.is_err() {
-                let why = alike.err().unwrap_or_else(|| report.credit().word());
+            if let Err(why) = entry.credited(&report, &replayed) {
                 failed.push(format!("{} root {root}: {why}", entry.name));
                 first.get_or_insert_with(|| report.lines().join("\n"));
                 continue;
@@ -247,19 +290,37 @@ fn digest_line(name: &str, report: &Report) -> String {
     )
 }
 
+/// The digest line of every catalog entry on `root` ([`digests`]), then of the drawn cycles ([`cycles_digest`]).
+///
+/// # Errors
+///
+/// As [`digests`] and [`cycles_digest`].
 pub(crate) fn root_digests(root: u64) -> Result<Vec<String>, String> {
+    let mut lines = digests(&catalog(), root)?;
+    lines.push(cycles_digest(root)?);
+    Ok(lines)
+}
+
+/// Runs and replays each of `entries` on `root` and returns its digest line.
+///
+/// # Errors
+///
+/// For the first run that stops, its entry, the root and the `Stopped` value; for the first that misses its required
+/// outcome or replays to another report, the entry, the root and the reason ([`Entry::credited`]), then the report's
+/// lines.
+pub(crate) fn digests(entries: &[Entry], root: u64) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    for entry in catalog() {
+    for entry in entries {
         let config = entry.on(root);
         let ran = run(&config);
         let report = ran.map_err(|stopped| format!("{} root {root}: {stopped:?}", entry.name))?;
-        if !entry.met(&report) {
-            return Err(report.lines().join("\n"));
+        let replayed = replay(&config, &report.recording());
+        if let Err(why) = entry.credited(&report, &replayed) {
+            let lines = report.lines().join("\n");
+            return Err(format!("{} root {root}: {why}\n{lines}", entry.name));
         }
-        alike(&entry.name, &report, &replay(&config, &report.recording()))?;
         lines.push(digest_line(&entry.name, &report));
     }
-    lines.push(cycles_digest(root)?);
     Ok(lines)
 }
 

@@ -450,7 +450,7 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_67_
 #[test]
 fn the_identity_changes_with_every_field_of_a_configuration() {
     let base = Config::six(1).hostile(Plant::TwinTenure, 0);
-    let edits: [fn(&mut Config); 17] = [
+    let edits: [fn(&mut Config); 18] = [
         |c| c.root = 2,
         |c| c.shape.zones = 2,
         |c| c.shape.partitions = 2,
@@ -471,6 +471,7 @@ fn the_identity_changes_with_every_field_of_a_configuration() {
             let cell = super::reconcile::CrashCell::all()[1];
             c.scenario = hosts::Scenario::Crash(cell);
         },
+        |c| c.drawn = c.drawn.with(super::cycles::Kind::RestartUnknown),
     ];
     let mut identities = BTreeSet::from([base.identity()]);
     for edit in edits {
@@ -478,7 +479,7 @@ fn the_identity_changes_with_every_field_of_a_configuration() {
         edit(&mut config);
         identities.insert(config.identity());
     }
-    assert_eq!(identities.len(), 18);
+    assert_eq!(identities.len(), 19);
     let cells = super::reconcile::CrashCell::all().into_iter();
     let crashes: BTreeSet<String> = cells
         .map(|cell| Config::crash(1, cell).identity())
@@ -1782,6 +1783,65 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     assert_eq!(inline(), before, "an unwound run restores inline recovery");
 }
 
+/// The `large` layout as its documentation states it, with no decision: two zones of six hosts in the partitions
+/// (H0, H1), (H2, H3), (H4) and (H5), and eight shards a zone. In each zone H0 owns four shards, H2 and H4 two each,
+/// and H1, H3 and H5 none; each of those three stands by for shards of two owners; every standby stands in its
+/// shard's zone outside its owner's partition; and zone 2 places its hosts and shards as zone 1 does.
+#[test]
+fn the_large_layout_places_eight_shards_a_zone_on_three_owners_with_each_standby_outside_its_owners_partition()
+ {
+    use crate::failover::arbiter::Partition;
+    use crate::failover::standbys::Zone;
+    let shape = Config::large(1).shape;
+    assert_eq!(shape.placing.counts(), Some((2, 4, 6, 16)));
+    let mut draws = Draws::record(1);
+    let topology = Topology::draw(&shape, &mut draws).unwrap();
+    let (members, placements) = (&topology.members, &topology.placements);
+    assert_eq!((members.len(), placements.len()), (12, 16));
+    for (at, member) in members.iter().enumerate() {
+        let (zone, host) = (at / 6, at % 6);
+        assert_eq!(member.zone, Zone(zone as u16 + 1), "member {at}");
+        assert_eq!(
+            member.partition,
+            Partition([0, 0, 1, 1, 2, 3][host]),
+            "member {at}"
+        );
+    }
+    for zone in 0..2 {
+        let of_zone = &placements[zone * 8..(zone + 1) * 8];
+        let host = |member: usize| member - zone * 6;
+        let owned = |h: usize| of_zone.iter().filter(|p| host(p.owner) == h).count();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(owned),
+            [4, 0, 2, 0, 2, 0],
+            "zone {zone}"
+        );
+        for standby in [1, 3, 5] {
+            let owners: BTreeSet<usize> = (of_zone.iter())
+                .filter(|p| host(p.standby) == standby)
+                .map(|p| host(p.owner))
+                .collect();
+            assert_eq!(
+                owners.len(),
+                2,
+                "zone {zone}: H{standby} stands by for {owners:?}"
+            );
+        }
+        for (at, placement) in of_zone.iter().enumerate() {
+            let (owner, standby) = (&members[placement.owner], &members[placement.standby]);
+            assert_eq!(placement.zone, Zone(zone as u16 + 1), "s{at}");
+            assert_eq!((owner.zone, standby.zone), (placement.zone, placement.zone));
+            assert_ne!(owner.partition, standby.partition, "zone {zone} s{at}");
+            let first = &placements[at];
+            assert_eq!(
+                (host(placement.owner), host(placement.standby)),
+                (first.owner, first.standby),
+                "zone {zone} s{at} follows zone 1"
+            );
+        }
+    }
+}
+
 #[test]
 fn each_placement_takes_a_least_loaded_owner_and_a_standby_outside_its_partition() {
     let shape = Shape {
@@ -1911,6 +1971,116 @@ fn a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep() 
     let stopped = Err(Stopped::Shape(Refused::Shards(33)));
     let refused = "six root 1 replayed to Err(Shape(Shards(33)))";
     assert_eq!(alike("six", &report, &stopped), Err(refused.into()));
+}
+
+/// The catalog's credit of one run and the three sweeps that decide the scheduled cases' credit. An entry is met
+/// only by its required outcome: a legal entry by credit pass, and not by a failed verdict or a missing witness; a
+/// hostile entry and a required failure not by a legal pass. A run is credited only beside an equal replay. Each
+/// sweep returns an error for a run that misses its entry's outcome and for a run that stops: the catalog's sweep
+/// over roots (`catalog::swept`), its digest lines (`catalog::digests`) and the drawn cycles' sweep
+/// (`cycles::discover`). The cycles' sweep requires credit pass under every profile. It sends its first passing run
+/// through the boundary controls, which refuse a run with no boundary sample.
+#[test]
+fn an_entry_is_credited_only_by_its_required_outcome_and_an_equal_replay_and_each_sweep_refuses_the_rest()
+ {
+    use super::catalog::{Entry, Required, digests, swept};
+    let report = passing(&Config::six(1));
+    let legal = Entry::new("restarts-six", Config::six(1));
+    assert_eq!(legal.required, Required::Pass);
+    assert!(legal.met(&report));
+    assert_eq!(legal.credited(&report, &Ok(report.clone())), Ok(()));
+    let other = Ok(passing(&Config::six(2)));
+    let differs = legal.credited(&report, &other).unwrap_err();
+    assert!(
+        differs.starts_with("restarts-six root 1 replayed to Ok("),
+        "{differs}"
+    );
+    let stopped = Err(Stopped::Shape(Refused::Shards(33)));
+    let refused = "restarts-six root 1 replayed to Err(Shape(Shards(33)))";
+    assert_eq!(legal.credited(&report, &stopped), Err(refused.into()));
+
+    let mut failed = report.clone();
+    failed.verdicts.one_owner = Verdict::Fail(oracles::TWO_OWNERS, "shard 1".into());
+    assert!(!legal.met(&failed), "a failed verdict");
+    let unmet = legal.credited(&failed, &Ok(failed.clone()));
+    assert_eq!(unmet, Err(failed.credit().word()));
+    let mut unrun = report.clone();
+    unrun.verdicts.retained = Verdict::Unrun(oracles::UNSWEPT);
+    assert!(!legal.met(&unrun), "an unrun verdict");
+    let lost = passing(&Config::host_loss(1));
+    let host_loss = Entry::new("host-loss", Config::host_loss(1));
+    assert!(host_loss.met(&lost));
+    let mut unwitnessed = lost.clone();
+    unwitnessed.hosts.takeovers.clear();
+    assert_eq!(
+        unwitnessed.credit(),
+        Verdict::Unrun(hosts::TAKEOVERS),
+        "{}",
+        unwitnessed.summary()
+    );
+    assert!(!host_loss.met(&unwitnessed), "a missing witness");
+
+    let hostile = Entry {
+        required: Required::Hostile,
+        ..legal.clone()
+    };
+    assert!(!hostile.met(&report), "a legal pass is no hostile outcome");
+    let failing = Entry {
+        required: Required::Fails(oracles::TWO_OWNERS),
+        ..legal.clone()
+    };
+    assert!(!failing.met(&report), "a legal pass is no required failure");
+    assert!(failing.met(&failed));
+    let another = Entry {
+        required: Required::Fails(oracles::FLIP_REQUEST),
+        ..legal.clone()
+    };
+    assert!(!another.met(&failed), "a failure of another rule");
+
+    let lines = report.lines().join("\n");
+    let unmet = format!("1 of 1 runs failed: restarts-six root 1: pass\n{lines}");
+    assert_eq!(swept(std::slice::from_ref(&hostile), 1..=1), Err(unmet));
+    let unmet = format!("restarts-six root 1: pass\n{lines}");
+    assert_eq!(digests(std::slice::from_ref(&hostile), 1), Err(unmet));
+    let mut wide = Config::six(1);
+    wide.shape.shards = 33;
+    let wide = [Entry::new("wide", wide)];
+    let refused = "wide root 1: Shape(Shards(33))";
+    assert_eq!(
+        swept(&wide, 1..=2),
+        Err(format!(
+            "2 of 2 runs failed: {refused}; wide root 2: Shape(Shards(33))\n"
+        ))
+    );
+    assert_eq!(digests(&wide, 1), Err(refused.into()));
+
+    // The drawn cycles' sweep: a shape the cycles refuse, and a run that ends without credit.
+    let mut small = Config::large(1);
+    small.shape.objects = 2;
+    let stopped = cycles::discover([small].into_iter()).unwrap_err();
+    assert!(
+        stopped.starts_with("1 runs failed: root 1: Shape(Objects(2))"),
+        "{stopped}"
+    );
+    let twin = Config::six(1).hostile(Plant::TwinTenure, 2);
+    let uncredited = cycles::discover([twin].into_iter()).unwrap_err();
+    assert!(
+        uncredited
+            .starts_with("1 runs failed: root 1: FAIL [two hosts own one attempt of a shard]"),
+        "{uncredited}"
+    );
+    // Cycle discovery requires a passing run for credit; it reports a run armed with `Hostile::Clock` as unrun.
+    let armed = Config::six(1).arm(faults::Hostile::Clock);
+    let armed = cycles::discover([armed].into_iter()).unwrap_err();
+    assert!(
+        armed.starts_with(&format!("1 runs failed: root 1: unrun [{HOSTILE}]")),
+        "{armed}"
+    );
+    // The first passing run goes through the boundary controls, which a run with no boundary sample cannot carry.
+    assert_eq!(
+        cycles::discover([Config::six(1)].into_iter()),
+        Err("the boundary controls need a report with a boundary sample".to_owned())
+    );
 }
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");

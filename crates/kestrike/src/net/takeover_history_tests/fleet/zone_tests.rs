@@ -987,6 +987,7 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         zones.fence_writes, 12,
         "two pages for each returning tenure"
     );
+    each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
     // The hold witness pairs each committed end with one planned tick of its shard and host: a tick of another host
     // among three, one tick fewer, one tick outside the hold and every tick outside it each leave it unreached.
     let ticks = report.zones.end_ticks.clone();
@@ -1007,6 +1008,62 @@ fn a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries() {
         );
     }
     println!("fleet: scheduled zone-rule paused root 1: pass");
+}
+
+/// Copies of the passing zone-paused report, each altered in one field of the zone log: a create, an attach or a
+/// detach request into the down zone, a refused commit and a provider call each fail the zone rule by its text, and
+/// each of the four witnesses of the leftover entries reads unrun by its own name when the log misses it alone: an
+/// end that was not committed or was committed twice, an end planned on a tick without the hold, no planned end, a
+/// committed end with no planned end of its shard and host, and a pair drop or a detach one short of the leftover
+/// entries.
+fn each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(report: &Report) {
+    type Edit = fn(&mut zones::ZoneLog);
+    let judged = |edit: Edit| {
+        let mut report = report.clone();
+        edit(&mut report.zones);
+        hosts::expected(&report)
+    };
+    let broken: [Edit; 5] = [
+        |zones| zones.down_requests = [1, 0, 0],
+        |zones| zones.down_requests = [0, 1, 0],
+        |zones| zones.down_requests = [0, 0, 1],
+        |zones| zones.down_writes = 1,
+        |zones| zones.down_calls = 1,
+    ];
+    for (at, edit) in broken.into_iter().enumerate() {
+        let verdict = judged(edit);
+        assert_eq!(verdict.rule(), Some(hosts::DOWN_ZONE_WRITE), "edit {at}");
+    }
+    let missing: [(Edit, &str); 8] = [
+        (
+            |zones| {
+                zones.down_ends.pop();
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
+        (
+            |zones| {
+                let again = zones.down_ends[0];
+                zones.down_ends.push(again);
+            },
+            hosts::LEFTOVER_ENDS,
+        ),
+        (|zones| zones.down_ends.clear(), hosts::LEFTOVER_ENDS),
+        (|zones| zones.end_ticks[0].3 = false, hosts::HELD_ENDS),
+        (|zones| zones.end_ticks.clear(), hosts::HELD_ENDS),
+        (
+            |zones| {
+                let first = zones.down_ends[0];
+                (zones.end_ticks).retain(|tick| (tick.0, tick.1) != first);
+            },
+            hosts::HELD_ENDS,
+        ),
+        (|zones| zones.dropped -= 1, hosts::LEFTOVER_DROPS),
+        (|zones| zones.detached -= 1, hosts::LEFTOVER_DETACHES),
+    ];
+    for (at, (edit, witness)) in missing.into_iter().enumerate() {
+        assert_eq!(judged(edit), Verdict::Unrun(witness), "edit {at}");
+    }
 }
 
 /// The zone rule's control: an end of the owner's entry in a down zone's volume record fails it by name.
@@ -1125,6 +1182,170 @@ fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
         Verdict::Unrun("witness leftover-instances-detached missing"),
         "{}",
         report.summary()
+    );
+}
+
+/// The zone rule's classifier of one down-zone volume-record commit ([`zones::ends_one_leftover`]), over a record
+/// whose owner, standby and two other hosts each hold a live, paired entry. It names the host whose end the rule
+/// accepts for the one commit that moves one non-role host's live entry from `Attach` to `Ended` and changes nothing
+/// else. Every other commit is refused: the same end beside a dropped pair, a raised fence, another next sequence,
+/// another state, a second ended entry or an appended entry; the end of the owner's or the standby's entry; a move
+/// of the entry to `Gone` or `Detach`; the end of an entry its host has superseded; a commit that ends nothing; and
+/// one that moves an ended entry on. Over the versions of one record, [`zones::outage_commits`] judges each commit
+/// past the versions that stood when the outage opened and refuses a record the outage created.
+#[test]
+fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_other_commit() {
+    use crate::failover::records::{
+        AttachmentEvent, ERA, EventKind, RecordedPair, VolumeRecord, VolumeState,
+    };
+    use crate::failover::sim::{host, instance_of_host};
+    let hosts = [host(1), host(2), host(3), host(4)];
+    let [owner, standby, leftover, other] = hosts;
+    let entry = |seq: usize, host| AttachmentEvent {
+        seq: seq as u32,
+        kind: EventKind::Attach,
+        host,
+        era: ERA,
+        instance: Some(instance_of_host(host)),
+    };
+    let pair = crate::failover::restart::tests::own();
+    let before = VolumeRecord {
+        next: hosts.len() as u32,
+        events: (hosts.iter().enumerate())
+            .map(|(seq, host)| entry(seq, *host))
+            .collect(),
+        pairs: (hosts.iter().enumerate())
+            .map(|(seq, host)| RecordedPair {
+                host: *host,
+                pair,
+                attach: seq as u32,
+            })
+            .collect(),
+        ..crate::failover::poll_tests::volume(VolumeState::Active, owner)
+    };
+    let roles = [Some(owner), Some(standby)];
+    // The record after `kind` replaces the kind of `host`'s latest entry.
+    let moved = |from: &VolumeRecord, host, kind| {
+        let mut after = from.clone();
+        let last = after.events.iter_mut().rfind(|event| event.host == host);
+        last.expect("an entry of the host").kind = kind;
+        after
+    };
+    let ended = moved(&before, leftover, EventKind::Ended);
+    let judged = |after: &VolumeRecord| zones::ends_one_leftover(&before, after, &roles);
+    assert_eq!(judged(&ended), Some(leftover));
+    assert_eq!(
+        judged(&moved(&before, other, EventKind::Ended)),
+        Some(other)
+    );
+
+    type Edit = fn(&mut VolumeRecord);
+    let beside: [(&str, Edit); 7] = [
+        ("the ended host's pair dropped", |after| {
+            after.pairs.retain(|pair| pair.host != host(3));
+        }),
+        ("another host's pair dropped", |after| {
+            after.pairs.retain(|pair| pair.host != host(4));
+        }),
+        ("a raised fence", |after| after.fence += 1),
+        ("another next sequence", |after| after.next += 1),
+        ("another state", |after| after.state = VolumeState::Retired),
+        ("a second ended entry", |after| {
+            after.events[3].kind = EventKind::Ended;
+        }),
+        ("an appended entry", |after| {
+            let again = after.events[3];
+            after.events.push(AttachmentEvent {
+                seq: after.next,
+                ..again
+            });
+        }),
+    ];
+    for (what, edit) in beside {
+        let mut after = ended.clone();
+        edit(&mut after);
+        assert_eq!(judged(&after), None, "one non-role end beside {what}");
+    }
+
+    let alone: [(&str, VolumeRecord); 7] = [
+        ("no change", before.clone()),
+        ("the owner's end", moved(&before, owner, EventKind::Ended)),
+        (
+            "the standby's end",
+            moved(&before, standby, EventKind::Ended),
+        ),
+        ("a gone mark", moved(&before, leftover, EventKind::Gone)),
+        ("a detach", moved(&before, leftover, EventKind::Detach)),
+        ("a pair drop", {
+            let mut after = before.clone();
+            after.pairs.retain(|pair| pair.host != leftover);
+            after
+        }),
+        ("a pair drop of a role host", {
+            let mut after = before.clone();
+            after.pairs.retain(|pair| pair.host != owner);
+            after
+        }),
+    ];
+    for (what, after) in alone {
+        assert_eq!(judged(&after), None, "{what}");
+    }
+
+    // An ended entry that moves on, or back, is no end of a live entry.
+    for kind in [EventKind::Gone, EventKind::Attach] {
+        let after = moved(&ended, leftover, kind);
+        assert_eq!(
+            zones::ends_one_leftover(&ended, &after, &roles),
+            None,
+            "{kind:?}"
+        );
+    }
+    // The leftover host attached again: its earlier `Attach` entry is superseded, and only the later one is live.
+    let mut again = before.clone();
+    again.events.push(entry(4, leftover));
+    again.next = 5;
+    let mut superseded = again.clone();
+    superseded.events[2].kind = EventKind::Ended;
+    assert_eq!(zones::ends_one_leftover(&again, &superseded, &roles), None);
+    let live = moved(&again, leftover, EventKind::Ended);
+    assert_eq!(
+        zones::ends_one_leftover(&again, &live, &roles),
+        Some(leftover)
+    );
+    // A shard record that names no standby leaves the standby's former host outside the roles.
+    let unnamed = moved(&before, standby, EventKind::Ended);
+    assert_eq!(
+        zones::ends_one_leftover(&before, &unnamed, &[Some(owner), None]),
+        Some(standby)
+    );
+
+    // The commits of one outage: each version past those that stood at its opening is judged against the version
+    // before it, and a record the outage created is refused.
+    let both = moved(&ended, other, EventKind::Ended);
+    let mut dropped = both.clone();
+    dropped.pairs.retain(|pair| pair.host != leftover);
+    let versions = [before.clone(), ended.clone(), both, dropped];
+    let commits = |opened: usize| zones::outage_commits(opened, &versions, &roles);
+    assert_eq!(commits(1), (1, vec![leftover, other]));
+    assert_eq!(
+        commits(2),
+        (1, vec![other]),
+        "the first end preceded the outage"
+    );
+    assert_eq!(commits(3), (1, vec![]));
+    assert_eq!(commits(4), (0, vec![]), "no commit during the outage");
+    assert_eq!(commits(0), (2, vec![leftover, other]), "a created record");
+    assert_eq!(
+        zones::outage_commits(0, &versions[..1], &roles),
+        (1, vec![])
+    );
+    assert_eq!(zones::outage_commits(0, &[], &roles), (0, vec![]));
+    let gone = moved(&ended, leftover, EventKind::Gone);
+    let released = [before.clone(), ended.clone(), gone];
+    assert_eq!(
+        zones::outage_commits(1, &released, &roles),
+        (0, vec![leftover]),
+        "the release of the ended entry"
     );
 }
 

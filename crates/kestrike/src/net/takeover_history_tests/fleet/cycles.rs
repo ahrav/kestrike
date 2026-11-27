@@ -11,11 +11,12 @@ use crate::sim::ledger::UNDECIDED;
 
 use super::super::cycles::Verdict;
 use super::super::cycles::census::{Descriptor, Status};
+use super::catalog::{Entry, Required};
 use super::draws::{self, Draws, Refusal, Tag};
 use super::faults::{Action, Episode, Reach, Trigger};
 use super::hosts::{BRIEF_ROUNDS, PAUSE_ROUNDS, Scenario};
 use super::topology::{Placing, Topology};
-use super::{Config, Fleet, Live, Report, Stopped, alike, replay, run};
+use super::{Config, Fleet, Live, Report, Stopped, replay, run};
 use crate::net::observe::{Lenses, Tables, tables};
 
 pub(crate) const ROUNDS: usize = 16;
@@ -38,10 +39,17 @@ pub(crate) enum Kind {
     DutyLatency,
     PlaneOutage,
     ZoneLoss,
+    /// A host's restart beside a store outage of the restarting host's owner processes.
+    RestartOutage,
+    /// `RestartUnknown` pairs a host restart with an unknown reply to the shard-record write of the first shard the
+    /// host restarts.
+    RestartUnknown,
+    /// `LossUnknown` pairs a host loss with an unknown reply to the standby taking over the lost host's first shard.
+    LossUnknown,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Restart,
         Self::Loss,
         Self::Pause,
@@ -53,6 +61,9 @@ impl Kind {
         Self::DutyLatency,
         Self::PlaneOutage,
         Self::ZoneLoss,
+        Self::RestartOutage,
+        Self::RestartUnknown,
+        Self::LossUnknown,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -68,10 +79,21 @@ impl Kind {
             Self::DutyLatency => "duty-store-latency",
             Self::PlaneOutage => "control-plane-outage",
             Self::ZoneLoss => "zone-loss",
+            Self::RestartOutage => "host-restart-store-outage",
+            Self::RestartUnknown => "host-restart-unknown-reply",
+            Self::LossUnknown => "host-loss-unknown-takeover",
         }
     }
 
-    fn code(self) -> u64 {
+    /// The episodes a drawn round of the kind fires: two for a composed kind, the crash and its store fault.
+    pub(crate) fn episodes(self) -> usize {
+        match self {
+            Self::RestartOutage | Self::RestartUnknown | Self::LossUnknown => 2,
+            _ => 1,
+        }
+    }
+
+    const fn code(self) -> u64 {
         match self {
             Self::Restart => 1,
             Self::Loss => 2,
@@ -84,7 +106,32 @@ impl Kind {
             Self::DutyLatency => 9,
             Self::PlaneOutage => 10,
             Self::ZoneLoss => 11,
+            Self::RestartOutage => 12,
+            Self::RestartUnknown => 13,
+            Self::LossUnknown => 14,
         }
+    }
+}
+
+/// Drawn cycles select from a set of [`Kind::code`] values. [`Kinds::DRAWN`] contains the standalone kinds.
+/// Tests select composed kinds with [`Kinds::with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kinds(u16);
+
+impl Kinds {
+    pub(crate) const DRAWN: Self = Self(0b0000_0111_1111_1111);
+
+    /// The set with `kind` added.
+    pub(crate) const fn with(self, kind: Kind) -> Self {
+        Self(self.0 | 1 << (kind.code() - 1))
+    }
+
+    pub(crate) const fn contains(self, kind: Kind) -> bool {
+        self.0 & 1 << (kind.code() - 1) != 0
+    }
+
+    pub(crate) const fn bits(self) -> u16 {
+        self.0
     }
 }
 
@@ -187,9 +234,18 @@ impl Ledger {
     fn restart(&mut self, member: usize) {
         self.slots[member] -= self.held(member);
     }
+
+    /// The standby that takes `member`'s first owned shard over, the host a [`Kind::LossUnknown`] arms.
+    fn taker(&self, member: usize) -> Option<usize> {
+        let at = self.owner.iter().position(|&of| of == member)?;
+        self.standby[at]
+    }
 }
 
-fn targets(kind: Kind, topology: &Topology, ledger: &Ledger) -> Vec<u64> {
+fn targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kinds)) -> Vec<u64> {
+    if !drawn.contains(kind) {
+        return Vec::new();
+    }
     let members = 0..topology.members.len();
     let zones = 1..=topology
         .members
@@ -200,6 +256,15 @@ fn targets(kind: Kind, topology: &Topology, ledger: &Ledger) -> Vec<u64> {
     match kind {
         Kind::Restart => members
             .filter(|&m| ledger.restartable(m))
+            .map(|m| m as u64)
+            .collect(),
+        Kind::RestartOutage | Kind::RestartUnknown => members
+            .filter(|&m| ledger.held(m) > 0 && ledger.restartable(m))
+            .map(|m| m as u64)
+            .collect(),
+        // An unknown takeover reply may leave the lost host the owner, so its return restarts its shards.
+        Kind::LossUnknown => (members)
+            .filter(|&m| ledger.held(m) > 0 && ledger.hands_over(m) && ledger.restartable(m))
             .map(|m| m as u64)
             .collect(),
         Kind::Loss | Kind::Pause | Kind::Isolation => (members)
@@ -226,6 +291,42 @@ fn targets(kind: Kind, topology: &Topology, ledger: &Ledger) -> Vec<u64> {
         Kind::ReconcilerOutage | Kind::ReconcilerLatency | Kind::DutyOutage | Kind::DutyLatency => {
             zones.map(u64::from).collect()
         }
+    }
+}
+
+fn episodes(
+    kind: Kind,
+    target: u64,
+    at: u64,
+    (commit, taker): (bool, usize),
+    topology: &Topology,
+) -> Vec<Episode> {
+    let crash = |heal| Episode {
+        trigger: Trigger::AtTime(at),
+        scope: vec![target as usize],
+        action: Action::Crash,
+        heal: Some(heal),
+    };
+    let arm = |member: usize| Episode {
+        trigger: Trigger::AtTime(at),
+        scope: vec![member],
+        action: Action::RestartArm(crate::storage::store::sim::Arm::Timeout { commit }),
+        heal: None,
+    };
+    match kind {
+        Kind::RestartOutage => vec![
+            crash(super::restarting::DOWN_ROUNDS),
+            Episode {
+                trigger: Trigger::AtTime(at),
+                ..super::degraded::window(
+                    vec![super::restarting::owner_actor(target as usize) as usize],
+                    Action::Outage,
+                )
+            },
+        ],
+        Kind::RestartUnknown => vec![crash(super::restarting::DOWN_ROUNDS), arm(target as usize)],
+        Kind::LossUnknown => vec![crash(LOSS_ROUNDS), arm(taker)],
+        _ => vec![episode(kind, target, at, topology)],
     }
 }
 
@@ -268,6 +369,9 @@ fn episode(kind: Kind, target: u64, at: u64, topology: &Topology) -> Episode {
         Kind::DutyOutage => window(zone_cells(target), Action::Outage),
         Kind::DutyLatency => window(zone_cells(target), latency),
         Kind::PlaneOutage => window(Vec::new(), Action::PlaneOutage(target as u16)),
+        Kind::RestartOutage | Kind::RestartUnknown | Kind::LossUnknown => {
+            unreachable!("a composed kind's episodes come from `episodes`")
+        }
         Kind::ZoneLoss => Episode {
             trigger,
             scope: (0..members)
@@ -282,24 +386,38 @@ fn episode(kind: Kind, target: u64, at: u64, topology: &Topology) -> Episode {
 pub(super) fn draw(
     topology: &Topology,
     draws: &mut Draws,
+    drawn: Kinds,
 ) -> Result<(Vec<Episode>, Vec<Drawn>), Refusal> {
     let mut ledger = Ledger::new(topology);
     let (mut episodes, mut kinds) = (Vec::new(), Vec::new());
     for round in 0..ROUNDS {
         let open: Vec<(Kind, Vec<u64>)> = (Kind::ALL.into_iter())
-            .map(|kind| (kind, targets(kind, topology, &ledger)))
+            .map(|kind| (kind, targets(kind, topology, (&ledger, drawn))))
             .filter(|(_, targets)| !targets.is_empty())
             .collect();
         let codes: Vec<u64> = open.iter().map(|(kind, _)| kind.code()).collect();
         let (kind, targets) = &open[draws.pick(draws::EPISODE, Tag::Kind, &codes)?];
         let target = draws.value(draws::EPISODE, Tag::Actor, targets)?;
+        let commit = match kind {
+            Kind::RestartUnknown | Kind::LossUnknown => {
+                draws.value(draws::EPISODE, Tag::Actor, &[0, 1])? == 1
+            }
+            _ => false,
+        };
+        let taker = ledger.taker(target as usize).unwrap_or_default();
         match kind {
-            Kind::Restart => ledger.restart(target as usize),
+            Kind::Restart | Kind::RestartOutage | Kind::RestartUnknown => {
+                ledger.restart(target as usize)
+            }
             Kind::Stall => ledger.slots[ledger.owner[target as usize]] -= 1,
             Kind::PlaneOutage => {
                 ledger.planes.insert(target);
             }
             Kind::Loss | Kind::Pause | Kind::Isolation => ledger.lose(target as usize),
+            Kind::LossUnknown => {
+                ledger.restart(target as usize);
+                ledger.lose(target as usize)
+            }
             Kind::ZoneLoss => {
                 ledger.zone_lost = true;
                 let members = 0..topology.members.len();
@@ -314,7 +432,7 @@ pub(super) fn draw(
             | Kind::DutyLatency => {}
         }
         let at = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
-        episodes.push(episode(*kind, target, at, topology));
+        episodes.extend(self::episodes(*kind, target, at, (commit, taker), topology));
         kinds.push((*kind, target));
     }
     Ok((episodes, kinds))
@@ -512,6 +630,8 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         .iter()
         .filter(|fired| fired.is_some())
         .count();
+    // A composed round fires two episodes: every drawn episode fires.
+    let episodes = report.hosts.fired.len();
     let read = (log.samples.iter())
         .all(|b| b.transients.is_some() && !matches!(b.tables, Tables::Unreadable(_)));
     let untouched = match report.verdicts.untouched {
@@ -520,7 +640,7 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
         _ => false,
     };
     vec![
-        (fired == ROUNDS && log.kinds.len() == ROUNDS, CYCLE_ROUNDS),
+        (fired == episodes && log.kinds.len() == ROUNDS, CYCLE_ROUNDS),
         (boundaries_complete(report), CYCLE_BOUNDARIES),
         (read && !log.samples.is_empty(), CYCLE_UNREAD),
         (untouched, CYCLE_UNTOUCHED),
@@ -529,9 +649,9 @@ pub(crate) fn witnesses(report: &Report) -> Vec<(bool, &'static str)> {
 
 /// Whether the run sampled a boundary before each drawn round and after the last, and each boundary names every
 /// shard of the run's shape once, as a sample of its serving tenure or as unserved: boundary `k` was sampled with
-/// exactly the episodes of the `k` rounds before it fired, and the last with all of them. The episodes fired in
-/// script order, each in a later round than the one before it, so the `k` episodes fired at boundary `k` are the
-/// first `k` of the script.
+/// exactly the episodes of the `k` rounds before it fired, and the last with all of them. Episodes fire in script
+/// order. Each drawn round's episodes fire together, in a later round than the preceding group's, so the episodes
+/// fired by boundary `k` are those of the script's first `k` rounds.
 pub(crate) fn boundaries_complete(report: &Report) -> bool {
     let log = &report.cycles;
     let boundaries = ROUNDS + 1;
@@ -550,14 +670,22 @@ pub(crate) fn boundaries_complete(report: &Report) -> bool {
             .clone()
             .all(|shard| named.get(&(round, shard)) == Some(&1))
     });
+    let mut fired = vec![0];
+    for (kind, _) in &log.kinds {
+        fired.push(fired[fired.len() - 1] + kind.episodes());
+    }
+    // The episodes of one drawn round fire in one round, and each drawn round's in a later round than the last's.
     let rounds = &report.hosts.fired;
-    let in_order = rounds.len() == ROUNDS
+    let in_order = rounds.len() == fired[fired.len() - 1]
         && rounds.iter().all(Option::is_some)
-        && rounds.windows(2).all(|pair| pair[0] < pair[1]);
+        && (1..rounds.len()).all(|episode| match fired.contains(&episode) {
+            true => rounds[episode - 1] < rounds[episode],
+            false => rounds[episode - 1] == rounds[episode],
+        });
     log.sampled as usize == boundaries
         && named.len() == boundaries * shards.count()
         && every
-        && log.fired_at.iter().copied().eq(0..boundaries)
+        && log.fired_at == fired
         && in_order
 }
 
@@ -593,11 +721,29 @@ pub(crate) fn census(reports: &[Ran]) -> Vec<(Class, Site, Status)> {
     rows
 }
 
+/// Runs the drawn cycles of `Config::large` on each of `roots`, as [`discover`] does.
+///
+/// # Errors
+///
+/// As [`discover`].
 pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<String>, String> {
+    discover(roots.map(Config::large))
+}
+
+/// Runs and replays each of `configs` and returns one line a run, the crash-window census, the drawn kinds' counts
+/// and the totals. The first passing run's report also goes through the boundary ledger's planted forms
+/// ([`controls`]).
+///
+/// # Errors
+///
+/// When a run stops, ends without credit pass or replays to another report: the count of such runs, each with its
+/// root and its reason, the run lines so far and the report lines of the first that ran. A planted form that reads
+/// another verdict than its own returns that verdict.
+pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<String>, String> {
     let (mut lines, mut reports, mut failed, mut first) =
         (Vec::new(), Vec::new(), Vec::new(), None);
-    for root in roots {
-        let config = Config::large(root);
+    for config in configs {
+        let root = config.root;
         let report = match run(&config) {
             Ok(report) => report,
             Err(stopped) => {
@@ -605,14 +751,19 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
                 continue;
             }
         };
-        let alike = alike("cycles", &report, &replay(&config, &report.recording()));
+        let replayed = replay(&config, &report.recording());
         lines.push(super::catalog::verdict_line(
             "fleet: cycles",
             &report,
             |_| true,
         ));
-        if report.credit() != Verdict::Pass || alike.is_err() {
-            let why = alike.err().unwrap_or_else(|| report.credit().word());
+        // A run is credited by credit pass beside an equal replay, under every profile.
+        let entry = Entry {
+            required: Required::Pass,
+            ..Entry::new("cycles", config)
+        };
+        let credited = entry.credited(&report, &replayed);
+        if let Err(why) = credited {
             failed.push(format!("root {root}: {why}"));
             first.get_or_insert_with(|| report.lines().join("\n"));
             continue;
@@ -651,7 +802,11 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
         count(Status::Undecided),
         count(Status::NotRequired)
     ));
-    let mut kinds: BTreeMap<Kind, u32> = Kind::ALL.into_iter().map(|kind| (kind, 0)).collect();
+    // The composed line counts each kind the case draws.
+    let drawn = Kind::ALL
+        .into_iter()
+        .filter(|&kind| Kinds::DRAWN.contains(kind));
+    let mut kinds: BTreeMap<Kind, u32> = drawn.map(|kind| (kind, 0)).collect();
     for report in &reports {
         for (kind, _) in &report.kinds {
             *kinds.entry(*kind).or_default() += 1;
@@ -680,7 +835,18 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 /// count, a boundary missing one shard's sample, a boundary sampled after its round's episode fired, a report short
 /// of one shard of the shape with that shard's boundary entries, and a report whose first two episodes fired out of
 /// script order.
+///
+/// A duplicate `(round, shard)` sample yields `Verdict::Unrun(CYCLE_BOUNDARIES)`.
+/// If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`.
+///
+/// # Errors
+///
+/// A report with no boundary sample, and the verdict of the first altered copy that reads another verdict than its
+/// planted form's.
 fn controls(report: &Report) -> Result<(), String> {
+    if report.cycles.samples.is_empty() {
+        return Err("the boundary controls need a report with a boundary sample".to_owned());
+    }
     let altered = |edit: &dyn Fn(&mut Boundary)| {
         let mut report = report.clone();
         edit(&mut report.cycles.samples[0]);
@@ -728,6 +894,23 @@ fn controls(report: &Report) -> Result<(), String> {
             CYCLE_UNTOUCHED,
         ),
     ];
+    // A duplicate `(round, shard)` sample yields `Verdict::Unrun(CYCLE_BOUNDARIES)`.
+    let twice = whole(&|report| {
+        let again = report.cycles.samples[0].clone();
+        report.cycles.samples.push(again);
+    });
+    // If the boundaries name every shard as unserved, the run yields `Verdict::Unrun(CYCLE_UNREAD)`.
+    let unserved = whole(&|report| {
+        let log = &mut report.cycles;
+        let named = log
+            .samples
+            .drain(..)
+            .map(|sample| (sample.round, sample.shard));
+        log.unserved.extend(named);
+    });
+    let unreached = unreached
+        .into_iter()
+        .chain([(twice, CYCLE_BOUNDARIES), (unserved, CYCLE_UNREAD)]);
     for (verdict, witness) in unreached {
         if verdict != Verdict::Unrun(witness) {
             return Err(format!("a report short of [{witness}] read {verdict:?}"));
@@ -771,10 +954,12 @@ fn controls(report: &Report) -> Result<(), String> {
     if !witnesses(&short).contains(&(false, CYCLE_BOUNDARIES)) {
         return Err("a report short of one shard reached the boundary witness".to_owned());
     }
-    // A report whose second episode fired before its first holds the same count at every boundary, and reads unrun
-    // by the boundary witness.
+    // Reversing the first episodes of rounds one and two preserves each boundary's episode count.
     let mut swapped = report.clone();
-    swapped.hosts.fired.swap(0, 1);
+    swapped
+        .hosts
+        .fired
+        .swap(0, report.cycles.kinds[0].0.episodes());
     let verdict = super::hosts::expected(&swapped);
     if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
         return Err(format!(

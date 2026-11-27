@@ -636,6 +636,8 @@ pub(crate) struct Config {
     pub(crate) requests: u32,
     pub(crate) profile: Profile,
     pub(crate) scenario: Scenario,
+    /// The kinds `Scenario::Cycles` draws; every other scenario draws none.
+    pub(crate) drawn: cycles::Kinds,
 }
 
 impl Config {
@@ -659,6 +661,7 @@ impl Config {
             requests: 2,
             profile: Profile::Legal,
             scenario: Scenario::Restarts,
+            drawn: cycles::Kinds::DRAWN,
         }
     }
 
@@ -1272,6 +1275,7 @@ impl Config {
             requests,
             profile,
             scenario,
+            drawn,
         } = *self;
         let mut bytes = tag.to_vec();
         bytes.extend(root.to_le_bytes());
@@ -1285,6 +1289,7 @@ impl Config {
         bytes.extend(share_bytes.to_le_bytes());
         bytes.extend(requests.to_le_bytes());
         bytes.extend(scenario.code());
+        bytes.extend(drawn.bits().to_le_bytes());
         match profile {
             Profile::Legal => bytes.push(0),
             Profile::Hostile(plant, at) => {
@@ -1345,7 +1350,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v53-judges";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v54-frozen";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3366,7 +3371,7 @@ impl<'c> Fleet<'c> {
             sealers: Default::default(),
         };
         if config.scenario == Scenario::Cycles {
-            let (episodes, kinds) = cycles::draw(&fleet.topology, draws)?;
+            let (episodes, kinds) = cycles::draw(&fleet.topology, draws, config.drawn)?;
             fleet.cycles.script = (episodes.iter())
                 .map(|episode| (episode.action.clone(), Reach::of(episode), episode.heal))
                 .collect();

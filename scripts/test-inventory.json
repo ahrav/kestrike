@@ -904,7 +904,8 @@
             "net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries",
             "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule",
             "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_pair_drop_fails_the_zone_rule",
-            "net::takeover_history_tests::fleet::zone_tests::control_a_detach_request_into_a_down_zone_fails_the_zone_rule"
+            "net::takeover_history_tests::fleet::zone_tests::control_a_detach_request_into_a_down_zone_fails_the_zone_rule",
+            "net::takeover_history_tests::fleet::restarting_tests::open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fails_f5"
           ],
           "member": "^fleet: scheduled (\\S.* root [0-9]+): pass$",
           "members": [
@@ -1104,6 +1105,7 @@
             "zone-rule control role-end root 1",
             "zone-rule control pair-drop root 1",
             "zone-rule control detach root 1",
+            "open-finding unknown-bump root 2",
             "alarms-host-loss root 1",
             "alarms-partition-loss root 1",
             "alarms-partition-loss-at root 1",

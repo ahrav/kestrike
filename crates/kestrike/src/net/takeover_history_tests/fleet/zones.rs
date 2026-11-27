@@ -189,6 +189,28 @@ pub(crate) fn releases_one(before: &VolumeRecord, after: &VolumeRecord) -> bool 
     })
 }
 
+/// The commits a down zone's volume record took during its outage, judged by the zone rule: `versions` holds every
+/// committed version of the record in order, and the first `opened` of them stood when the outage opened. Returns the
+/// count of commits the rule refuses and the host of each leftover end it accepts ([`ends_one_leftover`]), in commit
+/// order. A record the outage created is refused: its first version has no predecessor whose entry it could end.
+pub(crate) fn outage_commits(
+    opened: usize,
+    versions: &[VolumeRecord],
+    roles: &[Option<Host>],
+) -> (usize, Vec<Host>) {
+    let mut refused = usize::from(opened == 0 && !versions.is_empty());
+    let mut ends = Vec::new();
+    for at in opened.max(1)..versions.len() {
+        let (before, after) = (&versions[at - 1], &versions[at]);
+        match ends_one_leftover(before, after, roles) {
+            Some(host) => ends.push(host),
+            None if releases_one(before, after) => {}
+            None => refused += 1,
+        }
+    }
+    (refused, ends)
+}
+
 impl Fleet<'_> {
     /// The commits of cell `at`'s shard record, volume record and replacement receipt.
     fn cell_commits(&self, at: usize) -> usize {
@@ -316,10 +338,9 @@ impl Fleet<'_> {
                 .leftover
                 .extend(of.leftover.iter().map(|&host| (of.shard, host)));
             let store = self.store.0.borrow();
-            let versions = store.versions(&of.key);
-            let decoded = |at: usize| {
-                VolumeRecord::decode(&versions[at].value).expect("a stored volume record")
-            };
+            let versions: Vec<VolumeRecord> = (store.versions(&of.key).iter())
+                .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"))
+                .collect();
             let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
             let records = [Key::Shard(shard), Key::Replacement(shard)];
             violations += records
@@ -327,18 +348,13 @@ impl Fleet<'_> {
                 .map(|key| store.commit_count(key))
                 .sum::<usize>()
                 - of.records;
-            // A record created during the outage has no predecessor whose entry it could end.
-            if of.commits == 0 && !versions.is_empty() {
-                violations += 1;
-            }
-            for at in of.commits.max(1)..versions.len() {
-                let (before, after) = (decoded(at - 1), decoded(at));
-                match ends_one_leftover(&before, &after, &of.roles) {
-                    Some(host) => self.zone_log.down_ends.push((of.shard, host.get())),
-                    None if releases_one(&before, &after) => released += 1,
-                    None => violations += 1,
-                }
-            }
+            let (refused, ends) = outage_commits(of.commits, &versions, &of.roles);
+            violations += refused;
+            released += (of.commits.max(1)..versions.len())
+                .filter(|&at| releases_one(&versions[at - 1], &versions[at]))
+                .count();
+            let ends = ends.into_iter().map(|host| (of.shard, host.get()));
+            self.zone_log.down_ends.extend(ends);
         }
         // A release the loop logged no `ReleaseAttach` step for is a write of another actor.
         self.zone_log.down_writes = violations + released.abs_diff(releases);
