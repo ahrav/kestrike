@@ -1251,8 +1251,8 @@ fn a_b_c_chain_replays_each_tenures_suffix_in_ancestry_order_under_random_schedu
 
 /// An append whose last block would lie `uncertified` blocks past the certified end refuses before its
 /// acknowledgment with nothing changed, after the reserved end and before the queue; a certify raises the end only
-/// up to the durable prefix, so the write and the store's certify together clear it, and a durable prefix alone
-/// does not.
+/// up to the durable prefix, so a certify before the write certifies nothing, the write and the store's certify
+/// after it together clear the backlog, and a durable prefix alone does not.
 #[test]
 fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it() {
     let limits = SuffixLimits {
@@ -1267,9 +1267,15 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
         log.seal_cut();
     }
     refused(&mut log, 0, &insert(0, 6), SuffixRefusal::Uncertified);
+    log.certified(6);
     let (lsn, _) = take(&mut log).unwrap();
     log.written(lsn);
     assert_eq!(log.durable(), 5);
+    assert_eq!(
+        log.recorded().certified,
+        4,
+        "a certify before the write and a durable prefix alone certify nothing"
+    );
     refused(&mut log, 0, &insert(0, 6), SuffixRefusal::Uncertified);
     log.certified(9);
     assert_eq!(
@@ -1278,7 +1284,7 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
         "a certified end never passes the durable prefix"
     );
     assert_eq!(log.append(0, &insert(0, 6)), Ok(position(6, 0)));
-    log.seal_cut();
+    assert_eq!(log.seal_cut(), 7);
     refused(&mut log, 0, &insert(0, 7), SuffixRefusal::Uncertified);
     // Reserved precedes the uncertified bound: at the reserved end the reserved refusal names the cure.
     let mut tight = opened((limits, 20), (4, 6), 4);
@@ -1300,6 +1306,102 @@ fn the_uncertified_backlog_refuses_before_acknowledgment_and_a_certify_clears_it
         4,
     );
     assert!(!closed.is_open());
+}
+
+/// The first LSN of the tenure the certify tests open.
+const BACKLOG_START: u64 = 4;
+
+/// An open log of a 20-block region with an uncertified bound of two blocks, whose blocks `BACKLOG_START` and
+/// `BACKLOG_START + 1` each hold one record and are sealed and unwritten: the durable prefix and the certified end
+/// stand at `BACKLOG_START` and the head two blocks above them, so the next append is refused `Uncertified`.
+fn backlogged() -> SuffixLog {
+    let limits = SuffixLimits {
+        uncertified: 2,
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 20), (BACKLOG_START, 20), BACKLOG_START);
+    for lsn in BACKLOG_START..BACKLOG_START + 2 {
+        assert_eq!(log.append(0, &insert(0, lsn)), Ok(position(lsn, 0)));
+        assert_eq!(log.seal_cut(), lsn + 1);
+    }
+    assert_eq!(
+        (log.durable(), log.recorded().certified, log.head()),
+        (BACKLOG_START, BACKLOG_START, BACKLOG_START + 2)
+    );
+    log
+}
+
+/// Appends a record at the head and asserts that the uncertified bound refuses it with the whole log unchanged.
+fn refused_uncertified(log: &mut SuffixLog) {
+    let head = log.head();
+    refused(log, 0, &insert(0, head), SuffixRefusal::Uncertified);
+}
+
+/// Hands the next waiting block to its writer and takes its persisted write.
+fn write_next(log: &mut SuffixLog) -> u64 {
+    let (lsn, _) = take(log).expect("a sealed block waits");
+    log.written(lsn);
+    lsn
+}
+
+/// With no block written, a certify at the head, at one block above the durable prefix and at `u64::MAX` each
+/// leave the certified end at the durable prefix, and the refused append stays refused.
+#[test]
+fn a_certify_above_the_durable_prefix_stops_at_the_durable_prefix() {
+    let mut log = backlogged();
+    refused_uncertified(&mut log);
+    for end in [log.head(), BACKLOG_START + 1, u64::MAX] {
+        log.certified(end);
+        assert_eq!(
+            log.recorded().certified,
+            BACKLOG_START,
+            "a certify at {end} stops at the durable prefix {BACKLOG_START}"
+        );
+        assert_eq!(log.durable(), BACKLOG_START);
+        refused_uncertified(&mut log);
+    }
+}
+
+/// Once the certified end stands at the durable prefix, a certify at or below it leaves the whole log unchanged.
+#[test]
+fn a_certify_with_a_lower_end_changes_nothing() {
+    let mut log = backlogged();
+    assert_eq!(write_next(&mut log), BACKLOG_START);
+    log.certified(u64::MAX);
+    assert_eq!(log.recorded().certified, BACKLOG_START + 1);
+    let before = format!("{log:?}");
+    for end in [BACKLOG_START + 1, BACKLOG_START, 0] {
+        log.certified(end);
+        assert_eq!(
+            format!("{log:?}"),
+            before,
+            "a certify at {end} changes nothing"
+        );
+    }
+}
+
+/// With both waiting blocks written the durable prefix is `BACKLOG_START + 2`, and a certify at
+/// `BACKLOG_START + 1` raises the certified end to `BACKLOG_START + 1`, which admits exactly one more block.
+#[test]
+fn a_certify_below_the_durable_prefix_stops_at_its_end() {
+    let mut log = backlogged();
+    let head = log.head();
+    assert_eq!(write_next(&mut log), BACKLOG_START);
+    assert_eq!(write_next(&mut log), BACKLOG_START + 1);
+    assert_eq!(log.durable(), BACKLOG_START + 2);
+    log.certified(BACKLOG_START + 1);
+    assert_eq!(
+        log.recorded().certified,
+        BACKLOG_START + 1,
+        "a certify at {} stops there, below the durable prefix {}",
+        BACKLOG_START + 1,
+        BACKLOG_START + 2
+    );
+    // The bound of two blocks above the certified end admits exactly one more block.
+    assert_eq!(log.append(0, &insert(0, head)), Ok(position(head, 0)));
+    assert_eq!(log.seal_cut(), head + 1);
+    refused_uncertified(&mut log);
 }
 
 /// The handoff is due once the head lies within the margin of the tenure's `start + J`, the bound only a new

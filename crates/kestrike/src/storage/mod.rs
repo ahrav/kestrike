@@ -587,6 +587,8 @@ mod acquire;
 mod admission;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod allocation;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod arena_owner_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod attempt;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -695,6 +697,8 @@ mod lookup_model;
 mod lookup_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lost_capacity_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod maintain;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -777,6 +781,8 @@ mod reserve;
 mod reserve_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retire_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod return_phase_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod seeded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -811,6 +817,8 @@ pub(crate) use volume::activation;
 mod litmus_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod volume_fixture;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod walk_link_tests;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod weak_memory_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

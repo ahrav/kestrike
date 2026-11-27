@@ -139,6 +139,18 @@ fn fifty() -> Vec<crate::storage::recovery::CaptureEntry> {
         .collect()
 }
 
+/// The metadata commands the volume submitted and the submits a device refused, then the most bytes the recovery
+/// I/O share held in one window and the windows it refused a command in.
+fn share_counts(dev: &super::super::volume_fixture::Device<'_, '_>) -> (u64, u64, u64, u64) {
+    let (volume, recovery) = (dev.volume.report(), dev.volume.recovery_report());
+    (
+        volume.metadata_submitted,
+        volume.metadata_refused,
+        recovery.io_peak_bytes,
+        recovery.io_saturated_windows,
+    )
+}
+
 /// The metadata prefix of [`storage_for_layout`]'s volume and the units of [`test_layout`].
 const PREFIX: u64 = super::super::owner_fixture::PREFIX_UNITS;
 
@@ -954,9 +966,11 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
 }
 
 /// Checkpoint-unit commands under a recovery I/O share of two units per ten ticks, whose bucket holds one unit of
-/// bulk room beside the suffix reserve: the write of a unit takes the bulk room as it is submitted, its read-back
-/// stays staged with no device submission for the five ticks the write's bytes take to drain, and each later command
-/// waits the same way, so the stage still verifies every unit with the bytes it staged.
+/// bulk room beside the suffix reserve: staging a unit's write charges nothing, the write takes the bulk room at
+/// the tick the device accepts it, its read-back stays staged with no device submission for the five ticks the
+/// write's bytes take to drain and reaches the device at the first tick after, and each later command waits the same
+/// way, so the stage still verifies every unit with the bytes it staged. Both charges of a unit fall in one window,
+/// so the peak is two units, and the window refused the read-back, so each unit saturates one window.
 #[test]
 fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     use super::super::checkpoint::PossiblyNamed;
@@ -996,14 +1010,32 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
             .expect("the unit command ends")
     };
     let _ = dev.volume.poll_storage(now, &mut Vec::with_capacity(16));
+    let unit_bytes = super::super::IO_UNIT as u64;
+    let (idle_submitted, idle_refused, idle_peak, idle_windows) = share_counts(&dev);
+    assert_eq!(
+        (idle_peak, idle_windows),
+        (0, 0),
+        "nothing charged the share before the first unit write"
+    );
     let mut refusals = 0;
     for unit in 0..stage.units().len() as u32 {
+        // Each earlier unit submitted its write and its read-back in one window, which it saturated.
+        let done = u64::from(unit);
+        let peak = if unit == 0 { 0 } else { 2 * unit_bytes };
+        let before = (idle_submitted + 2 * done, idle_refused, peak, done);
         dev.volume
             .stage_unit_write(&possible, &mut stage, unit)
             .unwrap();
+        assert_eq!(share_counts(&dev), before, "staging charges nothing");
         assert_eq!(
             finish_at(&mut dev, &mut stage, now),
             UnitDone::Written { slot, unit }
+        );
+        let written = (before.0 + 1, idle_refused, peak.max(unit_bytes), done);
+        assert_eq!(
+            share_counts(&dev),
+            written,
+            "the accepted unit write charged its bytes to the share"
         );
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         let submitted = dev.volume.report().metadata_submitted;
@@ -1018,12 +1050,30 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
                 (None, submitted),
                 "the read-back waits staged while the bucket holds the write's bytes"
             );
+            assert_eq!(
+                share_counts(&dev),
+                (written.0, idle_refused, written.2, done + 1),
+                "the waiting read-back is no device refusal and saturates the unit's one window"
+            );
             refusals += 1;
             now += 1;
         }
+        let drained = (written.0 + 1, idle_refused, 2 * unit_bytes, done + 1);
+        dev.control.tick(64);
+        let _ = dev.volume.poll_storage(now, &mut Vec::with_capacity(16));
+        assert_eq!(
+            share_counts(&dev),
+            drained,
+            "the read-back reaches the device at the tick the write's bytes drained and is charged there"
+        );
         assert_eq!(
             finish_at(&mut dev, &mut stage, now),
             UnitDone::Read { slot, unit }
+        );
+        assert_eq!(
+            share_counts(&dev),
+            drained,
+            "the window counts exactly the unit's two accepted commands"
         );
         now += 10;
         let _ = dev.volume.poll_storage(now, &mut Vec::with_capacity(16));
@@ -1081,6 +1131,81 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
         ),
         "{refusals} waiting polls in one saturated window per unit, which holds its write and read-back, and the \
          suffix block's window"
+    );
+}
+
+/// A unit write the device refuses as full returns its charge and stays staged with its buffer; the next tick
+/// offers it again, the device accepts it, and the share holds its bytes once.
+#[test]
+fn a_unit_write_the_device_refuses_as_full_is_refunded_and_charged_once_when_accepted() {
+    use super::super::checkpoint::PossiblyNamed;
+    use super::super::device::{RefusalReason, SubmitRefusal};
+    use super::super::volume_fixture::Device;
+    use super::checkpoint::UnitDone;
+    use super::journal_tests::published;
+
+    let storage = storage_for_layout(|volume| {
+        volume.metadata_commands = 2;
+        volume.recovery.io = super::super::recovery::HostShare {
+            bytes: 2 * super::super::IO_UNIT as u64,
+            interval: 10,
+            owners: 1,
+        };
+    });
+    let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
+    let mut dev = Device::new(&storage, &buffers);
+    published(&storage, &mut dev, 1..=3);
+    let mut possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        test_layout(),
+        None,
+    );
+    let entries = fifty();
+    let mut stage = staged_capture(&mut possible, 2, &entries).unwrap();
+    let slot = stage.slot();
+    let unit_bytes = super::super::IO_UNIT as u64;
+    // One disk tick and one volume poll at `now`.
+    let turn = |dev: &mut Device<'_, '_>, now: u64| {
+        dev.control.tick(64);
+        let _ = dev.volume.poll_storage(now, &mut Vec::with_capacity(16));
+    };
+    turn(&mut dev, 1_000);
+    let (submitted, refused, peak, windows) = share_counts(&dev);
+    assert_eq!(
+        (peak, windows),
+        (0, 0),
+        "nothing charged the share before the unit write"
+    );
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    dev.volume
+        .stage_unit_write(&possible, &mut stage, 0)
+        .unwrap();
+    turn(&mut dev, 1_000);
+    assert_eq!(
+        (dev.volume.take_unit_for(&mut stage), share_counts(&dev)),
+        (None, (submitted, refused + 1, 0, 0)),
+        "the refused write stays staged and its charge returned"
+    );
+    turn(&mut dev, 1_001);
+    assert_eq!(
+        share_counts(&dev),
+        (submitted + 1, refused + 1, unit_bytes, 0),
+        "the next tick's offer is accepted and charged"
+    );
+    let written = (0..100).find_map(|_| {
+        turn(&mut dev, 1_001);
+        dev.volume.take_unit_for(&mut stage)
+    });
+    assert_eq!(
+        (written, share_counts(&dev)),
+        (
+            Some(UnitDone::Written { slot, unit: 0 }),
+            (submitted + 1, refused + 1, unit_bytes, 0)
+        ),
+        "the write ends with its bytes charged once"
     );
 }
 

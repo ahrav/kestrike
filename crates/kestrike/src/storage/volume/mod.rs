@@ -34,6 +34,8 @@ mod activation_tests;
 mod ahead_tests;
 mod attach;
 #[cfg(test)]
+mod attach_charge_registrant_tests;
+#[cfg(test)]
 mod attach_gate_tests;
 mod authority;
 #[cfg(test)]
@@ -79,6 +81,8 @@ mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod lost_volume_tests;
+#[cfg(test)]
 mod lost_waiting_read_tests;
 mod metadata;
 #[cfg(test)]
@@ -107,6 +111,8 @@ mod readiness_tests;
 mod ready;
 #[cfg(kani)]
 mod ready_kani;
+#[cfg(test)]
+mod removed_slot_tests;
 mod report;
 #[cfg(test)]
 mod report_tests;
@@ -114,6 +120,8 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
 mod tick;
