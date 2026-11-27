@@ -973,6 +973,16 @@ pub(crate) use recovery::capture_trace::{CaptureOracle, CaptureTrace, TraceEvent
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::SlotLoad;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::checkpoint::{
+    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED,
+    PANIC as RECOVERY_PANIC, PER_WINDOW as RECOVERY_PER_WINDOW,
+    REPLAY_PANIC as RECOVERY_REPLAY_PANIC, ROOM_REFUSED as RECOVERY_ROOM_REFUSED,
+    SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
+    WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
+};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;

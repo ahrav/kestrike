@@ -2224,10 +2224,11 @@ fn play_within(
         .map_err(Stopped::Inadmissible)?;
     // A regressed read of the serving duties serves a version below one a client already read, and a read under
     // another namespace a record of another store instance, each a kill fault of the store that no episode carries;
-    // under `NamespaceUnserved` the read serves neither. The reconciler's aimed read is an episode of its own.
+    // under `NamespaceUnserved` at the duty cell, whose tenure the read addresses, the read serves neither. The
+    // reconciler's aimed read is an episode of its own.
     let regressed = match config.scenario {
         Scenario::PageRegressed | Scenario::RecordRegressed => true,
-        Scenario::RecordNamespace => !config.planted(Plant::NamespaceUnserved),
+        Scenario::RecordNamespace => !config.planted_at(Plant::NamespaceUnserved, hosts::DUTY_CELL),
         _ => false,
     };
     let kill = faults::Kind::Hostile(faults::Hostile::StoreKill);
@@ -2347,10 +2348,38 @@ impl Drop for IgnoredShare {
 /// helpers' `PARK`, the zone loop's `LOST_PROBERS_COUNTED`, the fencer's `KEEPS_COMMAND`, the write guard, the host
 /// agent and serving duties plants, the coverage plants `ACK_ON_UNKNOWN`, `UNBOUND_REPLIES` and `SHRINKS`, the
 /// recovery share's `IGNORE` and `NO_RESERVE`, the warm load's `HOLD_SKIPS_RESTORE`, `REFUSE_ABSENT`,
-/// `RETAIN_ABSENT` and `OVER_RESERVE`, and the suffix's `NO_QUEUE` and `FLOORLESS`.
+/// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
+/// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
+/// `ROOM_REFUSED`, `CHUNKS_REFUSED` and `SEAL_REFUSED`.
 fn refuse_armed_controls() {
     let plant = crate::storage::checkpoint::PLANT.with(std::cell::Cell::get);
     assert!(plant.is_none(), "checkpoint::PLANT is armed: {plant:?}");
+    let replay = crate::storage::DELTA_REPLAY_PLANT.with(std::cell::Cell::get);
+    assert!(replay.is_none(), "delta_replay::PLANT is armed: {replay:?}");
+    use crate::storage::{
+        RECOVERY_CHUNKS_REFUSED, RECOVERY_KEEP_SUPERSEDED, RECOVERY_PANIC, RECOVERY_PER_WINDOW,
+        RECOVERY_REPLAY_PANIC, RECOVERY_ROOM_REFUSED, RECOVERY_SEAL_REFUSED,
+        RECOVERY_SKIP_UNCLASSIFIED, RECOVERY_WINDOW_PANIC,
+    };
+    let jobs = [
+        ("PER_WINDOW", &RECOVERY_PER_WINDOW),
+        ("KEEP_SUPERSEDED", &RECOVERY_KEEP_SUPERSEDED),
+        ("SKIP_UNCLASSIFIED", &RECOVERY_SKIP_UNCLASSIFIED),
+        ("PANIC", &RECOVERY_PANIC),
+        ("WINDOW_PANIC", &RECOVERY_WINDOW_PANIC),
+        ("REPLAY_PANIC", &RECOVERY_REPLAY_PANIC),
+        ("ROOM_REFUSED", &RECOVERY_ROOM_REFUSED),
+        ("CHUNKS_REFUSED", &RECOVERY_CHUNKS_REFUSED),
+    ];
+    for (name, control) in jobs {
+        let armed = control.with(std::cell::Cell::get);
+        assert!(!armed, "the checkpoint jobs' {name} is armed: {armed}");
+    }
+    let seal = RECOVERY_SEAL_REFUSED.with(std::cell::Cell::get);
+    assert!(
+        seal.is_none(),
+        "the checkpoint jobs' SEAL_REFUSED is armed: {seal:?}"
+    );
     let parked = crate::storage::PARK_RECOVERY.with(std::cell::Cell::get);
     assert!(!parked, "the recovery helpers' PARK is armed: {parked}");
     let counted = crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED.with(std::cell::Cell::get);
@@ -2521,6 +2550,10 @@ struct Cell {
     /// incarnation ended with an exit that names a rerun; the activation retries from a later round while the record
     /// still names that volume active and that member's host owner.
     fresh_unread: Option<(u64, crate::failover::records::VolumeId, usize)>,
+    /// The count of the shard record's committed versions when the activation `fresh_unread` names last ended: at
+    /// its hold, or at the mark of an activation that holds nothing. The retry stands while every later version
+    /// names that member's host owner.
+    fresh_from: usize,
     /// Each host the loop's status first named in an enrollment of the shard, and whether the active volume held its
     /// live attach then.
     planned: Vec<(Host, bool)>,
@@ -2687,6 +2720,7 @@ impl Cell {
             wait_exits: Vec::new(),
             unmodeled_waits: Vec::new(),
             waiting: None,
+            fresh_from: 0,
             rerun_from: None,
             fenced: None,
             requested: Vec::new(),

@@ -1281,7 +1281,8 @@ pub(crate) struct HostLog {
     /// Takeover loads that started while another takeover load of the same member was in progress, so the round
     /// loop stepped both loads of that host in the same rounds.
     pub(crate) overlapped: u32,
-    /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation.
+    /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation, and the
+    /// due fresh activations that waited for one, each counted once in every pass of the host loop it waits.
     pub(crate) unslotted: u32,
     /// The reruns that ran no incarnation: a serving tenure's rerun whose host crashed while it was queued, one whose
     /// shard record named another owner or another tenure of its host when its turn came, whose cell served a
@@ -2147,7 +2148,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::Restarts => Vec::new(),
         Scenario::Forged => vec![(log.forged >= 1, FORGED)],
         Scenario::ReconcilerNamespace | Scenario::ReconcilerRegressed => {
-            // The aimed read was served, and the one withdrawn incarnation's tick named the alarm of that read's kind.
+            // The aimed read was served, the one withdrawn incarnation's tick named the alarm of that read's kind, and
+            // the actor's next incarnation opened a loop whose tick completed.
             use crate::failover::report::status::StoreAlarm;
             let alarm = match scenario {
                 Scenario::ReconcilerNamespace => StoreAlarm::Namespace,
@@ -2156,7 +2158,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             vec![
                 (recon.stale_reads == 1, RECONCILER_READ),
                 (
-                    recon.withdrawn_loops == 1 && recon.withdrawn_alarms == [alarm],
+                    recon.withdrawn_loops == 1
+                        && recon.withdrawn_alarms == [alarm]
+                        && matches!(recon.withdrawn_by[..], [(actor, ended)]
+                            if (recon.ticked.iter()).any(|&(by, later)| by == actor && later > ended)),
                     LOOP_WITHDRAWN,
                 ),
             ]
@@ -2246,8 +2251,22 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 (records.first()).and_then(|first| super::oracles::third_attach(versions, first));
             // The third attach's host is reclaimed whole: the loop's `End` step and an in-place `Ended` commit, the
             // owner's drop of the ended entry's pair, the loop's `Detach` and `ReleaseAttach` steps after the `End` in
-            // that order, and the commit that marks the entry `Gone`.
-            let reclaimed = third.is_some_and(|third| {
+            // that order, and the commit that marks the entry `Gone`. The commits are those of the seeded entry: the
+            // history the predicates read keeps, of the third host's entries and pairs, the seeded entry's alone.
+            let seeded = third.and_then(|third| Some((third, versions.first()?.1.live(third)?)));
+            let versions: Vec<(u64, records::VolumeRecord)> = (versions.iter())
+                .map(|(version, record)| {
+                    let mut record = record.clone();
+                    if let Some((third, seq)) = seeded {
+                        let other = |host: Host, attach: u32| host == third && attach != seq;
+                        record.events.retain(|event| !other(event.host, event.seq));
+                        record.pairs.retain(|pair| !other(pair.host, pair.attach));
+                    }
+                    (*version, record)
+                })
+                .collect();
+            let versions = versions.as_slice();
+            let reclaimed = seeded.is_some_and(|(third, _)| {
                 let phases = (recon.reclaims.iter())
                     .filter(|&&(of, _, host)| (of, host) == (shard, third.get()))
                     .map(|&(_, phase, _)| phase);
@@ -3649,7 +3668,7 @@ impl<'c> Fleet<'c> {
         Ok(())
     }
 
-    fn lose_host(
+    pub(super) fn lose_host(
         &mut self,
         live: &mut Live<'_>,
         member: usize,
@@ -3691,9 +3710,12 @@ impl<'c> Fleet<'c> {
                     *of == member && held.kind == crate::failover::report::RecoveryKind::Fresh
                 };
                 if cell.held.iter().any(held) {
-                    cell.fresh_unread = Some((round, cell.placement.volume, member));
                     fresh.push(at);
                 }
+            }
+            for &at in &fresh {
+                let volume = self.cells[at].placement.volume;
+                self.mark_fresh(at, (round, volume, member));
             }
             let stopped: Vec<usize> = (lost.iter().copied())
                 .filter(|at| !fresh.contains(at))
@@ -3939,10 +3961,19 @@ impl<'c> Fleet<'c> {
                 self.rerun(live, slots, (at, member, tenure, ended))?;
                 continue;
             }
-            if let Some(at) = self.fresh_due() {
+            // A due activation, a first one or a retry, waits for a free tenure slot of its owner, as a held
+            // process's rerun does. The first due activation whose owner has a free slot runs, and a pass of this
+            // loop in which none has one counts each due activation unslotted and keeps the loop open.
+            let fresh: Vec<usize> = self.fresh_dues().collect();
+            let slotted = fresh.iter().copied().find(|&at| {
+                let owner = self.member_of(self.record_now(at).owner);
+                owner.is_some_and(|owner| slots.free(owner))
+            });
+            if let Some(at) = slotted {
                 self.activate_fresh(live, slots, at)?;
                 continue;
             }
+            self.log.unslotted += fresh.len() as u32;
             if let Some(due) = self.next_return()? {
                 self.neighbour_gets(live);
                 self.restarting_return = true;
@@ -3971,6 +4002,7 @@ impl<'c> Fleet<'c> {
                 && !waits
                 && !self.refused_first()
                 && !self.fresh_first()
+                && fresh.is_empty()
                 && !self.double_win_due()
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
@@ -4173,7 +4205,7 @@ impl<'c> Fleet<'c> {
                 && record.active == volume
                 && self.member_of(record.owner) == Some(member);
             if fresh {
-                self.cells[at].fresh_unread = Some((ended, volume, member));
+                self.mark_fresh(at, (ended, volume, member));
                 continue;
             }
             self.refused.insert((at, member), (ended, true));
@@ -4305,9 +4337,9 @@ impl<'c> Fleet<'c> {
 
     /// Whether a fresh activation refused for the first time still waits for its retry's turn: a cell whose
     /// activation stays due (`Cell::fresh_unread`) outside [`Fleet::recurred`], while the record names the marker's
-    /// replacement active and its member, the cell's holder, owner, and that host runs, as [`Fleet::fresh_due`]
-    /// requires of a retry. The host loop runs that turn before it ends; a retry that is refused again, and a
-    /// marker the record no longer bears out, hold no run open.
+    /// replacement active and its member, the cell's holder, owner, as every version since the marker did, and that
+    /// host runs, as [`Fleet::fresh_due`] requires of a retry. The host loop runs that turn before it ends; a retry
+    /// that is refused again, and a marker the record no longer bears out, hold no run open.
     pub(super) fn fresh_first(&self) -> bool {
         (0..self.cells.len()).any(|at| {
             let cell = &self.cells[at];
@@ -4316,6 +4348,7 @@ impl<'c> Fleet<'c> {
                 record.active == volume
                     && member == cell.holder
                     && self.member_of(record.owner) == Some(member)
+                    && self.fresh_unbroken(at, member)
                     && !self.recurred.contains(&(at, member))
                     && self.hosts[member].up == Up::Running
             })

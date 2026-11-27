@@ -310,6 +310,11 @@ pub(crate) struct ReconLog {
     pub(crate) withdrawn_loops: u32,
     /// The store alarm the status of each such tick named, in the order the incarnations ended.
     pub(crate) withdrawn_alarms: Vec<crate::failover::report::status::StoreAlarm>,
+    /// The actor and the incarnation of each such loop, in the same order.
+    pub(crate) withdrawn_by: Vec<(usize, u32)>,
+    /// The actor and the incarnation of each loop whose tick completed. A pair of a withdrawn loop's actor at a later
+    /// incarnation is the operator's restart.
+    pub(crate) ticked: std::collections::BTreeSet<(usize, u32)>,
     pub(crate) incarnations: Vec<u32>,
     pub(crate) covered: std::collections::BTreeSet<u16>,
     pub(crate) reservations: u32,
@@ -1606,6 +1611,8 @@ impl Fleet<'_> {
             let zone_loop = actors[r].zone_loop.as_mut().expect("an open loop");
             zone_loop.tick(Ok(directory), &mut zones[at], now)
         };
+        let incarnation = self.reconcilers[r].incarnation;
+        self.recon.ticked.insert((r, incarnation));
         // The actor seals the tick's status part as the service shell does, before the plant and the actuation.
         let served = std::mem::take(&mut self.reconcilers[r].effects.borrow_mut().stale_served);
         self.recon.stale_reads += u32::from(served);
@@ -1619,6 +1626,7 @@ impl Fleet<'_> {
         if tick.part.store.alarm != crate::failover::report::status::StoreAlarm::Clear {
             self.recon.withdrawn_loops += 1;
             self.recon.withdrawn_alarms.push(tick.part.store.alarm);
+            self.recon.withdrawn_by.push((r, incarnation));
             self.drop_loop(r);
             return tick.survey;
         }
@@ -2162,7 +2170,7 @@ impl Fleet<'_> {
 
     /// Clears loop 0's read hook after its actuation, takes the slot-moved witness if that hook's write committed,
     /// and returns reconciler 1's loop from the race, which actuated its survey of the round.
-    fn raced_back(&mut self) {
+    pub(super) fn raced_back(&mut self) {
         if self.reconcilers.is_empty() {
             return;
         }

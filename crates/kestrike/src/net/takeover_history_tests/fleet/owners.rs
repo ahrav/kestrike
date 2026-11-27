@@ -1175,9 +1175,11 @@ impl Fleet<'_> {
             let of = self.topology.members[member];
             let counts = WaitCounts::default();
             let mut client = self.standby_client(member, &counts);
-            if let Some(read) = self.config.standby_extra_read(at) {
+            // A read cell outside the layout names no record, and the control plants nothing.
+            let extra = self.config.standby_extra_read(at);
+            if let Some(read) = extra.and_then(|read| self.cells.get(read)) {
                 self.planted = true;
-                let key = crate::storage::store::Key::Shard(self.cells[read].placement.shard);
+                let key = crate::storage::store::Key::Shard(read.placement.shard);
                 let _ = client.read::<crate::failover::records::ShardRecord>(key);
                 counts.returned.borrow_mut().clear();
             }

@@ -565,6 +565,8 @@ impl Fleet<'_> {
     /// Records that `member`'s incarnation for cell `at` held with `recovery`, started at this round on the host
     /// agents' clock, as one more recovery attempt of the member on the cell.
     /// Under `UnrefusedHold` the planted cell keeps no hold whose incarnation carries no refusal.
+    /// A hold of kind `Fresh` sets the boundary of the activation's retry (`Cell::fresh_from`) to the count of the
+    /// shard record's versions committed so far.
     pub(super) fn held(&mut self, at: usize, member: usize, recovery: Held) {
         if recovery.refusal.is_none() && self.config.planted_at(super::Plant::UnrefusedHold, at) {
             self.planted = true;
@@ -578,6 +580,9 @@ impl Fleet<'_> {
             self.cells[at].device_holds.insert(member);
         }
         let started_us = self.detector_now();
+        if recovery.kind == RecoveryKind::Fresh {
+            self.cells[at].fresh_from = self.cells[at].history(&self.store).len();
+        }
         let cell = &mut self.cells[at];
         let attempts = cell.attempt(member);
         cell.held.retain(|(of, _)| *of != member);
@@ -929,17 +934,24 @@ impl Fleet<'_> {
         self.cells[at].held.retain(|(of, _)| *of != holder);
     }
 
-    /// The cell whose record names a volume other than the one its cell runs, at `E = 0` with its owner running: a
-    /// flip made the replacement active and its owner has not activated. A cell whose fresh activation's role read
-    /// failed, or whose activation ended with an exit that names a rerun, in an earlier round is due again over its
-    /// installed replacement while the record's owner is the member that began the activation. That exit can follow
-    /// the activation's own bump, so the retry is due at any `E`, and its role read finds the record's current one.
+    /// The first cell whose record names a volume other than the one its cell runs, at `E = 0` with its owner
+    /// running: a flip made the replacement active and its owner has not activated. A cell whose fresh activation's
+    /// role read failed, or whose activation ended with an exit that names a rerun, in an earlier round is due again
+    /// over its installed replacement while the record's owner is the member that began the activation. That exit
+    /// can follow the activation's own bump, so the retry is due at any `E`, and its role read finds the record's
+    /// current one.
     pub(super) fn fresh_due(&self) -> Option<usize> {
+        self.fresh_dues().next()
+    }
+
+    /// Every cell whose fresh activation is due as [`Fleet::fresh_due`] describes, in cell order.
+    pub(super) fn fresh_dues(&self) -> impl Iterator<Item = usize> + '_ {
         let activated = self.volumes.cold.len() + self.volumes.fresh_refused.len();
-        if self.store.0.borrow().flips.len() <= activated {
-            return None;
-        }
-        (0..self.cells.len()).find(|&at| {
+        let flipped = self.store.0.borrow().flips.len() > activated;
+        (0..self.cells.len()).filter(move |&at| {
+            if !flipped {
+                return false;
+            }
             let record = self.record_now(at);
             let owner = self.member_of(record.owner);
             // An activation whose role read failed, or that ended with an exit that names a rerun, stays due over
@@ -955,7 +967,7 @@ impl Fleet<'_> {
 
     /// Whether cell `at`'s fresh activation retries over its installed replacement: its role read failed, or its
     /// incarnation ended with an exit that names a rerun, in an earlier round over the replacement that `record`
-    /// still names active, for the member `record` still names owner.
+    /// still names active, for the member `record` still names owner and every version committed since names.
     pub(super) fn fresh_retries(
         &self,
         at: usize,
@@ -965,7 +977,35 @@ impl Fleet<'_> {
             self.round > round
                 && record.active == volume
                 && self.member_of(record.owner) == Some(member)
+                && self.fresh_unbroken(at, member)
         })
+    }
+
+    /// Whether every version of cell `at`'s shard record committed since the boundary of its due fresh activation
+    /// ([`Fleet::mark_fresh`]) names `member`'s host owner.
+    pub(super) fn fresh_unbroken(&self, at: usize, member: usize) -> bool {
+        let host = self.topology.members[member].host;
+        let cell = &self.cells[at];
+        let history = cell.history(&self.store);
+        (history.iter().skip(cell.fresh_from)).all(|version| version.owner == host)
+    }
+
+    /// Marks cell `at`'s fresh activation due again from a later round than `round`, over `volume`, for `member`. The
+    /// mark of an activation whose hold stands keeps the boundary of that hold ([`Fleet::held`]); any other mark sets
+    /// the boundary to the count of the shard record's versions committed so far.
+    pub(super) fn mark_fresh(
+        &mut self,
+        at: usize,
+        marker: (u64, crate::failover::records::VolumeId, usize),
+    ) {
+        let versions = self.cells[at].history(&self.store).len();
+        let cell = &mut self.cells[at];
+        let fresh =
+            |(of, held): &(usize, Held)| *of == marker.2 && held.kind == RecoveryKind::Fresh;
+        if !cell.held.iter().any(fresh) {
+            cell.fresh_from = versions;
+        }
+        cell.fresh_unread = Some(marker);
     }
 
     /// The owner's fresh activation on cell `at`'s replacement volume: the cell moves to the replacement's blank
@@ -1079,7 +1119,7 @@ impl Fleet<'_> {
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Rerun(_), refusal) => {
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
-                self.cells[at].fresh_unread = Some((self.round, record.active, member));
+                self.mark_fresh(at, (self.round, record.active, member));
                 return Ok(());
             }
             super::owners::Incarnation::Ended(exit, refusal) => {
@@ -1098,7 +1138,7 @@ impl Fleet<'_> {
             super::owners::Incarnation::Unread(error) => {
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(format!("{error:?}"), false);
-                self.cells[at].fresh_unread = Some((self.round, record.active, member));
+                self.mark_fresh(at, (self.round, record.active, member));
                 return Ok(());
             }
         };
