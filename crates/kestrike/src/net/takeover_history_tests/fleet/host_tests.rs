@@ -1670,6 +1670,35 @@ fn a_cycles_shape_admits_two_reconcilers_a_zone_and_its_faults_name_one() {
     assert_eq!(named, BTreeSet::from([1, 2, 3, 4]));
 }
 
+/// The drawn cycles on two reconcilers a zone run the large layout with two reconcilers a zone and draw every kind
+/// of [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN) but the reconciler crash, which the row's reconciler witness
+/// (`Reconciled`) does not judge: the script of each of the row's roots holds no reconciler crash.
+#[test]
+fn the_two_reconciler_row_draws_every_drawn_kind_but_the_reconciler_crash() {
+    use super::cycles::{Kind, Kinds, RECONCILER_ROOTS, reconciled_config};
+    use super::topology::Topology;
+    for root in RECONCILER_ROOTS {
+        let config = reconciled_config(root);
+        assert_eq!(config.shape.reconcilers, 2, "root {root}");
+        for kind in Kind::ALL {
+            let expected = Kinds::DRAWN.contains(kind) && kind != Kind::ReconcilerCrash;
+            assert_eq!(
+                config.drawn.contains(kind),
+                expected,
+                "{} on root {root}",
+                kind.name()
+            );
+        }
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
+        let of = (&topology, config.shape.reconcilers);
+        let (_, rounds) =
+            super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
+        let crashes = (rounds.iter()).filter(|(kind, _)| *kind == Kind::ReconcilerCrash);
+        assert_eq!(crashes.count(), 0, "root {root}: {rounds:?}");
+    }
+}
+
 /// A host scenario's owners each acknowledge an INVALIDATE of object 1, so a shape of one object leaves a GET
 /// draw no object and is refused before any draw. The same shape runs when the scenario draws no GET.
 #[test]
@@ -3928,7 +3957,7 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
     let hands_over = |kind: Kind| {
         matches!(
             kind,
-            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
+            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown | Kind::RestartUnknown
         )
     };
     let time = |episode: &Episode| match episode.trigger {
@@ -3993,11 +4022,11 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
     }
 }
 
-/// Every kind outside [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN) other than the composed kinds draws one
-/// episode at its round's first round: a reconciler crash of its zone's reconciler with no heal, a delay of one
-/// round on the links between its host and every other host, healed after `LINK_ROUNDS`, and a window of device errors
-/// on its cell's volume, healed after `ERROR_ROUNDS`. A kind with no expectation
-/// here fails the test, and each kind is judged on at least one root of 64.
+/// The reconciler crash, a kind of [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN), and every kind outside that set
+/// other than the composed kinds draw one episode at its round's first round: a reconciler crash of its zone's
+/// reconciler with no heal, a delay of one round on the links between its host and every other host, healed after
+/// `LINK_ROUNDS`, and a window of device errors on its cell's volume, healed after `ERROR_ROUNDS`. A kind with no
+/// expectation here fails the test, and each kind is judged on at least one root of 64.
 #[test]
 fn each_held_out_standalone_kind_draws_its_one_episode() {
     use super::cycles::{FIRST_ROUND, Kind, Kinds, LINK_ROUNDS, SPAN_ROUNDS};
@@ -4005,8 +4034,9 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
     let composed = [Kind::RestartOutage, Kind::RestartUnknown, Kind::LossUnknown];
     let held_out = (Kind::ALL.into_iter())
         .filter(|kind| !Kinds::DRAWN.contains(*kind) && !composed.contains(kind));
+    let standalone = std::iter::once(Kind::ReconcilerCrash).chain(held_out);
     let mut kinds = 0;
-    for kind in held_out {
+    for kind in standalone {
         kinds += 1;
         let mut judged = 0;
         for root in 1..=64 {
@@ -4110,7 +4140,7 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
     let hands_over = |kind: Kind| {
         matches!(
             kind,
-            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown
+            Kind::Loss | Kind::Pause | Kind::Isolation | Kind::LossUnknown | Kind::RestartUnknown
         )
     };
     for composed in [Kind::RestartOutage, Kind::RestartUnknown] {
@@ -4122,7 +4152,10 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
             let drawn = Kinds::DRAWN.with(composed);
             let (_, rounds) =
                 super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
-            let boot_roles = rounds.iter().take_while(|(kind, _)| !hands_over(*kind));
+            // The rounds up to the first that hands a host's shards over, that round included, find every shard on
+            // its boot owner.
+            let handed = rounds.iter().position(|(kind, _)| hands_over(*kind));
+            let boot_roles = rounds[..handed.map_or(rounds.len(), |at| at + 1)].iter();
             for &(_, target) in boot_roles.filter(|(kind, _)| *kind == composed) {
                 judged += 1;
                 let mut owners = topology.placements.iter().map(|p| p.owner as u64);

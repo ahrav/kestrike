@@ -437,14 +437,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_67_
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 51, 52, 53,
             54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100, 101, 102, 103,
             104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49, 60, 61, 62, 63,
-            64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87
+            64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 79);
+    assert_eq!(identities.len(), 80);
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn the_identity_changes_with_every_field_of_a_configuration() {
             let cell = super::reconcile::CrashCell::all()[1];
             c.scenario = hosts::Scenario::Crash(cell);
         },
-        |c| c.drawn = c.drawn.with(super::cycles::Kind::RestartUnknown),
+        |c| c.drawn = c.drawn.with(super::cycles::Kind::LinkDelay),
     ];
     let mut identities = BTreeSet::from([base.identity()]);
     for edit in edits {
@@ -2504,9 +2504,9 @@ fn the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots() {
 }
 
 /// The delay row's draw (`cycles::delayed_discovery`) is `Kinds::DRAWN` with the link delay on roots 1 to 4: the
-/// eleven kinds, the link drop, the volume impairment, the link delay and the volume loss. The row's credit judges
-/// a drawn loss and its release on those roots, so a change of `Kinds::DRAWN` or of the roots that moves the row's
-/// draw off this set fails here.
+/// eleven kinds, the link drop, the volume impairment, the link delay, the volume loss, the reconciler crash and the
+/// restart with an unknown bump reply. The row's credit judges a drawn loss and its release on those roots, so a
+/// change of `Kinds::DRAWN` or of the roots that moves the row's draw off this set fails here.
 #[test]
 fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
     use super::cycles::{DELAY_ROOTS, Kind, Kinds};
@@ -2514,7 +2514,9 @@ fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
         .with(Kind::LinkDrop)
         .with(Kind::VolumeImpair)
         .with(Kind::LinkDelay)
-        .with(Kind::VolumeLoss);
+        .with(Kind::VolumeLoss)
+        .with(Kind::ReconcilerCrash)
+        .with(Kind::RestartUnknown);
     assert_eq!(Kinds::DRAWN.with(Kind::LinkDelay), set);
     assert_eq!(DELAY_ROOTS, 1..=4);
 }

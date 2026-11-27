@@ -508,23 +508,26 @@ INVALIDATE. The crash-window census reads each crash's window from the
 production owners it drops and requires both of its host-loss sites
 covered over the eight roots. The draw holds the kinds `cycles::Kinds::DRAWN`
 names. A kind held out of it runs only when a configuration names it: a fast
-test draws each such kind and asserts its episodes, and the frozen
-open-finding case names an explicit set of kinds of its own, so a kind that
-joins the draw leaves the frozen tape as it is. The drawn set plus the link
+test draws each such kind and asserts its episodes, and a case pinned to a
+root, such as the held restart's standby takeover on `large` root 6, names an
+explicit set of kinds of its own, so a kind that joins the draw leaves the
+pinned tape as it is. The drawn set plus the link
 delay runs on roots 1 to 4 as the `long-run` row `fleet-cycles-delay`: each
 run that drew delays is credited when each delay held a pair of hosts
 delayed for 40 host rounds or more, counted apart, and a message was sent
 under one, and a run that drew none delayed neither a round nor a message;
 under a link delay the untouched-shards check can read unrun, so that row
-witnesses no pass of it. Two more rows of the lane run the drawn set with
-one change each: `fleet-cycles-errors` adds a window of device errors on
+witnesses no pass of it. Two more rows of the lane run a set of their own:
+`fleet-cycles-errors` adds a window of device errors to the drawn set on
 roots 1 to 4, where a run that drew windows is credited with one failed
 device command at least and the row with one window and one failed command
-over its roots; and `fleet-cycles-reconcilers` runs two reconcilers a zone
+over its roots; and `fleet-cycles-reconcilers` runs the drawn set less the
+reconciler crash (`cycles::reconciled_config`) on two reconcilers a zone
 on roots 1 and 2, each run credited with every reconciler ticking and each
 drawn reconciler fault's window naming the drawn reconciler alone while its
 zone's other reconciler ticks inside it, an outage stopping a request of
-the named one and none of its peer's. A set row's judge
+the named one and none of its peer's; the row's witness reads store
+windows, and a crash opens none. A set row's judge
 (`judge_fleet_cycle_set`) blocks the row when a line of its prefix is
 neither a root line in the form nor its one closing line, when a root
 breaks the set's rule or draws more faults than a run has rounds, or when

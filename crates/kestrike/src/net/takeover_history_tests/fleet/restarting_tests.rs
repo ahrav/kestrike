@@ -3331,36 +3331,57 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
     ));
 }
 
-/// The open finding frozen from the drawn cycles: on `large` root 6, under [`Kinds::ELEVEN`] and a restart with an
-/// unknown reply to the shard-record write of the first shard the host restarts, shard 6's restart incarnation ends
-/// held on its attempt bump (`RecoveryCheck::Bump`), nothing runs the restart again (`refused-reruns 0`), and the
-/// shard stays dark with no blocker the reconciler names for it at the settle bound, so fleet oracle F5 refuses the
-/// run by its name. The case pins the fleet as it runs.
+/// On `large` root 6, under [`Kinds::ELEVEN`] and a restart with an unknown reply to the shard-record write of the
+/// first shard the host restarts, H1003's restart of shard 6 holds on its attempt bump (`RecoveryCheck::Bump`) after
+/// the bump committed, which leaves the record one attempt above the boot tenure's. The fleet runs no rerun of the
+/// held restart (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby,
+/// takes shard 6 over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5
+/// passes with every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no
+/// takeover commits, the record stays at the bumped attempt, and F5 fails the run at shard 6 by its name.
 #[test]
-#[ignore = "the campaign's open finding of a held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
-fn open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fails_f5() {
+#[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
+fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
     use super::cycles::{Kind, Kinds};
     let config = Config {
         drawn: Kinds::ELEVEN.with(Kind::RestartUnknown),
         ..Config::large(6)
     };
+    let shard_6 = |report: &Report| {
+        let mut shards = report.shards.iter();
+        let shard = shards.find(|shard| shard.placement.shard.get() == 6);
+        shard.expect("shard 6").clone()
+    };
+    let tenures = |shard: &ShardReport| -> Vec<(u64, u64)> {
+        let activated = shard.activated.iter();
+        activated
+            .map(|(tenure, host)| (tenure.a, host.get()))
+            .collect()
+    };
     let report = run(&config).expect("a run inside the limits");
-    let shard = report
-        .shards
-        .iter()
-        .find(|shard| shard.placement.shard.get() == 6)
-        .expect("shard 6");
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert_eq!(report.verdicts.settles, Verdict::Pass);
+    assert_eq!(report.hosts.refused_reruns, 0);
+    let shard = shard_6(&report);
     assert!(
         shard.blockers.iter().any(|blocker| blocker == "Bump"),
         "{:?}",
         shard.blockers
     );
-    assert_eq!(report.hosts.refused_reruns, 0);
+    assert_eq!(shard.standby.get(), 1006);
+    // The boot tenure at attempt 5 on H1003, then H1006's takeover from the bumped attempt 6 to attempt 7.
+    assert_eq!(tenures(&shard), [(10, 1003), (14, 1006)]);
+    assert_eq!(shard.attempts, 7);
+
+    let planted = run(&config.hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
+    assert!(planted.planted);
     assert_eq!(
-        report.verdicts.settles,
+        planted.verdicts.settles,
         Verdict::Fail(oracles::UNSETTLED, "shard 6".to_owned()),
         "{}",
-        report.summary()
+        planted.summary()
     );
-    println!("fleet: scheduled open-finding unknown-bump root 6: pass");
+    let shard = shard_6(&planted);
+    assert_eq!(tenures(&shard), [(10, 1003)]);
+    assert_eq!(shard.attempts, 6);
+    println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");
 }

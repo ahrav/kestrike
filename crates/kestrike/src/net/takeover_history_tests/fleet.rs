@@ -147,6 +147,8 @@ mod planned_handoff_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
+mod rerun_tests;
+#[cfg(test)]
 mod restarting_tests;
 #[cfg(test)]
 mod serving_tests;
@@ -446,10 +448,14 @@ pub(crate) enum Plant {
     /// A window of device errors is in force and the device double fails no command. The plant ignores the profile's
     /// index.
     ErrorsWithheld,
+    /// A restart that ends with no tenure after its bump moved the shard record, a bump whose reply is unknown and
+    /// that committed, leaves the zone's hosts on the record they read before it: no host reads the moved record
+    /// until another write the host loop makes. The plant ignores the profile's index.
+    UnreadBump,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 78] = [
+    pub(crate) const ALL: [Self; 79] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -528,6 +534,7 @@ impl Plant {
         Self::LeftoverEnd,
         Self::ReturnPairDrop,
         Self::ErrorsWithheld,
+        Self::UnreadBump,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -611,6 +618,7 @@ impl Plant {
             Self::LeftoverEnd => 85,
             Self::ReturnPairDrop => 86,
             Self::ErrorsWithheld => 87,
+            Self::UnreadBump => 88,
         }
     }
 }
@@ -1355,7 +1363,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v56-kinds-3";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v57-reruns-66";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -153,10 +153,10 @@ def fleet_scenario_line(key):
 # The fault kinds the fleet's drawn cycles compose, as the long-run case names them.
 FLEET_CYCLE_KINDS = ("host-restart", "host-loss", "host-pause", "host-isolation", "device-stall", "reconciler-store-outage",
                      "reconciler-store-latency", "duty-store-outage", "duty-store-latency", "control-plane-outage", "zone-loss",
-                     "link-drop", "volume-impaired", "volume-loss-released")
+                     "host-restart-unknown-reply", "reconciler-crash", "link-drop", "volume-impaired", "volume-loss-released")
 # The fault kinds the fleet's drawn cycles compose, as the long-run case names them, with their counts over the eight roots;
 # they sum to one kind a round, 16 rounds a root.
-FLEET_CYCLE_COUNTS = (10, 12, 5, 8, 12, 12, 10, 8, 10, 8, 8, 12, 12, 1)
+FLEET_CYCLE_COUNTS = (10, 12, 5, 8, 12, 6, 10, 8, 10, 8, 8, 4, 4, 10, 12, 1)
 
 
 def fleet_row(inventory, name):
@@ -414,7 +414,7 @@ ROW_LINES = {
         *(f"fleet: scheduled zone-rule {check} root 1: pass"
           for check in ("paused", "control role-end", "control pair-drop", "control detach", "control listing-withheld",
                         "control detach-withheld")),
-        "fleet: scheduled open-finding unknown-bump root 6: pass",
+        "fleet: scheduled unknown-bump standby-takeover root 6: pass",
         "fleet: scheduled sweeps credit-and-refusals root 1: pass",
         "fleet: scheduled cycles control errors-withheld root 1: pass",
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"

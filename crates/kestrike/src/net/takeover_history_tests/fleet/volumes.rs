@@ -733,6 +733,19 @@ impl Fleet<'_> {
                 return Ok(Restarted::Deposed { check, attempts });
             }
             super::owners::Incarnation::Ended(exit, refusal) => {
+                // A bump whose reply was unknown may have committed. The drawn cycles release such a hold by the
+                // named standby's takeover: the zone's running hosts read a record the incarnation moved, so each
+                // agent's nomination names the record's current tenure. A restart cell releases its hold by its
+                // script's later restart, and its judgment admits no tenure of the cell's shard but that restart's
+                // (`oracles::RESTART_MINTED`): its hosts keep the record they read before the bump, so a standby's
+                // nomination names the earlier attempt and no takeover commits.
+                let cycles = self.config.scenario == super::hosts::Scenario::Cycles;
+                if cycles && self.record_now(at) != before {
+                    match self.config.planted(super::Plant::UnreadBump) {
+                        true => self.planted = true,
+                        false => self.reread_hosts(at),
+                    }
+                }
                 // A parking exit keeps the process running with its tenure slot.
                 let parks = exit.parks() && before.owner == of.host;
                 if parks && self.config.planted_at(super::Plant::ParkedCommand, at) {

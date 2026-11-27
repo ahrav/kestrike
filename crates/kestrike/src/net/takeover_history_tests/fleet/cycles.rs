@@ -185,12 +185,12 @@ impl Kind {
 }
 
 /// The kinds the drawn cycles may draw, a set over [`Kind::code`]. [`Kinds::DRAWN`] holds the eleven kinds of
-/// [`Kinds::ELEVEN`], the link drop, the timed impairment and the released volume loss. The composed kinds and the
-/// reconciler crash each join it once the finding of their first runs is classed and repaired, and the link delay runs
-/// in a set of its own ([`delayed_discovery`]), since its delayed rounds move the windows the untouched-shards check
-/// needs, as does the window of device errors ([`errored_discovery`]), with which no root of the drawn cycles' eight
-/// passed that check. A frozen case names an explicit set of its own, so a kind that joins `DRAWN` leaves its tape as
-/// it is.
+/// [`Kinds::ELEVEN`], the link drop, the timed impairment, the released volume loss, the reconciler crash and the
+/// restart with an unknown bump reply. The other two composed kinds each join it once the finding of their first runs
+/// is classed and repaired, and the link delay runs in a set of its own ([`delayed_discovery`]), since its delayed
+/// rounds move the windows the untouched-shards check needs, as does the window of device errors
+/// ([`errored_discovery`]), with which no root of the drawn cycles' eight passed that check. A case pinned to a root
+/// names an explicit set of its own, so a kind that joins `DRAWN` leaves its tape as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kinds(u32);
 
@@ -198,13 +198,21 @@ impl Kinds {
     pub(crate) const DRAWN: Self = Self::ELEVEN
         .with(Kind::LinkDrop)
         .with(Kind::VolumeImpair)
-        .with(Kind::VolumeLoss);
-    /// The kinds of codes 1 to 11, the set the frozen open-finding case draws from.
+        .with(Kind::VolumeLoss)
+        .with(Kind::ReconcilerCrash)
+        .with(Kind::RestartUnknown);
+    /// The kinds of codes 1 to 11, the set the pinned cases of a restart held on an unknown bump reply draw from with
+    /// that kind.
     pub(crate) const ELEVEN: Self = Self(0b0111_1111_1111);
 
     /// The set with `kind` added.
     pub(crate) const fn with(self, kind: Kind) -> Self {
         Self(self.0 | 1 << (kind.code() - 1))
+    }
+
+    /// The set with `kind` removed.
+    pub(crate) const fn without(self, kind: Kind) -> Self {
+        Self(self.0 & !(1 << (kind.code() - 1)))
     }
 
     pub(crate) const fn contains(self, kind: Kind) -> bool {
@@ -242,12 +250,22 @@ pub(crate) fn objects() -> u8 {
 
 /// The draw's model of each host's free tenure slots after boot, with [`RERUN_SLOTS`] per host held out of the draw
 /// for reruns: a restart or a zone's return charges each shard the host holds, a loss, pause or isolation charges
-/// each taking standby, and a brief stall charges the shard's modeled owner. `lose`, `restart` and the stall debit
-/// take a target that `targets` admitted. The ledger and the draw order are part of what `IDENTITY_TAG` stands for.
+/// each taking standby, and a brief stall charges the shard's modeled owner. A restart whose bump reply is unknown
+/// charges both of its outcomes: the host's restart, and a takeover of each shard the host holds by that shard's
+/// standby, since a held restart reads the whole host unhealthy to its standbys. The model names each such shard's
+/// standby its owner and keeps the restarted host as a possible one (`shadow`): a later restart of that host charges
+/// the shard too, and later losses, pauses, isolations and stalls go to other hosts and shards. `lose`, `restart`
+/// and the stall debit take a target that `targets` admitted. The ledger and the draw order are part of what `IDENTITY_TAG` stands for.
 struct Ledger {
     owner: Vec<usize>,
     standby: Vec<Option<usize>>,
     slots: Vec<usize>,
+    /// The shards of each host whose owner the model moved to their standby on an unknown restart reply, by host.
+    shadow: Vec<usize>,
+    /// The shards whose owner an unknown restart reply left uncertain.
+    uncertain: Vec<bool>,
+    /// The hosts that took a shard over in the model of an unknown restart reply.
+    takers: BTreeSet<usize>,
     /// Whether the script holds a zone loss: a run draws at most one.
     zone_lost: bool,
     /// The zones whose control-plane outage the script holds: a run draws at most one a zone, the count
@@ -279,10 +297,14 @@ impl Ledger {
         for &member in &owner {
             slots[member] -= 1;
         }
+        let (hosts, shards) = (slots.len(), owner.len());
         Self {
             owner,
             standby,
             slots,
+            shadow: vec![0; hosts],
+            uncertain: vec![false; shards],
+            takers: BTreeSet::new(),
             zone_lost: false,
             planes: BTreeSet::new(),
             volume_lost: false,
@@ -302,12 +324,25 @@ impl Ledger {
         self.owner.iter().filter(|&&of| of == member).count()
     }
 
+    /// The shards a restart of `member` may hold: those the model names it owner of and its shadow shards.
+    fn restarted(&self, member: usize) -> usize {
+        self.held(member) + self.shadow[member]
+    }
+
+    /// Whether an unknown restart reply left `member`'s shards, or shards it took, of uncertain owner.
+    fn uncertain_host(&self, member: usize) -> bool {
+        self.shadow[member] > 0 || self.takers.contains(&member)
+    }
+
     fn restartable(&self, member: usize) -> bool {
-        self.slots[member] >= self.held(member)
+        self.slots[member] >= self.restarted(member)
     }
 
     /// Whether each shard `member` owns has a standby on another host, with a free slot for every shard it takes.
     fn hands_over(&self, member: usize) -> bool {
+        if self.uncertain_host(member) {
+            return false;
+        }
         let mut takers: BTreeMap<usize, usize> = BTreeMap::new();
         for (at, &owner) in self.owner.iter().enumerate() {
             if owner != member {
@@ -337,7 +372,23 @@ impl Ledger {
 
     fn restart(&mut self, member: usize) {
         self.move_held(member);
-        self.slots[member] -= self.held(member);
+        self.slots[member] -= self.restarted(member);
+    }
+
+    /// The takeover of each shard `member` holds by its standby after `member`'s restart held on an unknown bump
+    /// reply: the standby takes a slot and the model's owner, and `member` keeps the shard as a shadow.
+    fn hand_over_held(&mut self, member: usize) {
+        for at in 0..self.owner.len() {
+            if self.owner[at] != member {
+                continue;
+            }
+            let taker = self.standby[at].take().expect("a known standby");
+            self.owner[at] = taker;
+            self.slots[taker] -= 1;
+            self.shadow[member] += 1;
+            self.uncertain[at] = true;
+            self.takers.insert(taker);
+        }
     }
 
     /// The standby that takes `member`'s first owned shard over, the host a [`Kind::LossUnknown`] arms.
@@ -394,8 +445,13 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|&m| ledger.restartable(m))
             .map(|m| m as u64)
             .collect(),
-        Kind::RestartOutage | Kind::RestartUnknown => members
+        Kind::RestartOutage => members
             .filter(|&m| ledger.held(m) > 0 && ledger.restartable(m))
+            .map(|m| m as u64)
+            .collect(),
+        // An unknown bump reply holds the restart, and the held host's standbys may take its shards over.
+        Kind::RestartUnknown => members
+            .filter(|&m| ledger.held(m) > 0 && ledger.hands_over(m) && ledger.restartable(m))
             .map(|m| m as u64)
             .collect(),
         // An unknown takeover reply may leave the lost host the owner, so its return restarts its shards.
@@ -408,7 +464,7 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .map(|m| m as u64)
             .collect(),
         Kind::Stall | Kind::DeviceError => (0..ledger.owner.len())
-            .filter(|&at| ledger.slots[ledger.owner[at]] >= 1)
+            .filter(|&at| !ledger.uncertain[at] && ledger.slots[ledger.owner[at]] >= 1)
             .map(|at| at as u64)
             .collect(),
         Kind::ZoneLoss if ledger.zone_lost => Vec::new(),
@@ -442,6 +498,7 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
                 ledger.slots[ledger.owner[at]] >= 1
                     && standby.is_some_and(|standby| ledger.slots[standby] >= 1)
                     && !ledger.moved.contains(&at)
+                    && !ledger.uncertain[at]
                     && beside(topology, at).is_some()
             })
             .map(|at| at as u64)
@@ -630,8 +687,10 @@ pub(super) fn draw(
         };
         let taker = ledger.taker(target as usize).unwrap_or_default();
         match kind {
-            Kind::Restart | Kind::RestartOutage | Kind::RestartUnknown => {
-                ledger.restart(target as usize)
+            Kind::Restart | Kind::RestartOutage => ledger.restart(target as usize),
+            Kind::RestartUnknown => {
+                ledger.restart(target as usize);
+                ledger.hand_over_held(target as usize)
             }
             // An error window can end the tenure at an exit whose rerun takes a slot of the owner.
             Kind::Stall | Kind::DeviceError => {
@@ -1676,7 +1735,19 @@ impl Reconciled {
     }
 }
 
-/// Runs the drawn cycles of `Config::large` with [`Kinds::DRAWN`] on two reconcilers a zone on each of `roots`: each
+/// The configuration of the drawn cycles on two reconcilers a zone for `root`: `Config::large` with two reconcilers
+/// a zone and [`Kinds::DRAWN`] less the reconciler crash, since [`Reconciled`] judges a drawn reconciler fault by its
+/// store window and a crash opens none.
+pub(crate) fn reconciled_config(root: u64) -> Config {
+    let mut config = Config {
+        drawn: Kinds::DRAWN.without(Kind::ReconcilerCrash),
+        ..Config::large(root)
+    };
+    config.shape.reconcilers = 2;
+    config
+}
+
+/// Runs the drawn cycles of [`reconciled_config`] on each of `roots`: each
 /// run must end with credit pass beside an equal replay, every reconciler of the four must have ticked, and each
 /// drawn reconciler fault must have reached the one reconciler it names while the other reconciler of its zone ticked
 /// ([`Reconciled::complete`]). Returns one line a run and a closing line with the reconcilers that ticked and the
@@ -1693,8 +1764,7 @@ pub(crate) fn reconciled_discovery(
     let (mut lines, mut failed) = (Vec::new(), Vec::new());
     let (mut runs, mut faults) = (0, 0);
     for root in roots {
-        let mut config = Config::large(root);
-        config.shape.reconcilers = 2;
+        let config = reconciled_config(root);
         let shape = config.shape;
         let report = match credited_run(config) {
             Ok(report) => report,

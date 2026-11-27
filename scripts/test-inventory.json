@@ -907,7 +907,7 @@
             "net::takeover_history_tests::fleet::zone_tests::control_a_detach_request_into_a_down_zone_fails_the_zone_rule",
             "net::takeover_history_tests::fleet::zone_tests::control_duties_with_no_listing_fail_the_pair_drop_witness",
             "net::takeover_history_tests::fleet::zone_tests::control_a_loop_that_withholds_its_detaches_fails_the_detach_witness",
-            "net::takeover_history_tests::fleet::restarting_tests::open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fails_f5",
+            "net::takeover_history_tests::fleet::restarting_tests::a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt",
             "net::takeover_history_tests::fleet::tests::the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay",
             "net::takeover_history_tests::fleet::tests::control_a_withheld_error_window_fails_the_device_error_witness"
           ],
@@ -1111,7 +1111,7 @@
             "zone-rule control detach root 1",
             "zone-rule control listing-withheld root 1",
             "zone-rule control detach-withheld root 1",
-            "open-finding unknown-bump root 6",
+            "unknown-bump standby-takeover root 6",
             "sweeps credit-and-refusals root 1",
             "cycles control errors-withheld root 1",
             "alarms-host-loss root 1",
@@ -3387,7 +3387,7 @@
           ],
           "witnesses": [
             "^fleet: cycles census: covered 2 gap 0 undecided 8 not-required 30; gaps \\[\\]$",
-            "^fleet: cycles composed: host-restart [1-9][0-9]*, host-loss [1-9][0-9]*, host-pause [1-9][0-9]*, host-isolation [1-9][0-9]*, device-stall [1-9][0-9]*, reconciler-store-outage [1-9][0-9]*, reconciler-store-latency [1-9][0-9]*, duty-store-outage [1-9][0-9]*, duty-store-latency [1-9][0-9]*, control-plane-outage [1-9][0-9]*, zone-loss [1-9][0-9]*, link-drop [1-9][0-9]*, volume-impaired [1-9][0-9]*, volume-loss-released [1-9][0-9]*$",
+            "^fleet: cycles composed: host-restart [1-9][0-9]*, host-loss [1-9][0-9]*, host-pause [1-9][0-9]*, host-isolation [1-9][0-9]*, device-stall [1-9][0-9]*, reconciler-store-outage [1-9][0-9]*, reconciler-store-latency [1-9][0-9]*, duty-store-outage [1-9][0-9]*, duty-store-latency [1-9][0-9]*, control-plane-outage [1-9][0-9]*, zone-loss [1-9][0-9]*, host-restart-unknown-reply [1-9][0-9]*, reconciler-crash [1-9][0-9]*, link-drop [1-9][0-9]*, volume-impaired [1-9][0-9]*, volume-loss-released [1-9][0-9]*$",
             "^fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples [1-9][0-9]* conserved; crashes [1-9][0-9]*; owner changes [1-9][0-9]*; untouched shards passed in [1-8] runs; boundary controls failed by name$"
           ]
         },
