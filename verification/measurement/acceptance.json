@@ -14,7 +14,7 @@
   "frame": {"version": 3, "sha256": "95e17f2df7733b023e441602fece4ec742521864c53a7d386ca46fd11e19d2b3"},
   "statistics": {"version": 2, "sha256": "f63dd09e006737a43da7dfe66cb7f011b23dd3df32bcd6e21b90ec135279bf64"},
   "policy": {"version": 3, "sha256": "4beb2ac53945e9a7250af18bd126ded4090cd89033d68a2bf0168c0538b04895"},
-  "sizing": "ec24fa76afebdf2a735fba031de464a19f743c5e575aa112d509213440e7a633"
+  "sizing": "978ea22e350947ed799da206506c94a514545767e41d7b91b700f5313e7e834f"
  },
  "columns": {
   "safety": {

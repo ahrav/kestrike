@@ -15,8 +15,13 @@
 //! Invariants owned by this module:
 //!
 //! - READ-ONLY-PREFIX: the warm bootstrap's device commands are the slot reader's reads, each inside the records
-//!   layout's units; it stages no probe or root write and reads no unit 0, so the prefix and the
-//!   predecessor's recovery evidence stay as they were through every outcome of the attempt.
+//!   layout's slots or delta region; it stages no probe or root write and reads no unit of the root area or the
+//!   activation unit, so the prefix and the predecessor's recovery evidence stay as they were through every outcome
+//!   of the attempt. The root encoding version is the cold probe's check. The warm load admits a checkpoint unit by
+//!   its shard, session, capture and unit index and a delta block by its shard, session and LSN, each under its crc,
+//!   so a unit that lies at another layout's position fails as damage: a named checkpoint with a data unit then
+//!   refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing block below a certified end opens
+//!   empty.
 //! - SOURCE-LICENSES: a volume stages a warm bootstrap only from a [`WarmSource`], which names the checkpoint, cut and
 //!   ancestry of the shard record a restart's or takeover's acknowledged write committed, under the tenure's complete
 //!   coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy

@@ -275,7 +275,7 @@ fn a_success_settles_the_set_only_after_every_earlier_write() {
 
 fn layout(slot_units: u32) -> Layout {
     Layout {
-        units: 1 + 3 * u64::from(slot_units),
+        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * u64::from(slot_units),
         slots: 3,
         slot_units,
         entries: (slot_units - 1) * crate::failover::records::UNIT_ENTRIES as u32,
@@ -307,7 +307,9 @@ pub(crate) fn load_limits(count: usize) -> LoadLimits {
 
 fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
     let mut bytes = vec![0xEE; layout.units as usize * IO_UNIT];
-    let start = (1 + slot as usize * layout.slot_units as usize) * IO_UNIT;
+    let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
+        + slot as usize * layout.slot_units as usize)
+        * IO_UNIT;
     for (at, unit) in units.iter().enumerate() {
         bytes[start + at * IO_UNIT..start + (at + 1) * IO_UNIT].copy_from_slice(&unit[..]);
     }
@@ -637,7 +639,8 @@ fn slot_reader_command_shape() {
     )
     .unwrap();
     let issued = drive(&mut reader, &bytes, |_| 0);
-    let start = (1 + u64::from(slot_units)) * IO_UNIT as u64;
+    let start =
+        (crate::failover::records::FIRST_SLOT_UNIT + u64::from(slot_units)) * IO_UNIT as u64;
     let slot = (start, start + u64::from(slot_units) * IO_UNIT as u64);
     assert!(issued.len() > 2 * READ_DEPTH, "{} reads", issued.len());
     assert_eq!(shape(&issued, slot), Ok(()));
@@ -1144,7 +1147,9 @@ pub(crate) fn published_over(
 
 /// Writes every unit of `stage` into the prefix image `bytes` and takes each unit's read-back of the image.
 fn land(layout: &Layout, stage: &mut StagedCheckpoint, bytes: &mut [u8]) {
-    let start = (1 + stage.slot() as usize * layout.slot_units as usize) * IO_UNIT;
+    let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
+        + stage.slot() as usize * layout.slot_units as usize)
+        * IO_UNIT;
     for unit in 0..stage.units().len() {
         let at = start + unit * IO_UNIT;
         stage.wrote(unit as u32);
@@ -1243,7 +1248,10 @@ fn checkpoint_unit_inflight() {
     assert_ne!(next.slot(), first.slot);
     for unit in 0..next.units().len() {
         next.wrote(unit as u32);
-        let at = (1 + next.slot() as usize * layout.slot_units as usize + unit) * IO_UNIT;
+        let at = (crate::failover::records::FIRST_SLOT_UNIT as usize
+            + next.slot() as usize * layout.slot_units as usize
+            + unit)
+            * IO_UNIT;
         bytes[at..at + 512].fill(0x5A);
     }
     let exposed = next.slot();
@@ -1567,7 +1575,11 @@ fn a_failed_read_loses_only_its_units_and_a_failed_check_outranks_it() {
 #[test]
 fn an_entry_straddling_a_failed_read_is_lost_as_unreadable() {
     let mut entries = entries(41 * 70);
-    let at = 41 * 62 - 1;
+    // The data units of slot 0 that the first read window holds past the slot's unit 0.
+    let first_window =
+        (super::READ_LEN / IO_UNIT as u64 - crate::failover::records::FIRST_SLOT_UNIT - 1) as usize;
+    let straddling = 41 * first_window - 1;
+    let at = straddling;
     entries[at].extents = vec![
         ExtentLocator::new(8 * at as u64, 1).unwrap().bits(),
         ExtentLocator::new(8 * at as u64 + 1, 1).unwrap().bits(),
@@ -1598,7 +1610,6 @@ fn an_entry_straddling_a_failed_read_is_lost_as_unreadable() {
         LoadRefusal::Unreadable,
         "the continuation row after the unread window is the read failure's, not a stale write's"
     );
-    let straddling = 41 * 62 - 1;
     assert_eq!(
         load,
         GuardedLoad::Warm(entries[straddling + 1..].to_vec()),
@@ -1625,7 +1636,9 @@ fn a_short_completion_counts_its_missing_units_as_unread() {
             LoadRefusal::Unreadable,
             "a completion holding {kept} of the read's bytes"
         );
-        let held = (second.start() / IO_UNIT as u64 - 1) as u32 + (kept / IO_UNIT) as u32;
+        let held = (second.start() / IO_UNIT as u64 - crate::failover::records::FIRST_SLOT_UNIT)
+            as u32
+            + (kept / IO_UNIT) as u32;
         assert_eq!(short.unread, (held..ck.units).collect::<Vec<_>>(), "{kept}");
         assert_eq!(
             load,
@@ -2606,7 +2619,10 @@ fn both_possibly_named_slots_damaged_lose_only_their_damaged_units() {
         );
         assert_eq!(possible.slots(), vec![first.slot(), second.slot()]);
         let unit_at = |slot: u32, unit: usize| {
-            (1 + slot as usize * layout.slot_units as usize + unit) * IO_UNIT
+            (crate::failover::records::FIRST_SLOT_UNIT as usize
+                + slot as usize * layout.slot_units as usize
+                + unit)
+                * IO_UNIT
         };
         bytes[unit_at(first.slot(), 2) + IO_UNIT - 1] ^= 1;
         let at = unit_at(second.slot(), 1);

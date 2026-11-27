@@ -72,8 +72,8 @@
 //! - HOST-LOSS-KEEPS-VOLUME: a step-2 refusal other than a retained refusal, and the `Local::Unenrolled` or
 //!   `Local::Altered` refusal of the volume record reread at step 5 or 8, leave `flip` `None`, so a retained volume
 //!   stays active through host-local faults.
-//! - UNIT-ZERO-INERT: the sequence reads and writes no unit 0; its authority is its own acknowledged bump, so an
-//!   activation record at unit 0, of any tenure, changes nothing it decides.
+//! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
+//!   so an activation record, of any tenure, changes nothing it decides.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed

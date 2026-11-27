@@ -148,7 +148,7 @@ impl Cause {
     /// the boundary, so the withdrawal keeps `Cause::Status` and the owner's poll remains the judge.
     pub fn requests_flip(self) -> bool {
         match self {
-            // UNIT-ZERO-INERT: unit 0 carries no authority, so no activation record proves volume loss.
+            // ACTIVATION-INERT: the activation unit carries no authority, so no activation record proves volume loss.
             Self::RecordedHolder
             | Self::Unheld
             | Self::Unverified

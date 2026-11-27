@@ -60,7 +60,7 @@ pub(super) fn predecessor_session() -> crate::storage::Session {
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
-pub(crate) const PREFIX: u64 = 32;
+pub(crate) const PREFIX: u64 = 40;
 
 /// The records layout over the prefix: three slots of three units, so a slot's entries span two data units, and the
 /// rest the delta region.
@@ -547,7 +547,9 @@ pub(crate) fn object_key(n: u8) -> [u8; 32] {
 /// entries holds [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) rows a data unit, after its unit 0.
 pub(crate) fn row_unit(named: NamedCheckpoint, index: usize) -> u32 {
     let data = 1 + index / crate::failover::records::UNIT_ENTRIES as usize;
-    1 + named.slot * layout().slot_units + data as u32
+    crate::failover::records::FIRST_SLOT_UNIT as u32
+        + named.slot * layout().slot_units
+        + data as u32
 }
 
 /// The entries the units of checkpoint `named` of `shard` hold on `store`, in capture order: the named slot's units
@@ -585,7 +587,9 @@ pub(crate) fn checkpoint_entries(
         (no_suffix(), 0, &[]),
     )
     .expect("a decode of the named units");
-    let first = (1 + named.slot as usize * layout().slot_units as usize) * IO_UNIT;
+    let first = (crate::failover::records::FIRST_SLOT_UNIT as usize
+        + named.slot as usize * layout().slot_units as usize)
+        * IO_UNIT;
     let bytes = store.borrow()[first..first + named.units as usize * IO_UNIT].to_vec();
     let window = decode.window(0, named.units, bytes);
     settle(&mut decode, Some(window));
@@ -935,7 +939,10 @@ pub(crate) fn stale_landing(
         capture: 8,
     };
     let units = encode(Crc32c::detect(), earlier, entries, layout().slot_units).unwrap();
-    let prefix = (1 + named.slot as usize * layout().slot_units as usize + unit as usize) * IO_UNIT;
+    let prefix = (crate::failover::records::FIRST_SLOT_UNIT as usize
+        + named.slot as usize * layout().slot_units as usize
+        + unit as usize)
+        * IO_UNIT;
     store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&units[unit as usize][..]);
 }
 

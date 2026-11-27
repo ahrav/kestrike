@@ -29,7 +29,7 @@ use super::super::super::volume_fixture::{
 use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage, Volume};
 use super::super::bootstrap_tests::{arena_maintaining, read_starts, submitted};
 use super::super::helpers::PARK;
-use super::super::journal_tests::storage_with;
+use super::super::journal_tests::prefixed_storage_with as storage_with;
 use super::tests::{live, resident, served, units, writes};
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -44,10 +44,11 @@ pub(super) fn sourced() -> Storage<TestPlatform> {
     })
 }
 
-/// The records layout over the test prefix of sixteen units: three slots of `slot_units`, the rest the delta region.
+/// The records layout over the test prefix of [`PREFIX_UNITS`](super::super::super::owner_fixture::PREFIX_UNITS)
+/// units: three slots of `slot_units`, the rest the delta region.
 fn layout(slot_units: u32) -> Layout {
     Layout {
-        units: super::super::TEST_METADATA_UNITS,
+        units: super::super::super::owner_fixture::PREFIX_UNITS,
         slots: 3,
         slot_units,
         entries: (slot_units - 1) * crate::failover::records::UNIT_ENTRIES as u32,
@@ -226,7 +227,9 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
             assert_eq!(volume.readiness(), State::Loaded);
             assert_eq!(writes(control), 0, "the warm path writes no device unit");
             let reads = prefix_reads(control);
-            let slot = (1 + u64::from(named.slot) * u64::from(layout.slot_units)) * IO_UNIT as u64;
+            let slot = (crate::failover::records::FIRST_SLOT_UNIT
+                + u64::from(named.slot) * u64::from(layout.slot_units))
+                * IO_UNIT as u64;
             assert_eq!(
                 reads,
                 (0..u64::from(named.units))
@@ -464,7 +467,9 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     assert_eq!(reads.len(), 3, "the suffix block, then each slot unit");
     let region =
         (layout.units - super::super::super::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
-    let slot = (1 + u64::from(named.slot) * u64::from(layout.slot_units)) * IO_UNIT as u64;
+    let slot = (crate::failover::records::FIRST_SLOT_UNIT
+        + u64::from(named.slot) * u64::from(layout.slot_units))
+        * IO_UNIT as u64;
     assert_eq!(
         reads[0], region,
         "the suffix block is read first: {reads:?}"
@@ -930,7 +935,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         attach(&sourced(), wide),
         Err(AttachError::NamedSlot {
             units: 64,
-            metadata_units: 16
+            metadata_units: super::super::super::owner_fixture::PREFIX_UNITS
         })
     );
     let short = Layout { units: 8, ..layout };
@@ -938,7 +943,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         attach(&sourced(), short),
         Err(AttachError::NamedSlot {
             units: 8,
-            metadata_units: 16
+            metadata_units: super::super::super::owner_fixture::PREFIX_UNITS
         }),
         "a layout shorter than the prefix refuses too"
     );
@@ -2000,4 +2005,190 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
             .is_some_and(|m| m.contains("input bytes")),
         "control: a pool that ignores its bounds passes its input-byte bound: {message:?}"
     );
+}
+
+/// Root slot A's golden root of encoding version `0x8003`, which a volume whose slots start at unit 1 carries.
+const PREVIOUS_ROOT: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range.block");
+
+/// Rewrites `store`, which a tenure wrote under `layout`, as a volume of root encoding `0x8003` holds the same units:
+/// every unit from the activation unit to the prefix's end moves down [`ROOT_UNITS`] units, so slot `k` starts at unit
+/// `1 + k·S` and the delta region follows the slots; the prefix's last [`ROOT_UNITS`] units read zero, and root A's
+/// `0x8003` root takes unit 0.
+///
+/// [`ROOT_UNITS`]: crate::failover::records::ROOT_UNITS
+fn earlier_layout(store: &Media, layout: &Layout) {
+    let from = crate::failover::records::ACTIVATION_UNIT as usize * IO_UNIT;
+    let end = layout.units as usize * IO_UNIT;
+    let mut bytes = store.borrow_mut();
+    bytes.copy_within(from..end, 0);
+    bytes[end - from..end].fill(0);
+    bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
+}
+
+/// The source of a record that names `named` at cut 0 with `ancestry` under `layout`.
+fn naming(
+    named: NamedCheckpoint,
+    layout: Layout,
+    ancestry: Vec<Suffix>,
+) -> impl FnOnce(&crate::storage::Session) -> Option<WarmSource> {
+    move |session| {
+        WarmSource::new(
+            &manifest(named, 0, &ancestry, session.generation().get()),
+            layout,
+            session,
+            &fenced(&[]),
+        )
+    }
+}
+
+/// Whether every read the device accepted starts at or past slot 0's first unit, outside the root area and the
+/// activation unit.
+fn reads_past_the_root_area(control: &SimControl) -> bool {
+    let first = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
+    let reads = prefix_reads(control);
+    !reads.is_empty() && reads.iter().all(|(start, _)| *start >= first)
+}
+
+/// A warm attach reads no root, so on media whose slots start at unit 1 under a `0x8003` root each unit's identity
+/// decides: the named checkpoint's units lie [`ROOT_UNITS`] units below the positions the layout reads, every unit
+/// read there fails its identity, and a checkpoint with a data unit refuses `Unloadable(StaleWrite)` with nothing
+/// installed, no write and the media unchanged. The same media before the move loads all three entries.
+///
+/// [`ROOT_UNITS`]: crate::failover::records::ROOT_UNITS
+#[test]
+fn a_warm_attach_on_the_earlier_layout_refuses_a_checkpoint_with_a_data_unit() {
+    let (store, entries, named, layout, _, _) = checkpointed(3);
+    assert_eq!(named.units, 2, "the checkpoint holds a data unit");
+    relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(resident(storage), entries.len());
+        },
+    );
+    earlier_layout(&store, &layout);
+    let before = store.borrow().clone();
+    relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
+            );
+            assert_eq!(volume.readiness(), State::Withheld);
+            assert_eq!(resident(storage), 0);
+            assert_eq!(volume.recovery_report().warm.failed_units, named.units);
+            assert!(
+                reads_past_the_root_area(control),
+                "the warm attach reads the slot at the layout's units and no root: {:?}",
+                prefix_reads(control)
+            );
+            assert_eq!(writes(control), 0);
+        },
+    );
+    assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+/// On media whose slots start at unit 1 under a `0x8003` root, a record that names a one-unit checkpoint (an empty
+/// capture) opens with an empty cache when no suffix block below a certified end is missing: unit 0 holds only
+/// counts, so its failed identity loses no entry. That holds with no suffix and with a suffix whose blocks all lie at
+/// or above its certified end, which read as the unflushed tail at the layout's positions. A suffix certified past a
+/// block that lies [`ROOT_UNITS`] units lower refuses `Unloadable(StaleWrite)`. Each attach reads no root, writes
+/// nothing and leaves the media unchanged, the `0x8003` root included; before the move the same record loads the
+/// block.
+///
+/// [`ROOT_UNITS`]: crate::failover::records::ROOT_UNITS
+#[test]
+fn a_warm_attach_on_the_earlier_layout_opens_an_empty_checkpoint_with_no_certified_history() {
+    let (store, entries, named, layout, session, _) = checkpointed(0);
+    assert_eq!((named.units, entries.len()), (1, 0), "an empty capture");
+    let (_, others, ..) = checkpointed(1);
+    let block = super::super::super::recovery::delta::Block {
+        shard: shard(),
+        session,
+        lsn: 0,
+    };
+    let records = [Record::Remove {
+        identity: super::super::super::recovery::delta::identity_of(&others[0]),
+        cause: Cause::Invalidate,
+    }];
+    let blocks = packed_as(block, &records);
+    assert_eq!(blocks.len(), 1);
+    plant_suffix(&store, &layout, 0, &blocks);
+    let certified = Suffix {
+        session,
+        start: 0,
+        certified: 1,
+        end: 1,
+    };
+    let tail = Suffix {
+        certified: 0,
+        ..certified
+    };
+    relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, vec![certified]),
+        |_, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            let report = volume.recovery_report().warm;
+            assert_eq!(
+                (report.failed_units, report.suffix_damage),
+                (0, 0),
+                "before the move the unit and the block load"
+            );
+        },
+    );
+    earlier_layout(&store, &layout);
+    let before = store.borrow().clone();
+    for (ancestry, tails) in [(Vec::new(), 0), (vec![tail], 1)] {
+        relaunch_sourced(
+            &store,
+            1,
+            naming(named, layout, ancestry),
+            |storage, volume, control| {
+                load(volume, control);
+                assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+                assert_eq!(volume.readiness(), State::Loaded);
+                assert_eq!(resident(storage), 0);
+                let report = volume.recovery_report().warm;
+                assert_eq!(
+                    (
+                        report.installed,
+                        report.failed_units,
+                        report.suffix_tails,
+                        report.suffix_damage
+                    ),
+                    (0, 1, tails, 0)
+                );
+                assert!(reads_past_the_root_area(control));
+                assert_eq!(writes(control), 0);
+            },
+        );
+    }
+    relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, vec![certified]),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+                "the certified block lies eight units below the position read"
+            );
+            assert_eq!(resident(storage), 0);
+            assert_eq!(volume.recovery_report().warm.suffix_damage, 1);
+            assert!(reads_past_the_root_area(control));
+            assert_eq!(writes(control), 0);
+        },
+    );
+    assert!(*store.borrow() == before, "the media is unchanged");
 }

@@ -249,12 +249,12 @@ fn duplicates_foreign_shards_and_unkeyed_hosts_are_refused() {
         )
     );
     assert_eq!(
-        refused(|l| l.shards[1].layout.units = 9),
+        refused(|l| l.shards[1].layout.units = 17),
         DirectoryRefusal::Layout(
             Shard::new(2).unwrap(),
             LayoutRefusal::BelowFloor {
-                units: 9,
-                floor: 10
+                units: 17,
+                floor: 18
             }
         )
     );

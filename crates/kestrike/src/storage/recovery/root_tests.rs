@@ -15,9 +15,14 @@ const FORMAT: FormatId = FormatId([
 ]);
 
 /// Slot A's golden root: generation 7, root sequence 3, content incarnation 5 and the empty range `[9, 9)`, the crc32c computed outside this crate.
-const EMPTY: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range.block");
+const EMPTY: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range-v8004.block");
 /// Slot B's golden root: the same fields with the one-block range `[9, 10)`.
-const ONE: &[u8] = include_bytes!("../../sim/fixtures/root-one-block-range.block");
+const ONE: &[u8] = include_bytes!("../../sim/fixtures/root-one-block-range-v8004.block");
+/// The two golden roots of encoding version `0x8003`, whose prefix layout put checkpoint units inside the root blocks.
+const PREVIOUS: [&[u8]; 2] = [
+    include_bytes!("../../sim/fixtures/root-empty-range.block"),
+    include_bytes!("../../sim/fixtures/root-one-block-range.block"),
+];
 
 /// The tenure session every decision below writes under: `g = 1`, `a = 2`.
 fn session() -> super::Session {
@@ -85,6 +90,46 @@ fn a_reset_root_carries_its_generation_as_incarnation_and_the_empty_range() {
     );
 }
 
+/// A root of version `0x8003` decodes `Unsupported` in either slot, so the bootstrap of a volume that version
+/// formatted refuses with the slot and the version and writes nothing.
+#[test]
+fn a_root_of_the_previous_version_decodes_unsupported() {
+    for bytes in PREVIOUS {
+        for slot in [Slot::A, Slot::B] {
+            assert_eq!(
+                decode(Crc32c::detect(), LAYOUT, bytes, slot),
+                Err(Undecodable::Unsupported { version: 0x8003 })
+            );
+        }
+    }
+}
+
+/// A 16384-byte root block of version `0x8003` whose bytes past its first 4096 a checkpoint unit of that layout
+/// overwrote keeps its magic and version, so it decodes `Unsupported` and, with the other slot invalid, the root pair
+/// refuses `Unsupported` where two invalid slots would read `Unformatted`.
+#[test]
+fn a_previous_version_root_overwritten_past_its_first_unit_refuses_unsupported() {
+    let wide = Layout {
+        unit: 16_384,
+        metadata_units: 16,
+    };
+    let mut a = vec![0x5A; 16_384];
+    a[..4096].copy_from_slice(PREVIOUS[0]);
+    let crc = Crc32c::detect();
+    let unsupported = Undecodable::Unsupported { version: 0x8003 };
+    assert_eq!(decode(crc, wide, &a, Slot::A), Err(unsupported));
+    let b = vec![0x5A; 16_384];
+    assert_eq!(decode(crc, wide, &b, Slot::B), Err(Undecodable::Invalid));
+    let probe = |bytes: &[u8], slot| Some(decode(crc, wide, bytes, slot));
+    assert_eq!(
+        decide(&probe(&a, Slot::A), &probe(&b, Slot::B), &session()),
+        Decision::Refused(MetadataOutcome::Unsupported {
+            slot: Slot::A,
+            version: 0x8003
+        })
+    );
+}
+
 /// Decode checks magic, version, recorded layout, crc, role, format ID, generation and self-index in that order: a version change wins over a crc it moved, and a layout change over a crc it broke.
 #[test]
 fn decode_checks_each_header_field_in_the_whole_or_absent_order() {
@@ -101,8 +146,8 @@ fn decode_checks_each_header_field_in_the_whole_or_absent_order() {
     );
     // Another version may move the crc, so its block is unsupported whatever its crc says.
     assert_eq!(
-        decode(crc, LAYOUT, &with(8, 0x04), Slot::A),
-        Err(Undecodable::Unsupported { version: 0x8004 })
+        decode(crc, LAYOUT, &with(8, 0x05), Slot::A),
+        Err(Undecodable::Unsupported { version: 0x8005 })
     );
     assert_eq!(
         decode(crc, LAYOUT, &with(8, 0x02), Slot::A),

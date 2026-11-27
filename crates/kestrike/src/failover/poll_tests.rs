@@ -114,7 +114,7 @@ pub(crate) fn with_events(record: &VolumeRecord, events: &[(EventKind, Host)]) -
 fn below_floor(record: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         layout: Layout {
-            units: 9,
+            units: 17,
             ..record.layout
         },
         ..record.clone()
@@ -122,8 +122,8 @@ fn below_floor(record: &VolumeRecord) -> VolumeRecord {
 }
 
 const BELOW_FLOOR: Trigger = Trigger::Layout(LayoutRefusal::BelowFloor {
-    units: 9,
-    floor: 10,
+    units: 17,
+    floor: 18,
 });
 
 #[test]

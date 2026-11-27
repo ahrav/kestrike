@@ -648,7 +648,7 @@ fn provision_creates_one_provisioning_record() {
         reconciler.provision(below, small).map(drop),
         Err(ReconcileError::Layout(LayoutRefusal::BelowFloor {
             units: 9,
-            floor: 10
+            floor: 18
         }))
     );
     assert_eq!(commits(&store, Key::Volume(below)), 0);

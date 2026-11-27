@@ -12,8 +12,8 @@
 use super::super::record::Crc32c;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
-/// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets.
-pub(crate) const VERSION: u16 = 0x8003;
+/// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets. The cold bootstrap's probes decode it; a warm bootstrap reads no metadata block.
+pub(crate) const VERSION: u16 = 0x8004;
 pub(crate) const PAYLOAD: usize = 72;
 /// The end of a block's head: the header and the role's leading fields.
 pub(crate) const HEAD: usize = 144;

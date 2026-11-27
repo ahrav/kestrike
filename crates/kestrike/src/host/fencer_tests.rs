@@ -932,11 +932,12 @@ fn a_kernel_result_classifies_against_the_command_s_transfer_length() {
     }
 }
 
-/// The fresh path's `write` and `read` require a `Fenced` value for the connected pair and unit 0 before the medium
-/// admission. On a pair or unit mismatch both return `Err(Failed(None))`, `registry.admissions` stays empty,
+/// The fresh path's `write` and `read` require a `Fenced` value for the connected pair and the activation unit
+/// before the medium admission. A value for another pair at the activation unit, and the connected pair's value at
+/// unit 0 or the unit past the activation unit, each return `Err(Failed(None))`; `registry.admissions` stays empty,
 /// `registry.medium` stays at 0, and `release` returns the driver.
 #[test]
-fn a_unit_zero_command_for_another_pair_or_unit_refuses_before_its_admission() {
+fn an_activation_command_for_another_pair_or_unit_refuses_before_its_admission() {
     use crate::failover::fresh::Device as _;
     use crate::storage::Fenced;
     let registry = shared_table(Vec::new());
@@ -957,10 +958,13 @@ fn a_unit_zero_command_for_another_pair_or_unit_refuses_before_its_admission() {
         key: foreign().key,
     });
     let own_gate = Fenced::assumed_for(own());
-    assert_eq!(fencer.write(&other, 0, &record), Err(Failed(None)));
-    assert_eq!(fencer.read(&other, 0), Err(Failed(None)));
-    assert_eq!(fencer.write(&own_gate, 1, &record), Err(Failed(None)));
-    assert_eq!(fencer.read(&own_gate, 1), Err(Failed(None)));
+    let unit = crate::storage::activation::UNIT;
+    assert_eq!(fencer.write(&other, unit, &record), Err(Failed(None)));
+    assert_eq!(fencer.read(&other, unit), Err(Failed(None)));
+    for foreign in [0, unit + 1] {
+        assert_eq!(fencer.write(&own_gate, foreign, &record), Err(Failed(None)));
+        assert_eq!(fencer.read(&own_gate, foreign), Err(Failed(None)));
+    }
     let registry = registry.borrow();
     assert!(registry.admissions.is_empty());
     assert_eq!(registry.medium, 0);
@@ -968,10 +972,10 @@ fn a_unit_zero_command_for_another_pair_or_unit_refuses_before_its_admission() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
-/// A unit-0 write and a unit-0 read that never complete each wait through their `report_timeout`, end at the first
+/// An activation-unit write and an activation-unit read that never complete each wait through their `report_timeout`, end at the first
 /// clock reading past it, and keep their command pending in a table closed to every later submit.
 #[test]
-fn a_unit_zero_command_that_never_completes_waits_the_report_timeout() {
+fn an_activation_command_that_never_completes_waits_the_report_timeout() {
     use crate::failover::fresh::Device as _;
     use crate::storage::Fenced;
     let record = [0; crate::storage::activation::RECORD_LEN];
@@ -990,18 +994,26 @@ fn a_unit_zero_command_that_never_completes_waits_the_report_timeout() {
         crate::failover::fresh::Device::set_host_id(&mut fencer, own().exhid).unwrap();
         let gate = Fenced::assumed_for(own());
         if write {
-            assert_eq!(fencer.write(&gate, 0, &record), Err(Failed(None)));
+            assert_eq!(
+                fencer.write(&gate, crate::storage::activation::UNIT, &record),
+                Err(Failed(None))
+            );
         } else {
-            assert_eq!(fencer.read(&gate, 0), Err(Failed(None)));
+            assert_eq!(
+                fencer.read(&gate, crate::storage::activation::UNIT),
+                Err(Failed(None))
+            );
         }
         assert_eq!(
             clock.0.get(),
             102,
-            "write {write}: the unit-0 command waits its report_timeout of 100"
+            "write {write}: the activation-unit command waits its report_timeout of 100"
         );
         assert_eq!(registry.borrow().medium, 1, "write {write}");
         let Release::Outstanding(table) = fencer.release() else {
-            panic!("write {write}: a pending unit-0 command keeps its table until a proven stop");
+            panic!(
+                "write {write}: a pending activation-unit command keeps its table until a proven stop"
+            );
         };
         assert_eq!(custody(&table), (1, 0, Admission::Closed), "write {write}");
         stop(table, &control);
@@ -1457,10 +1469,10 @@ fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command()
 /// that fails its transport, and that connected with another host ID, each refused at the host-ID step before any
 /// reservation command; an Acquire that a foreign holder refuses; a Register the driver refuses; a Report that never
 /// completes; a Report the driver's identity check refuses for a second record under the own host ID, whose bytes
-/// the sequence still reads; a unit-0 write that fails with a status that ends the tenure, one that fails with
+/// the sequence still reads; an activation-unit write that fails with a status that ends the tenure, one that fails with
 /// another status, and one that never completes; and a read-back that fails once and passes on its retry. On the
 /// activation the connect runs only after the acknowledged `E: 0 -> 1` bump, Register, Acquire and Report precede the
-/// medium admission, and the unit-0 write and read follow it.
+/// medium admission, and the activation-unit write and read follow it.
 #[test]
 fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
     use crate::failover::fresh::tests::{self as fresh_tests, records as fresh_records};
@@ -1622,7 +1634,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 assert_eq!(
                     medium,
                     1 + reads,
-                    "{row}: one unit-0 write and its read-backs"
+                    "{row}: one activation-unit write and its read-backs"
                 );
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }

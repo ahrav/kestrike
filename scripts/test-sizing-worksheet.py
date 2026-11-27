@@ -352,7 +352,7 @@ class Evaluation(unittest.TestCase):
         attached = sum(OWNER[n] for n in ("shards_per_host", "standbys_per_host", "handoffs_per_host",
                                           "enrollments_per_host"))
         k = OWNER["concurrent_recoveries_per_host"]
-        prefix = (1 + OWNER["checkpoint_slots"] * (1 + math.ceil(E_MAX / 41)) + OWNER["delta_blocks"]) * 4096
+        prefix = (9 + OWNER["checkpoint_slots"] * (1 + math.ceil(E_MAX / 41)) + OWNER["delta_blocks"]) * 4096
         ram = HANDOFF["runtime_ram"] + (OWNER["shards_per_host"] + k) * (HANDOFF["index_bytes"] + HANDOFF["shard_ram"]) \
             + k * HANDOFF["recovery_ram"]
         expected = {"store_load": OWNER["concurrent_recoveries_per_az"] * MEASURED["store_requests"]

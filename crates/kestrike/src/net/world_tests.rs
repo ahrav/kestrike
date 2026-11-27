@@ -522,14 +522,13 @@ impl Geometry {
 
     fn storage(self) -> Storage<TestPlatform> {
         use crate::storage::owner_fixture::{
-            CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_reading_one_command,
-            storage_shaped_as, storage_warm_as,
+            CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_prefixed_as,
+            storage_reading_one_command, storage_shaped_as, storage_warm_as,
         };
         let (shape, chunk_len) = self.shape();
         match self {
-            Self::Fixture | Self::Scaled | Self::Cramped | Self::WideUnit => {
-                storage_shaped_as(shape, chunk_len)
-            }
+            Self::Fixture | Self::Scaled | Self::Cramped => storage_shaped_as(shape, chunk_len),
+            Self::WideUnit => storage_prefixed_as(shape, chunk_len),
             Self::Warm => storage_warm_as(shape, chunk_len),
             Self::Sequenced => {
                 assert_eq!(chunk_len, CHUNK_LEN, "the sequence storage's chunk length");

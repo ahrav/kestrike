@@ -233,7 +233,7 @@ impl Fed {
         let blocks = super::delta_tests::packed(0, records);
         let count = blocks.len() as u64;
         let prefix = crate::failover::records::Layout {
-            units: 1 + count,
+            units: crate::failover::records::FIRST_SLOT_UNIT + count,
             ..no_suffix()
         };
         let ancestry = [crate::failover::records::Suffix {

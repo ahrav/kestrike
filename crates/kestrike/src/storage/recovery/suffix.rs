@@ -144,7 +144,7 @@ pub struct SuffixLog {
     /// by [`hold`](Self::hold), and cleared by [`require`](Self::require) and an open, whose requirement outlasts
     /// the pass.
     held: bool,
-    /// The region's `J`, its first prefix unit, `1 + K·S`, and the flush interval, kept after a close so sealed
+    /// The region's `J`, its first prefix unit, `9 + K·S`, and the flush interval, kept after a close so sealed
     /// blocks keep draining at the same pace.
     region: (u64, u64, u64),
     /// The block identity's crc and shard, kept after a close so the sealed blocks still encode.
@@ -367,7 +367,7 @@ impl SuffixLog {
         self.outstanding.is_none() && !self.sealed.is_empty()
     }
 
-    /// The prefix unit that holds LSN `lsn`: `1 + K·S + lsn mod J`; `None` for a log that never opened.
+    /// The prefix unit that holds LSN `lsn`: `9 + K·S + lsn mod J`; `None` for a log that never opened.
     pub fn unit(&self, lsn: u64) -> Option<u64> {
         let (j, first, _) = self.region;
         (j > 0).then(|| first + lsn % j)

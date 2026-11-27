@@ -471,7 +471,7 @@ struct Tenure {
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
 fn first_block() -> u32 {
-    1 + layout().slots * layout().slot_units
+    crate::failover::records::FIRST_SLOT_UNIT as u32 + layout().slots * layout().slot_units
 }
 
 /// A warm tenure of session `(3, e)`, whose fenced coverage holds version 0 of each key of `covered`: it bumps `E`

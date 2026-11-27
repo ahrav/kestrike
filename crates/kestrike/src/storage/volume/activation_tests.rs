@@ -109,15 +109,30 @@ fn activation_step_writes_once_and_reads_back() {
         assert_eq!(ended, Action::Activated, "{name}");
         assert_eq!(
             submitted,
-            [Command::Write { unit: 0 }, Command::Read { unit: 0 }]
+            [
+                Command::Write {
+                    unit: super::activation::UNIT
+                },
+                Command::Read {
+                    unit: super::activation::UNIT
+                }
+            ]
         );
-        let record = unit(&device, 0);
+        let record = unit(&device, super::activation::UNIT);
         assert_eq!(
             Activation::decode(crc, &record),
             Ok(Activation::of(id, &session)),
             "{name}"
         );
-        assert!(device.borrow()[RECORD_LEN..].iter().all(|&byte| byte == 0));
+        let at = super::activation::UNIT as usize * RECORD_LEN;
+        let media = device.borrow();
+        assert!(
+            media[..at]
+                .iter()
+                .chain(&media[at + RECORD_LEN..])
+                .all(|&byte| byte == 0)
+        );
+        drop(media);
         assert_eq!(&record[..8], b"IMGCACT1");
         assert_eq!(record[8..10], 1u16.to_le_bytes());
         assert_eq!(usize::from(record[10]), name.len());
@@ -161,9 +176,15 @@ fn torn_readback_retries_once_then_refuses() {
             assert_eq!(
                 submitted,
                 [
-                    Command::Write { unit: 0 },
-                    Command::Read { unit: 0 },
-                    Command::Read { unit: 0 }
+                    Command::Write {
+                        unit: super::activation::UNIT
+                    },
+                    Command::Read {
+                        unit: super::activation::UNIT
+                    },
+                    Command::Read {
+                        unit: super::activation::UNIT
+                    }
                 ],
                 "{failed} failed, {damage}"
             );
@@ -273,7 +294,14 @@ fn activation_record_refuses_torn_and_invalid_records() {
         );
         assert_eq!(
             submitted,
-            [Command::Write { unit: 0 }, Command::Read { unit: 0 }],
+            [
+                Command::Write {
+                    unit: super::activation::UNIT
+                },
+                Command::Read {
+                    unit: super::activation::UNIT
+                }
+            ],
             "{name}"
         );
     }
@@ -327,7 +355,14 @@ fn foreign_records_refuse<S: Step>(new: impl Fn() -> S) {
         assert_eq!(step, Action::Refused(Fault::Foreign(foreign)));
         assert_eq!(
             submitted,
-            [Command::Write { unit: 0 }, Command::Read { unit: 0 }]
+            [
+                Command::Write {
+                    unit: super::activation::UNIT
+                },
+                Command::Read {
+                    unit: super::activation::UNIT
+                }
+            ]
         );
     }
 }

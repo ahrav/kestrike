@@ -1033,8 +1033,8 @@ fn a_view_with_an_unopenable_layout_or_manifest_stops_the_open_with_no_write() {
             match case {
                 "no delta block" => {
                     rewrite::<VolumeRecord>(&store, Key::Volume(volume_id()), |mut volume| {
-                        volume.layout.units = 1 + u64::from(volume.layout.slots)
-                            * u64::from(volume.layout.slot_units);
+                        volume.layout.units = crate::failover::records::FIRST_SLOT_UNIT
+                            + u64::from(volume.layout.slots) * u64::from(volume.layout.slot_units);
                         assert!(volume.layout.check_floor().is_ok());
                         volume
                     });

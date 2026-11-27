@@ -73,20 +73,7 @@ pub struct Row {
 
 /// A row leaves `KNOWN` when its issue closes or when the fix that flips
 /// its pin to a pass merges.
-pub const KNOWN: &[Row] = &[
-    // On a device whose persistence unit is above 4096 bytes, two
-    // checkpoints in two slots overwrite both root blocks, and an attach
-    // under a lower session formats the media where it must refuse. The
-    // pin alone publishes checkpoints on such a device.
-    Row {
-        issue: 329,
-        class: Bug::Correctness,
-        pin: "rs1-wide-unit-roots-lost",
-        profiles: &[],
-        obligation: 5,
-        rule: "an attach wrote a root generation at or below one the root slots held",
-    },
-];
+pub const KNOWN: &[Row] = &[];
 
 /// The index in `table` of the row that explains the suspect key `key` of
 /// `profile`. A matching key has class `violation`, and its identity

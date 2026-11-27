@@ -113,6 +113,8 @@ mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
 #[cfg(test)]
+mod root_area_tests;
+#[cfg(test)]
 mod suffix_rewrite_tests;
 mod tick;
 #[cfg(test)]

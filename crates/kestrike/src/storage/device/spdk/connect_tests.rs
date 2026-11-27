@@ -197,8 +197,10 @@ fn fresh_acquisition() {
         let sectors = u64::try_from(IO_UNIT / 512).unwrap();
         assert_eq!(
             script.media.keys().copied().collect::<Vec<_>>(),
-            (0..sectors).collect::<Vec<_>>(),
-            "the activation record's write covers unit 0 and nothing else"
+            (crate::storage::activation::UNIT * sectors
+                ..(crate::storage::activation::UNIT + 1) * sectors)
+                .collect::<Vec<_>>(),
+            "the activation record's write covers its unit and nothing else"
         );
     });
     assert_eq!(
@@ -210,7 +212,7 @@ fn fresh_acquisition() {
     };
     assert!(
         !disk.medium_withheld(),
-        "the fresh fencer's gate pass admitted the unit-0 commands"
+        "the fresh fencer's gate pass admitted the activation-unit commands"
     );
     assert!(stop(disk, registration, Duration::from_secs(5)).is_ok());
     assert!(!super::disk::attached().contains(bdf));

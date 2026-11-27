@@ -2643,7 +2643,9 @@ fn control_a_reused_capture_identity_restores_an_entry_the_cut_never_captured_an
         let (row, _) = world.units(world.objects[last].n);
         let mut earlier = world.a.entries.clone();
         earlier[last].key = object_key(200);
-        let data_unit = row - 1 - world.a.named.slot * layout().slot_units;
+        let data_unit = row
+            - crate::failover::records::FIRST_SLOT_UNIT as u32
+            - world.a.named.slot * layout().slot_units;
         let landed = match arm {
             Arm::EarlierCapture => {
                 let (media, named) = (&world.a.media, world.a.named);

@@ -1483,20 +1483,21 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
     );
 }
 
-/// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at unit 0 neither
-/// reaches the load nor changes: the slot's entries serve and unit 0 keeps the foreign bytes.
+/// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at the activation unit
+/// neither reaches the load nor changes: the slot's entries serve and the unit keeps the foreign bytes.
 #[test]
-fn a_foreign_unit_zero_record_changes_no_warm_load() {
+fn a_foreign_activation_record_changes_no_warm_load() {
     use super::super::super::recovery::session_at;
-    use super::super::activation::{Activation, RECORD_LEN};
+    use super::super::activation::{Activation, RECORD_LEN, UNIT};
     let (store, entries, _) = written(2);
+    let at = UNIT as usize * crate::storage::IO_UNIT;
     let mut record = [0; RECORD_LEN];
     Activation::of(
         crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
         &session_at(7, 2),
     )
     .encode(Crc32c::detect(), &mut record);
-    store.borrow_mut()[..RECORD_LEN].copy_from_slice(&record);
+    store.borrow_mut()[at..at + RECORD_LEN].copy_from_slice(&record);
     relaunch(&store, whole(&entries), |storage, volume, control| {
         settle(volume, control);
         assert_eq!(
@@ -1510,7 +1511,7 @@ fn a_foreign_unit_zero_record_changes_no_warm_load() {
             [&key(1)[..4], &[1; 40][..]].concat()
         );
     });
-    assert_eq!(store.borrow()[..RECORD_LEN], record[..]);
+    assert_eq!(store.borrow()[at..at + RECORD_LEN], record[..]);
 }
 
 /// An install worker that panics, here at a free slot whose word carries a flag, leaves the pool gate poisoned, so

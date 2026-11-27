@@ -55,8 +55,8 @@ const LIMITS: SuffixLimits = SuffixLimits {
     uncertified: 16,
 };
 
-/// The first prefix unit of [`layout`]'s delta region: `1 + K·S`.
-const DELTA: u64 = 1 + 3 * 3;
+/// The first prefix unit of [`layout`]'s delta region: `9 + K·S`.
+const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
 
 /// A cold tenure of the predecessor's session over fresh media with its suffix open over `[0, end)`.
 fn tenure<'s, 'a>(
@@ -2184,7 +2184,7 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     dev.volume.metadata.retries = u32::MAX;
     // A layout whose delta region starts past the test area's units.
     let beyond = Layout {
-        units: 1 + 1000 + 4,
+        units: crate::failover::records::FIRST_SLOT_UNIT + 1000 + 4,
         slots: 1,
         slot_units: 1000,
         ..layout()

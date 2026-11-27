@@ -35,7 +35,7 @@ fn unplaceable_capture_refused_before_submit() {
         }
     }
     let valid = Layout {
-        units: 13,
+        units: 21,
         slots: 3,
         slot_units: 4,
         entries: cap,
@@ -52,10 +52,10 @@ fn unplaceable_capture_refused_before_submit() {
             },
         ),
         (
-            Layout { units: 12, ..valid },
+            Layout { units: 20, ..valid },
             LayoutRefusal::BelowFloor {
-                units: 12,
-                floor: 13,
+                units: 20,
+                floor: 21,
             },
         ),
     ] {
@@ -85,7 +85,7 @@ fn finish(dev: &mut super::super::volume_fixture::Device<'_, '_>) -> super::chec
 fn prefix_writes(dev: &super::super::volume_fixture::Device<'_, '_>) -> Vec<u64> {
     use super::super::device::Operation;
     use super::super::device::sim::Captured;
-    let metadata = super::super::TEST_METADATA_UNITS * super::super::IO_UNIT as u64;
+    let metadata = PREFIX * super::super::IO_UNIT as u64;
     dev.control
         .capture()
         .events
@@ -104,7 +104,9 @@ fn prefix_writes(dev: &super::super::volume_fixture::Device<'_, '_>) -> Vec<u64>
 /// The device bytes of slot `slot` under `layout`.
 fn slot_range(layout: &Layout, slot: u32) -> std::ops::Range<u64> {
     let unit = super::super::IO_UNIT as u64;
-    let first = (1 + u64::from(slot) * u64::from(layout.slot_units)) * unit;
+    let first = (crate::failover::records::FIRST_SLOT_UNIT
+        + u64::from(slot) * u64::from(layout.slot_units))
+        * unit;
     first..first + u64::from(layout.slot_units) * unit
 }
 
@@ -137,9 +139,14 @@ fn fifty() -> Vec<crate::storage::recovery::CaptureEntry> {
         .collect()
 }
 
+/// The metadata prefix of [`storage_for_layout`]'s volume and the units of [`test_layout`].
+const PREFIX: u64 = super::super::owner_fixture::PREFIX_UNITS;
+
+use super::journal_tests::prefixed_storage_with as storage_for_layout;
+
 pub(super) fn test_layout() -> Layout {
     Layout {
-        units: 16,
+        units: PREFIX,
         slots: 3,
         slot_units: 4,
         entries: 3 * crate::failover::records::UNIT_ENTRIES as u32,
@@ -151,10 +158,10 @@ fn checkpoint_units_only_to_unnamed_slots() {
     use super::super::checkpoint::PossiblyNamed;
     use super::super::volume_fixture::{Device, step};
     use super::checkpoint::{UnitDone, UnitRefused};
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
     use crate::failover::records::NamedCheckpoint;
 
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     dev.control.clear_capture();
@@ -297,9 +304,9 @@ fn a_retried_unit_write_submits_the_staged_bytes_and_changed_content_needs_a_new
     use super::super::volume_fixture::Device;
     use super::bootstrap_tests::submitted;
     use super::checkpoint::UnitDone;
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
 
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
@@ -395,9 +402,9 @@ fn a_unit_write_whose_completion_is_lost_quarantines_its_slot() {
     use super::super::volume_fixture::{Device, step};
     use super::bootstrap_tests::submitted;
     use super::checkpoint::{UnitDone, UnitRefused};
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
 
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
@@ -472,9 +479,9 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     use super::super::volume_fixture::{Device, step};
     use super::bootstrap_tests::submitted;
     use super::checkpoint::{UnitDone, UnitRefused};
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
 
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
@@ -581,7 +588,7 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
     let mut beyond = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         Layout {
-            units: 1 + 3 * 64,
+            units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 64,
             slot_units: 64,
             entries: 63 * crate::failover::records::UNIT_ENTRIES as u32,
             ..layout
@@ -616,7 +623,7 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
     use super::super::volume_fixture::Device;
     use super::bootstrap_tests::submitted;
     use super::checkpoint::{UnitDone, UnitRefused};
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
 
     let layout = test_layout();
     let mut possible = PossiblyNamed::new(
@@ -632,7 +639,7 @@ fn a_staged_unit_command_fails_once_on_loss_withdrawal_or_close() {
     );
     for case in ["lost", "withdrawn", "storage withdrawn", "closed"] {
         for read in [false, true] {
-            let storage = storage_with(|volume| volume.metadata_commands = 2);
+            let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
             let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
             let mut dev = Device::new(&storage, &buffers);
             published(&storage, &mut dev, 1..=3);
@@ -707,7 +714,7 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
     use super::super::device::sim::{QuiesceMode, Unwind};
     use super::super::volume_fixture::Device;
     use super::checkpoint::{UnitDone, UnitRefused};
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
 
     let layout = test_layout();
     let mut possible = PossiblyNamed::new(
@@ -722,7 +729,7 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
         vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 5],
     );
     for read in [false, true] {
-        let storage = storage_with(|volume| volume.metadata_commands = 2);
+        let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
         let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
         let mut dev = Device::new(&storage, &buffers);
         published(&storage, &mut dev, 1..=3);
@@ -794,12 +801,12 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::volume_fixture::{Device, step};
     use super::bootstrap_tests::submitted;
     use super::checkpoint::UnitDone;
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
     use crate::failover::records::{Host, ShardRecord};
     use crate::failover::retire::Target;
     use crate::storage::EngineBudget;
 
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
@@ -954,9 +961,9 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
 fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     use super::super::checkpoint::PossiblyNamed;
     use super::checkpoint::UnitDone;
-    use super::journal_tests::{published, storage_with};
+    use super::journal_tests::published;
 
-    let storage = storage_with(|volume| {
+    let storage = storage_for_layout(|volume| {
         volume.metadata_commands = 2;
         volume.recovery.io = super::super::recovery::HostShare {
             bytes: 2 * super::super::IO_UNIT as u64,
@@ -1089,10 +1096,10 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
     use super::super::recovery::io_share::NO_RESERVE;
     use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
     use super::checkpoint::UnitDone;
-    use super::journal_tests::{published, storage_with};
+    use super::journal_tests::published;
 
     let run = || -> (u64, u64, u64) {
-        let storage = storage_with(|volume| {
+        let storage = storage_for_layout(|volume| {
             volume.metadata_commands = 2;
             volume.recovery.io = super::super::recovery::HostShare {
                 bytes: 2 * super::super::IO_UNIT as u64,
@@ -1197,9 +1204,9 @@ fn a_unit_command_with_no_buffer_charges_no_share() {
     use super::super::checkpoint::PossiblyNamed;
     use super::super::device::PoolKind;
     use super::checkpoint::UnitRefused;
-    use super::journal_tests::{published, storage_with};
+    use super::journal_tests::published;
 
-    let storage = storage_with(|volume| {
+    let storage = storage_for_layout(|volume| {
         volume.metadata_commands = 2;
         volume.recovery.io = super::super::recovery::HostShare {
             bytes: 2 * super::super::IO_UNIT as u64,
@@ -1254,9 +1261,9 @@ fn a_read_back_that_moves_no_bytes_leaves_its_unit_unverified() {
     use super::super::volume_fixture::Device;
     use super::bootstrap_tests::submitted;
     use super::checkpoint::UnitDone;
-    use super::journal_tests::{poll, published, storage_with};
+    use super::journal_tests::{poll, published};
 
-    let storage = storage_with(|volume| volume.metadata_commands = 1);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 1);
     let buffers = super::bootstrap_tests::arena_maintaining(1, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
@@ -1303,7 +1310,6 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     use super::super::checkpoint::PossiblyNamed;
     use super::super::volume_fixture::Device;
     use super::checkpoint::Leftovers;
-    use super::journal_tests::storage_with;
     use crate::instrument::deallocated_bytes;
 
     let leftovers = || {
@@ -1322,7 +1328,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     };
     let unit_bytes = 3 * super::super::IO_UNIT;
 
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
     let buffers = super::bootstrap_tests::arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     let held = leftovers();
@@ -1349,7 +1355,7 @@ fn a_discard_frees_an_ended_stages_units_off_the_calling_thread() {
     assert!(dev.volume.discarded(), "the accepted discards completed");
     assert_eq!(live(&dev), 0, "their terminals released their jobs");
 
-    let storage = storage_with(|volume| {
+    let storage = storage_for_layout(|volume| {
         volume.metadata_commands = 2;
         (volume.recovery.helpers, volume.recovery.jobs) = (1, 1);
     });

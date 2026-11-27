@@ -3,8 +3,8 @@
 //! refuses at the first failed check: the record and listing checks; the local record and the enrollment of its pair
 //! in the volume record, both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an
 //! acknowledgment; the host ID, Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the
-//! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at unit
-//! 0; the Confirm of the tenure's `(g, owner, E)` on a shard record whose `checkpoint` is `None`, first conditioned
+//! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at its
+//! unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose `checkpoint` is `None`, first conditioned
 //! on the bump's committed version, so a record unchanged since the bump confirms on that first write; the fence of
 //! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a [`Fencing::fence_all`] pass; and the release
 //! of that retention. The tenure starts with
@@ -57,10 +57,10 @@
 //!   `retain_refusal` before [`Fresh::run`] returns. Later fresh and restart starts of a retained attachment refuse
 //!   at or before their local-record step, preserving the request's target. A rerun at `E = 0` stopped by a
 //!   retained refusal requests the recovery target of the unknown bump that caused the retention.
-//! - UNIT-ZERO-INERT: unit 0 carries no authority. The acknowledged bump and the fresh Report are the tenure's
-//!   authority, so a delayed write of a predecessor's activation record, or a torn unit 0, refuses this attempt with
-//!   no flip: the retention releases, `E = 1` sends the next start to the restart sequence on the same volume, and
-//!   no unit-0 content causes volume replacement.
+//! - ACTIVATION-INERT: the activation unit carries no authority. The acknowledged bump and the fresh Report are the
+//!   tenure's authority, so a delayed write of a predecessor's activation record, or a torn activation unit, refuses
+//!   this attempt with no flip: the retention releases, `E = 1` sends the next start to the restart sequence on the
+//!   same volume, and no activation-unit content causes volume replacement.
 //! - OWNER-FENCED-BEFORE-STANDBY: [`Fresh::run`] fences its coverage pages only after `Fenced::fresh` accepts the
 //!   fresh Report. [`Reconciler::record_standby`](crate::failover::reconcile::Reconciler::record_standby) and
 //!   [`enroll_standby`](crate::failover::reconcile::enroll_standby) check page 0 for a fence of the shard record's
@@ -161,8 +161,8 @@ pub enum Check {
     /// The activation read-back completed with a deposing or controller-event status; any other failed read-back
     /// counts as a torn read of the step.
     Read(Failed),
-    /// The activation read-back decoded another volume's or tenure's record, or damage; unit 0 carries no authority,
-    /// so the refusal requests no flip (UNIT-ZERO-INERT).
+    /// The activation read-back decoded another volume's or tenure's record, or damage; the activation unit carries
+    /// no authority, so the refusal requests no flip (ACTIVATION-INERT).
     Activation(Fault),
     Confirm(StoreError),
     /// The shard record names another `(g, owner, E)` or another active volume.
@@ -527,7 +527,7 @@ impl Fresh {
         self.activate(device, fenced, session).map_err(|check| {
             let ended = matches!(&check, Check::Read(Failed(Some(status))) | Check::Write(Failed(Some(status)))
                 if ends_tenure(*status));
-            // UNIT-ZERO-INERT: a read-back of another tenure's record or of damage proves no volume loss.
+            // ACTIVATION-INERT: a read-back of another tenure's record or of damage proves no volume loss.
             let inert = matches!(check, Check::Activation(_));
             Refused {
                 flip: (!ended && !inert).then_some(own_target),

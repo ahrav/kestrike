@@ -41,7 +41,7 @@ pub(crate) fn take(log: &mut SuffixLog) -> Option<(u64, Box<[u8; UNIT_LEN]>)> {
 /// A layout whose delta region holds `blocks` blocks.
 fn layout(blocks: u64) -> Layout {
     Layout {
-        units: 1 + blocks,
+        units: crate::failover::records::FIRST_SLOT_UNIT + blocks,
         slots: 0,
         slot_units: 0,
         entries: 0,
@@ -1334,7 +1334,7 @@ fn handoff_is_due_within_margin_of_start_plus_j() {
 }
 
 /// The writer's view: a sealed block is pending until taken, idle holds only with no record, and LSN `L` lies at
-/// prefix unit `1 + K·S + L mod J`; a never-opened log names no unit.
+/// prefix unit `9 + K·S + L mod J`; a never-opened log names no unit.
 #[test]
 fn a_sealed_block_is_pending_until_taken_at_its_prefix_unit() {
     let mut log = open(3, 20, 5);
@@ -1348,8 +1348,13 @@ fn a_sealed_block_is_pending_until_taken_at_its_prefix_unit() {
     assert!(log.pending());
     let (lsn, _) = take(&mut log).unwrap();
     assert!(!log.pending() && !log.idle(), "the write is outstanding");
-    assert_eq!(log.unit(lsn), Some(1 + 3));
-    assert_eq!(log.unit(7), Some(1 + 2), "LSN 7 reuses the unit of LSN 2");
+    let first = crate::failover::records::FIRST_SLOT_UNIT;
+    assert_eq!(log.unit(lsn), Some(first + 3));
+    assert_eq!(
+        log.unit(7),
+        Some(first + 2),
+        "LSN 7 reuses the unit of LSN 2"
+    );
     log.written(lsn);
     assert!(log.idle());
     assert_eq!(SuffixLog::default().unit(0), None);

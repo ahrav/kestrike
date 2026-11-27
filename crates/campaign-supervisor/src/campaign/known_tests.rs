@@ -143,15 +143,15 @@ fn a_loss_in_a_warm_load_sibling_stays_a_new_suspect() {
     }
 }
 
-/// Each of these rows pins the one history that runs its defect's trigger.
-/// The sibling named beside it judges the same rule where the trigger is
-/// absent: `rs1-wide-unit-without-pass` publishes no checkpoint.
-/// A violation there has another cause and counts as a new suspect. The
-/// same key matches the row once it lists the sibling, so the key carries
-/// the row's obligation and rule.
+/// Each row listed here pins the one history that runs its defect's
+/// trigger, and the sibling named beside it judges the same rule where the
+/// trigger is absent. A violation there has another cause and counts as a
+/// new suspect. The same key matches the row once it lists the sibling, so
+/// the key carries the row's obligation and rule. `KNOWN` holds no row, so
+/// the list is empty.
 #[test]
 fn a_violation_in_a_sibling_without_the_trigger_stays_a_new_suspect() {
-    const SIBLINGS: [(u32, &[&str]); 1] = [(2147, &["rs1-wide-unit-without-pass"])];
+    const SIBLINGS: [(u32, &[&str]); 0] = [];
     for (issue, sibling) in SIBLINGS {
         let row = KNOWN.iter().find(|row| row.issue == issue);
         let row = *row.unwrap_or_else(|| panic!("the row of #{issue}"));

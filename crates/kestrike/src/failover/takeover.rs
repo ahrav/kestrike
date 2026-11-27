@@ -107,8 +107,8 @@
 //!   without a preempt leaves the volume retained as well; an unrecorded registrant keeps the refusal and its flip. A
 //!   successor restart whose device step fails holds with no flip (DEVICE-FAILURE-HOLD), so a transient fault on it
 //!   keeps the volume.
-//! - UNIT-ZERO-INERT: the sequence reads and writes no unit 0; its authority is the acknowledged CAS on the record
-//!   naming this host as standby, so a predecessor's activation record at unit 0 changes nothing it decides.
+//! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
+//!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the

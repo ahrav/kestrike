@@ -142,7 +142,7 @@ use super::*;
 /// exactly; `slots` is `MIN_SLOTS`; each slot spans `slot_units(UNIT_ENTRIES)`
 /// units and holds `UNIT_ENTRIES` entries, one checkpoint data unit's worth.
 const LAYOUT: Layout = Layout {
-    units: 16,
+    units: crate::storage::owner_fixture::PREFIX_UNITS,
     slots: 3,
     slot_units: 2,
     entries: UNIT_ENTRIES as u32,

@@ -1584,7 +1584,7 @@ fn fields_and_fixtures() {
             exit: None,
             pressure: Pressure {
                 ancestry: known(2, 4),
-                frontier: known(20, 57),
+                frontier: known(20, 49),
                 full: known(0, 3),
                 ..unavailable_pressure()
             },
@@ -1803,7 +1803,7 @@ fn fields_and_fixtures() {
                 entry.pressure.frontier,
                 entry.pressure.full
             ),
-            (known(4, 4), known(8, 57), known(1, 3)),
+            (known(4, 4), known(8, 49), known(1, 3)),
             "a full chain reads full through the owner's entry"
         );
         // A refused charge in the share's window open at the report adds the share to `full`; the next window,
@@ -4123,7 +4123,7 @@ fn exit_status_and_build_identity() {
 #[test]
 fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
     let layout = crate::failover::records::Layout {
-        units: 1 + 3 * 2 + 16,
+        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2 + 16,
         slots: 3,
         slot_units: 2,
         entries: 41,
@@ -4209,7 +4209,7 @@ fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
         unavailable_pressure()
     );
     let narrow = crate::failover::records::Layout {
-        units: 1 + 3 * 2 + 8,
+        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2 + 8,
         ..layout
     };
     let past = Pressure::recorded(Some(&record), Some(&narrow), false);
@@ -4219,7 +4219,7 @@ fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
         "a history past the region saturates the frontier and counts as full"
     );
     let regionless = crate::failover::records::Layout {
-        units: 1 + 3 * 2,
+        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2,
         ..layout
     };
     let at_rest = ShardRecord {
@@ -4242,7 +4242,7 @@ fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
 fn the_unresolved_history_gauge_counts_quarantined_and_unsettled_slots() {
     use crate::storage::checkpoint::PossiblyNamed;
     let layout = crate::failover::records::Layout {
-        units: 1 + 3 * 2,
+        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2,
         slots: 3,
         slot_units: 2,
         entries: 41,

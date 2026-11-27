@@ -315,7 +315,7 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
         Slot::B,
         &mut newer,
     );
-    newer[8] = 0x04;
+    newer[8] = 0x05;
     let foreign = Layout {
         unit: 4096,
         metadata_units: 8,
@@ -325,7 +325,7 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
             Slot::B,
             MetadataOutcome::Unsupported {
                 slot: Slot::B,
-                version: 0x8004,
+                version: 0x8005,
             },
         ),
         (Slot::A, MetadataOutcome::FormatMismatch),
@@ -1102,9 +1102,14 @@ fn attach_refuses_each_metadata_input_before_its_claim_with_no_device_command() 
             unit: 4096
         }))
     );
-    // The two root slots set the metadata prefix's minimum size to two blocks.
-    assert_eq!(refuse(&prefix(2), &fit, Some(facts(BUFFER))), None);
-    assert_eq!(refuse(&prefix(5), &fit, Some(facts(BUFFER))), None);
+    // The root area and the activation unit set the metadata prefix's minimum size to nine units.
+    for units in [2, 5, 8] {
+        assert_eq!(
+            refuse(&prefix(units), &fit, Some(facts(BUFFER))),
+            Some(AttachError::Metadata(AreaRefusal::Prefix { units }))
+        );
+    }
+    assert_eq!(refuse(&prefix(9), &fit, Some(facts(BUFFER))), None);
     let three = prefix(3);
     assert_eq!(
         refuse(&three, &fit, sized(fields(16, None))),

@@ -152,7 +152,7 @@ fn zone_directory(zone: Zone, shards: u32) -> Directory<ReconcilerProjection> {
 #[test]
 fn validation_keeps_the_values_the_caller_supplies() {
     let replacement = Layout {
-        units: 11,
+        units: 19,
         ..layout()
     };
     let mut config = ZoneConfig::defaults(
@@ -176,7 +176,7 @@ fn validation_keeps_the_values_the_caller_supplies() {
             c.replacement.slots,
             c.replacement.entries
         ),
-        (11, 3, 64)
+        (19, 3, 64)
     );
     assert_eq!((c.loss_ticks, c.population_cap), (3, 5));
     assert_eq!(
@@ -275,13 +275,13 @@ fn each_invalid_relation_refuses_naming_it() {
         ConfigRefusal::PairCap
     );
     assert_eq!(
-        refusal(|c| c.replacement.units = 10),
+        refusal(|c| c.replacement.units = 18),
         ConfigRefusal::DeltaRegion
     );
     assert_eq!(
         refusal(|c| {
             c.replacement.slots = 4;
-            c.replacement.units = 13;
+            c.replacement.units = 21;
         }),
         ConfigRefusal::DeltaRegion
     );
@@ -416,10 +416,10 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.absent_ticks = 1,
         |c| c.loss_ticks = 60,
         |c| c.owner.registrant_max = 3,
-        |c| c.replacement.units = 11,
+        |c| c.replacement.units = 19,
         |c| {
             c.replacement.slots = 4;
-            c.replacement.units = 14;
+            c.replacement.units = 22;
         },
         |c| {
             c.standby_target_us = 700_000_000;
@@ -502,15 +502,15 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
             ConfigRefusal::Layout(LayoutRefusal::TooFewSlots { slots: 2 }),
         ),
         (
-            |c| c.replacement.units = 9,
+            |c| c.replacement.units = 17,
             ConfigRefusal::Layout(LayoutRefusal::BelowFloor {
-                units: 9,
-                floor: 10,
+                units: 17,
+                floor: 18,
             }),
         ),
         (
             |c| {
-                c.replacement.units = 10;
+                c.replacement.units = 18;
                 c.fresh_periods = 1;
             },
             ConfigRefusal::DeltaRegion,
