@@ -277,15 +277,19 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
 
 const SILENT: &[&str] = &["host-silent", "shard-silent"];
 const FRESH: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
-const ZONE_LOST: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
+const ZONE_LOST: &[&str] = &[
+    "fresh-held-zone-host",
+    "host-silent",
+    "need-fresh",
+    "shard-silent",
+];
 
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
-/// The volume cases, the replacement cells and the dependency-fault scenarios (a control-plane outage and a store
-/// window over a reconciler, a host, the serving duties or an owner process) have no expected set here. A one-zone
-/// repair scenario other than the settle, the full census and the standby-target scenario has none under a census
-/// cap below its shard count, and the full census, the standby-target scenario and every two-zone scenario have
-/// none under a cap other than their fixture's.
+/// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
+/// duties or an owner process) have no expected set here. A one-zone repair scenario other than the settle, the full
+/// census and the standby-target scenario has none under a census cap below its shard count, and the full census,
+/// the standby-target scenario and every two-zone scenario have none under a cap other than their fixture's.
 ///
 /// The status rows fire only where reconciler actors run and seal a status, so a host scenario's lost host fires
 /// none of them. An isolated owner's host, H0, counts its three unreachable probers' partitions suspect and reads
@@ -306,6 +310,9 @@ const ZONE_LOST: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
 /// impaired evidence rows its shards blocked the same way. The regressed shard-record read puts the store
 /// regression watermark on the faulted tenure's entry.
 ///
+/// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
+/// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
+///
 /// The isolated owner's takeovers load at once, and the owner's deposed tenures withdraw while its records still name
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
 /// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
@@ -314,13 +321,29 @@ const ZONE_LOST: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
 /// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
 /// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
 ///
-/// A planned handoff to a live, attached standby fires nothing. A handoff to a target whose attach ended parks the
+/// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby fires nothing. Its form whose target's
+/// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
 /// (`need-fresh`), and the shard has no live owner until the designated host takes it over once the parked host's
-/// health bit drops (`shard-silent`).
+/// health bit drops (`shard-silent`). The record names the parked target owner while its attach entry is ended
+/// (`owner-attach-ended`). The transfer runs while the loop's warm-up still holds the zone host hold over hosts it has
+/// not yet read; `fresh-held-zone-host` takes warm-up as a hold guard, so the fresh need that waits there fires no
+/// row of that hold.
+///
+/// A planned exit through the deploy gate ends the outgoing tenure through the owner's own drain, so its shard has
+/// no live owner from that tenure's end until the next tenure serves, for longer than six statuses
+/// (`shard-silent`): a deploy wave's restarts in place, whose restarted processes also publish no entry until they
+/// run again (`producer-missing`), and the handoff through the gate ([`Scenario::PlannedHandoff`]). In that
+/// handoff's ended form ([`Scenario::PlannedHandoffEnded`]) the target parks (`producer-missing`,
+/// `owner-attach-ended`, `shard-silent`) and the gate halts on the takeover that no transfer explains
+/// (`wave-halted`); the loop designates the outgoing owner, which still holds its attach, within two statuses, short
+/// of the three that `need-fresh` counts. The refused wave case's stalled restart holds its device (`hold-device`)
+/// and halts the gate.
 pub(crate) fn expected(config: &super::Config) -> Expected {
+    use super::hosts::WaveCase;
     use super::reconcile::{Call, Ending};
+    use super::volumes::Boundary;
     use Scenario::*;
     let (root, cap) = (config.root, config.shape.cap);
     let cap_below = config.shape.zones == 1 && u32::from(cap) < config.shape.shards;
@@ -335,9 +358,39 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         return Expected::NotJudged;
     }
     let rows: &'static [&'static str] = match config.scenario {
-        Impaired | ImpairedBrief | Stall | LostAlone | Correlated | CorrelatedLate | Replace(_) => {
-            return Expected::NotJudged;
+        Impaired => &["hold-device", "shard-blocked"],
+        ImpairedBrief => &["shard-blocked"],
+        Stall | SharedStall => &["hold-device", "shard-silent"],
+        LostAlone => &["hold-device", "volume-lost"],
+        Correlated => &[
+            "hold-device",
+            "replacement-held",
+            "shard-blocked",
+            "shard-silent",
+            "volume-lost",
+        ],
+        CorrelatedLate => &[
+            "hold-device",
+            "replacement-held",
+            "shard-blocked",
+            "volume-lost",
+        ],
+        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
+            &["hold-device", "volume-lost", "volume-unnamed"]
         }
+        Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
+        Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled) => {
+            &["producer-missing", "shard-silent"]
+        }
+        WaveCase(WaveCase::Refused) => &["hold-device", "shard-silent", "wave-halted"],
+        PlannedHandoff => &["shard-silent"],
+        HandoffFault(fault) => handoff_fault_rows(fault),
+        PlannedHandoffEnded => &[
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+            "wave-halted",
+        ],
         PlaneOutage | StoreOutage | StoreLatency | EnrollOutage | ServingOutage
         | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) => {
             return Expected::NotJudged;
@@ -376,6 +429,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
         AttachClosed => &[
             "attach-closed",
+            "fresh-held-zone-host",
             "host-silent",
             "need-fresh",
             "self-suspect-host",
@@ -395,9 +449,39 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "census-refused-full",
             "no-standby-past-target",
         ],
-        HandoffEnded => &["need-fresh", "producer-missing", "shard-silent"],
+        HandoffEnded => &[
+            "need-fresh",
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+        ],
         ZoneLoss | ZoneDeposed => ZONE_LOST,
-        ZoneImpaired => &["host-silent", "need-fresh", "shard-blocked", "shard-silent"],
+        ZoneImpaired => &[
+            "fresh-held-zone-host",
+            "host-silent",
+            "need-fresh",
+            "shard-blocked",
+            "shard-silent",
+        ],
     };
     Expected::Rows(rows)
+}
+
+/// The alarm rows each planned handoff fault cell fires on root 1. A cell whose drain resumes H0's tenure in place
+/// fires nothing: its controller abandons the handoff and the gate reads idle. Every cell past the withdrawal leaves
+/// the shard with no live owner for longer than six statuses, between the outgoing tenure's end or crash and its
+/// successor's service (`shard-silent`). The gate halts (`wave-halted`) in every cell that gives it no positive
+/// evidence of the transfer: at its progress bound when the tenure's ledger refused the request, when the transfer
+/// write was refused or lost, and when the outgoing process crashed, whose report never showed the exit withdrawn;
+/// and on the takeover no transfer explains when the target dies, whose host's reports also stop (`host-silent`).
+/// The transfer that commits with an unknown answer verifies and the gate reads idle.
+fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&'static str] {
+    use super::handoff_faults::HandoffFault;
+    match fault {
+        HandoffFault::Refused => &["wave-halted"],
+        fault if fault.before() => &[],
+        HandoffFault::TargetDies => &["host-silent", "shard-silent", "wave-halted"],
+        HandoffFault::TransferUnknown => &["shard-silent"],
+        _ => &["shard-silent", "wave-halted"],
+    }
 }

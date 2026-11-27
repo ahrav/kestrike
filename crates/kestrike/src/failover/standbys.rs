@@ -71,7 +71,7 @@ pub struct Zone(pub u16);
 /// The most entries a census holds.
 pub const MAX_SLOTS: usize = 4096;
 
-const CENSUS_VERSION: u16 = 1;
+pub(crate) const CENSUS_VERSION: u16 = 1;
 const CENSUS_FIXED: usize = 4 + 2 + 2 + 2;
 const CENSUS_ENTRY: usize = 4 + 4 + 8 + 4 + 8;
 

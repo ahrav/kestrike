@@ -83,8 +83,7 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
 /// A run with no sealed record, or with reports and no status while its reconcilers run, reads
 /// `Unrun(NO_RECORDS)` whatever its expected set; a sealed record the readers refuse fails `UNREAD`, and a tick a
 /// writer refused for a reason other than its pacing, or an early tick no scenario scripts, fails `UNSEALED`; a
-/// volume case and a run under a
-/// test's own fault script read `Unrun(NOT_JUDGED)`, and a run under a hostile configuration reads
+/// configuration off its fixture's census cap and a run under a test's own fault script read `Unrun(NOT_JUDGED)`, and a run under a hostile configuration reads
 /// `Unrun(PLANTED)`. The fleet verdict over any scenario that did not pass, and over no scenario, reads
 /// `Unrun(INCOMPLETE)`, while one failure reads that failure. The status requirement follows the configuration, and
 /// a configuration off its fixture's census cap has no expected set.
@@ -117,8 +116,14 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
     forged.receive(Source::Report, 0, &bytes);
     let refused = alarms::judged(&forged, &shipped, none, false);
     assert_eq!(refused.rule(), Some(alarms::UNREAD), "{refused:?}");
-    let volume = Config::lost_alone(1);
-    let not_judged = alarms::judged(&report.alarm_log, &shipped, alarms::expected(&volume), true);
+    let mut off_fixture = Config::reenroll(1);
+    off_fixture.shape.cap = 5;
+    let not_judged = alarms::judged(
+        &report.alarm_log,
+        &shipped,
+        alarms::expected(&off_fixture),
+        true,
+    );
     let mut scripted = report.alarm_log.clone();
     scripted.scripted = true;
     assert_eq!(
@@ -179,9 +184,10 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
 /// Every scenario's configuration on root 1, by the name its scheduled line prints.
 fn scenarios() -> Vec<(String, Config)> {
     use super::hosts::Unknown;
+    use super::hosts::WaveCase;
     use super::reconcile::CrashCell;
     use super::volumes::ReplaceCell;
-    let named: [(&str, Config); 37] = [
+    let named: [(&str, Config); 45] = [
         ("restarts", Config::six(1)),
         ("host-loss", Config::host_loss(1)),
         ("partition-loss", Config::partition_loss(1)),
@@ -219,6 +225,17 @@ fn scenarios() -> Vec<(String, Config)> {
         ("lost-alone", Config::lost_alone(1)),
         ("correlated", Config::correlated(1)),
         ("correlated-late", Config::correlated_late(1)),
+        ("shared-stall", Config::shared_stall(1)),
+        ("wave", Config::wave(1)),
+        ("wave-wide", Config::wave_wide(1)),
+        ("wave-apart", Config::wave_case(1, WaveCase::Apart)),
+        (
+            "wave-unenrolled",
+            Config::wave_case(1, WaveCase::Unenrolled),
+        ),
+        ("wave-refused", Config::wave_case(1, WaveCase::Refused)),
+        ("planned-handoff", Config::planned_handoff(1)),
+        ("planned-handoff-ended", Config::planned_handoff_ended(1)),
     ];
     let mut all: Vec<(String, Config)> = (named.into_iter())
         .map(|(name, config)| (name.to_owned(), config))
@@ -229,6 +246,12 @@ fn scenarios() -> Vec<(String, Config)> {
     all.extend((CrashCell::all().into_iter()).map(|cell| (cell.name(), Config::crash(1, cell))));
     all.extend(
         (ReplaceCell::all().into_iter()).map(|cell| (cell.name(), Config::replace(1, cell))),
+    );
+    all.extend(
+        (super::handoff_faults::HandoffFault::all().into_iter()).map(|fault| {
+            let name = format!("handoff-{}", fault.name());
+            (name, Config::handoff_fault(1, fault))
+        }),
     );
     // The dependency-fault scenarios, which state no set.
     let faulted: [(&str, Config); 7] = [
@@ -291,9 +314,9 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
 /// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), and
-/// prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the volume
-/// cases and the replacement cells read not judged. The fleet verdict over all of them reads incomplete, and over the scenarios
-/// that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
+/// prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the
+/// dependency-fault scenarios, which state no set, read not judged. The fleet verdict over all of them reads
+/// incomplete, and over the scenarios that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
 /// against its set widened by `volume-lost` reads that row missing, and a settle under a census cap of five read
 /// through `Report::alarms` under the clean settle's configuration, whose set is empty, reads its two census rows
 /// extra; the standby-target scenario judged under a catalog without `no-standby-past-target` reads that row
@@ -346,7 +369,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (66, 1, 44));
+    assert_eq!((passed.len(), not_run, not_judged), (115, 1, 17));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";
@@ -559,7 +582,6 @@ const UNJUDGED: [&str; 40] = [
     "store-instance-change",
     "hold-recorded-holder",
     "hold-no-holder",
-    "hold-device",
     "hold-store",
     "unknown-recovery-write",
     "suffix-only",
@@ -579,10 +601,7 @@ const UNJUDGED: [&str; 40] = [
     "suffix-backlog-full",
     "publication-stuck",
     "enumeration-unlisted",
-    "replacement-held",
     "replacement-exhausted",
-    "volume-lost",
-    "volume-unnamed",
     "report-forged",
     "report-schema",
     "stale-serving",
@@ -596,6 +615,10 @@ const UNJUDGED: [&str; 40] = [
     "store-instance-change-reconciler",
     "store-unknown-rate-reconciler",
     "registrant-ended",
+    "withdrawn-unverified",
+    "fresh-held-operator",
+    "instances-unread",
+    "warm-up-unended",
 ];
 
 /// The shipped catalog's rows, in catalog order, that no expected set of `listed` holds.

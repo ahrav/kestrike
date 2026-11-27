@@ -373,6 +373,15 @@ fn a_verified_lapse_reruns_withdrawn_with_no_flip() {
             (Some(Withdrawal::Unverified), false),
             "{name}"
         );
+        let row = crate::failover::report::alarm_tests::controls::withdrawn_unverified();
+        let serving = (run.statuses.iter())
+            .find(|(phase, _)| *phase == Phase::Serving)
+            .map(|(_, entry)| entry.withdrawal);
+        assert_eq!(
+            (last.withdrawal, serving),
+            (row.fault, Some(row.clean)),
+            "{name}: the withdrawn-unverified row's fault and clean values"
+        );
     }
 }
 

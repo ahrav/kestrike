@@ -147,6 +147,17 @@ pub(crate) enum Scenario {
     /// H0's loss of [`Scenario::HostLoss`]; once s4's boot tenure acknowledged its INVALIDATE, its next record view
     /// reads the shard record's version before the last.
     RecordRegressed,
+    /// s0's volume stalls for [`STALL_ROUNDS`] rounds while the control plane reports it healthy. H0 owns s0, s1 and
+    /// s2, so the stall sits on a host that owns other shards: H0's restart of s0 holds, its health bit falls for
+    /// every shard it serves, and the standbys of s1 and s2 take them over while s0 moves once and holds.
+    SharedStall,
+    /// A deploy wave on `az`: each zone loop's deploy phase admits planned restarts by color under a cap of `hosts`
+    /// hosts in flight per zone and hands each to its owner process as a sealed request ([`super::waves`]).
+    Wave {
+        hosts: u8,
+    },
+    /// The deploy wave of [`Scenario::Wave`] on `az` with one more event, which [`WaveCase`] names.
+    WaveCase(WaveCase),
     /// The planned handoff of [`HANDOFF_CELL`] on the small layout with one reconciler: the serving owner
     /// transfers the shard to its named standby, whose wait reads the restart role and whose next incarnation
     /// serves through the lineage arm.
@@ -159,6 +170,20 @@ pub(crate) enum Scenario {
     /// while it serves; the run stays settled until a reconciler status counts s5 served with no standby past the
     /// zone's standby target.
     PastTarget,
+    /// The planned handoff on `small`: once the run has booted, the zone loop's deploy phase
+    /// admits a `Handoff` command for [`HANDED`] and hands the transfer to H0's owner process as a sealed request
+    /// ([`super::waves`]). H0's serving duties drain, publish, seal, certify, withdraw and write the transfer to H5,
+    /// the shard's named standby, and H5's wait reads its role and restarts through the lineage arm, while H0's two
+    /// other shards keep serving.
+    PlannedHandoff,
+    /// The planned handoff of [`Scenario::PlannedHandoff`] with its target's attach ended inside the transfer: the
+    /// duty store ends H5's live attach of the shard's volume just before the transfer write commits, and every host
+    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds, so the parked target's silence drops its health bit
+    /// inside the run.
+    PlannedHandoffEnded,
+    /// The planned handoff of [`Scenario::PlannedHandoff`] under one fault cell of
+    /// [`super::handoff_faults::HandoffFault`].
+    HandoffFault(super::handoff_faults::HandoffFault),
     /// H5, standby of s2 and s4, crashes; once the loop reserved a replacement standby, zone 1's control plane goes
     /// down for [`PLANE_ROUNDS`](super::degraded::PLANE_ROUNDS) rounds, and H0 crashes inside the outage.
     PlaneOutage,
@@ -188,6 +213,41 @@ pub(crate) enum Scenario {
     /// H0 crashes once every owner acknowledged its workload, and H5's takeover of s2 meets the cell's store fault
     /// (`restarting::Takeover`).
     Takeover(super::restarting::Takeover),
+}
+
+/// What a wave scenario adds to the plain wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaveCase {
+    /// Caps of three hosts. Once zone 1's gate reads the first color done, H0's owner process runs a planned restart
+    /// of s2 that no gate admitted, and the controller starts the second color once a report the loop read shows that
+    /// exit. H3, a host of the second color, owns s3 with H0 its standby, and H0 owns s0 and s1 with H3 theirs; the
+    /// exit runs on s2's entry, whose standby is H5, so no owner entry H3 stands by rolls and the exclusion rule
+    /// alone holds H3 while H0 drains.
+    Apart,
+    /// s2 starts with no named standby, and zone 1's loop enrolls one during the run. H0 owns s2, so the gate holds
+    /// H0 until s2's record names a standby whose pair is enrolled and whose report lists the shard.
+    Unenrolled,
+    /// s0's volume stalls once the boot tenure of s0 has ended its planned exit, so H0's restart of s0 holds at its
+    /// first Report and H0 reports the admitted shard held.
+    Refused,
+}
+
+impl WaveCase {
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Apart => 1,
+            Self::Unenrolled => 2,
+            Self::Refused => 3,
+        }
+    }
+
+    /// The gate's cap of hosts in flight per zone.
+    pub(crate) fn hosts(self) -> u8 {
+        match self {
+            Self::Apart => 3,
+            Self::Unenrolled | Self::Refused => 1,
+        }
+    }
 }
 
 /// The cell whose boot tenure's serving duties the store-result scenarios fault: s4, owned by H2, which H0's loss
@@ -254,8 +314,13 @@ pub(crate) const FAULTED: usize = 3;
 pub(crate) const BESIDE: usize = 4;
 /// The cell whose volume the exhausted-attach scenarios seed with a third attach: s2.
 pub(crate) const ATTACH_CELL: usize = 2;
+/// The cell whose volume [`Scenario::SharedStall`] stalls: s0, owned by H0 beside s1 and s2.
+pub(crate) const SHARED: usize = 0;
 /// The cell the handoff scenarios hand over: s6, owned by H4 with H1 its standby.
 pub(crate) const HANDOFF_CELL: usize = 5;
+/// The cell [`Scenario::PlannedHandoff`] hands over: shard 3, one of the three shards H0 owns, with H5 its named
+/// standby.
+pub(crate) const HANDED: usize = 2;
 pub(crate) const STALL_ROUNDS: u64 = 160;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
 pub(crate) const IMPAIRED_ROUNDS: u64 = 40;
@@ -302,6 +367,12 @@ impl Scenario {
             Self::StoreUnknown(_) => 31,
             Self::PageRegressed => 32,
             Self::RecordRegressed => 33,
+            Self::SharedStall => 60,
+            Self::Wave { .. } => 61,
+            Self::WaveCase(_) => 62,
+            Self::PlannedHandoff => 63,
+            Self::PlannedHandoffEnded => 64,
+            Self::HandoffFault(_) => 65,
             Self::Handoff => 34,
             Self::HandoffEnded => 35,
             Self::PastTarget => 36,
@@ -320,6 +391,9 @@ impl Scenario {
             Self::Crash(cell) => cell.code(),
             Self::Replace(cell) => cell.code(),
             Self::StoreUnknown(cell) => cell.code(),
+            Self::Wave { hosts } => hosts,
+            Self::WaveCase(case) => case.code(),
+            Self::HandoffFault(fault) => fault.code(),
             Self::Restart(cell) => cell.code(),
             Self::Takeover(cell) => cell.code(),
             _ => 0,
@@ -409,7 +483,11 @@ impl Scenario {
             Self::Restarts | Self::Settle => None,
             Self::Crash(cell) if !cell.fresh => Some(Placing::Tiny),
             Self::Replace(_) => Some(Placing::Tiny),
-            Self::ZoneLoss | Self::ZoneImpaired | Self::ZoneDeposed => Some(Placing::Az),
+            Self::ZoneLoss
+            | Self::ZoneImpaired
+            | Self::ZoneDeposed
+            | Self::Wave { .. }
+            | Self::WaveCase(_) => Some(Placing::Az),
             Self::PartitionLossAt | Self::PartitionRepairAt => Some(Placing::Trio),
             _ => Some(Placing::Small),
         };
@@ -435,6 +513,38 @@ impl Scenario {
             .saturating_add(rerun)
     }
 
+    /// Whether the tenures' serving duties take planned requests: built with a capture policy, a link and the
+    /// request intake over a storage clock that follows the round ([`super::waves`]).
+    pub(crate) fn plans(self) -> bool {
+        self.wave().is_some() || self.hands_off().is_some()
+    }
+
+    /// Whether the scenario runs the planned handoff, and whether its target's attach ends inside the transfer.
+    pub(crate) fn hands_off(self) -> Option<bool> {
+        match self {
+            Self::PlannedHandoff | Self::HandoffFault(_) => Some(false),
+            Self::PlannedHandoffEnded => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The fault cell of a planned handoff.
+    pub(crate) fn handoff_fault(self) -> Option<super::handoff_faults::HandoffFault> {
+        match self {
+            Self::HandoffFault(fault) => Some(fault),
+            _ => None,
+        }
+    }
+
+    /// The gate's cap of hosts in flight per zone in a wave scenario, and the scenario's case.
+    pub(crate) fn wave(self) -> Option<(u8, Option<WaveCase>)> {
+        match self {
+            Self::Wave { hosts } => Some((hosts, None)),
+            Self::WaveCase(case) => Some((case.hosts(), Some(case))),
+            _ => None,
+        }
+    }
+
     /// Whether the scenario faults the serving duties of [`DUTY_CELL`]'s boot tenure.
     pub(crate) fn duty_faulted(self) -> bool {
         matches!(
@@ -445,7 +555,9 @@ impl Scenario {
 
     /// How the scenario seeds cell `at`.
     pub(crate) fn seed(self, at: usize) -> super::Seed {
-        let standby = !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5);
+        let unenrolled = self == Self::WaveCase(WaveCase::Unenrolled) && at == super::waves::APART;
+        let standby =
+            !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5) && !unenrolled;
         let third = matches!(self, Self::AttachSurvivor | Self::AttachClosed) && at == ATTACH_CELL;
         super::Seed {
             standby,
@@ -505,6 +617,12 @@ impl Scenario {
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
+            Self::Wave { .. } | Self::WaveCase(_) => {
+                !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
+            }
+            Self::PlannedHandoff | Self::PlannedHandoffEnded | Self::HandoffFault(_) => {
+                !matches!(verdict, "volume kept" | "retained set")
+            }
             _ => true,
         }
     }
@@ -540,7 +658,27 @@ impl Scenario {
         };
         let reconciler = super::topology::Placing::SMALL_PARTITIONS.len();
         let script = match self {
-            Self::Restarts | Self::Settle | Self::PastTarget => Vec::new(),
+            Self::Restarts
+            | Self::Settle
+            | Self::PastTarget
+            | Self::Wave { .. }
+            | Self::PlannedHandoff
+            | Self::PlannedHandoffEnded => Vec::new(),
+            Self::HandoffFault(super::handoff_faults::HandoffFault::TargetDies) if !planted => {
+                vec![crash(
+                    vec![5],
+                    Trigger::When(super::handoff_faults::target_named),
+                )]
+            }
+            Self::HandoffFault(_) => Vec::new(),
+            Self::WaveCase(WaveCase::Apart) => Vec::new(),
+            Self::WaveCase(WaveCase::Unenrolled) => Vec::new(),
+            Self::WaveCase(WaveCase::Refused) => vec![Episode {
+                trigger: Trigger::When(|fleet| fleet.planned_exit(SHARED)),
+                scope: Vec::new(),
+                action: Action::Stall(SHARED),
+                heal: Some(STALL_ROUNDS),
+            }],
             Self::PlaneOutage => vec![
                 crash(vec![5], Trigger::When(booted)),
                 Episode {
@@ -649,6 +787,7 @@ impl Scenario {
                 volume(Action::Impair(FAULTED), Some(IMPAIRED_ROUNDS)),
             ],
             Self::Stall => vec![volume(Action::Stall(FAULTED), Some(STALL_ROUNDS))],
+            Self::SharedStall => vec![volume(Action::Stall(SHARED), Some(STALL_ROUNDS))],
             Self::LostAlone => vec![volume(Action::LoseVolume(FAULTED), None)],
             Self::Correlated => vec![
                 volume(Action::Impair(BESIDE), None),
@@ -1254,7 +1393,27 @@ pub(crate) const FIXPOINT_TICKS: &str = "witness ticks-after-settle missing";
 pub(crate) const SILENT_MOVED: &str =
     "a census slot or a shard record of a silent host whose instance runs changed";
 pub(crate) const SILENT_WINDOW: &str = "witness silent-past-the-window missing";
+pub(crate) const EXEMPT_NEIGHBOURS: &str = "witness exempt-neighbours-of-a-stalled-volume missing";
+pub(crate) const WAVE_RESTARTS: &str = "witness wave-restarts missing";
+pub(crate) const WAVE_ADMISSIONS: &str = "witness wave-admissions-in-every-zone missing";
+pub(crate) const SERIAL_RESTARTS: &str = "witness serial-restarts-on-one-host missing";
+pub(crate) const COLOR_ADVANCED: &str = "witness color-advanced missing";
+pub(crate) const PARTNER_IN_FLIGHT: &str = "witness partner-in-flight missing";
+pub(crate) const WAVE_HELD_UNPROTECTED: &str = "witness wave-held-by-an-unprotected-shard missing";
+pub(crate) const WAVE_HALTED_REFUSED: &str = "witness wave-halted-by-a-refused-restart missing";
+pub(crate) const WAVE_DONE: &str = "witness wave-done-in-every-zone missing";
+pub(crate) const HANDOFF_ADMITTED: &str = "witness planned-handoff-stopped-on-its-transfer missing";
+pub(crate) const HANDOFF_TARGET_SERVED: &str = "witness planned-handoff-target-served missing";
+pub(crate) const HANDOFF_NEIGHBOUR_GETS: &str =
+    "witness requests-on-neighbours-during-handoff missing";
+pub(crate) const HANDOFF_VERIFIED: &str = "witness planned-handoff-verified missing";
 pub(crate) const SEALED_RECORDS: &str = "witness sealed-reports-and-statuses missing";
+pub(crate) const FAULT_MET: &str = "witness handoff-fault-met missing";
+pub(crate) const HANDOFF_RESUMED: &str = "witness handoff-resumed missing";
+pub(crate) const REQUEST_REFUSED: &str = "witness handoff-request-refused missing";
+pub(crate) const RESTART_AFTER_WITHDRAWAL: &str = "witness restart-after-withdrawal missing";
+pub(crate) const OUTGOING_CRASHED: &str = "witness outgoing-process-crashed missing";
+pub(crate) const TARGET_DIED: &str = "witness handoff-target-died missing";
 pub(crate) const HIT_DURING_OUTAGE: &str = "witness hit-during-store-outage missing";
 pub(crate) const LATENCY_ACK: &str = "witness latency-deferred-ack missing";
 pub(crate) const UNKNOWN_COMMIT: &str = "witness unknown-page-commit missing";
@@ -1283,8 +1442,10 @@ pub(crate) const FIRST_TAKEOVER_REQUEST: &str = "witness first-takeover-request 
 /// tenure of its shard superseded is scripted; so are
 /// `Rerun(Withdrawn)` of a regression scenario's faulted boot tenure of [`DUTY_CELL`] and the `Retire` of s0's
 /// tenure when the foreign registrant's Report triggers its retirement, and `Stopped` of the outgoing tenure whose
-/// planned handoff committed and whose `serve::ended` named `Stopped`. Any other exit of a shard's last tenure
-/// fails, whatever the tenure's authority reads.
+/// planned handoff committed and whose `serve::ended` named `Stopped`. In a scenario whose duties take planned
+/// requests, `Rerun(Planned)` is scripted for the tenure that took a request the sink handed for it, and `Stopped`
+/// for the tenure an admitted transfer stopped. Any other exit of a shard's last tenure fails, whatever the
+/// tenure's authority reads.
 pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> {
     let regressed = matches!(
         report.config.scenario,
@@ -1303,6 +1464,17 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
             let foreign = report.config.scenario == Scenario::Foreign
                 && *at == 1
                 && matches!(exit, crate::host::Exit::Retire(_));
+            let transferred = *exit == crate::host::Exit::Stopped
+                && (report.waves.transfers.iter()).any(|transfer| {
+                    transfer.shard == *at
+                        && transfer
+                            .stopped
+                            .is_some_and(|(_, stopped)| stopped == *tenure)
+                });
+            let requested = *exit == crate::host::Exit::Rerun(crate::host::Rerun::Planned)
+                && (report.waves.handed.iter())
+                    .any(|handed| handed.taken && (handed.shard, handed.tenure) == (*at, *tenure));
+            let planned = report.config.scenario.plans() && (requested || transferred);
             let handed = *exit == crate::host::Exit::Stopped
                 && (report.hosts.handoffs.iter()).any(|handed| {
                     handed.shard == *at
@@ -1310,7 +1482,7 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                         && handed.committed
                         && handed.exit == Some(crate::host::Exit::Stopped)
                 });
-            let scripted = regression || foreign || handed;
+            let scripted = regression || foreign || planned || handed;
             let deposition = matches!(
                 exit,
                 crate::host::Exit::Deposed
@@ -1400,9 +1572,22 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         return Verdict::Fail(STALE_HIT, format!("{} GETs", log.stale_hits));
     }
     for (shard, versions) in &report.evidence.histories {
+        // A tenure under a capture policy names each checkpoint it publishes, so in a planned scenario a version may
+        // name a checkpoint of a session that a tenure of the shard activated, at or before the tenure the version
+        // itself names; no version drops the checkpoint.
+        let activated = &report.shards[shard.get() as usize - 1].activated;
+        let published = |record: &ShardRecord| {
+            let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
+            let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
+            report.config.scenario.plans()
+                && record.checkpoint.is_some_and(|named| {
+                    named.session <= own
+                        && (activated.iter()).any(|(tenure, _)| session(tenure) == named.session)
+                })
+        };
         let changed = versions.first().is_some_and(|seed| {
             let mut seeded = versions.iter().filter(|r| r.generation == seed.generation);
-            seeded.any(|record| record.checkpoint != seed.checkpoint)
+            seeded.any(|record| record.checkpoint != seed.checkpoint && !published(record))
         });
         if changed {
             return Verdict::Fail(CHECKPOINT, format!("shard {}", shard.get()));
@@ -1579,6 +1764,9 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     if let Some(receipt) = unprovided {
         let at = format!("shard {}", receipt.request.shard.get());
         return Verdict::Fail(UNPROVIDED, at);
+    }
+    if let Some(failed) = super::waves::checked(report) {
+        return failed;
     }
     if volumes.calls_at_release.is_some_and(|calls| calls > 0) {
         let at = format!("{:?} calls", volumes.calls_at_release);
@@ -1758,6 +1946,24 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             (
                 volumes.stalled.iter().all(|&shard| warm(shard)),
                 WARM_AFTER_STALL,
+            ),
+        ],
+        Scenario::Wave { .. } | Scenario::WaveCase(_) => super::waves::witnesses(report),
+        Scenario::PlannedHandoff | Scenario::PlannedHandoffEnded => {
+            super::waves::handoff_witnesses(report)
+        }
+        Scenario::HandoffFault(fault) => super::waves::fault_witnesses(report, fault),
+        Scenario::SharedStall => vec![
+            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (stalled_moves == Some(1), STALLED_TAKEOVER),
+            (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
+            (
+                volumes.stalled.iter().all(|&shard| succeeded(shard)),
+                RESTART_AFTER_STALL,
+            ),
+            (
+                (log.exempt.iter()).any(|shard| !volumes.stalled.contains(shard)),
+                EXEMPT_NEIGHBOURS,
             ),
         ],
         Scenario::Stall => vec![
@@ -2101,8 +2307,21 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// The build every agent's reports carry: in a scenario whose duties take planned requests, the wave's digest
+    /// ([`super::waves::DIGEST`]), which the gate grades a restart by.
+    fn agent_build(&self) -> BuildIdentity {
+        match self.config.scenario.plans() {
+            true => BuildIdentity {
+                digest: Some(super::waves::DIGEST),
+                ..AGENT_BUILD
+            },
+            false => AGENT_BUILD,
+        }
+    }
+
     fn boot_host(&mut self, member: usize) {
         let keys = self.agent_keys(member);
+        let build = self.agent_build();
         let host = &mut self.hosts[member];
         host.boot += 1;
         host.up = Up::Running;
@@ -2119,7 +2338,7 @@ impl<'c> Fleet<'c> {
             (host.host, host.nonce(), booted_at_us),
             watch_bounds(),
             keys,
-            (writer, AGENT_BUILD),
+            (writer, build),
         );
         let mut agent = agent.expect("the fleet's agent bounds");
         if let Some(grace) = self.grace_us {
@@ -3130,6 +3349,7 @@ impl<'c> Fleet<'c> {
     ) -> Result<(), Stopped> {
         loop {
             self.free_unparked(slots);
+            self.open_handoff_window(live)?;
             self.step_rises(live)?;
             self.episodes(live, slots)?;
             if let Some(refusal) = self.draw_refusal.take() {
@@ -3205,6 +3425,7 @@ impl<'c> Fleet<'c> {
                 && !due
                 && settled
                 && !rerun
+                && self.waves_settled()
                 && self.rises.is_empty()
                 && !waits
                 && !self.refused_first()
@@ -3907,11 +4128,20 @@ impl<'c> Fleet<'c> {
             None
         } else {
             let objects: Vec<u8> = self.cells[at].world.objects.iter().map(|o| o.n).collect();
+            // A planned scenario's duties publish their checkpoint after the tenure's fill, so a recovery from that
+            // checkpoint retains the filled object too.
+            let filled = self.config.scenario.plans() && self.cells[at].acknowledged && {
+                let history = self.cells[at].history(&self.store);
+                let seed = history.first().map(|record| record.checkpoint);
+                history.last().map(|record| record.checkpoint) != seed
+            };
+            let fill = self.config.shape.objects + 1;
             let mut eligible = 0;
             self.swept = 0;
             for n in objects {
                 let cell = &self.cells[at];
-                let counted = n <= retained && !cell.invalidated.contains(&n);
+                let counted =
+                    (n <= retained || (filled && n == fill)) && !cell.invalidated.contains(&n);
                 eligible += u32::from(counted);
                 let before = self.swept;
                 self.send(live, at, n, Purpose::Sweep);

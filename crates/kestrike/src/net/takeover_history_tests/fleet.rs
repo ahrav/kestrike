@@ -106,6 +106,7 @@ pub(crate) mod degraded;
 pub(crate) mod draws;
 pub(crate) mod faults;
 pub(crate) mod handoff;
+pub(crate) mod handoff_faults;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -114,6 +115,7 @@ pub(crate) mod reconcile;
 pub(crate) mod restarting;
 pub(crate) mod topology;
 pub(crate) mod volumes;
+pub(crate) mod waves;
 pub(crate) mod zones;
 
 #[cfg(test)]
@@ -126,6 +128,8 @@ mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod planned_handoff_tests;
+#[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
 mod restarting_tests;
@@ -135,6 +139,8 @@ mod serving_tests;
 mod tests;
 #[cfg(test)]
 mod volume_tests;
+#[cfg(test)]
+mod wave_tests;
 #[cfg(test)]
 mod zone_tests;
 
@@ -330,10 +336,28 @@ pub(crate) enum Plant {
     /// ended refused or unread, the volume's reservation table logs one more Report; under store latency, the
     /// bring-up of the tenure an incarnation returned starts at once. The plant ignores the profile's index.
     DeviceAhead,
+    /// The zone loops' deploy gates skip the APART rule of `failover::rollout::room` (the gate's own both-in-flight
+    /// plant). The plant ignores the profile's index.
+    BothInFlight,
+    /// The wave's request sink answers `Delivered` and hands no request to a tenure. The plant ignores the profile's
+    /// index.
+    RequestDropped,
+    /// The sink drops every request as under `RequestDropped`, and the gates grade every admitted action healthy with
+    /// full evidence (the gate's own unrestarted-healthy plant). The plant ignores the profile's index.
+    UnrestartedHealthy,
+    /// The zone loops' deploy gates skip the standby check of every shard a candidate owns (the gate's own
+    /// standby-unchecked plant). The plant ignores the profile's index.
+    StandbyUnchecked,
+    /// The zone loops' deploy gates latch no halt for a refused or held restart (the gate's own refusal-unread
+    /// plant). The plant ignores the profile's index.
+    RefusalUnread,
+    /// The handoff fault cells arm no fault: the request is handed and the handoff runs unfaulted. The plant ignores
+    /// the profile's index.
+    FaultUnarmed,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 49] = [
+    pub(crate) const ALL: [Self; 55] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -383,6 +407,12 @@ impl Plant {
         Self::AckUnknown,
         Self::OutageCall,
         Self::DeviceAhead,
+        Self::BothInFlight,
+        Self::RequestDropped,
+        Self::UnrestartedHealthy,
+        Self::StandbyUnchecked,
+        Self::RefusalUnread,
+        Self::FaultUnarmed,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -437,6 +467,12 @@ impl Plant {
             Self::AckUnknown => 37,
             Self::OutageCall => 38,
             Self::DeviceAhead => 39,
+            Self::BothInFlight => 60,
+            Self::RequestDropped => 61,
+            Self::UnrestartedHealthy => 62,
+            Self::StandbyUnchecked => 63,
+            Self::RefusalUnread => 64,
+            Self::FaultUnarmed => 65,
         }
     }
 }
@@ -591,6 +627,21 @@ impl Config {
         Self::az(root, Scenario::Settle)
     }
 
+    /// `az` under a deploy wave with one host in flight per zone.
+    pub(crate) fn wave(root: u64) -> Self {
+        Self::az(root, Scenario::Wave { hosts: 1 })
+    }
+
+    /// `az` under a deploy wave with two hosts in flight per zone.
+    pub(crate) fn wave_wide(root: u64) -> Self {
+        Self::az(root, Scenario::Wave { hosts: 2 })
+    }
+
+    /// `az` under a deploy wave with one more event, which `case` names.
+    pub(crate) fn wave_case(root: u64, case: hosts::WaveCase) -> Self {
+        Self::az(root, Scenario::WaveCase(case))
+    }
+
     /// `az` where every host of zone 1 stops and returns.
     pub(crate) fn zone_loss(root: u64) -> Self {
         Self::az(root, Scenario::ZoneLoss)
@@ -727,6 +778,22 @@ impl Config {
         Self::repair(root, Scenario::HandoffEnded)
     }
 
+    /// `small` under the planned handoff ([`Scenario::PlannedHandoff`]).
+    pub(crate) fn planned_handoff(root: u64) -> Self {
+        Self::repair(root, Scenario::PlannedHandoff)
+    }
+
+    /// `small` under the planned handoff with its target's attach ended inside the transfer
+    /// ([`Scenario::PlannedHandoffEnded`]).
+    pub(crate) fn planned_handoff_ended(root: u64) -> Self {
+        Self::repair(root, Scenario::PlannedHandoffEnded)
+    }
+
+    /// `small` under the planned handoff with the fault cell `fault` ([`Scenario::HandoffFault`]).
+    pub(crate) fn handoff_fault(root: u64, fault: handoff_faults::HandoffFault) -> Self {
+        Self::repair(root, Scenario::HandoffFault(fault))
+    }
+
     pub(crate) fn impaired(root: u64) -> Self {
         Self::repair(root, Scenario::Impaired)
     }
@@ -805,6 +872,10 @@ impl Config {
 
     pub(crate) fn stall(root: u64) -> Self {
         Self::repair(root, Scenario::Stall)
+    }
+
+    pub(crate) fn shared_stall(root: u64) -> Self {
+        Self::repair(root, Scenario::SharedStall)
     }
 
     pub(crate) fn lost_alone(root: u64) -> Self {
@@ -1007,7 +1078,7 @@ impl Config {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v45-restart";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v46";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1147,6 +1218,8 @@ pub(crate) struct Report {
     pub(crate) zones: zones::ZoneLog,
     pub(crate) degraded: degraded::DegradedLog,
     pub(crate) duties: DutyLog,
+    /// What the deploy waves did, empty outside a wave scenario.
+    pub(crate) waves: waves::WaveLog,
     /// Every sealed report and status the run received, which the alarm oracle reads.
     pub(crate) alarm_log: alarms::AlarmLog,
 }
@@ -1773,7 +1846,8 @@ fn play_within(
             config.shape.objects,
         )));
     }
-    let planted = config.planted(Plant::NoCrashEpisode);
+    // An unarmed handoff fault cell runs no crash episode of its own either.
+    let planted = config.planted(Plant::NoCrashEpisode) || config.planted(Plant::FaultUnarmed);
     let members = config.shape.hosts as usize * usize::from(config.shape.zones);
     let episodes = config.scenario.episodes(planted);
     let script = episodes.len();
@@ -2336,6 +2410,12 @@ impl Cell {
         record
     }
 
+    /// Whether a tenure of the cell ended its duties at the planned exit.
+    fn planned_exit(&self) -> bool {
+        let planned = crate::host::Exit::Rerun(crate::host::Rerun::Planned);
+        self.duty_exits.iter().any(|(_, exit, _)| *exit == planned)
+    }
+
     /// Every committed version of the shard's record, oldest first, read without a store request.
     fn history(&self, store: &Shared) -> Vec<ShardRecord> {
         let store = store.0.borrow();
@@ -2474,6 +2554,20 @@ impl Cell {
             },
         }
     }
+}
+
+/// Whether a recovery after the first loaded the seeded checkpoint: the record version that first names the
+/// recovery's tenure, its bump, names the checkpoint the recovery loads.
+fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool {
+    let Some(seed) = history.first() else {
+        return false;
+    };
+    recoveries.iter().skip(1).any(|recovered| {
+        let Tenure { g, a } = recovered.tenure;
+        (history.iter())
+            .find(|record| (record.generation.get(), u64::from(record.attempts) * 2) == (g, a))
+            .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
+    })
 }
 
 fn accounted(accounts: &[Preserved], recoveries: &[Recovered]) -> bool {
@@ -2755,6 +2849,8 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
+    /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
+    waves: waves::Waves,
     alarms: alarms::AlarmLog,
     sealers: alarms::Sealers,
 }
@@ -2841,7 +2937,7 @@ impl<'c> Fleet<'c> {
                 Cell::new(&store, &routes, &topology, *placement, seed)
             })
             .collect();
-        let planted = config.planted(Plant::NoCrashEpisode);
+        let planted = config.planted(Plant::NoCrashEpisode) || config.planted(Plant::FaultUnarmed);
         let members = topology.members.len();
         let faults = Faults::new(config.scenario.episodes(planted), members);
         let mut fleet = Self {
@@ -2929,6 +3025,7 @@ impl<'c> Fleet<'c> {
             record_actors: true,
             parks: Vec::new(),
             unparked: Vec::new(),
+            waves: waves::Waves::start(),
             grace_us: None,
             standby_extra: None,
             alarms: Default::default(),
@@ -3365,6 +3462,7 @@ impl<'c> Fleet<'c> {
             self.reconcile_round();
         }
         self.publish_listings();
+        self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
@@ -3390,6 +3488,8 @@ impl<'c> Fleet<'c> {
             self.serving_acks(live);
         }
         if !self.hosts.is_empty() {
+            self.crash_handed(live);
+            self.end_transferred(live);
             self.tear_down_ended(live);
         }
         if self.repairs() {
@@ -4009,7 +4109,9 @@ impl<'c> Fleet<'c> {
     /// own suffix open ([`super::suffix_bounds`]) and [`duty_periods`] over the
     /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block. The
     /// duties of a cell in [`Fleet::capturing`] run under [`capture_policy`] and publish checkpoints; every other
-    /// cell's duties run with no capture policy and publish none.
+    /// cell's duties run with no capture policy and publish none. In a scenario whose duties take planned requests,
+    /// [`Fleet::planned_duties`] adds the capture policy, the link and the request intake, and the storage clock
+    /// follows the round ([`Fleet::advance_clocks`]).
     fn duties_of<'w>(
         &self,
         at: usize,
@@ -4023,6 +4125,9 @@ impl<'c> Fleet<'c> {
             inner: Faulted {
                 inner: DutyCounted {
                     stale: self.stale_read.clone(),
+                    host: (self.topology.members.get(self.cells[at].holder))
+                        .map(|member| member.host),
+                    cell: Some(at),
                     ..self.duty_store()
                 },
                 actor: duty_actor(at),
@@ -4054,7 +4159,7 @@ impl<'c> Fleet<'c> {
             periods,
         );
         if !self.capturing.contains(&at) {
-            return duties;
+            return self.planned_duties(at, serving, duties);
         }
         let policy = capture_policy(serving.turn * ROUND_US);
         match duties.capturing(policy, crate::storage::EngineBudget::unlimited()) {
@@ -4139,12 +4244,14 @@ impl<'c> Fleet<'c> {
         crate::storage::store::sim::MemLog,
     > {
         let store = crate::storage::store::sim::Faulted {
+            // A standby's wait takes no part in a handoff's scripted end or fault: its store holds neither hook.
             inner: DutyCounted {
-                inner: self.store.clone(),
                 counts: counts.keys.clone(),
                 drops: DutyDrops::default(),
                 unknowns: DutyUnknowns::default(),
-                stale: StaleRead::default(),
+                ends: waves::EndAt::default(),
+                fault: handoff_faults::FaultHook::default(),
+                ..self.duty_store()
             },
             actor: member as u32,
             faults: self.faults.store.clone(),
@@ -4165,6 +4272,10 @@ impl<'c> Fleet<'c> {
             drops: self.duty_drops.clone(),
             unknowns: self.duty_unknowns.clone(),
             stale: StaleRead::default(),
+            ends: self.waves.ends.clone(),
+            fault: self.waves.fault.clone(),
+            host: None,
+            cell: None,
         }
     }
 
@@ -4303,7 +4414,16 @@ impl<'c> Fleet<'c> {
                     .filter(|(of, ..)| *of == at)
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
-                judged: cell.judged(),
+                // The World's history records each capture, the seeded one and each the serving duties published, and
+                // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
+                // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
+                // judged.
+                judged: match self.config.scenario.plans()
+                    && restored_a_suffix(&histories[at].1, &cell.recoveries)
+                {
+                    true => Judged::Undecided,
+                    false => cell.judged(),
+                },
             })
             .collect();
         let settle: Vec<Settle> = (self.cells.iter().zip(live).zip(&histories))
@@ -4522,6 +4642,7 @@ impl<'c> Fleet<'c> {
                     listings: self.listings.calls(),
                 }
             },
+            waves: self.waves.log(),
             alarm_log: self.alarms.clone(),
         }
     }
@@ -4914,10 +5035,20 @@ pub(crate) struct DutyCounted {
     pub(crate) drops: DutyDrops,
     pub(crate) unknowns: DutyUnknowns,
     pub(crate) stale: StaleRead,
+    /// The transfer whose target's attach this store ends just before the transfer write, in the planned handoff's
+    /// ended form.
+    pub(crate) ends: waves::EndAt,
+    /// The handoff fault cell's hook, and the host and the cell of the tenure whose duties this store serves.
+    pub(crate) fault: handoff_faults::FaultHook,
+    pub(crate) host: Option<Host>,
+    pub(crate) cell: Option<usize>,
 }
 
 impl Store for DutyCounted {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, crate::storage::store::Unavailable> {
+        if handoff_faults::dead(&self.fault, self.cell) {
+            return Err(crate::storage::store::Unavailable);
+        }
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
         let read = self.inner.read(key);
         let aimed = match (key, self.stale.aimed.get()) {
@@ -4960,7 +5091,23 @@ impl Store for DutyCounted {
         if read.is_some_and(|read| drops_ended_pairs(read, value)) {
             *self.drops.borrow_mut().entry(*key).or_default() += 1;
         }
-        let outcome = self.inner.write(key, write);
+        waves::end_before_transfer(&self.ends, &self.inner, key, write);
+        if handoff_faults::dead(&self.fault, self.cell) {
+            return Outcome::Unknown;
+        }
+        let before = (
+            self.fault.borrow().met.len(),
+            self.inner.0.borrow().versions(key).len(),
+        );
+        let outcome = match handoff_faults::meet(&self.fault, self.host, &self.inner, key, write) {
+            handoff_faults::Act::Pass => self.inner.write(key, write),
+            handoff_faults::Act::CommitUnknown => {
+                let _ = self.inner.write(key, write);
+                Outcome::Unknown
+            }
+            handoff_faults::Act::Answer(outcome) => outcome,
+        };
+        handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
         if outcome == Outcome::Unknown {
             let changed = conditioned.as_ref() != Some(value);
             self.unknowns.borrow_mut().push((*key, changed));

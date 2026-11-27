@@ -449,6 +449,15 @@ fn unnamed_until_the_bound() -> Vec<String> {
                     if !duties.suffix_due().is_some_and(|due| due.handoff) {
                         failed("roll_due rose without the handoff".to_owned());
                     }
+                    let handoff_due = crate::failover::report::alarm_tests::controls::handoff_due();
+                    if duties.observed().roll_due != handoff_due.fault {
+                        failed(
+                            "the raised roll_due reads other than handoff-due's control".to_owned(),
+                        );
+                    }
+                }
+                if !raised && duties.observed().roll_due == Some(true) {
+                    failed("the owner's entry read roll_due before the handoff".to_owned());
                 }
                 if !unnamed && duties.roll_active() && started.get().is_none() {
                     started.set(Some(turn));

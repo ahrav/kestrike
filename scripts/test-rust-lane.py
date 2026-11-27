@@ -2422,6 +2422,8 @@ class LaneCancellation(unittest.TestCase):
                                 "serve-search-exhausts-its-completed-held-bound",
                                 "serve-search-due-get-stages-within-k-under-reply-pressure",
                                 "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+                                "deploy-wave-cases-hold-for-an-unenrolled-shard-halt-on-a-held-restart-and-keep-partners-apart",
+                                "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",
                                 "fleet-volume-scenarios-pass-on-their-second-root-and-every-replacement-crash-cell",
                                 "fleet-zone-repair-and-host-scenarios-pass-on-their-second-root",
                                 "fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots",

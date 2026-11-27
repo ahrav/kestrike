@@ -6,6 +6,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::loss::{CreateError, Provider};
+use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
 use crate::failover::record::{Binding, LocalRecord};
@@ -25,7 +26,7 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, DetachReply, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -186,6 +187,12 @@ impl Provider for Calls<'_> {
             }
             Some(_) => Err(CreateError::Unknown),
         }
+    }
+}
+
+impl RequestSink for Calls<'_> {
+    fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        RequestSink::deliver(self.world, host, request)
     }
 }
 

@@ -17,7 +17,7 @@ pub const UNIT: u64 = 0;
 pub const RECORD_LEN: usize = 4096;
 
 const MAGIC: [u8; 8] = *b"IMGCACT1";
-const VERSION: u16 = 1;
+pub(crate) const VERSION: u16 = 1;
 const VERSION_AT: usize = 8;
 const VOLUME_AT: usize = 10;
 const GENERATION_AT: usize = VOLUME_AT + VOLUME;

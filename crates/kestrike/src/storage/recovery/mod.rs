@@ -126,6 +126,7 @@ pub(crate) use session_tests::{next_session, restart_sessions, session_at, upcom
 pub use block::FormatId;
 #[cfg(test)]
 pub(crate) use block::Layout;
+pub(crate) use block::VERSION as BLOCK_VERSION;
 pub(crate) use block::{field, zero};
 pub(crate) use durable::{LSN_LIMIT, NO_RECORD, reusable};
 #[cfg(all(test, loom))]

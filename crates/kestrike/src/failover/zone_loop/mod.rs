@@ -38,6 +38,7 @@ use crate::storage::store::{Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
+pub mod deploy;
 pub mod directory;
 pub mod evidence;
 #[cfg(kani)]
@@ -106,6 +107,7 @@ pub struct ZoneLoop<S, L> {
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
     opened: Tally,
+    deploy: Option<deploy::Deploy>,
 }
 
 /// One tick's result: the survey and the tick's part of the reconciler status.
@@ -151,6 +153,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,
+            deploy: None,
         }
     }
 

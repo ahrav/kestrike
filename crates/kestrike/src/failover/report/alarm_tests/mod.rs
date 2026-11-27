@@ -1302,7 +1302,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
     fired
 }
 
-fn row(catalog: &Value, id: &str) -> Value {
+pub(crate) fn row(catalog: &Value, id: &str) -> Value {
     let rows = catalog["rows"].as_array().unwrap();
     rows.iter().find(|row| row["id"] == id).unwrap().clone()
 }
@@ -1436,7 +1436,7 @@ pub(crate) fn window_of(id: &str) -> usize {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 56);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 63);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1464,6 +1464,7 @@ const PAGING: &[&str] = &[
     "stale-serving",
     "store-regression-reconciler",
     "store-instance-change-reconciler",
+    "wave-halted",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -1607,6 +1608,16 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.withdrawal", &[]),
     ("status", "zones.store.alarm", &["clear"]),
+    (
+        "report",
+        "entries.recovery.kind",
+        &["restart", "takeover", "fresh"],
+    ),
+    (
+        "status",
+        "zones.gate.state",
+        &["absent", "idle", "admitting", "verifying", "held", "done"],
+    ),
 ];
 
 /// Every label of a table that a row's `in` condition or `where` filter names is named by some row or listed in
@@ -1688,11 +1699,25 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("sources-unread", "zones.flags.reports", true.into()),
         ("sources-unread", "zones.flags.instances", true.into()),
         ("sources-unread", "zones.flags.volumes", true.into()),
+        (
+            "hold-recorded-holder",
+            "entries.recovery.kind",
+            "restart".into(),
+        ),
+        ("withdrawn-unverified", "entries.role", "standby".into()),
+        (
+            "fresh-held-zone-host",
+            "zones.flags.zone-host",
+            false.into(),
+        ),
+        ("fresh-held-operator", "zones.flags.operator", false.into()),
         hold("no-standby-past-target"),
         hold("census-refused-full"),
         hold("attach-closed"),
         hold("shard-silent"),
         hold("host-silent"),
+        hold("fresh-held-zone-host"),
+        hold("fresh-held-operator"),
     ]
 }
 
@@ -3679,7 +3704,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 13, "{covered:?}");
+    assert_eq!(covered.len(), 16, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();

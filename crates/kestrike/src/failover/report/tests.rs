@@ -464,7 +464,7 @@ fn watermark_label(alarm: Watermark) -> &'static str {
     }
 }
 
-fn exit_label(status: ExitStatus) -> &'static str {
+pub(crate) fn exit_label(status: ExitStatus) -> &'static str {
     match status {
         ExitStatus::Received => "received",
         ExitStatus::Draining => "draining",
@@ -2823,9 +2823,10 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 
 /// The non-test sources that name `HostReport` or `VolumeEntry`: the report module, the readers that take a candidate
 /// host, its headroom or its entries from an accepted report, the owner that builds an entry, the population proofs
-/// that build a candidate's report, the host agent and link that build and carry a host's entries, and the standby's
-/// wait that builds its own entry.
-const READERS: [&str; 13] = [
+/// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
+/// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
+/// reports.
+const READERS: [&str; 16] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
@@ -2839,6 +2840,9 @@ const READERS: [&str; 13] = [
     "host/link.rs",
     "host/agent.rs",
     "host/recover.rs",
+    "failover/rollout/gate.rs",
+    "failover/rollout/grade.rs",
+    "failover/zone_loop/deploy.rs",
 ];
 
 /// Whether the tokens of `text` include `HostReport` or `VolumeEntry`. A token is a slice of its source, so a source

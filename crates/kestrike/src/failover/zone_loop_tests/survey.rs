@@ -246,6 +246,7 @@ fn plan_at(
         starts,
         exposure: &exposure,
         stuck: &BTreeSet::new(),
+        withheld: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -259,6 +260,22 @@ fn bounds_with(
     change(&mut config);
     config.calls_per_tick = config.calls_per_tick.max(config.enroll_inflight_max + 1);
     config.validate().unwrap()
+}
+
+/// The plan of `scene` at `START` with the shards `withheld` held by an unreleased transfer.
+fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
+    let exposure = Exposure::default();
+    let withheld: BTreeSet<Shard> = withheld.iter().map(|&number| shard(number)).collect();
+    let context = Context {
+        bounds,
+        now_us: START,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure: &exposure,
+        stuck: &BTreeSet::new(),
+        withheld: &withheld,
+    };
+    plan(&scene.observation(), &context)
 }
 
 pub(super) fn state_of(plan: &Plan, number: u32) -> (ShardState, Option<Blocker>) {
@@ -598,6 +615,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             starts: &starts,
             exposure: &exposure,
             stuck: &BTreeSet::new(),
+            withheld: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -1283,6 +1301,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         starts: &starts,
         exposure: &exposure,
         stuck: &BTreeSet::new(),
+        withheld: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -4321,6 +4340,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             starts: &BTreeMap::new(),
             exposure: &exposure,
             stuck: &stuck,
+            withheld: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -5496,4 +5516,116 @@ fn a_refused_fresh_need_is_charged_after_the_fresh_starts_that_keep_an_entry() {
     );
     assert!(releases(&plan).is_empty(), "{:?}", plan.steps);
     assert_eq!((state_of(&plan, 2), state_of(&plan, 4)), (refused, refused));
+}
+
+#[test]
+fn a_withheld_shard_plans_no_reservation_designation_or_release_and_keeps_its_other_steps() {
+    let kinds = |plan: &Plan| -> Vec<(u32, &str)> {
+        let kind = |step: &Step| match step {
+            Step::Reserve { .. } => "reserve",
+            Step::RecordAttach { .. } => "record",
+            Step::Attach { .. } => "attach",
+            Step::Designate { .. } => "designate",
+            other => panic!("{other:?}"),
+        };
+        let mut kinds: Vec<(u32, &str)> = (plan.steps.iter())
+            .map(|step| (step.shard().get(), kind(step)))
+            .collect();
+        kinds.sort();
+        kinds
+    };
+    let bounds = bounds_with(|_| {});
+    let scene = hold_scene(0);
+    let open = plan_withheld(&scene, &bounds, &[]);
+    assert_eq!(open, scene.plan());
+    assert_eq!(
+        kinds(&open),
+        [
+            (1, "reserve"),
+            (2, "designate"),
+            (3, "attach"),
+            (4, "record")
+        ]
+    );
+    let held = plan_withheld(&scene, &bounds, &[1, 2, 3, 4]);
+    assert_eq!(kinds(&held), [(3, "attach"), (4, "record")]);
+    assert!(held.starts.is_empty());
+    assert_eq!(
+        held.shards, open.shards,
+        "a withheld shard keeps the state its assessment gave it"
+    );
+    assert_eq!(held.inflight, open.inflight);
+    let mut stale = Scene::standby_needs(2);
+    let slots = [(stale.shards[0].record, 16), (stale.shards[1].record, 18)];
+    stale.census = census_of(&slots);
+    for records in &mut stale.shards {
+        records.record.attempts = 2;
+    }
+    stale.verdicts.insert(16, HostEvidence::Lost);
+    stale.verdicts.insert(18, HostEvidence::Lost);
+    stale.listing.zone_hold = true;
+    assert_eq!(releases(&plan_withheld(&stale, &bounds, &[])), [1, 2]);
+    assert_eq!(releases(&plan_withheld(&stale, &bounds, &[1])), [2]);
+}
+
+/// Shard 1's start leads the queue. Withheld, it is left out before admission, so the one in-flight unit, or the
+/// window's one start credit, goes to shard 2.
+#[test]
+fn a_withheld_start_takes_no_in_flight_unit_and_no_start_credit_from_the_next_start() {
+    let scene = Scene::standby_needs(2);
+    let shards = |plan: &Plan| -> (Vec<u32>, Vec<u32>) {
+        let reserved = reserves(plan).iter().map(|(shard, _)| *shard).collect();
+        let started = (plan.starts.iter())
+            .map(|(shard, ..)| shard.get())
+            .collect();
+        (reserved, started)
+    };
+    let unit = bounds_with(|config| config.enroll_inflight_max = 1);
+    assert_eq!(
+        shards(&plan_withheld(&scene, &unit, &[])),
+        (vec![1], vec![1])
+    );
+    assert_eq!(
+        shards(&plan_withheld(&scene, &unit, &[1])),
+        (vec![2], vec![2])
+    );
+    let credit = bounds_with(|config| config.attach_starts_per_window = 1);
+    assert_eq!(
+        shards(&plan_withheld(&scene, &credit, &[])),
+        (vec![1], vec![1])
+    );
+    assert_eq!(
+        shards(&plan_withheld(&scene, &credit, &[1])),
+        (vec![2], vec![2])
+    );
+}
+
+/// The census holds its two entries at a cap of two. Shard 1 is withheld and its stale entry names a lost host, an
+/// entry the plan would release. Shard 2's entry at its record's target names a lost host, so its replacement
+/// reserves on that entry. Shard 3 needs a fresh host and has no entry. The withheld entry frees no place, so shard
+/// 3's start is charged nothing and shard 2's replacement takes the one in-flight unit.
+#[test]
+fn a_withheld_shard_s_entry_is_no_place_a_fresh_start_can_count_on() {
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume_record()),
+        records(2, OWNER, None, volume_record()),
+        records(3, 13, None, volume_record()),
+    ]);
+    scene.census = census_of(&[(scene.shards[0].record, 16), (scene.shards[1].record, 18)]);
+    scene.shards[0].record.attempts = 2;
+    for lost in [13, 16, 18] {
+        scene.verdicts.insert(lost, HostEvidence::Lost);
+    }
+    let bounds = bounds_with(|config| {
+        config.population_cap = 2;
+        config.enroll_inflight_max = 1;
+    });
+    let plan = plan_withheld(&scene, &bounds, &[1]);
+    assert_eq!(
+        state_of(&plan, 3),
+        (ShardState::NoCandidate, Some(Blocker::CensusFull))
+    );
+    assert!(releases(&plan).is_empty());
+    let reserved: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
+    assert_eq!(reserved, [2], "{:?}", plan.steps);
 }

@@ -949,6 +949,8 @@ pub use publication::FillPublishError;
 pub use publish::{PublishError, Replacement};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use readiness::{ReadinessError, State as Readiness};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use record::HEADER_VERSION as RECORD_HEADER_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -957,6 +959,8 @@ pub use record::{
     RecordLayout, Report, RunningCrc, ValidRecordConfig, Verdict, Window, WindowError, ZeroRun,
     ZeroRuns, inspect,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::LSN_LIMIT;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

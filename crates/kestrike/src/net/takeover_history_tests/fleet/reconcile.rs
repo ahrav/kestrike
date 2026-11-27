@@ -13,6 +13,8 @@ use std::rc::Rc;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::loss::{CreateError, Provider};
+use crate::failover::planned::REQUEST_LEN;
+use crate::failover::planned::RequestKey;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{
     Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
@@ -31,7 +33,9 @@ use crate::failover::zone_loop::evidence::{
     Instance, InstanceState, ListedVolumeState, StatusCheck, VolumeCondition, VolumeStatus,
 };
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
+use crate::failover::zone_loop::sources::{
+    AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
 use crate::storage::store::sim::{Arm, Armed, AsReconciler, Faulted, MemLog, Shared};
@@ -584,6 +588,8 @@ impl Armed for Crashing {
 pub(crate) struct Effects<'a> {
     pub(crate) zone: &'a mut ZoneDouble,
     pub(crate) effects: Rc<RefCell<Effected>>,
+    /// The deploy phase's transport, in a scenario whose duties take planned requests.
+    pub(crate) requests: Option<super::waves::Sink>,
     /// Whether the zone's control plane is down.
     pub(crate) down: bool,
     /// The calls the outage failed.
@@ -678,6 +684,21 @@ impl ControlPlane for Unreached {
 impl Provider for Unreached {
     fn create(&mut self, _: &str, _: Layout) -> Result<VolumeId, CreateError> {
         Err(CreateError::Unknown)
+    }
+}
+
+impl RequestSink for Unreached {
+    fn deliver(&mut self, _: Host, _: &[u8; REQUEST_LEN]) -> Delivery {
+        Delivery::Unknown
+    }
+}
+
+impl RequestSink for Effects<'_> {
+    fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        match &mut self.requests {
+            Some(sink) => sink.deliver(host, request),
+            None => Delivery::Unknown,
+        }
     }
 }
 
@@ -945,9 +966,12 @@ impl Fleet<'_> {
             })
             .collect();
         let keys = (hosts.iter())
-            .map(|entry| {
-                let key = ReportKey::derive(&host_key(entry.host));
-                (entry.host, DerivedKey::Report(key))
+            .flat_map(|entry| {
+                let key = host_key(entry.host);
+                [
+                    (entry.host, DerivedKey::Report(ReportKey::derive(&key))),
+                    (entry.host, DerivedKey::Request(RequestKey::value(&key))),
+                ]
             })
             .collect();
         let listing = Listing {
@@ -1311,6 +1335,7 @@ impl Fleet<'_> {
         };
         // The actor seals the tick's status part as the service shell does, before the plant and the actuation.
         (self.sealers).seal(r, &tick.part, now, &mut self.alarms);
+        self.note_halt(zone, &tick.part);
         self.count_past_target(&tick.part);
         let mut survey = tick.survey;
         self.plant_listings(zone);
@@ -1357,6 +1382,8 @@ impl Fleet<'_> {
             keys.iter().map(|key| store.commit_count(key)).sum()
         };
         let committed = total(self);
+        self.control_wave(r);
+        let requests = self.sink();
         let down = self.plane_down(zone);
         let planted = self.outage_call(zone);
         let (outcomes, refused) = {
@@ -1365,13 +1392,34 @@ impl Fleet<'_> {
             let mut calls = Effects {
                 zone: &mut zones[at],
                 effects: effects.clone(),
+                requests,
                 down,
                 refused: 0,
             };
             if let Some((volume, instance)) = planted {
                 let _ = calls.attach(volume, instance);
             }
-            let outcomes = zone_loop.actuate(&gate, &survey, now, &mut calls);
+            let plant = match self.config.profile {
+                super::Profile::Hostile(Plant::BothInFlight, _) => {
+                    Some(crate::failover::rollout::tests::Plant::BothInFlight)
+                }
+                super::Profile::Hostile(Plant::UnrestartedHealthy, _) => {
+                    Some(crate::failover::rollout::tests::Plant::UnrestartedIsHealthy)
+                }
+                super::Profile::Hostile(Plant::StandbyUnchecked, _) => {
+                    Some(crate::failover::rollout::tests::Plant::StandbyUnchecked)
+                }
+                super::Profile::Hostile(Plant::RefusalUnread, _) => {
+                    Some(crate::failover::rollout::tests::Plant::RefusalUnread)
+                }
+                _ => None,
+            };
+            let outcomes = match plant {
+                Some(plant) => crate::failover::rollout::tests::with_plant(plant, || {
+                    zone_loop.actuate(&gate, &survey, now, &mut calls)
+                }),
+                None => zone_loop.actuate(&gate, &survey, now, &mut calls),
+            };
             (outcomes, calls.refused)
         };
         self.planted |= planted.is_some();
@@ -1386,6 +1434,7 @@ impl Fleet<'_> {
             self.superseded = None;
         }
         self.raced_back();
+        self.log_wave(r, &survey);
         self.logged(r, &survey, &outcomes);
         self.step_commits = total(self) - committed;
         let after = commits(self);

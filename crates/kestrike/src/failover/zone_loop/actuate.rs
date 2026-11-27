@@ -84,7 +84,7 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending, unreleased};
 use crate::failover::zone_loop::replace::Replaced;
-use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher};
+use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
@@ -369,7 +369,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         now_us: u64,
-        effects: &mut (impl Attacher + ControlPlane + Provider),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status.tick;
@@ -456,6 +456,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         self.retire_displaced(view, &mut budget);
+        self.deploy(survey, now_us, effects);
         Ok(outcomes.into_iter().flatten().collect())
     }
 

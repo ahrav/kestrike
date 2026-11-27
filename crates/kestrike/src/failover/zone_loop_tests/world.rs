@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, Provider};
+use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
     EventKind, Host, Layout, Namespace, Record, VolumeId, VolumeRecord,
 };
@@ -11,8 +12,8 @@ use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, DetachReply, InstanceSource, ListedVolume, ReportSource,
-    Unreachable, VolumeSource, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, InstanceSource, ListedVolume,
+    ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
 };
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
@@ -80,6 +81,17 @@ pub(crate) struct World {
     pub(crate) breaks: Vec<String>,
     /// The volume provider. A volume it creates lists available with no attachment.
     pub(crate) provider: Provisioner,
+    /// Each planned request handed to the sink, with its host.
+    pub(crate) requests: Vec<(Host, [u8; REQUEST_LEN])>,
+    /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
+    pub(crate) deliveries: std::collections::VecDeque<Delivery>,
+}
+
+impl RequestSink for World {
+    fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        self.requests.push((host, *request));
+        self.deliveries.pop_front().unwrap_or(Delivery::Delivered)
+    }
 }
 
 impl World {
@@ -94,6 +106,8 @@ impl World {
             store: None,
             breaks: Vec::new(),
             provider: Provisioner::default(),
+            requests: Vec::new(),
+            deliveries: std::collections::VecDeque::new(),
         }
     }
 

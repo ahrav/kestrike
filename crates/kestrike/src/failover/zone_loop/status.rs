@@ -39,6 +39,7 @@ use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
+use crate::failover::rollout::{Reason, State};
 use crate::failover::standbys::{Closed, Need};
 use crate::failover::zone_loop::config::CapBelowShards;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -335,6 +336,8 @@ pub struct ZoneStatus {
     /// [`ZoneView::unnamed`](crate::failover::zone_loop::observe::ZoneView::unnamed) of the tick's observation,
     /// `None` without one.
     pub unnamed: Option<u32>,
+    /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
+    pub gate: Option<(State, Option<Reason>)>,
     /// The survey's sequence number in this loop, 1 for the first survey.
     pub tick: u64,
     /// The caller's elapsed time at the loop's first survey.

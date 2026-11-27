@@ -89,9 +89,10 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  225 harnesses. At three workers under the four-CPU quota with a 40 GiB
-  memory maximum the command over 222 of them, build included, took 184
-  minutes, its
+  226 harnesses, the deploy gate's `room` harness among them, which verifies
+  in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
+  with a 40 GiB memory maximum the command over 222 of them, build included,
+  took 184 minutes, its
   verification 32,267 CPU-seconds, and it peaked at 14.6 GiB; at four
   workers with no quota and no memory bound it took 136 minutes. The largest
   CBMC process of the lane takes 5.3 GiB. `kani-driver` keeps every finished

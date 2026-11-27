@@ -55,6 +55,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
             store: true,
         },
         unnamed: Some(0),
+        gate: None,
         tick: 1,
         started_us: 0,
     }

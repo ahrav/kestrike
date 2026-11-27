@@ -858,7 +858,12 @@ fn a_run_is_refused_before_any_draw_when_its_planned_slots_pass_the_limit() {
 #[test]
 #[ignore = "zone scenarios on their second root; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_zone_scenarios_pass_on_their_scheduled_roots() {
-    let checks: [(&str, &dyn Fn()); 5] = [
+    let unprotected = "an admission restarted a host that owned a shard with no live standby holding an enrolled pair";
+    let unhalted =
+        "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
+    let apart = "an admission put a shard's owner host and standby host in flight together";
+    let hold = "witness wave-held-by-an-unprotected-shard missing";
+    let checks: [(&str, &dyn Fn()); 17] = [
         ("loss root 2", &|| {
             let second = passing(&Config::zone_loss(2));
             keeps_its_volumes_and_returns_fenced_and_warm(&second);
@@ -874,10 +879,67 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         ("settle root 2", &|| az_settles_with_no_fault_on(2)),
         ("foreign-pre-read root 1", &|| foreign_pre_read_on(1)),
         ("early-admission root 1", &early_admission_live),
+        ("wave root 2", &|| {
+            super::wave_tests::a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_shard_at_a_time_on(2)
+        }),
+        ("wave-wide root 1", &super::wave_tests::a_wide_wave_holds_an_owner_while_its_standby_restarts_and_the_exclusion_plant_reaches_no_admission),
+        ("control request-removed root 1", &super::wave_tests::a_wave_whose_requests_are_removed_halts_and_reads_unrun_by_its_restart_witness),
+        ("wave-unenrolled root 1", &|| {
+            super::wave_tests::a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_and_the_unchecked_gate_fails_by_name(unprotected, hold)
+        }),
+        ("wave-unenrolled root 2", &|| {
+            super::wave_tests::a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_on(2);
+        }),
+        ("wave-refused root 1", &|| {
+            super::wave_tests::a_wave_halts_on_a_restart_that_holds_and_the_gate_that_reads_no_refusal_fails_by_name(unhalted)
+        }),
+        ("wave-refused root 2", &|| super::wave_tests::a_wave_halts_on_a_restart_that_holds_on(2)),
+        ("wave-apart root 1", &|| {
+            super::wave_tests::a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_and_the_exclusion_plant_fails_by_name(apart)
+        }),
+        ("wave-apart root 2", &|| {
+            super::wave_tests::a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(2);
+        }),
+        ("planned-handoff root 2", &|| {
+            super::planned_handoff_tests::a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving_on(2);
+        }),
+        ("control planned-handoff-request-removed root 1", &super::planned_handoff_tests::a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_by_its_witness),
+        ("planned-handoff-ended root 2", &|| {
+            super::planned_handoff_tests::a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(2);
+        }),
     ];
     for (name, check) in checks {
         check();
         println!("fleet: scheduled zone {name}: pass");
     }
-    println!("fleet: scheduled zone: {} checks passed", checks.len());
+    // The planned handoff's fault cells on root 1, each listed by name, then the unarmed control of one cell of each
+    // witness the cells add.
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let cells = HandoffFault::all();
+    for &fault in &cells {
+        super::planned_handoff_tests::a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
+            1, fault,
+        );
+        println!(
+            "fleet: scheduled zone handoff-{} root 1: pass",
+            fault.name()
+        );
+    }
+    let controls = [
+        HandoffFault::Refused,
+        HandoffFault::Deadline,
+        HandoffFault::TransferRefused,
+        HandoffFault::Crash(Boundary::Published),
+        HandoffFault::TargetDies,
+    ];
+    let unarmed = "witness handoff-fault-met missing";
+    for fault in controls {
+        super::planned_handoff_tests::control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun_on(fault, unarmed);
+        println!(
+            "fleet: scheduled zone control handoff-{}-unarmed root 1: pass",
+            fault.name()
+        );
+    }
+    let count = checks.len() + cells.len() + controls.len();
+    println!("fleet: scheduled zone: {count} checks passed");
 }

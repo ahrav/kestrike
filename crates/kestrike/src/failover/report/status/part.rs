@@ -10,6 +10,7 @@
 
 use crate::failover::loss::Health;
 use crate::failover::report::Members;
+use crate::failover::rollout::{Reason, State};
 use crate::failover::standbys::{Closed, Need, Zone};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
@@ -336,6 +337,11 @@ pub struct ZonePart {
     pub events: Events,
     /// Shards the rows leave out among those [`ExceptionRow::admits`] names.
     pub omitted: u32,
+    /// The deploy gate's state and reason at the loop's last deploy phase; both `None` while the phase is not open.
+    pub gate_state: Option<State>,
+    pub gate_reason: Option<Reason>,
+    /// Shards whose record names an owner whose attach of the active volume reads ended or gone.
+    pub owners_ended: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -380,6 +386,9 @@ impl ZonePart {
             },
             events: Events::default(),
             omitted: 0,
+            gate_state: None,
+            gate_reason: None,
+            owners_ended: 0,
             rows: Vec::new(),
         }
     }

@@ -1710,3 +1710,47 @@ fn control_requiring_an_own_suffix_resumes_the_unopened_tenure() {
     });
     assert_eq!(step, Step::Resume(Resume::Cut), "FP-HAND-09");
 }
+
+/// The `exit-restarting` row's transfer labels: a transfer whose write is refused or ends unknown, followed by a
+/// record that still names the own tenure, steps to its one same-host restart with reason `TransferRefused` or
+/// `TransferUnknown`; the exit tracker records that reason, and the report labels it `restarting-transfer-refused`
+/// and `restarting-transfer-unknown`, the labels the catalog row names.
+#[test]
+fn a_refused_or_unknown_transfer_gives_the_transfer_labels_of_the_restarting_row() {
+    use crate::failover::report::alarm_tests::{catalog, row};
+    use crate::failover::report::tests::authority;
+    use crate::failover::report::{ExitStatus, ExitTracker};
+    let restarting = row(&catalog(), "exit-restarting");
+    let named = restarting["condition"]["values"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (outcome, reason, label) in [
+        (
+            TRANSFER_REFUSED,
+            Restart::TransferRefused,
+            "restarting-transfer-refused",
+        ),
+        (
+            TRANSFER_UNKNOWN,
+            Restart::TransferUnknown,
+            "restarting-transfer-unknown",
+        ),
+    ] {
+        let mut planned = machine(transfer());
+        let steps = run(
+            &mut planned,
+            &[&to_certifying()[..], &inputs(&[CERTIFIED, outcome, RECORD])].concat(),
+        );
+        assert_eq!(steps.last(), Some(&Step::Restart(reason)), "{label}");
+        let mut tracker = ExitTracker::new(session().shard(), session().target().owner);
+        let operation = ExitOperation::new([0xC3; 16]).unwrap();
+        let serving = authority(crate::failover::serving::State::Serving, 2, None);
+        tracker.received(operation, &serving);
+        tracker.restarting(reason);
+        let status = tracker.last().unwrap().status;
+        assert_eq!(status, ExitStatus::Restarting(reason), "{label}");
+        assert_eq!(crate::failover::report::tests::exit_label(status), label);
+        assert!(named.iter().any(|value| value == label), "{label}");
+    }
+}

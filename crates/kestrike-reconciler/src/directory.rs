@@ -1,7 +1,8 @@
 //! The fleet directory file: one JSON object with the fields of `zone_loop::directory::Listing`, each host's
-//! placement inline, and the report key of every listed host. [`read`] rejects unknown fields and checks the
-//! listing through `Directory::new`, so a returned directory holds the reconciler projection's report keys only
-//! (DERIVED-KEYS-ONLY) and passes ONE-IDENTITY. The file holds keys, so it must be private to the process's user.
+//! placement inline, and the report key and the planned-request key of every listed host. [`read`] rejects unknown
+//! fields and checks the listing through `Directory::new`, so a returned directory holds the reconciler projection's
+//! keys only (DERIVED-KEYS-ONLY) and passes ONE-IDENTITY. The file holds keys, so it must be private to the
+//! process's user.
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
 //! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
@@ -24,7 +25,7 @@ use serde::Deserialize;
 
 use crate::file::{self, Access, FileError};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 4 << 20;
 
 #[derive(Debug)]
@@ -61,9 +62,30 @@ struct DirectoryFile {
     zone: u16,
     zone_hold: bool,
     host_roles_max: u32,
-    hosts: Vec<HostFile>,
-    shards: Vec<ShardFile>,
-    report_keys: Vec<KeyFile>,
+    hosts: Vec<Object<HostFile>>,
+    shards: Vec<Object<ShardFile>>,
+    report_keys: Vec<Object<KeyFile>>,
+    request_keys: Vec<Object<KeyFile>>,
+}
+
+/// A record that decodes only from a JSON object, so each value binds to its field by name.
+pub(crate) struct Object<T>(pub(crate) T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Fields<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        let fields = Fields(std::marker::PhantomData);
+        deserializer.deserialize_map(fields).map(Self)
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,7 +111,7 @@ enum StateFile {
 #[serde(deny_unknown_fields)]
 struct ShardFile {
     shard: u32,
-    layout: LayoutFile,
+    layout: Object<LayoutFile>,
 }
 
 #[derive(Deserialize)]
@@ -160,7 +182,7 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
     let parsed: DirectoryFile = serde_json::from_slice(&bytes).map_err(|error| syntax(&error))?;
     let zone = Zone(parsed.zone);
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
-    for entry in parsed.hosts {
+    for Object(entry) in parsed.hosts {
         let host = host(entry.host)?;
         let instance = InstanceId::new(&entry.instance)
             .ok_or_else(|| DirectoryError::Value(format!("the instance of host {}", entry.host)))?;
@@ -180,21 +202,27 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         });
     }
     let mut shards = Vec::with_capacity(parsed.shards.len());
-    for entry in parsed.shards {
+    for Object(entry) in parsed.shards {
         let shard =
             Shard::new(entry.shard).ok_or_else(|| DirectoryError::Value("shard 0".to_owned()))?;
         shards.push(ShardEntry {
             shard,
             zone,
-            layout: entry.layout.layout(),
+            layout: entry.layout.0.layout(),
         });
     }
-    let mut keys = Vec::with_capacity(parsed.report_keys.len());
-    for entry in parsed.report_keys {
+    let mut keys = Vec::with_capacity(parsed.report_keys.len() + parsed.request_keys.len());
+    for Object(entry) in parsed.report_keys {
         let key = file::key(&entry.key).ok_or_else(|| {
             DirectoryError::Value(format!("the report key of host {}", entry.host))
         })?;
         keys.push((host(entry.host)?, DerivedKey::Report(ReportKey(key))));
+    }
+    for Object(entry) in parsed.request_keys {
+        let key = file::key(&entry.key).ok_or_else(|| {
+            DirectoryError::Value(format!("the request key of host {}", entry.host))
+        })?;
+        keys.push((host(entry.host)?, DerivedKey::Request(key)));
     }
     let listing = Listing {
         version: parsed.version,

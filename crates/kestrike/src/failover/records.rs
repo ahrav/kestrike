@@ -609,11 +609,11 @@ pub struct CoveragePage {
     pub entries: Vec<u8>,
 }
 
-const SHARD_VERSION: u16 = 2;
-const STANDBY_VERSION: u16 = 3;
-const VOLUME_VERSION: u16 = 2;
-const ENTRY_VERSION: u16 = 3;
-const PAGE_VERSION: u16 = 1;
+pub(crate) const SHARD_VERSION: u16 = 2;
+pub(crate) const STANDBY_VERSION: u16 = 3;
+pub(crate) const VOLUME_VERSION: u16 = 2;
+pub(crate) const ENTRY_VERSION: u16 = 3;
+pub(crate) const PAGE_VERSION: u16 = 1;
 const HEAD: usize = 6;
 pub(crate) const VOLUME: usize = 1 + MAX_VOLUME_LEN;
 /// A named checkpoint's bytes after its flag.

@@ -147,7 +147,7 @@ fn last_bound() -> Option<Binding> {
 }
 
 /// The bindings the ledger gave each request the intake decoded, in order; the read clears them.
-fn bindings() -> Vec<Binding> {
+pub(crate) fn bindings() -> Vec<Binding> {
     BOUND.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
 }
 

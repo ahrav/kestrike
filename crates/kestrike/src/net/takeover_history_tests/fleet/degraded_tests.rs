@@ -1163,6 +1163,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
     let mut down = Effects {
         zone: &mut double,
         effects: effects.clone(),
+        requests: None,
         down: true,
         refused: 0,
     };
@@ -1179,6 +1180,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
     let mut up = Effects {
         zone: &mut double,
         effects: effects.clone(),
+        requests: None,
         down: false,
         refused: 0,
     };
@@ -1196,6 +1198,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
     let mut up = Effects {
         zone: &mut double,
         effects,
+        requests: None,
         down: false,
         refused: 0,
     };

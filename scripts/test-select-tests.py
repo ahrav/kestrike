@@ -223,16 +223,28 @@ ROW_LINES = {
     ],
     "fleet-scheduled-roots": [
         *(f"fleet: scheduled volume {check}: pass"
-          for check in ("no-fault root 2", "impaired root 2", "impaired-brief root 2", "stall root 2", "control enroll-back root 2",
+          for check in ("no-fault root 2", "impaired root 2", "impaired-brief root 2", "stall root 2", "shared-stall root 2",
+                        "control enroll-back root 2",
                         "lost-alone root 2", "correlated root 2", "correlated-late root 2", "control loss-evidence root 2",
                         "correlated-replay root 1", "held-race-rerun-first root 1")),
         *(f"fleet: scheduled volume replace-{boundary}-{ending} root 1: pass"
           for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
           for ending in ("acknowledged", "committed", "lost")),
-        "fleet: scheduled volume: 11 checks and 21 crash cells passed",
+        "fleet: scheduled volume: 12 checks and 21 crash cells passed",
         *(f"fleet: scheduled zone {check}: pass" for check in ("loss root 2", "loss-replay root 1", "settle root 2",
-                                                                      "foreign-pre-read root 1", "early-admission root 1")),
-        "fleet: scheduled zone: 5 checks passed",
+                                                               "foreign-pre-read root 1", "early-admission root 1", "wave root 2",
+                                                               "wave-wide root 1", "control request-removed root 1",
+                                                               "wave-unenrolled root 1", "wave-unenrolled root 2",
+                                                               "wave-refused root 1", "wave-refused root 2",
+                                                               "wave-apart root 1", "wave-apart root 2",
+                                                               "planned-handoff root 2",
+                                                               "control planned-handoff-request-removed root 1",
+                                                               "planned-handoff-ended root 2")),
+        *(f"fleet: scheduled zone handoff-{cell} root 1: pass"
+          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
+        *(f"fleet: scheduled zone control handoff-{cell}-unarmed root 1: pass"
+          for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies")),
+        "fleet: scheduled zone: 36 checks passed",
         *(f"fleet: scheduled repair-and-host {check} root 2: pass"
           for check in ("settle", "reenroll", "standby-loss", "double-loss", "partition-repair", "census-full", "attach-cap", "foreign",
                         "racing", "partition-loss", "false-suspicion", "deposed-owner", "dense",
@@ -270,15 +282,23 @@ ROW_LINES = {
                         "repair-replay root 1", "impaired-replay root 1", "hostile-profiles root 1")),
         "fleet: scheduled roots-and-replays: 7 checks passed",
         *(f"fleet: scheduled alarms-{scenario} root 1: pass"
-          for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "settle", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "quorum-loss", "partition-repair", "partition-repair-at", "census-full", "past-target", "attach-survivor", "attach-closed", "foreign", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed")),
+          for scenario in ("host-loss", "partition-loss", "partition-loss-at", "false-suspicion", "owner-pause", "owner-isolation", "page-regressed", "record-regressed", "settle", "tiny-settle", "az-settle", "reenroll", "standby-loss", "standby-silent", "double-loss", "partition-repair", "partition-repair-at", "census-full", "quorum-loss", "past-target", "attach-survivor", "attach-closed", "foreign", "racing", "slot-moved", "handoff", "handoff-ended", "zone-loss", "zone-impaired", "zone-deposed",
+                           "impaired", "impaired-brief", "stall", "lost-alone", "correlated", "correlated-late",
+                           "shared-stall", "wave", "wave-wide", "wave-apart", "wave-unenrolled", "wave-refused",
+                           "planned-handoff", "planned-handoff-ended")),
+        *(f"fleet: scheduled alarms-handoff-{cell} root 1: pass"
+          for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
         *(f"fleet: scheduled alarms-unknown-{write}-{ending} root 1: pass"
           for write in ("confirm", "reserve", "page") for ending in ("committed", "lost")),
         *(f"fleet: scheduled alarms-{kind}-{call}-{ending} root 1: pass"
           for kind in ("enroll", "fresh")
           for call in ("reserve", "record", "attach", "enroll", "designate")
           for ending in ("acknowledged", "committed", "lost")),
+        *(f"fleet: scheduled alarms-replace-{boundary}-{ending} root 1: pass"
+          for boundary in ("replacement", "createopen", "createissued", "createcreated", "recordattach", "addspare", "flip")
+          for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 66 sets passed, 1 not run, 44 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 115 sets passed, 1 not run, 17 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -1894,7 +1914,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 220)
+        self.assertEqual(len(scheduled), 301)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -1902,13 +1922,13 @@ class SelectTests(unittest.TestCase):
             ("a skipped check", [line for line in scheduled if " lost-alone root 2" not in line], "skipped members ['volume lost-alone root 2']"),
             ("a skipped cell", [line for line in scheduled if " replace-flip-committed " not in line],
              "skipped members ['volume replace-flip-committed root 1']"),
-            ("a repeated cell", scheduled + scheduled[11:12], "repeated members ['volume replace-replacement-acknowledged root 1']"),
+            ("a repeated cell", scheduled + scheduled[12:13], "repeated members ['volume replace-replacement-acknowledged root 1']"),
             ("another root", scheduled + [scheduled[0].replace("root 2", "root 3")], "unexpected members ['volume no-fault root 3']"),
             ("a short count", [line.replace("21 crash cells", "20 crash cells") for line in scheduled], f"missing witness {witnesses[0]!r}"),
             ("a skipped zone check", [line for line in scheduled if " zone loss-replay " not in line], "skipped members ['zone loss-replay root 1']"),
             ("a skipped repair check", [line for line in scheduled if " census-full " not in line],
              "skipped members ['repair-and-host census-full root 2']"),
-            ("a short zone count", [line.replace("zone: 5 checks", "zone: 4 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
+            ("a short zone count", [line.replace("zone: 36 checks", "zone: 35 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
             ("a short repair count", [line.replace("host: 76 checks", "host: 75 checks") for line in scheduled],
@@ -1922,7 +1942,7 @@ class SelectTests(unittest.TestCase):
              "skipped members ['alarms-census-full root 1']"),
             ("a skipped alarm control", [line for line in scheduled if " alarms-control-extra-row " not in line],
              "skipped members ['alarms-control-extra-row root 1']"),
-            ("a short alarm count", [line.replace("alarms: 66 sets", "alarms: 65 sets") for line in scheduled],
+            ("a short alarm count", [line.replace("alarms: 115 sets", "alarms: 114 sets") for line in scheduled],
              f"missing witness {witnesses[4]!r}"),
         ):
             with self.subTest(edit=name):

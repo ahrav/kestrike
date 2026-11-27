@@ -67,6 +67,10 @@
 //!   S stays named, with its takeover authority, until X's designation wins the shard record's exact-version write.
 //!   When `Zone::protected` returns true for a displaced shard, its exposure clock stays closed and the start order
 //!   counts it among its owner's shards with a live named standby.
+//! - TRANSFER-HOLD: a shard in [`Context::withheld`] gets no reservation, designation or release. Its start is left
+//!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
+//!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
+//!   as `Zone::assess` gives them.
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -226,6 +230,8 @@ pub struct Context<'a> {
     pub starts: &'a BTreeMap<(Shard, Host, VolumeId), u64>,
     pub exposure: &'a Exposure,
     pub stuck: &'a BTreeSet<(VolumeId, u32)>,
+    /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
+    pub withheld: &'a BTreeSet<Shard>,
 }
 
 #[derive(Clone, Copy)]
@@ -395,6 +401,7 @@ struct Zone<'a> {
     designations: BTreeSet<(Shard, Host)>,
     unread: usize,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
+    withheld: &'a BTreeSet<Shard>,
 }
 
 impl<'a> Zone<'a> {
@@ -434,6 +441,7 @@ impl<'a> Zone<'a> {
             designations,
             unread,
             stuck: context.stuck,
+            withheld: context.withheld,
         }
     }
 
@@ -1423,7 +1431,8 @@ impl<'a> Zone<'a> {
         self.census.releases(&records.record, stays)
     }
 
-    /// The releases of the shards outside `reserving` whose entry [`Zone::releasing`] drops, by shard.
+    /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
+    /// [`Zone::releasing`] drops, by shard.
     fn releases(
         &self,
         ordered: &[&ShardView],
@@ -1435,7 +1444,10 @@ impl<'a> Zone<'a> {
             let Ok(Some(records)) = &shard.records else {
                 continue;
             };
-            if plan.state == ShardState::RetirementRequested || reserving.contains(&shard.shard) {
+            if plan.state == ShardState::RetirementRequested
+                || reserving.contains(&shard.shard)
+                || self.withheld.contains(&shard.shard)
+            {
                 continue;
             }
             if self.releasing(records)
@@ -1590,7 +1602,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut flight = Vec::new();
     let mut queue = Vec::new();
     for (at, work) in works {
+        let withheld = context.withheld.contains(&shards[at].shard);
         match work {
+            Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Idle => {}
@@ -1724,6 +1738,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let observation = self.observe(directory, sources, now_us);
         self.forget_sighted(&observation);
         let stuck = self.stuck(&observation, now_us);
+        let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let config = self.bounds.config();
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);
@@ -1763,8 +1778,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             starts: &memory.starts,
             exposure: &memory.exposure,
             stuck: &stuck,
+            withheld: &withheld,
         };
         let mut plan = plan(&observation, &context);
+        super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
         for &start in &plan.starts {
             memory.starts.entry(start).or_insert(now_us);
         }
@@ -1816,6 +1833,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             verdicts,
             complete: observation.complete,
             unnamed: (observation.zone.as_ref().ok()).and_then(|zone| zone.unnamed),
+            gate: super::deploy::status(self.deploy.as_mut(), &observation, now_us),
             tick: memory.tick,
             started_us,
         };

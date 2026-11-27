@@ -227,6 +227,8 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
+        part.gate_state = zone_status.gate.map(|(state, _)| state);
+        part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
         let mut builder = Self {
             part,
             memory,
@@ -354,6 +356,9 @@ impl<'a> Builder<'a> {
         }
         count_one(&mut self.part.volumes[health_at(records.judgement.health)]);
         self.attaches(&records.active);
+        if records.active.volume == record.active && records.active.ended(record.owner) {
+            count_one(&mut self.part.owners_ended);
+        }
         if status.state == ShardState::Closed
             && let Some(closed) = status.closed
         {

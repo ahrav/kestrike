@@ -324,6 +324,109 @@ fn control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twic
     assert_eq!(report.evidence.volumes.flips, 0);
 }
 
+/// A stall on a host that owns other shards: s0's volume stalls while the control plane reports it healthy, and H0
+/// also owns s1 and s2. H0's restart of s0 runs the production `host::recover` over a device that completes no
+/// reservation command and holds when its first Report times out, so H0's agent reports its host unhealthy and the
+/// host-wide health bit falls for every shard H0 serves: the untouched-shard rule exempts s0, s1 and s2, two shards
+/// beside the faulted one, and the named standbys H3 and H5 take s1 and s2 over warm by their own writes, once each.
+/// s0 moves once, to H3, whose takeover holds at its first Report too; H0 and then H3 report s0's entry `Held`, the
+/// status names `DeviceFailureHold` in one run from the first hold to the successor's restart (ONE-STATE), no standby
+/// is designated for s0 while it holds, and once the stall clears H3's restart recovers s0 through the lineage arm
+/// and serves its retained set with a standby the loop enrolled. Nothing is provisioned, no GET is offered to s0
+/// while it has no tenure, and the shards of H2, H3 and H4 keep their boot tenures.
+#[test]
+fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once() {
+    a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(1);
+}
+
+/// The checks of the test above on one root; the scheduled case runs root 2.
+fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(
+    root: u64,
+) {
+    const S0: u32 = hosts::SHARED as u32 + 1;
+    let report = passing(&Config::shared_stall(root));
+    provisions_nothing(&report);
+    assert_eq!(report.volumes.stalled, [S0]);
+    assert_eq!(report.volumes.retained, 0);
+    assert_eq!(report.hosts.exempt, BTreeSet::from([S0, S0 + 1, S0 + 2]));
+    let attempts: Vec<_> = (report.hosts.takeovers.iter())
+        .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            (S0, H3, Some("FirstReport")),
+            (S0 + 1, H3, None),
+            (S0 + 2, H5, None)
+        ]
+    );
+    // The restart over the stalled device and the successor's takeover each refuse at their first Report.
+    let faulted = &report.shards[hosts::SHARED];
+    assert_eq!(faulted.blockers, ["FirstReport", "FirstReport"]);
+    assert!(faulted.requested.is_empty(), "{:?}", faulted.requested);
+    for (shard, successor) in [(S0, H3), (S0 + 1, H3), (S0 + 2, H5)] {
+        assert_eq!(moves(&report, shard), 1, "shard {shard}");
+        let last = history(&report, shard).last().unwrap();
+        assert_eq!(last.owner.get(), successor, "shard {shard}");
+        assert!(
+            last.standby.is_some_and(|standby| standby != last.owner),
+            "shard {shard}: {last:?}"
+        );
+        let recoveries = &report.shards[shard as usize - 1].recoveries;
+        let (first, recovered) = (&recoveries[0], recoveries.last().unwrap());
+        assert_eq!(recoveries.len(), 2, "shard {shard}: {recoveries:?}");
+        assert_eq!((first.host.get(), recovered.host.get()), (H0, successor));
+        assert!(recovered.tenure.a > first.tenure.a, "shard {shard}");
+        assert!(
+            recovered
+                .sweep
+                .is_some_and(|(of, served)| of > 0 && of == served),
+            "shard {shard}: {:?}",
+            recovered.sweep
+        );
+    }
+    let held: Vec<(u64, u32)> = (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (host, shard))
+        .collect();
+    assert_eq!(held, [(H0, S0), (H3, S0)]);
+    let runs: Vec<_> = (report.recon.runs.iter())
+        .filter(|(of, ..)| *of == S0)
+        .map(|(_, blocker, from, to)| (*blocker, *from, *to))
+        .collect();
+    let [(Blocker::DeviceFailureHold, from, Some(to))] = runs[..] else {
+        panic!("{runs:?}");
+    };
+    let arm = &report.volumes.arm;
+    assert!(
+        matches!(arm[..], [(S0, H3, recovered)] if from < recovered && recovered <= to),
+        "{arm:?} {runs:?}"
+    );
+    let early = (report.recon.designations.iter())
+        .any(|designation| designation.shard == S0 && designation.round < to);
+    assert!(!early, "{:?}", report.recon.designations);
+    others_keep_serving(&report, &[S0, S0 + 1, S0 + 2]);
+    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+}
+
+/// Control: under the same stall, one more read of s4's shard record (on H2, a host whose health bit stays true)
+/// through its duties' store while the stall is open fails the untouched-shard rule by its reads rule, so the
+/// exemption of H0's three shards leaves the rule judging every other host's shards; the unplanted sibling passes.
+#[test]
+fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_the_untouched_rule()
+{
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
+    let config = Config::shared_stall(1).hostile(Plant::ExtraRead, BESIDE as u32);
+    let report = run(&config).expect("a run inside the limits");
+    assert!(report.planted);
+    assert!(!report.hosts.exempt.contains(&(BESIDE as u32 + 1)));
+    assert_eq!(
+        report.verdicts.untouched.rule(),
+        Some(reads),
+        "{}",
+        report.summary()
+    );
+}
+
 fn receipt(report: &Report, shard: u32) -> Receipt {
     report.evidence.receipts[shard as usize - 1]
         .clone()
@@ -1070,7 +1173,7 @@ fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_
 fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
     let moved = "a shard on a stalled volume changed hands more than once";
     let provisioned = "a host loss changed a shard's generation or provisioned a volume";
-    let checks: [(&str, &dyn Fn()); 11] = [
+    let checks: [(&str, &dyn Fn()); 12] = [
         ("no-fault root 2", &|| {
             with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider_on(2)
         }),
@@ -1082,6 +1185,9 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
         }),
         ("stall root 2", &|| {
             a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_on(2)
+        }),
+        ("shared-stall root 2", &|| {
+            a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(2)
         }),
         ("control enroll-back root 2", &|| {
             control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice_on(

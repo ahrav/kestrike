@@ -111,6 +111,10 @@ pub(crate) struct Fixture {
     pub(crate) shards: u32,
     pub(crate) listing: Option<Listing>,
     pub(crate) headroom: Headroom,
+    /// The build digest each host's report names, per host; a host absent from the map names none.
+    pub(crate) digests: BTreeMap<u64, [u8; 32]>,
+    /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
+    pub(crate) suspects: BTreeMap<u64, u64>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -170,6 +174,8 @@ impl Fixture {
             shards,
             listing: None,
             headroom: unavailable_headroom(),
+            digests: BTreeMap::new(),
+            suspects: BTreeMap::new(),
             writers,
             elapsed: 0,
         }
@@ -182,10 +188,12 @@ impl Fixture {
     }
 
     pub(crate) fn sealed(&mut self, number: u64, entries: &[VolumeEntry]) -> Vec<u8> {
-        let state = HostState {
+        let mut state = HostState {
             headroom: self.headroom,
             ..host_state()
         };
+        state.build.digest = self.digests.get(&number).copied();
+        state.detector.self_suspect_us = self.suspects.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
         let writer = self.writers.get_mut(&number).unwrap();
         writer

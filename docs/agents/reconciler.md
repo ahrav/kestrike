@@ -39,12 +39,13 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
   leaves that tick's shards `Unobserved` and names the failed check on
   standard error. The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, `zone_hold`
-  and `host_roles_max`) and the same report keys at the same `version`, or
-  its successor: a higher `version` that keeps every host it listed, with
-  its instance and zone, and every retired host retired. A report key edit
-  at the same `version` is therefore refused like a listing edit; at a
-  higher `version` it is admitted, and the loop forgets the report state of
-  each host whose key changed. Otherwise the tick reads `Unobserved` with
+  and `host_roles_max`) and the same report and request keys at the same
+  `version`, or its successor: a higher `version` that keeps every host it
+  listed, with its instance and zone, and every retired host retired. A
+  report or request key edit at the same `version` is therefore refused like
+  a listing edit; at a higher `version` it is admitted, and the loop forgets
+  the report state of each host whose report key changed. A request key
+  change alone keeps the host's report state. Otherwise the tick reads `Unobserved` with
   source `Succession`, reads no store record, and names the refusal on
   standard error by its check, and its host where it has one, as
   `refused by succession (Version)` or
@@ -134,12 +135,14 @@ that cap, and the status's `cap_below` reports a shard count above it.
 
 ## Directory file
 
-One JSON object, `"format": 1`, private to the service's user (owner-only
+One JSON object, `"format": 2`, private to the service's user (owner-only
 permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 `host_roles_max`, `hosts` (`host`, `instance`, `zone`, `partition`,
 `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
-`layout`) and `report_keys` (`host`, `key` as 64 lowercase hexadecimal
-digits): the report key of every listed host and no other kind of key. Its
+`layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
+lowercase hexadecimal digits): the report key and the planned-request key of
+every listed host, and no other kind of key. A file of format 1, which holds
+report keys alone, is refused by its format. Its
 `zone` must be the configuration's. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
@@ -232,7 +235,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 2`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 3`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -246,7 +249,10 @@ The files:
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
   are named by no shard the tick read, `null` when the tick holds no
-  count), and `client` with `store_alarm`. Per shard:
+  count), `gate` (the deploy gate's `state` and `reason` under their
+  variant names in `crates/kestrike/src/failover/rollout/gate.rs`,
+  `null` while the loop's deploy phase is not open, which this service never
+  opens), and `client` with `store_alarm`. Per shard:
   `shard`, `state` with its fields (`need`, `phase`, `host` for
   `Enrolling`; `phase` and `volume` for `Replacing`; `source` and `error`
   for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`

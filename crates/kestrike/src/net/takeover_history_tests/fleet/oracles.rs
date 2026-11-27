@@ -693,6 +693,16 @@ pub(crate) fn fenced_before_admission(fences: &[PageFences], admissions: &[Admis
     Verdict::Pass
 }
 
+/// The deploy wave's checks, which `waves::checked` applies to the log of every scenario whose duties take planned
+/// requests.
+pub(crate) const WAVE_APART: &str =
+    "an admission put a shard's owner host and standby host in flight together";
+pub(crate) const WAVE_ONE_LOAD: &str = "a host ran more than one planned warm load at a time";
+pub(crate) const WAVE_UNRESTARTED: &str =
+    "a wave color read done while a shard of its hosts ran no restart since the color started";
+pub(crate) const WAVE_UNPROTECTED: &str = "an admission restarted a host that owned a shard with no live standby holding an enrolled pair";
+pub(crate) const WAVE_REFUSAL_UNHALTED: &str =
+    "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
 pub(crate) const ALARM_SET: &str = "the fired alarm rows differ from the scenario's expected set";
 pub(crate) const ALARM_UNREAD: &str = "the alarm oracle's reader refused a sealed report or status";
 pub(crate) const ALARM_UNSEALED: &str = "a report or status writer refused a due record, or a status writer an early one its scenario does not script";
