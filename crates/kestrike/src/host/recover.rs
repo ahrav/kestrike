@@ -202,6 +202,12 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     pub fn lineage(&self) -> bool {
         self.lineage
     }
+
+    /// The `(g, owner, E)` of the tenure's session, the value `serve::start_up` reads as it brings the tenure up.
+    #[cfg(test)]
+    pub(crate) fn target(&self) -> Target {
+        self.authority.session().target()
+    }
 }
 
 /// An incarnation that returned no usable [`Tenure`], and the fencer's driver, table or

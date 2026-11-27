@@ -41,7 +41,7 @@ fn passing(config: &Config) -> Report {
     report
 }
 
-fn taken(report: &Report) -> Vec<(u32, u64)> {
+pub(super) fn taken(report: &Report) -> Vec<(u32, u64)> {
     let mut taken: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
         .filter(|attempt| attempt.refused.is_none())
         .map(|attempt| (attempt.shard, attempt.host))
@@ -834,7 +834,7 @@ fn one_crash_cell_after_a_designation_is_reached_and_converges() {
     crash_cells_converge(reconcile::Call::Designate);
 }
 
-fn planted(config: Config, plant: Plant, at: u32) -> Report {
+pub(super) fn planted(config: Config, plant: Plant, at: u32) -> Report {
     let report = run(&config.hostile(plant, at)).expect("a run inside the limits");
     assert!(report.planted, "{plant:?} changed the run");
     report
@@ -1443,16 +1443,25 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// decision's equal replay with its sibling) and the Held status in a host scenario, a whole test with no planted
 /// control, the two declared-hold cases with their controls on root 1, the four store-result cells of the serving
 /// duties the fast tier leaves out on root 1, every store-result cell and both regressed reads on root 2, the
-/// committed sibling of the unknown takeover swap on root 1, and the scheduled tier's 25 enrollment crash cells on
-/// root 1. Each passing check or cell prints one line, and the last line counts the checks and the cells.
+/// committed sibling of the unknown takeover swap on root 1, the control-plane outage, the reconciler's store outage
+/// and its store latency on root 2 (the fast tier runs them on root 1), the control of a call sent during the
+/// control-plane outage on root 1, the stuck enrollment whose attach the loop ends and detaches, with its controls,
+/// on root 1, the serving phase under a store outage, latency and unknown replies of the serving duties on root 2
+/// with the hit-read controls of latency and unknown replies and the plants past the last cell on root 1, the
+/// restart cells on root 2 (outage, latency, the unknown bump that committed, the kill arms) with the unknown bump
+/// that did not commit on roots 1 and 2, the reconciler's store outage whose heal is dropped and the restart cells'
+/// scheduled controls on root 1, the takeover cells on root 2 (outage, latency, the unknown compare-and-swap that
+/// committed) with the one that did not commit on roots 1 and 2, the restart and the takeover cells' live planted
+/// controls on root 1, and the scheduled tier's 25 enrollment crash cells on root 1. Each passing check or cell
+/// prints one line, and the last line counts the checks and the cells.
 #[test]
-#[ignore = "repair and host scenarios and the census and settle controls on their second root and the enrollment crash cells of the scheduled tier; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
+#[ignore = "repair, host and dependency-fault scenarios and the census and settle controls on their scheduled roots and the enrollment crash cells of the scheduled tier; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
     use super::host_tests;
     use super::hosts::Unknown;
     /// A scenario's name, the root it runs on and the check that runs it on a root.
     type Check = (&'static str, u64, fn(u64));
-    let checks: [Check; 40] = [
+    let checks: [Check; 65] = [
         (
             "settle",
             2,
@@ -1529,6 +1538,113 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
         ("takeover-unknown-committed", 1, |_| {
             host_tests::a_takeover_whose_swap_reply_is_unknown_recovers_on(true)
         }),
+        (
+            "plane-outage",
+            2,
+            super::degraded_tests::a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal_on,
+        ),
+        (
+            "store-outage",
+            2,
+            super::degraded_tests::a_reconciler_store_outage_names_store_unavailable_and_repairs_after_the_heal_on,
+        ),
+        (
+            "store-latency",
+            2,
+            super::degraded_tests::reconciler_store_latency_defers_its_ticks_and_the_repair_completes_later_on,
+        ),
+        ("plane-call-control", 1, |root| {
+            let rule = "a zone loop planned or sent an attach, detach or create during its control-plane outage";
+            super::degraded_tests::a_call_sent_during_a_control_plane_outage_fails_the_plane_attempt_rule_on(root, rule)
+        }),
+        ("stuck-enroll-detach", 1, |root| {
+            let rule = "a host inside its store outage sent a request that passed its reach or more than one request a tick of its enrollment wait, or the loop designated it standby of the shard its attach waits for";
+            super::degraded_tests::a_store_outage_of_an_attached_host_holds_its_enrollment_and_the_loop_detaches_its_instance_on(root, rule)
+        }),
+        (
+            "serving-outage",
+            2,
+            super::serving_tests::serving_outage_on,
+        ),
+        (
+            "serving-latency",
+            2,
+            super::serving_tests::serving_latency_on,
+        ),
+        (
+            "serving-unknown",
+            2,
+            super::serving_tests::serving_unknown_on,
+        ),
+        (
+            "serving-hit-read-controls",
+            1,
+            super::serving_tests::hit_read_controls_on,
+        ),
+        (
+            "serving-plant-index",
+            1,
+            super::serving_tests::plants_past_the_last_cell_plant_nothing_on,
+        ),
+        (
+            "restart-outage",
+            2,
+            super::restarting_tests::restart_outage_on,
+        ),
+        (
+            "restart-latency",
+            2,
+            super::restarting_tests::restart_latency_on,
+        ),
+        ("restart-unknown-committed", 2, |root| {
+            super::restarting_tests::restart_unknown_on(root, true)
+        }),
+        ("restart-unknown-lost", 1, |root| {
+            super::restarting_tests::restart_unknown_on(root, false)
+        }),
+        ("restart-unknown-lost", 2, |root| {
+            super::restarting_tests::restart_unknown_on(root, false)
+        }),
+        ("restart-kill", 2, super::restarting_tests::kill_cells_on),
+        ("store-outage-unhealed", 1, |root| {
+            let during = "a faulted reconciler sent more than one request of a record per intended operation during its fault";
+            let unrecovered = "a shard did not serve with an enrolled standby when a dependency-fault run ended";
+            super::degraded_tests::a_store_outage_that_never_heals_is_bounded_to_the_end_of_the_run_on(root, (during, unrecovered))
+        }),
+        (
+            "restart-controls",
+            1,
+            super::restarting_tests::scheduled_controls_on,
+        ),
+        (
+            "takeover-outage",
+            2,
+            super::restarting_tests::takeover_outage_on,
+        ),
+        (
+            "takeover-latency",
+            2,
+            super::restarting_tests::takeover_latency_on,
+        ),
+        ("takeover-cas-unknown-committed", 2, |root| {
+            super::restarting_tests::takeover_unknown_on(root, true)
+        }),
+        ("takeover-cas-unknown-lost", 1, |root| {
+            super::restarting_tests::takeover_unknown_on(root, false)
+        }),
+        ("takeover-cas-unknown-lost", 2, |root| {
+            super::restarting_tests::takeover_unknown_on(root, false)
+        }),
+        (
+            "restart-planted-controls",
+            1,
+            super::restarting_tests::restart_planted_controls_on,
+        ),
+        (
+            "takeover-planted-controls",
+            1,
+            super::restarting_tests::takeover_planted_controls_on,
+        ),
         ("handoff", 2, |root| {
             let _ = super::handoff_tests::an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm_on(root);
         }),

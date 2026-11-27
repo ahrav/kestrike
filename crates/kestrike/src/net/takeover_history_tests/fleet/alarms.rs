@@ -281,10 +281,11 @@ const ZONE_LOST: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
 
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
-/// The volume cases and the replacement cells have no expected set here. A one-zone repair scenario other than the
-/// settle, the full census and the standby-target scenario has none under a census cap below its shard count, and
-/// the full census, the standby-target scenario and every two-zone scenario have none under a cap other than their
-/// fixture's.
+/// The volume cases, the replacement cells and the dependency-fault scenarios (a control-plane outage and a store
+/// window over a reconciler, a host, the serving duties or an owner process) have no expected set here. A one-zone
+/// repair scenario other than the settle, the full census and the standby-target scenario has none under a census
+/// cap below its shard count, and the full census, the standby-target scenario and every two-zone scenario have
+/// none under a cap other than their fixture's.
 ///
 /// The status rows fire only where reconciler actors run and seal a status, so a host scenario's lost host fires
 /// none of them. An isolated owner's host, H0, counts its three unreachable probers' partitions suspect and reads
@@ -335,6 +336,10 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
     }
     let rows: &'static [&'static str] = match config.scenario {
         Impaired | ImpairedBrief | Stall | LostAlone | Correlated | CorrelatedLate | Replace(_) => {
+            return Expected::NotJudged;
+        }
+        PlaneOutage | StoreOutage | StoreLatency | EnrollOutage | ServingOutage
+        | ServingLatency | ServingUnknown | Restart(_) | Takeover(_) => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)

@@ -266,7 +266,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
     // A recording of the same configuration under another format tag is refused before its tape is read, an
     // unreadable tape included.
     let earlier = Recording {
-        identity: config.identity_tagged(b"fleet-v18"),
+        identity: config.identity_tagged(b"fleet-v25"),
         tape: vec![0xff; 3],
     };
     assert_ne!(earlier.identity, config.identity());
@@ -418,21 +418,22 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_40_to_45_50_to_59_95_to_99_105_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_59_95_to_99_105_118_and_119()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 51, 52, 53,
-            54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 105
+            54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 105, 30, 31, 32, 33,
+            34, 35, 36, 37, 38, 39
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 40);
+    assert_eq!(identities.len(), 50);
 }
 
 #[test]
@@ -1420,9 +1421,9 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
     let mut fleet = seeded(&config);
     fleet.window = true;
-    fleet.settle(0, Purpose::Neighbour, true);
+    fleet.settle(0, Purpose::Neighbour, (true, false));
     fleet.window = false;
-    fleet.settle(1, Purpose::Neighbour, true);
+    fleet.settle(1, Purpose::Neighbour, (true, false));
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
 }
@@ -1852,7 +1853,7 @@ fn the_pinned_runs_pass_and_the_root_sweep_prints_one_line_a_run() {
 /// each afresh and asserts the same digest line. The fast tier checks root 1 and the scheduled tier root 2.
 pub(super) fn pinned_runs_repeat_their_digests(root: u64) {
     let pinned = pinned_runs(Some(root), run_shared).expect("the pinned runs pass and replay");
-    let on_root: Vec<_> = PINNED.into_iter().filter(|(.., at)| *at == root).collect();
+    let on_root: Vec<_> = pins(Some(root)).collect();
     assert_eq!(pinned.len(), on_root.len());
     assert!(!pinned.is_empty(), "root {root} holds pinned runs");
     for (line, (name, config, root)) in pinned.iter().zip(on_root) {

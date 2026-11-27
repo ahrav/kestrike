@@ -1104,6 +1104,8 @@ fn the_legal_profile_admits_no_hostile_kind_and_a_hostile_run_names_its_kind() {
         Kind::StoreOutage,
         Kind::Volume,
         Kind::OperatorRelease,
+        Kind::StoreLatency,
+        Kind::PlaneOutage,
         Kind::Handoff,
     ];
     assert!(legal.iter().all(|kind| kind.admitted(Profile::Legal)));
@@ -2011,6 +2013,35 @@ fn a_cell_that_moves_to_another_volume_excuses_only_the_waits_on_the_records_it_
         crate::failover::records::VolumeId::new("vol-0f000000000000bbb").unwrap();
     // The volume record the cell left held `on_left` requests, two of them the standby's role reads.
     assert_eq!(fleet.hosts_requests(at), before - (on_left - 2));
+}
+
+/// A host's sync of its zone's shard records, which it makes at its boot and at its resume, reaches the store and
+/// leaves every cell's request count for the untouched-shard rule as it was.
+#[test]
+fn a_host_s_record_sync_reaches_the_store_and_leaves_every_cell_s_request_count() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _) = hosted(&config);
+    let counts = |fleet: &Fleet<'_>| -> Vec<u64> {
+        (0..fleet.cells.len())
+            .map(|at| fleet.hosts_requests(at))
+            .collect()
+    };
+    let stored = |fleet: &Fleet<'_>| -> u64 {
+        let shards = fleet
+            .cells
+            .iter()
+            .map(|cell| Key::Shard(cell.placement.shard));
+        shards
+            .map(|key| fleet.store.0.borrow().requests(&key))
+            .sum()
+    };
+    let (before, read) = (counts(&fleet), stored(&fleet));
+    fleet.read_records(0);
+    assert!(
+        stored(&fleet) > read,
+        "the sync reads the zone's shard records"
+    );
+    assert_eq!(counts(&fleet), before);
 }
 
 /// A waiting standby has a read-only budget of two reads per view period across all records. A cross-shard read

@@ -3,18 +3,27 @@
 //! action to the hosts of its scope, and undoes the action at the first step `heal` rounds or more later when it
 //! names a heal. The fleet steps the script once a host turn. A takeover's bring-up and a drain of the GETs in
 //! flight run their rounds inside one turn, so an episode that falls due during them fires when that turn ends.
+//! A store outage, a store latency and an unknown-reply window end on the store's clock, `heal` rounds after the
+//! firing, whichever round the script's next step falls in.
 //!
-//! The legal profile admits the faults a correct deployment meets: a host crash and its return, a pause, a link
-//! drop, a delay, a partition, an isolation, a contract store arm, a store outage, a volume's stall, loss or
-//! control-plane impairment, and the operator's release of a held replacement. A hostile kind breaks a premise
-//! of the fleet's rules, and only the [`Hostile`] profile of that kind admits it. Before the run starts,
+//! The legal profile admits the faults a correct deployment meets: a host crash and its return, a pause, a link drop, a
+//! delay, a partition, an isolation, a contract store arm, a store outage, store latency, a window of unknown write
+//! replies, a zone's control-plane outage, a volume's stall, loss or control-plane impairment, and the operator's
+//! release of a held replacement. Each store arm, store outage, store latency and unknown-reply episode keeps a
+//! [`Window`] of every actor's request counts at its firing, at its heal and one first recovery window after the heal
+//! ([`RECOVERY_ROUNDS`], or [`OWNER_RECOVERY_ROUNDS`] for a window over serving duties alone), so the heal is a phase
+//! of its own. The fleet calls [`Faults::round`] at the start of every round, which records a timed store window's heal
+//! in the round the store's clock ends it and closes each first recovery window in the round it ends, so a window's
+//! counts and its rounds share one boundary whichever round the script's next step falls in. A hostile kind breaks a
+//! premise of the fleet's rules, and only the [`Hostile`] profile of that kind admits it. Before the run starts,
 //! [`Faults::admit`] checks each episode against the run's profile.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use crate::storage::store::sim::{ActorFaults, Arm};
+use crate::storage::store::Key;
+use crate::storage::store::sim::{ActorFaults, Arm, Counts, Sent};
 
 /// Rounds count from the first host round.
 #[derive(Clone, Copy)]
@@ -36,11 +45,14 @@ pub(crate) enum Pattern {
 }
 
 /// Member indices of hosts. A store arm at a host's index reaches that host's agent, recovery and standby wait
-/// requests, and a store outage at a host's index stops those and the serving duties of each tenure the host holds
-/// (`fleet::HostOut`);
-/// the duties' own write arms go to a duty actor of their cell (`fleet::duty_actor`), which no scope names. A store
-/// arm or outage at an index at or past the host count reaches reconciler `index - hosts`'s requests; a crash, a
-/// pause and a link action name hosts alone.
+/// requests, its restarts and takeovers included, and a store outage at a host's index stops those and the serving
+/// duties of each tenure the host holds (`fleet::HostOut`). A store arm, outage, latency or unknown-reply window at
+/// an index at or past the host count reaches the requests of the store actor of that number: reconciler
+/// `index - hosts`; from `DUTY_ACTORS` up to `restarting::OWNER_ACTORS`, the serving duties of a cell
+/// (`fleet::duty_actor`), where the duties' own write arms also go; and from `restarting::OWNER_ACTORS` on, the
+/// owner process of a host (`restarting::owner_actor`), whose requests are that host's restarts and takeovers. A
+/// crash, a pause and a link action name hosts alone. A store outage, latency or unknown-reply window with an empty
+/// scope reaches every actor, and a store arm with an empty scope reaches none.
 pub(crate) type Scope = Vec<usize>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +85,11 @@ pub(crate) enum Action {
     Impair(usize),
     /// The operator releases the held replacement receipt of the shard at this cell index.
     Release(usize),
+    /// Each request by a scoped actor is charged the specified number of rounds, and a charged reconciler's next
+    /// tick waits them. An empty scope includes every actor.
+    Latency(u64),
+    /// The specified zone's control plane goes down.
+    PlaneOutage(u16),
     /// The stalled volume of the shard at this cell index completes commands again, and each process of the shard
     /// that ended `Exit::Held` runs its next incarnation at once, as its supervisor starts it.
     Rerun(usize),
@@ -80,6 +97,15 @@ pub(crate) enum Action {
     /// builds its table there: that fencer's release submits a Report first, so a sequence that succeeds ends
     /// `Exit::Held` with no refusal (DEVICE-FAILURE-HOLD in `host::recover`), and the table goes to the proven stop.
     KeepCommand(usize),
+    /// Each write of a scoped actor times out until the heal, after any arm queued for the actor: it applies when
+    /// `commit` holds, and its reply is unknown. Reads pass. An empty scope includes every actor.
+    Unknown {
+        commit: bool,
+    },
+    /// The next owner-process incarnation of each scoped host, a restart or a takeover, takes the arm: on its first
+    /// write of the shard record for a write arm, which is a restart's bump and a takeover's compare-and-swap, and
+    /// on its first shard-record read for a read arm.
+    RestartArm(Arm),
     /// The planned handoff of the shard at this cell index: its serving owner withdraws for a planned exit and the
     /// transfer to its named standby commits (`Fleet::hand_off`). With `ended`, the standby's attach ends after the
     /// transfer's reads and before its write, so the committed record names an ended target.
@@ -87,6 +113,18 @@ pub(crate) enum Action {
         at: usize,
         ended: bool,
     },
+}
+
+impl Action {
+    /// Whether the action is a store window on the store's clock: an outage, a latency or an unknown-reply window.
+    pub(crate) fn store_window(&self) -> bool {
+        matches!(self, Self::Outage | Self::Latency(_) | Self::Unknown { .. })
+    }
+
+    /// Whether the action keeps a [`Window`] of every actor's request counts: a store window or a store arm.
+    pub(crate) fn counted(&self) -> bool {
+        self.store_window() || matches!(self, Self::Store(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +140,8 @@ pub(crate) enum Kind {
     /// A stall, a loss or a control-plane impairment of one volume.
     Volume,
     OperatorRelease,
+    StoreLatency,
+    PlaneOutage,
     /// A planned handoff of one shard to its named standby.
     Handoff,
     /// `Hostile(StoreKill)` covers the kill arms of the store double: a lost write, a double win or a stale
@@ -161,8 +201,16 @@ impl Kind {
             | Action::StoreWrite(Arm::LostWrite | Arm::DoubleWin | Arm::StaleCurrentRead) => {
                 Self::Hostile(Hostile::StoreKill)
             }
-            Action::Store(_) | Action::StoreWrite(_) => Self::StoreArm,
+            Action::RestartArm(Arm::LostWrite | Arm::DoubleWin | Arm::StaleCurrentRead) => {
+                Self::Hostile(Hostile::StoreKill)
+            }
+            Action::Store(_)
+            | Action::StoreWrite(_)
+            | Action::Unknown { .. }
+            | Action::RestartArm(_) => Self::StoreArm,
             Action::Outage => Self::StoreOutage,
+            Action::Latency(_) => Self::StoreLatency,
+            Action::PlaneOutage(_) => Self::PlaneOutage,
             Action::Register(_) => Self::Hostile(Hostile::ForeignRegistrant),
             Action::Stall(_)
             | Action::LoseVolume(_)
@@ -305,8 +353,142 @@ pub(crate) enum Effect {
     Release(usize),
     Rerun(usize),
     KeepCommand(usize),
+    /// The zone's control plane goes down when `true` and comes back when `false`.
+    Plane(u16, bool),
     /// The planned handoff of the cell at the index; `true` ends the target's attach inside the transfer.
     Handoff(usize, bool),
+}
+
+/// The rounds of the first recovery window after a heal: one tick of a reconciler's loop.
+pub(crate) const RECOVERY_ROUNDS: u64 = super::reconcile::TICK_ROUNDS;
+/// The rounds of the first recovery window after the heal of a window that faults serving duties alone: one record
+/// view period of the duties.
+pub(crate) const OWNER_RECOVERY_ROUNDS: u64 = super::oracles::VIEW_ROUNDS;
+
+/// The actors a store episode faults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Every,
+    Listed(Vec<u32>),
+}
+
+/// Whether `actor` is the store actor of a cell's serving duties: at or past `DUTY_ACTORS` and below the owner
+/// processes' actors (`restarting::OWNER_ACTORS`).
+pub(crate) fn duty_scoped(actor: u32) -> bool {
+    (super::DUTY_ACTORS..super::restarting::OWNER_ACTORS).contains(&actor)
+}
+
+impl Reach {
+    /// A store outage, latency or unknown-reply window with an empty scope faults every actor; any other episode faults
+    /// the actors its scope lists, so a store arm with an empty scope faults none.
+    pub(super) fn of(episode: &Episode) -> Self {
+        match episode.action.store_window() && episode.scope.is_empty() {
+            true => Self::Every,
+            false => Self::Listed(episode.scope.iter().map(|&actor| actor as u32).collect()),
+        }
+    }
+
+    pub(crate) fn holds(&self, actor: u32) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Listed(actors) => actors.contains(&actor),
+        }
+    }
+
+    /// The rounds of the first recovery window: [`OWNER_RECOVERY_ROUNDS`] for a scope of serving duties' actors alone,
+    /// and [`RECOVERY_ROUNDS`] otherwise.
+    fn recovery(&self) -> u64 {
+        match self {
+            Self::Listed(actors)
+                if !actors.is_empty() && actors.iter().copied().all(duty_scoped) =>
+            {
+                OWNER_RECOVERY_ROUNDS
+            }
+            _ => RECOVERY_ROUNDS,
+        }
+    }
+}
+
+/// How a store window ended, with every actor's counts at that point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Close {
+    /// The fault is in force and the run lasts.
+    Open,
+    /// The fault healed at `round`; `after` holds the counts the window's recovery rounds later, once that round
+    /// started.
+    Healed {
+        round: u64,
+        counts: Counts,
+        after: Option<Counts>,
+    },
+    /// The run ended at `round` with the fault in force.
+    Ended { round: u64, counts: Counts },
+}
+
+/// Each actor's requests on each key over a span of rounds.
+pub(crate) type Span = (std::ops::Range<u64>, Vec<((u32, Key), Sent)>);
+
+/// A fired store arm, store outage, store latency or unknown-reply episode's request counts: every actor's counts at
+/// the start of the round it fired in, and those its [`Close`] holds. `recovery` is the rounds of its first recovery
+/// window, which [`Window::recovery`] gives by the actors it reaches. Rounds count from the first host round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) episode: usize,
+    pub(crate) action: Action,
+    pub(crate) reach: Reach,
+    pub(crate) fired: u64,
+    pub(crate) at_fire: Counts,
+    pub(crate) close: Close,
+}
+
+impl Window {
+    /// The rounds of the window's first recovery window: [`OWNER_RECOVERY_ROUNDS`] for a scope of serving duties'
+    /// actors alone, and [`RECOVERY_ROUNDS`] otherwise.
+    pub(crate) fn recovery(&self) -> u64 {
+        self.reach.recovery()
+    }
+
+    pub(crate) fn healed(&self) -> Option<u64> {
+        match self.close {
+            Close::Healed { round, .. } => Some(round),
+            _ => None,
+        }
+    }
+
+    /// The rounds from the firing to the heal, or to the end of the run for a window that never healed, with each
+    /// actor's requests in them; `None` for an open window.
+    pub(crate) fn during(&self) -> Option<Span> {
+        let (until, counts) = match &self.close {
+            Close::Open => return None,
+            Close::Healed { round, counts, .. } | Close::Ended { round, counts } => {
+                (*round, counts)
+            }
+        };
+        Some((self.fired..until, between(&self.at_fire, counts)))
+    }
+
+    /// The window's recovery rounds from the heal with each actor's requests in them, `None` before they passed.
+    pub(crate) fn first(&self) -> Option<Span> {
+        let Close::Healed {
+            round,
+            counts,
+            after: Some(after),
+        } = &self.close
+        else {
+            return None;
+        };
+        let rounds = *round..round.saturating_add(self.recovery());
+        Some((rounds, between(counts, after)))
+    }
+}
+
+/// Each entry counts the requests an actor sent on one key between the two snapshots.
+fn between(earlier: &Counts, later: &Counts) -> Vec<((u32, Key), Sent)> {
+    let sent = later.iter().map(|(at, sent)| {
+        let before = earlier.get(at).copied().unwrap_or_default();
+        (*at, sent.since(before))
+    });
+    sent.filter(|(_, sent)| *sent != Sent::default()).collect()
 }
 
 /// [`Faulted`] stores read `store`.
@@ -319,8 +501,14 @@ pub(super) struct Faults {
     pub(crate) store: Rc<RefCell<ActorFaults>>,
     /// The tickets of each store episode's arms, in scope order, from its firing to its heal.
     armed: Vec<Vec<u64>>,
+    /// The request counts of fired store episodes, in firing order: one window for each `Action::Store` arm, store
+    /// outage, store latency and unknown-reply window ([`Action::counted`]), and zero for an `Action::StoreWrite`
+    /// arm. A write arm alone makes `oracles::degraded` return `None`.
+    pub(crate) windows: Vec<Window>,
     pub(crate) links: HostLinks,
     members: usize,
+    /// The arm each host's next owner-process incarnation takes, by member index (`Fleet::owner_client`).
+    pub(crate) restart_arms: BTreeMap<usize, Arm>,
 }
 
 impl Faults {
@@ -328,10 +516,12 @@ impl Faults {
         Self {
             fired: vec![None; episodes.len()],
             armed: vec![Vec::new(); episodes.len()],
+            windows: Vec::new(),
             episodes,
             store: Rc::default(),
             links: HostLinks::default(),
             members,
+            restart_arms: BTreeMap::new(),
         }
     }
 
@@ -342,6 +532,27 @@ impl Faults {
         for (episode, of) in self.episodes.iter().enumerate() {
             let kind = Kind::of(of);
             if !kind.admitted(profile) {
+                return Err(Inadmissible { episode, kind });
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the script's control-plane outages against a fleet with a zone double for each of zones `1..=zones`:
+    /// each outage names one of those zones, and a zone has at most one outage, so each heal ends its own outage.
+    ///
+    /// # Errors
+    ///
+    /// The first control-plane outage in script order that names a zone with no double or a zone an earlier outage
+    /// names.
+    pub(crate) fn admit_planes(&self, zones: u16) -> Result<(), Inadmissible> {
+        let mut named = BTreeSet::new();
+        for (episode, of) in self.episodes.iter().enumerate() {
+            let Action::PlaneOutage(zone) = of.action else {
+                continue;
+            };
+            if !(1..=zones).contains(&zone) || !named.insert(zone) {
+                let kind = Kind::PlaneOutage;
                 return Err(Inadmissible { episode, kind });
             }
         }
@@ -381,6 +592,7 @@ impl Faults {
     /// Fires every episode whose trigger holds and heals every episode whose heal falls due at `round`, in script
     /// order, and returns the host effects in that order.
     pub(crate) fn step(&mut self, round: u64, holds: impl Fn(&Trigger) -> bool) -> Vec<Effect> {
+        self.round(round);
         let mut effects = Vec::new();
         for at in 0..self.episodes.len() {
             let episode = self.episodes[at].clone();
@@ -396,6 +608,68 @@ impl Faults {
             }
         }
         effects
+    }
+
+    /// Starts round `round`: records the heal of each store outage, latency and unknown-reply window whose span on the
+    /// store's clock ended, and closes each first recovery window its recovery rounds after its heal, each with the
+    /// counts of the requests sent before the round.
+    pub(crate) fn round(&mut self, round: u64) {
+        for at in 0..self.windows.len() {
+            let window = &self.windows[at];
+            let timed = window.action.store_window();
+            let heal = self.episodes[window.episode].heal;
+            let ends = heal.map(|heal| window.fired.saturating_add(heal));
+            let now = match (&window.close, ends) {
+                (Close::Open, Some(ends)) if timed && round >= ends => Some(round),
+                (
+                    Close::Healed {
+                        round: at,
+                        after: None,
+                        ..
+                    },
+                    _,
+                ) => (round >= at.saturating_add(window.recovery())).then_some(round),
+                _ => None,
+            };
+            if now.is_none() {
+                continue;
+            }
+            let held = self.store.borrow().counts().clone();
+            match &mut self.windows[at].close {
+                Close::Healed { after, .. } => *after = Some(held),
+                close => {
+                    *close = Close::Healed {
+                        round,
+                        counts: held,
+                        after: None,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens episode `at`'s window when `on`, and otherwise records the heal of a window that is open.
+    fn count(&mut self, at: usize, on: bool, round: u64) {
+        let counts = self.store.borrow().counts().clone();
+        if on {
+            self.windows.push(Window {
+                episode: at,
+                action: self.episodes[at].action.clone(),
+                reach: Reach::of(&self.episodes[at]),
+                fired: round,
+                at_fire: counts,
+                close: Close::Open,
+            });
+            return;
+        }
+        let open = |window: &&mut Window| window.episode == at && window.close == Close::Open;
+        if let Some(window) = self.windows.iter_mut().find(open) {
+            window.close = Close::Healed {
+                round,
+                counts,
+                after: None,
+            };
+        }
     }
 
     /// The actions of the episodes other than `at` that fired, have not healed and name `member`.
@@ -423,6 +697,9 @@ impl Faults {
     /// heal of a partition reconnects a host that no crash, pause or other partition holds.
     fn apply(&mut self, at: usize, on: bool, round: u64) -> Vec<Effect> {
         let episode = &self.episodes[at].clone();
+        if episode.action.counted() {
+            self.count(at, on, round);
+        }
         let scope = episode.scope.iter().copied();
         match &episode.action {
             Action::Crash | Action::Pause => {
@@ -482,13 +759,34 @@ impl Faults {
                 }
                 Vec::new()
             }
-            Action::Outage => {
-                let until = episode.heal.map_or(u64::MAX, |heal| round + heal);
-                for actor in scope.filter(|_| on) {
-                    (self.store.borrow_mut()).outage(Some(actor as u32), round, until);
+            action if action.store_window() && on => {
+                let until = episode
+                    .heal
+                    .map_or(u64::MAX, |heal| round.saturating_add(heal));
+                let actors: Vec<Option<u32>> = match episode.scope.is_empty() {
+                    true => vec![None],
+                    false => scope.map(|actor| Some(actor as u32)).collect(),
+                };
+                let mut store = self.store.borrow_mut();
+                for actor in actors {
+                    match episode.action {
+                        Action::Latency(rounds) => store.latency(actor, round, until, rounds),
+                        Action::Unknown { commit } => {
+                            store.unknown(actor, round, until, Arm::Timeout { commit })
+                        }
+                        _ => store.outage(actor, round, until),
+                    }
                 }
                 Vec::new()
             }
+            Action::Outage | Action::Latency(_) | Action::Unknown { .. } => Vec::new(),
+            Action::RestartArm(arm) => {
+                for member in scope.filter(|_| on) {
+                    self.restart_arms.insert(member, *arm);
+                }
+                Vec::new()
+            }
+            Action::PlaneOutage(zone) => vec![Effect::Plane(*zone, on)],
             Action::Register(at) if on => vec![Effect::Register(*at)],
             Action::Stall(at) if on => vec![Effect::Stall(*at)],
             Action::Stall(at) => vec![Effect::Unstall(*at)],

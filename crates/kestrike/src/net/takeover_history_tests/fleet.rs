@@ -102,6 +102,7 @@ use super::{
 pub(crate) mod actors;
 pub(crate) mod alarms;
 pub(crate) mod bounds;
+pub(crate) mod degraded;
 pub(crate) mod draws;
 pub(crate) mod faults;
 pub(crate) mod handoff;
@@ -110,12 +111,14 @@ pub(crate) mod oracles;
 pub(crate) mod owners;
 pub(crate) mod plane;
 pub(crate) mod reconcile;
+pub(crate) mod restarting;
 pub(crate) mod topology;
 pub(crate) mod volumes;
 pub(crate) mod zones;
 
 #[cfg(test)]
 mod alarm_tests;
+mod degraded_tests;
 #[cfg(test)]
 mod driven;
 #[cfg(test)]
@@ -124,6 +127,10 @@ mod handoff_tests;
 mod host_tests;
 #[cfg(test)]
 mod repair_tests;
+#[cfg(test)]
+mod restarting_tests;
+#[cfg(test)]
+mod serving_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -289,10 +296,44 @@ pub(crate) enum Plant {
     /// The serving duties of every tenure of the shard at the index run with no control plane, so their polls carry
     /// no listing, read `Unobserved`, and the owner's reclaim selects no ended pair to drop.
     Unlisted,
+    /// While a zone's control plane is down, its double takes `degraded::STORM` more instance listings each tick of
+    /// its loop. The plant ignores the profile's index.
+    ListingStorm,
+    /// Inside reconciler 0's store window, loop 0's store reads its census `degraded::STORM` more times each tick.
+    /// In a restart or takeover cell, each owner-process incarnation inside its host's store window reads
+    /// its shard record `degraded::STORM` more times through its own reach. The plant ignores the profile's index.
+    RequestStorm,
+    /// In the first recovery window after reconciler 0's store window heals, loop 0's store reads its census
+    /// `degraded::STORM` more times each tick. In a restart or takeover cell, each owner-process
+    /// incarnation in the first recovery window of its host's store window reads its shard record `degraded::STORM`
+    /// more times through its own reach. The plant ignores the profile's index.
+    HealBurst,
+    /// Every store outage, store latency, unknown-reply and control-plane outage episode loses its heal, so the fault
+    /// lasts to the end of the run. The plant ignores the profile's index.
+    Unhealed,
+    /// Each GET of the serving phase that the shard at the index serves inside its store window makes its serving
+    /// duties' store read the shard record once.
+    HitRead,
+    /// In the first recovery window after the store window of the serving duties of the shard at the index heals,
+    /// their store reads the shard record `degraded::STORM` more times.
+    OwnerBurst,
+    /// Each GET of the serving phase that the shard at the index serves inside its store window reads the shard
+    /// record once through the shared store, past every actor's reach.
+    HitDirect,
+    /// At the firing of the serving duties' store window, the duties of the shard at the index take
+    /// `degraded::STORM` write arms that pass, ahead of the window's own arm.
+    AckUnknown,
+    /// While a zone's control plane is down, its loop's effect boundary takes one attach call on each tick the loop
+    /// actuates. The plant ignores the profile's index.
+    OutageCall,
+    /// After each owner-process incarnation, a restart or a takeover, of a restart or takeover cell that
+    /// ended refused or unread, the volume's reservation table logs one more Report; under store latency, the
+    /// bring-up of the tenure an incarnation returned starts at once. The plant ignores the profile's index.
+    DeviceAhead,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 39] = [
+    pub(crate) const ALL: [Self; 49] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -332,6 +373,16 @@ impl Plant {
         Self::UnrefusedHold,
         Self::LostProbersCounted,
         Self::Unlisted,
+        Self::ListingStorm,
+        Self::RequestStorm,
+        Self::HealBurst,
+        Self::Unhealed,
+        Self::HitRead,
+        Self::OwnerBurst,
+        Self::HitDirect,
+        Self::AckUnknown,
+        Self::OutageCall,
+        Self::DeviceAhead,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -376,6 +427,16 @@ impl Plant {
             Self::UnrefusedHold => 98,
             Self::LostProbersCounted => 99,
             Self::Unlisted => 105,
+            Self::ListingStorm => 30,
+            Self::RequestStorm => 31,
+            Self::HealBurst => 32,
+            Self::Unhealed => 33,
+            Self::HitRead => 34,
+            Self::OwnerBurst => 35,
+            Self::HitDirect => 36,
+            Self::AckUnknown => 37,
+            Self::OutageCall => 38,
+            Self::DeviceAhead => 39,
         }
     }
 }
@@ -388,9 +449,8 @@ pub(crate) enum Profile {
     /// `NeighborRefusal` the index names the crashed shard whose episode sends the refused GET, and in a host
     /// scenario the lost host by member index, as it does for `WholeShare` and `UnchargedRead`. For `FlatProgress`
     /// the index names a host by member index, so an index past the last cell plants on a layout with that many
-    /// hosts. `NoCrashEpisode`, `WideCap`, `SettledWrite`, `AckOnUnknown`, `EmitOnce` and `UnhealthyOnAnyHold` ignore
-    /// the index, and any other plant with an index past the last cell plants nothing. `Config::identity` encodes
-    /// the index of every plant.
+    /// hosts. A plant whose variant doc says it ignores the index plants whatever the index is, and any other plant
+    /// with an index past the last cell plants nothing. `Config::identity` encodes the index of every plant.
     Hostile(Plant, u32),
     /// A hostile profile whose episodes may break a premise of the fleet's rules; it plants nothing.
     Arm(Hostile),
@@ -671,6 +731,74 @@ impl Config {
         Self::repair(root, Scenario::Impaired)
     }
 
+    /// `small` where H5 crashes, zone 1's control plane then goes down, and H0 crashes inside the outage.
+    pub(crate) fn plane_outage(root: u64) -> Self {
+        Self::repair(root, Scenario::PlaneOutage)
+    }
+
+    /// `small` where the reconciler's store requests fail while H5, standby of s2 and s4, crashes.
+    pub(crate) fn store_outage(root: u64) -> Self {
+        Self::repair(root, Scenario::StoreOutage)
+    }
+
+    /// `small` where each store request of the reconciler is charged `degraded::LATENCY_ROUNDS` rounds while H5
+    /// crashes.
+    pub(crate) fn store_latency(root: u64) -> Self {
+        Self::repair(root, Scenario::StoreLatency)
+    }
+
+    /// `small` where H5 crashes and the store requests of H4, the replacement standby the loop attaches for s4, fail
+    /// from its attach record for `degraded::STUCK_ROUNDS` rounds.
+    pub(crate) fn enroll_outage(root: u64) -> Self {
+        Self::repair(root, Scenario::EnrollOutage)
+    }
+
+    /// `small` where the store requests of every tenure's serving duties fail while each shard serves its serving
+    /// phase.
+    pub(crate) fn serving_outage(root: u64) -> Self {
+        Self {
+            scenario: Scenario::ServingOutage,
+            ..Self::small(root)
+        }
+    }
+
+    /// `small` where each store request of every tenure's serving duties is charged `degraded::LATENCY_ROUNDS` rounds
+    /// while each shard serves its serving phase.
+    pub(crate) fn serving_latency(root: u64) -> Self {
+        Self {
+            scenario: Scenario::ServingLatency,
+            ..Self::small(root)
+        }
+    }
+
+    /// `small` where each write of every tenure's serving duties times out with its commit while each shard serves its
+    /// serving phase.
+    pub(crate) fn serving_unknown(root: u64) -> Self {
+        Self {
+            scenario: Scenario::ServingUnknown,
+            ..Self::small(root)
+        }
+    }
+
+    pub(crate) fn takeover(root: u64, cell: restarting::Takeover) -> Self {
+        Self {
+            scenario: Scenario::Takeover(cell),
+            ..Self::small(root)
+        }
+    }
+
+    /// H3 restarts its shard under the store fault `cell` selects. Kill cells use the `StoreKill` profile.
+    pub(crate) fn restart(root: u64, cell: restarting::Cell) -> Self {
+        let config = Self {
+            scenario: Scenario::Restart(cell),
+            ..Self::small(root)
+        };
+        match cell.arm() {
+            Some(_) => config.arm(faults::Hostile::StoreKill),
+            None => config,
+        }
+    }
+
     pub(crate) fn impaired_brief(root: u64) -> Self {
         Self::repair(root, Scenario::ImpairedBrief)
     }
@@ -879,7 +1007,7 @@ impl Config {
 }
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v44-plane";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v45-restart";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1017,6 +1145,7 @@ pub(crate) struct Report {
     pub(crate) recon: ReconLog,
     pub(crate) volumes: volumes::VolumeLog,
     pub(crate) zones: zones::ZoneLog,
+    pub(crate) degraded: degraded::DegradedLog,
     pub(crate) duties: DutyLog,
     /// Every sealed report and status the run received, which the alarm oracle reads.
     pub(crate) alarm_log: alarms::AlarmLog,
@@ -1375,6 +1504,71 @@ impl Report {
                 self.evidence.admissions.len(),
             ));
         }
+        let degraded = &self.degraded;
+        let restarts = &degraded.restarts;
+        if !degraded.planes.is_empty()
+            || !degraded.windows.is_empty()
+            || !restarts.incarnations.is_empty()
+        {
+            let windows: Vec<String> = (degraded.windows.iter())
+                .map(|window| {
+                    let during = window.during().map(|(_, sent)| sent.len());
+                    let first = window.first().map(|(_, sent)| sent.len());
+                    format!(
+                        "{:?} fired {} healed {:?} during {during:?} first {first:?}",
+                        window.action,
+                        window.fired,
+                        window.healed()
+                    )
+                })
+                .collect();
+            let planes: Vec<String> = (degraded.planes.iter())
+                .map(|plane| {
+                    format!(
+                        "zone {} fired {} healed {:?} requests {} first {:?} ticks {} refused {} taken {:?}",
+                        plane.zone,
+                        plane.fired,
+                        plane.healed,
+                        plane.during.len(),
+                        plane.first.as_ref().map(Vec::len),
+                        plane.ticks,
+                        plane.refused,
+                        (plane.at_fire.taken, plane.at_close.as_ref().map(|at| at.taken)),
+                    )
+                })
+                .collect();
+            let serving = &degraded.serving;
+            let holds: Vec<String> = (serving.holds.iter())
+                .map(|held| {
+                    let round = |mark: Option<degraded::Mark>| mark.map(|mark| mark.round);
+                    format!(
+                        "s{} n{} held {} healed {:?} acknowledged {:?}",
+                        held.shard,
+                        held.n,
+                        held.held.round,
+                        round(held.at_heal),
+                        round(held.acknowledged)
+                    )
+                })
+                .collect();
+            let served = (serving.gets.iter()).filter(|get| get.served == Some(true));
+            lines.push(format!(
+                "fleet: {id} degraded planes {planes:?} windows {windows:?} ticks {} delayed {} charged {} holds {holds:?} gets {} served {} fills {:?} store {:?} deferred {} duty-charged {} restarts {:?} boots {:?}",
+                degraded.ticks.len(),
+                degraded.delayed,
+                degraded.charged,
+                serving.gets.len(),
+                served.count(),
+                serving.fills,
+                serving.store,
+                serving.deferred,
+                serving.charged,
+                (restarts.incarnations.iter())
+                    .map(|of| (of.round, of.from, &of.ending, &of.commands))
+                    .collect::<Vec<_>>(),
+                restarts.boots,
+            ));
+        }
         for shard in &self.shards {
             lines.push(format!(
                 "fleet: {id} shard {} zone {} owner {} standby {} attempts {} neighbour {}/{} objects {:?} reports {} blockers {:?} activated {:?} recoveries {:?} waits {:?} wait-exits {:?}",
@@ -1583,7 +1777,17 @@ fn play_within(
     let members = config.shape.hosts as usize * usize::from(config.shape.zones);
     let episodes = config.scenario.episodes(planted);
     let script = episodes.len();
-    (Faults::new(episodes, members).admit(config.profile)).map_err(Stopped::Inadmissible)?;
+    let faults = Faults::new(episodes, members);
+    faults
+        .admit(config.profile)
+        .map_err(Stopped::Inadmissible)?;
+    let doubles = match config.scenario.repairs() {
+        true => config.shape.zones,
+        false => 0,
+    };
+    faults
+        .admit_planes(doubles)
+        .map_err(Stopped::Inadmissible)?;
     // A regressed read serves a version below one a client already read, a kill fault of the store.
     let regressed = matches!(
         config.scenario,
@@ -2295,6 +2499,8 @@ enum Purpose {
     /// no watch covers such a shard.
     Beside,
     Sweep,
+    /// A GET of the serving phase of an owner-fault scenario (`degraded::ServingLog`).
+    Degraded,
 }
 
 struct Flight {
@@ -2416,6 +2622,10 @@ struct Fleet<'c> {
     viewed: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, u64>>>,
     /// The bring-ups in progress in a host scenario, in the order they started ([`owners::Rise`]).
     rises: Vec<owners::Rise>,
+    /// The incarnations of a restart or takeover cell whose tenure's bring-up is in progress: the cell, the
+    /// incarnation's place in the log, the rounds a latency window charged its requests and the rounds its bring-up
+    /// waited (`Fleet::restart_rising`).
+    restart_rises: Vec<(usize, usize, u64, u64)>,
     /// The cells a later loss took while an earlier loss watched them; that loss's watch of them is dropped.
     released: BTreeSet<usize>,
     raced: reconcile::Raced,
@@ -2438,6 +2648,7 @@ struct Fleet<'c> {
     returns: Vec<(usize, usize)>,
     /// Each tenure's first admitted operation, in a run on the `az` layout.
     admissions: Vec<oracles::Admission>,
+    degraded: degraded::DegradedLog,
     /// The reads and the writes of every tenure's serving duties, by key.
     duty_counts: DutyCounts,
     /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
@@ -2676,6 +2887,7 @@ impl<'c> Fleet<'c> {
             tallied: Default::default(),
             viewed: Default::default(),
             rises: Vec::new(),
+            restart_rises: Vec::new(),
             released: BTreeSet::new(),
             raced: Default::default(),
             moved: Default::default(),
@@ -2689,6 +2901,7 @@ impl<'c> Fleet<'c> {
             held_at_stop: Vec::new(),
             returns: Vec::new(),
             admissions: Vec::new(),
+            degraded: Default::default(),
             duty_counts: DutyCounts::default(),
             duty_drops: DutyDrops::default(),
             stale_read: StaleRead::default(),
@@ -2721,6 +2934,7 @@ impl<'c> Fleet<'c> {
             alarms: Default::default(),
             sealers: Default::default(),
         };
+        fleet.plant_unhealed();
         fleet.seeded_volumes = fleet.commits(|key| matches!(key, Key::Volume(_)));
         Ok(fleet)
     }
@@ -3140,6 +3354,7 @@ impl<'c> Fleet<'c> {
             self.sample_roles();
         }
         if !self.hosts.is_empty() {
+            self.degraded_round();
             self.host_round(live);
             if self.round.is_multiple_of(DUTY_VIEW_US / ROUND_US) {
                 self.standby_waits();
@@ -3150,17 +3365,29 @@ impl<'c> Fleet<'c> {
             self.reconcile_round();
         }
         self.publish_listings();
+        if self.config.scenario.serving() {
+            self.serving_round(live);
+        }
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
                 && self.stepping(slot)
             {
+                if self.duty_waits(slot) {
+                    // A latency charge holds the duties' next turn; the owner still polls and serves.
+                    serving.step();
+                    continue;
+                }
                 // An exit ends the duties' store work, which `Cell::close` records; the owner keeps its state for the
                 // fleet's own close of the tenure.
                 let _ = actors::duties(serving);
+                self.charge_duties(slot);
                 let cell =
                     (self.cells.iter_mut()).find(|cell| cell.placement.shard == serving.shard);
                 note_capture(&mut cell.expect("the tenure's cell").world, serving);
             }
+        }
+        if self.config.scenario.serving() {
+            self.serving_acks(live);
         }
         if !self.hosts.is_empty() {
             self.tear_down_ended(live);
@@ -3202,7 +3429,8 @@ impl<'c> Fleet<'c> {
                 );
                 self.admit(at, flight.tenure, oracles::Admitted::Hit, flight.pages);
             }
-            self.settle(at, purpose, exact && accepted);
+            let missing = accepted && outcome == Fetched::Missing;
+            self.settle(at, purpose, (exact && accepted, missing));
         }
     }
 
@@ -3289,9 +3517,10 @@ impl<'c> Fleet<'c> {
         current.any(awaits_teardown)
     }
 
-    fn settle(&mut self, at: usize, purpose: Purpose, served: bool) {
+    fn settle(&mut self, at: usize, purpose: Purpose, (served, missing): (bool, bool)) {
         match purpose {
             Purpose::Sweep => self.swept += u32::from(served),
+            Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Neighbour | Purpose::Beside => {
                 self.neighbours.push(Settled {
                     at,
@@ -3328,7 +3557,9 @@ impl<'c> Fleet<'c> {
                 tenure: serving.tenure,
                 pages,
             }),
-            Err(GetRefused::NoSession | GetRefused::Unrouted) => self.settle(at, purpose, false),
+            Err(GetRefused::NoSession | GetRefused::Unrouted) => {
+                self.settle(at, purpose, (false, false))
+            }
             Err(pressure) => panic!(
                 "shard {}: the client refused the driver's GET locally: {pressure:?}",
                 self.shard_of(at)
@@ -3867,8 +4098,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// `hosts_requests` subtracts reconciler, enrollment, host agent record-view, serving-duty, and local standby-wait
-    /// requests from the store's record-request count for cell `at`. `oracles::STANDBY_READS` checks the standby-wait
-    /// budget.
+    /// requests from the store's record-request count for cell `at`. A record view is a host agent's read of a shard
+    /// record of its zone: at its boot, at its resume, and after a load or a reconciler's step.
+    /// `oracles::STANDBY_READS` checks the standby-wait budget.
     fn hosts_requests(&self, at: usize) -> u64 {
         let cell = &self.cells[at];
         let tallied = self.tallied.borrow();
@@ -3926,7 +4158,7 @@ impl<'c> Fleet<'c> {
     }
 
     /// A store of the serving duties' counts over the shared store, with no stale read aimed.
-    fn duty_store(&self) -> DutyCounted {
+    pub(super) fn duty_store(&self) -> DutyCounted {
         DutyCounted {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
@@ -4247,6 +4479,18 @@ impl<'c> Fleet<'c> {
                 ..self.volumes.clone()
             },
             zones,
+            degraded: degraded::DegradedLog {
+                planes: self.planes(),
+                windows: self.store_windows(),
+                census_requests: self.census_requests(),
+                end: self.round - self.host_start,
+                serving: self.serving_log(),
+                restarts: restarting::RestartLog {
+                    totals: self.restart_totals(),
+                    ..self.degraded.restarts.clone()
+                },
+                ..self.degraded.clone()
+            },
             duties: {
                 let counts = self.duty_counts.borrow();
                 let (reads, writes) = (counts.values())
@@ -4781,7 +5025,7 @@ pub(crate) fn duty_actor(at: usize) -> u32 {
     DUTY_ACTORS + at as u32
 }
 
-const DUTY_ACTORS: u32 = 1 << 16;
+pub(crate) const DUTY_ACTORS: u32 = 1 << 16;
 
 /// The record view period of a fleet tenure's duties, in microseconds on the owner's poll timeline: three rounds.
 pub(crate) const DUTY_VIEW_US: u64 = 3 * ROUND_US;
@@ -4822,13 +5066,61 @@ type Pinned = (&'static str, fn(u64) -> Config, u64);
 
 pub(crate) const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
 
-pub(crate) const PINNED: [Pinned; 6] = [
+/// The runs the worker's fleet report case runs, replays and prints a digest of, in its own process and in two fresh
+/// ones, on every pull request and push: each pin costs that path four runs with their replays. One restart cell and
+/// one takeover cell stand here for the owner-path cells; [`REPLAYED`] holds the other six.
+pub(crate) const PINNED: [Pinned; 8] = [
     ("six", Config::six, 1),
     ("six", Config::six, 2),
     ("dense", Config::dense, 1),
     ("dense", Config::dense, 2),
     ("host-loss", Config::host_loss, 1),
     ("host-loss", Config::host_loss, 2),
+    (
+        "restart-unknown-lost",
+        |root| Config::restart(root, restarting::Cell::Unknown { commit: false }),
+        2,
+    ),
+    (
+        "takeover-cas-unknown-lost",
+        |root| Config::takeover(root, restarting::Takeover::Unknown { commit: false }),
+        2,
+    ),
+];
+
+/// The owner-path cells that the scheduled tier's pinned check runs, replays and runs again to one digest in one
+/// process, beside the pins of its root ([`pinned_runs`] with a root).
+pub(crate) const REPLAYED: [Pinned; 6] = [
+    (
+        "restart-outage",
+        |root| Config::restart(root, restarting::Cell::Outage),
+        2,
+    ),
+    (
+        "restart-latency",
+        |root| Config::restart(root, restarting::Cell::Latency),
+        2,
+    ),
+    (
+        "restart-unknown-committed",
+        |root| Config::restart(root, restarting::Cell::Unknown { commit: true }),
+        2,
+    ),
+    (
+        "takeover-outage",
+        |root| Config::takeover(root, restarting::Takeover::Outage),
+        2,
+    ),
+    (
+        "takeover-latency",
+        |root| Config::takeover(root, restarting::Takeover::Latency),
+        2,
+    ),
+    (
+        "takeover-cas-unknown-committed",
+        |root| Config::takeover(root, restarting::Takeover::Unknown { commit: true }),
+        2,
+    ),
 ];
 
 /// What a run of a configuration returns: [`run`] itself, or [`run_shared`], which returns a copy of the test
@@ -4852,8 +5144,16 @@ fn credited_replay(name: &str, config: &Config, first: Runner) -> Result<Report,
     Ok(report)
 }
 
-/// Runs each pinned configuration through `first` and replays it, on root `only`, or every pinned configuration when
-/// `only` is `None`, and returns one digest line per run. The fast tier runs root 1, the scheduled tier root 2, and the worker every one.
+/// The runs of [`pinned_runs`]: with `only` unset every row of [`PINNED`], and with a root the rows of [`PINNED`] and
+/// of [`REPLAYED`] on that root, in that order.
+pub(crate) fn pins(only: Option<u64>) -> impl Iterator<Item = Pinned> {
+    let replayed = REPLAYED.into_iter().filter(move |_| only.is_some());
+    let rows = PINNED.into_iter().chain(replayed);
+    rows.filter(move |pin| only.is_none_or(|at| at == pin.2))
+}
+
+/// Runs each run of [`pins`] through `first` and replays it, and returns one digest line per run. The fast tier runs
+/// root 1, the scheduled tier root 2 with the six cells of [`REPLAYED`], and the worker every row of [`PINNED`].
 ///
 /// # Errors
 ///
@@ -4861,10 +5161,7 @@ fn credited_replay(name: &str, config: &Config, first: Runner) -> Result<Report,
 /// it earns no credit, and the replay's result when it differs from the run.
 pub(crate) fn pinned_runs(only: Option<u64>, first: Runner) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    for (name, config, root) in PINNED
-        .into_iter()
-        .filter(|pin| only.is_none_or(|at| at == pin.2))
-    {
+    for (name, config, root) in pins(only) {
         let report = credited_replay(name, &config(root), first)?;
         lines.push(format!(
             "fleet: pinned {name} root {root}: credit pass; digest {}",

@@ -614,7 +614,8 @@ impl Fleet<'_> {
         let mut before = self.record_now(at);
         let from = self.cells[at].world.reservation.borrow().log.len();
         let ground = slots.take(member);
-        let mut client = self.client(member);
+        let start = self.restart_start((at, member), false);
+        let mut client = self.owner_client(member, at);
         let mut local = super::owners::OwnerLocal(local);
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = Refusals::default();
@@ -633,6 +634,23 @@ impl Fleet<'_> {
             self.activations.push((at, named, of.host));
             self.planted = true;
         }
+        let closed = self.restart_close(at, start);
+        let closed = closed.map(|closed| closed.of(&incarnation));
+        let ending = match &incarnation {
+            super::owners::Incarnation::Tenure(..) => None,
+            super::owners::Incarnation::Waits(role) => Some(Self::waiting_ending(role)),
+            super::owners::Incarnation::Ended(exit, refusal) => {
+                Some(Self::refused_ending(exit, *refusal))
+            }
+            super::owners::Incarnation::Unread(error) => Some(Self::unread_ending(error)),
+        };
+        let closed = match ending {
+            Some(ending) => {
+                self.restart_end(at, closed, ending);
+                None
+            }
+            None => closed,
+        };
         let acquired = matches!(incarnation, super::owners::Incarnation::Tenure(..));
         if acquired && after_loss && self.config.planted_at(super::Plant::ForeignPreRead, at) {
             let other = (self.topology.members.iter()).find(|other| other.host != of.host);
@@ -644,6 +662,7 @@ impl Fleet<'_> {
             // every command, and the cell keeps its holder and its live tenure.
             super::owners::Incarnation::Tenure(tenure, ..) if before.owner != of.host => {
                 drop(tenure);
+                self.restart_end(at, closed, super::restarting::Ending::Discarded);
                 slots.put_back(member, ground.0);
                 let attempts = before.attempts;
                 return Ok(Restarted::Deposed {
@@ -718,7 +737,11 @@ impl Fleet<'_> {
             .or(self.cells[at].lost_at)
             .unwrap_or(self.round);
         let lineage = tenure.lineage();
+        let charged = self.restart_charge(closed.as_ref());
+        self.restart_defer(live, charged);
+        let deferred = self.restart_waited(closed.as_ref());
         let risen = self.rise(live, ground, (at, pair), (*tenure, control, now));
+        self.restart_rising(at, closed, (charged, deferred));
         let then = super::owners::Then::Restart {
             member,
             lost_at,

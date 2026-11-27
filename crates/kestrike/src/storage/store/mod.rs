@@ -7,6 +7,8 @@ pub mod dynamo;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
+mod sim_tests;
+#[cfg(test)]
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]

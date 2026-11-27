@@ -159,6 +159,35 @@ pub(crate) enum Scenario {
     /// while it serves; the run stays settled until a reconciler status counts s5 served with no standby past the
     /// zone's standby target.
     PastTarget,
+    /// H5, standby of s2 and s4, crashes; once the loop reserved a replacement standby, zone 1's control plane goes
+    /// down for [`PLANE_ROUNDS`](super::degraded::PLANE_ROUNDS) rounds, and H0 crashes inside the outage.
+    PlaneOutage,
+    /// The reconciler's store requests fail for [`FAULT_ROUNDS`](super::degraded::FAULT_ROUNDS) rounds, and H5,
+    /// standby of s2 and s4 and owner of none, crashes as the outage starts.
+    StoreOutage,
+    /// Each store request of the reconciler is charged [`LATENCY_ROUNDS`](super::degraded::LATENCY_ROUNDS) rounds
+    /// for [`FAULT_ROUNDS`](super::degraded::FAULT_ROUNDS) rounds, and H5 crashes as the window opens.
+    StoreLatency,
+    /// H5, standby of s2 and s4, crashes; from the round the loop recorded the attach of H4, the host it reserved as
+    /// s4's standby, H4's store requests fail for [`STUCK_ROUNDS`](super::degraded::STUCK_ROUNDS) rounds, so H4's
+    /// instance attaches and its pair never enrolls.
+    EnrollOutage,
+    /// Once every owner acknowledged its workload, the store requests of every tenure's serving duties fail for
+    /// [`FAULT_ROUNDS`](super::degraded::FAULT_ROUNDS) rounds while each shard serves GETs, publishes a FILL and holds
+    /// two INVALIDATEs (`degraded::ServingLog`).
+    ServingOutage,
+    /// The serving phase of [`Scenario::ServingOutage`] while each store request of the serving duties is charged
+    /// [`LATENCY_ROUNDS`](super::degraded::LATENCY_ROUNDS) rounds, which the duties' next turn waits.
+    ServingLatency,
+    /// The serving phase of [`Scenario::ServingOutage`] while each write of the serving duties times out with its
+    /// commit, so its reply is unknown.
+    ServingUnknown,
+    /// H3 crashes once every owner acknowledged its workload and returns before a suspicion, and restarts s3 under
+    /// the cell's store fault (`restarting::Cell`).
+    Restart(super::restarting::Cell),
+    /// H0 crashes once every owner acknowledged its workload, and H5's takeover of s2 meets the cell's store fault
+    /// (`restarting::Takeover`).
+    Takeover(super::restarting::Takeover),
 }
 
 /// The cell whose boot tenure's serving duties the store-result scenarios fault: s4, owned by H2, which H0's loss
@@ -277,11 +306,22 @@ impl Scenario {
             Self::HandoffEnded => 35,
             Self::PastTarget => 36,
             Self::QuorumLoss => 37,
+            Self::PlaneOutage => 40,
+            Self::StoreOutage => 41,
+            Self::StoreLatency => 42,
+            Self::EnrollOutage => 49,
+            Self::ServingOutage => 43,
+            Self::ServingLatency => 44,
+            Self::ServingUnknown => 45,
+            Self::Restart(_) => 46,
+            Self::Takeover(_) => 47,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
             Self::Replace(cell) => cell.code(),
             Self::StoreUnknown(cell) => cell.code(),
+            Self::Restart(cell) => cell.code(),
+            Self::Takeover(cell) => cell.code(),
             _ => 0,
         };
         [code, cell]
@@ -305,7 +345,41 @@ impl Scenario {
                 | Self::FalseSuspicion
                 | Self::OwnerPause
                 | Self::OwnerIsolation
+                | Self::ServingOutage
+                | Self::ServingLatency
+                | Self::ServingUnknown
+                | Self::Restart(_)
+                | Self::Takeover(_)
         )
+    }
+
+    pub(crate) fn takeover_cell(self) -> Option<super::restarting::Takeover> {
+        match self {
+            Self::Takeover(cell) => Some(cell),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn restart_cell(self) -> Option<super::restarting::Cell> {
+        match self {
+            Self::Restart(cell) => Some(cell),
+            _ => None,
+        }
+    }
+
+    /// Whether the scenario faults the serving duties' store and runs the serving phase of `degraded::ServingLog`.
+    pub(crate) fn serving(self) -> bool {
+        self.serving_fault().is_some()
+    }
+
+    /// The store fault a serving scenario scripts over every cell's serving duties, which its window carries.
+    pub(crate) fn serving_fault(self) -> Option<Action> {
+        match self {
+            Self::ServingOutage => Some(Action::Outage),
+            Self::ServingLatency => Some(Action::Latency(super::degraded::LATENCY_ROUNDS)),
+            Self::ServingUnknown => Some(Action::Unknown { commit: true }),
+            _ => None,
+        }
     }
 
     /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az`
@@ -397,6 +471,10 @@ impl Scenario {
                 | Self::AttachClosed
                 | Self::Racing
                 | Self::Crash(_)
+                | Self::PlaneOutage
+                | Self::StoreOutage
+                | Self::StoreLatency
+                | Self::EnrollOutage
         )
     }
 
@@ -416,15 +494,23 @@ impl Scenario {
             | Self::PartitionLossAt
             | Self::OwnerPause
             | Self::OwnerIsolation => verdict != "settle or blocker",
+            Self::Restart(_) | Self::Takeover(_) => {
+                !matches!(verdict, "settle or blocker" | "untouched shards")
+            }
             Self::Settle | Self::PastTarget | Self::Handoff | Self::HandoffEnded => {
                 verdict != "volume kept" && verdict != "untouched shards"
             }
+            Self::ServingOutage | Self::ServingLatency | Self::ServingUnknown => !matches!(
+                verdict,
+                "settle or blocker" | "untouched shards" | "volume kept"
+            ),
             Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
             _ => true,
         }
     }
 
-    /// The scenario's fault script. Every episode's scope names hosts by member index.
+    /// The scenario's fault script. A crash, a pause and a link episode scope hosts by member index. A store outage
+    /// or latency may scope a reconciler by its index past the hosts, as `faults::Scope` states.
     pub(super) fn episodes(self, planted: bool) -> Vec<Episode> {
         let crash = |scope: Vec<usize>, trigger| Episode {
             trigger,
@@ -452,8 +538,47 @@ impl Scenario {
             action: Action::Crash,
             heal: Some(ZONE_DOWN_ROUNDS),
         };
+        let reconciler = super::topology::Placing::SMALL_PARTITIONS.len();
         let script = match self {
             Self::Restarts | Self::Settle | Self::PastTarget => Vec::new(),
+            Self::PlaneOutage => vec![
+                crash(vec![5], Trigger::When(booted)),
+                Episode {
+                    trigger: Trigger::When(super::degraded::replacement_reserved),
+                    heal: Some(super::degraded::PLANE_ROUNDS),
+                    ..super::degraded::window(Vec::new(), Action::PlaneOutage(1))
+                },
+                crash(
+                    vec![0],
+                    Trigger::When(|fleet| !fleet.degraded.down.is_empty()),
+                ),
+            ],
+            Self::StoreOutage => vec![
+                super::degraded::window(vec![reconciler], Action::Outage),
+                crash(vec![5], Trigger::When(booted)),
+            ],
+            Self::StoreLatency => vec![
+                super::degraded::window(
+                    vec![reconciler],
+                    Action::Latency(super::degraded::LATENCY_ROUNDS),
+                ),
+                crash(vec![5], Trigger::When(booted)),
+            ],
+            Self::EnrollOutage => vec![
+                crash(vec![5], Trigger::When(booted)),
+                Episode {
+                    trigger: Trigger::When(super::degraded::attach_recorded),
+                    scope: vec![super::degraded::STUCK_HOST],
+                    action: Action::Outage,
+                    heal: Some(super::degraded::STUCK_ROUNDS),
+                },
+            ],
+            Self::ServingOutage | Self::ServingLatency | Self::ServingUnknown => {
+                let fault = self.serving_fault().expect("a serving scenario's fault");
+                vec![owners(fault)]
+            }
+            Self::Restart(cell) => restart_script(cell),
+            Self::Takeover(cell) => takeover_script(cell),
             Self::ZoneLoss => vec![zone(Trigger::When(booted))],
             Self::ZoneImpaired => {
                 let impair = |at| Episode {
@@ -621,8 +746,94 @@ fn release_due(fleet: &Fleet<'_>) -> bool {
 
 /// Every owner acknowledged its workload and, in every zone, the census covered every live named standby or the
 /// loop left its warm-up.
-fn booted(fleet: &Fleet<'_>) -> bool {
+pub(super) fn booted(fleet: &Fleet<'_>) -> bool {
     fleet.booted_all() && fleet.cells.iter().all(|cell| cell.acknowledged)
+}
+
+/// The store episode of an owner-fault scenario: `action` on the store actors of the serving duties of every cell of
+/// `small`, from the first round every cell acknowledged its boot workload, healing
+/// [`FAULT_ROUNDS`](super::degraded::FAULT_ROUNDS) later.
+fn owners(action: Action) -> Episode {
+    let cells = 0..super::topology::Placing::SMALL.len();
+    let scope = cells.map(|at| super::duty_actor(at) as usize).collect();
+    Episode {
+        trigger: Trigger::When(|fleet| fleet.cells.iter().all(|cell| cell.acknowledged)),
+        ..super::degraded::window(scope, action)
+    }
+}
+
+fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
+    use super::restarting::{Cell, DOWN_ROUNDS};
+    let down = |trigger, rounds| Episode {
+        trigger,
+        scope: vec![FAULTED],
+        action: Action::Crash,
+        heal: Some(rounds),
+    };
+    let acknowledged = |fleet: &Fleet<'_>| fleet.cells.iter().all(|cell| cell.acknowledged);
+    let mut script = vec![down(Trigger::When(acknowledged), DOWN_ROUNDS)];
+    let window = cell.window().map(|action| Episode {
+        trigger: Trigger::When(acknowledged),
+        ..super::degraded::window(
+            vec![super::restarting::owner_actor(FAULTED) as usize],
+            action,
+        )
+    });
+    script.extend(window);
+    if let Some(arm) = cell.arm() {
+        script.push(Episode {
+            trigger: Trigger::When(acknowledged),
+            scope: vec![FAULTED],
+            action: Action::RestartArm(arm),
+            heal: None,
+        });
+    }
+    match cell {
+        Cell::Outage | Cell::Unknown { .. } | Cell::LostWrite => {
+            script.push(down(Trigger::When(restart_healed), 1))
+        }
+        Cell::Latency | Cell::StaleCurrentRead => {}
+    }
+    script
+}
+
+/// H5, the standby of [`TAKEN`]'s shard, whose takeover a takeover cell faults.
+pub(crate) const TAKER: usize = 5;
+/// The cell of the shard H5 takes over from H0 in a takeover cell, H0's third shard.
+pub(crate) const TAKEN: usize = 2;
+
+fn takeover_script(cell: super::restarting::Takeover) -> Vec<Episode> {
+    use super::restarting::Takeover;
+    let acknowledged = |fleet: &Fleet<'_>| fleet.cells.iter().all(|cell| cell.acknowledged);
+    let mut script = vec![Episode {
+        trigger: Trigger::When(acknowledged),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+    }];
+    let actor = super::restarting::owner_actor(TAKER) as usize;
+    let window = |action| Episode {
+        trigger: Trigger::After(Pattern::TakeOver, 2),
+        heal: Some(cell.rounds()),
+        ..super::degraded::window(vec![actor], action)
+    };
+    script.push(match (cell, cell.window()) {
+        (Takeover::Unknown { commit }, _) => Episode {
+            trigger: Trigger::When(acknowledged),
+            scope: vec![TAKER],
+            action: Action::RestartArm(crate::storage::store::sim::Arm::Timeout { commit }),
+            heal: None,
+        },
+        (_, action) => window(action.expect("a window cell")),
+    });
+    script
+}
+
+fn restart_healed(fleet: &Fleet<'_>) -> bool {
+    use super::restarting::DOWN_ROUNDS;
+    let returned = fleet.degraded.restarts.boots.first();
+    let healed = returned.map(|round| round - DOWN_ROUNDS + super::degraded::FAULT_ROUNDS);
+    healed.is_some_and(|healed| fleet.round - fleet.host_start >= healed)
 }
 
 fn acknowledged_on_h0(fleet: &Fleet<'_>) -> bool {
@@ -1044,6 +1255,28 @@ pub(crate) const SILENT_MOVED: &str =
     "a census slot or a shard record of a silent host whose instance runs changed";
 pub(crate) const SILENT_WINDOW: &str = "witness silent-past-the-window missing";
 pub(crate) const SEALED_RECORDS: &str = "witness sealed-reports-and-statuses missing";
+pub(crate) const HIT_DURING_OUTAGE: &str = "witness hit-during-store-outage missing";
+pub(crate) const LATENCY_ACK: &str = "witness latency-deferred-ack missing";
+pub(crate) const UNKNOWN_COMMIT: &str = "witness unknown-page-commit missing";
+pub(crate) const FIRST_OWNER_REQUEST: &str = "witness first-owner-request missing";
+pub(crate) const UNKNOWN_REREAD: &str = "witness unknown-page-reread missing";
+pub(crate) const HELD_MISSED: &str = "witness held-object-missed missing";
+pub(crate) const HIT_DURING_FAULT: &str = "witness hit-during-store-fault missing";
+pub(crate) const HELD_PAGE_STOPPED: &str = "witness held-page-write-stopped missing";
+pub(crate) const RESTART_REFUSED: &str = "witness restart-refused-in-store-fault missing";
+pub(crate) const RESTART_DEFERRED: &str = "witness restart-deferred missing";
+pub(crate) const RESTART_REBUMPED: &str = "witness rebumped-after-unknown missing";
+pub(crate) const RESTART_AFTER_HEAL: &str = "witness restart-after-heal missing";
+pub(crate) const FIRST_RESTART_REQUEST: &str = "witness first-restart-request missing";
+pub(crate) const RESTART_REGRESSED: &str = "witness restart-regressed missing";
+pub(crate) const RESTART_SUPERSEDED: &str = "witness standby-takeover-after-held-restart missing";
+pub(crate) const TAKEOVER_REFUSED: &str = "witness takeover-refused-in-store-outage missing";
+pub(crate) const TAKEOVER_AFTER_HEAL: &str = "witness takeover-after-heal missing";
+pub(crate) const TAKEOVER_DEFERRED: &str = "witness takeover-deferred missing";
+pub(crate) const UNKNOWN_TAKEOVER_CAS: &str = "witness unknown-takeover-cas missing";
+pub(crate) const TAKEOVER_LINEAGE: &str = "witness lineage-restart-after-unknown-cas missing";
+pub(crate) const TAKEOVER_STANDBY: &str = "witness standby-wait-after-lost-cas missing";
+pub(crate) const FIRST_TAKEOVER_REQUEST: &str = "witness first-takeover-request missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit (`Deposed`, or `Rerun(RecordedHolder)` from the successor's reservation) of a tenure a later
@@ -1662,7 +1895,19 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         ],
         Scenario::FalseSuspicion => vec![(log.vetoes >= 1 && log.contested >= 1, VETO)],
         Scenario::Handoff | Scenario::HandoffEnded => handed_off(report),
+        Scenario::PlaneOutage => super::oracles::plane_witnesses(report),
+        Scenario::StoreOutage => super::oracles::store_outage_witnesses(report),
+        Scenario::StoreLatency => super::oracles::store_latency_witnesses(report),
+        Scenario::EnrollOutage => super::oracles::enroll_outage_witnesses(report),
+        Scenario::ServingOutage | Scenario::ServingLatency | Scenario::ServingUnknown => {
+            super::oracles::serving_witnesses(report)
+        }
+        Scenario::Restart(cell) => super::oracles::restart_witnesses(report, cell),
+        Scenario::Takeover(cell) => super::oracles::takeover_witnesses(report, cell),
     };
+    if let Some(failed) = super::oracles::degraded(report) {
+        return failed;
+    }
     match witnesses.into_iter().find(|(reached, _)| !reached) {
         Some((_, missing)) => Verdict::Unrun(missing),
         None => Verdict::Pass,
@@ -1764,16 +2009,18 @@ pub(super) struct Loss {
     refusing: bool,
 }
 
-/// A host's record read as the fleet takes it: an unavailable or absent record is no record, and any other error
-/// stops the run.
+/// The fleet treats `Unavailable` and `Absent` as a missing host record, and `Regression` too when the run's profile
+/// admits the store's kill arms (`kill`); any other error stops the run.
 fn viewed<R>(
     member: usize,
     read: Result<crate::storage::store::Read<R>, crate::storage::store::StoreError>,
+    kill: bool,
 ) -> Option<crate::storage::store::Read<R>> {
     use crate::storage::store::StoreError;
     match read {
         Ok(read) => Some(read),
         Err(StoreError::Unavailable | StoreError::Absent) => None,
+        Err(StoreError::Regression(_)) if kill => None,
         Err(error) => panic!("a record view read of host {member}: {error:?}"),
     }
 }
@@ -1788,20 +2035,17 @@ impl<'c> Fleet<'c> {
         Client::open(faulted, self.hosts[member].log.clone()).expect("a host's store client")
     }
 
-    /// `member`'s store client for a takeover's period with its witness and for the incarnation after it:
-    /// [`Fleet::client`]'s store under `owners::Returning`, which keeps in `returned` the records the first role read
-    /// through the client returned.
+    /// `member`'s store client for a takeover's period with its witness and for the incarnation after it: the
+    /// store of its owner process for cell `at` ([`Fleet::owner_store`]) under `owners::Returning`, which keeps in
+    /// `returned` the records the first role read through the client returned.
     fn takeover_client(
-        &self,
+        &mut self,
         member: usize,
+        at: usize,
         returned: &std::rc::Rc<std::cell::RefCell<super::owners::Returned>>,
-    ) -> Client<super::owners::Returning<Faulted<Shared>>, MemLog> {
+    ) -> Client<super::owners::Returning<Faulted<Faulted<super::restarting::OnKey>>>, MemLog> {
         let store = super::owners::Returning {
-            inner: Faulted {
-                inner: self.store.clone(),
-                actor: member as u32,
-                faults: self.faults.store.clone(),
-            },
+            inner: self.owner_store(member, at),
             returned: std::rc::Rc::clone(returned),
         };
         Client::open(store, self.hosts[member].log.clone()).expect("a host's store client")
@@ -1811,6 +2055,11 @@ impl<'c> Fleet<'c> {
         self.round * H
     }
 
+    /// Reads the shard record of every cell of host `member`'s zone into the host's record views, at its boot and at
+    /// its resume. The reads model the host agent's sync of its zone's records, which every returning host makes
+    /// whatever recovery is open. [`Fleet::read_record`] counts each as a record view: `Fleet::hosts_requests`
+    /// subtracts them, and the untouched-shard rule (`oracles::STORE_REQUEST`) holds a watched shard to the requests
+    /// left.
     pub(super) fn read_records(&mut self, member: usize) {
         let zone = self.topology.members[member].zone;
         let shards: Vec<usize> = (0..self.cells.len())
@@ -1878,6 +2127,7 @@ impl<'c> Fleet<'c> {
         }
         let host = &mut self.hosts[member];
         host.agent = Some(agent);
+        self.restart_boot(member);
         self.list_instance(member, InstanceState::Running);
         self.read_records(member);
         self.sync(member);
@@ -2604,7 +2854,7 @@ impl<'c> Fleet<'c> {
                 | Effect::Resume(member)
                     if member >= members =>
                 {
-                    unreachable!("`Scenario::episodes` scopes every episode to hosts")
+                    unreachable!("`Scenario::episodes` scopes every crash and pause to hosts")
                 }
                 Effect::Register(at) => {
                     let foreign = crate::storage::gate_fixture::foreign();
@@ -2624,6 +2874,7 @@ impl<'c> Fleet<'c> {
                 Effect::Unstall(at) => self.unstall(at),
                 Effect::Impair(at, on) => self.impair(at, on),
                 Effect::Release(at) => self.release_hold(at),
+                Effect::Plane(zone, on) => self.plane(zone, on),
                 Effect::Rerun(at) => self.rerun_held(at),
                 Effect::KeepCommand(at) => self.cells[at].keeps.set(true),
                 Effect::Handoff(at, ended) => self.hand_off(live, at, ended)?,
@@ -3337,17 +3588,14 @@ impl<'c> Fleet<'c> {
         let early = self.config.planted_at(Plant::EarlyDevice, at);
         self.planted |= early;
         let ground = slots.take(member);
-        // The period's client keeps the records its role read returned, as a view period's does, and logs the reply
-        // of each shard-record write.
+        let start = self.restart_start((at, member), true);
+        // The period's client reaches the store as the host's owner process for the cell does. It keeps the records
+        // its role read returned, as a view period's does, and logs the reply of each shard-record write.
         let returned = std::rc::Rc::default();
         let acked = super::owners::Acked::default();
         let logged = super::owners::AckLogged {
             inner: super::owners::Returning {
-                inner: Faulted {
-                    inner: self.store.clone(),
-                    actor: member as u32,
-                    faults: self.faults.store.clone(),
-                },
+                inner: self.owner_store(member, at),
                 returned: std::rc::Rc::clone(&returned),
             },
             log: &acked,
@@ -3388,6 +3636,16 @@ impl<'c> Fleet<'c> {
             refused,
             commands: super::owners::commands_since(&table, from),
         };
+        let closed = self.restart_close(at, start);
+        let mut closed = match &stood {
+            super::owners::Stood::Tenure(tenure, ..) => {
+                closed.map(|closed| closed.returned(tenure.target()))
+            }
+            super::owners::Stood::Ended(exit, refusal) => {
+                self.restart_end(at, closed, Self::refused_ending(exit, *refusal));
+                None
+            }
+        };
         // Whether the next incarnation after `Rerun::Takeover` restarted through its lineage arm.
         let mut lineage = false;
         let (tenure, control, now) = match stood {
@@ -3410,15 +3668,37 @@ impl<'c> Fleet<'c> {
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);
-                let cell = (&self.cells[at], of, pair);
+                let start = self.restart_start((at, member), false);
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
-                let mut client = self.takeover_client(member, &std::rc::Rc::default());
-                match super::owners::incarnate(cell, self.round, ground.0, &mut client, sources) {
+                let mut client = self.takeover_client(member, at, &std::rc::Rc::default());
+                let cell = (&self.cells[at], of, pair);
+                let incarnation =
+                    super::owners::incarnate(cell, self.round, ground.0, &mut client, sources);
+                let restarted = self.restart_close(at, start);
+                let restarted = restarted.map(|closed| closed.of(&incarnation));
+                let restarted = match &incarnation {
+                    super::owners::Incarnation::Tenure(..) => restarted,
+                    super::owners::Incarnation::Waits(role) => {
+                        self.restart_end(at, restarted, Self::waiting_ending(role));
+                        None
+                    }
+                    super::owners::Incarnation::Ended(exit, refusal) => {
+                        let ending = Self::refused_ending(exit, *refusal);
+                        self.restart_end(at, restarted, ending);
+                        None
+                    }
+                    super::owners::Incarnation::Unread(error) => {
+                        self.restart_end(at, restarted, Self::unread_ending(error));
+                        None
+                    }
+                };
+                match incarnation {
                     super::owners::Incarnation::Tenure(tenure, control, now) => {
                         self.end_wait(at, member);
                         let attempt = self.log.takeovers.last_mut().expect("the refused attempt");
                         attempt.refused = None;
+                        closed = restarted;
                         lineage = tenure.lineage();
                         (tenure, control, now)
                     }
@@ -3510,7 +3790,11 @@ impl<'c> Fleet<'c> {
         self.cells[at].holder = member;
         let lost_at = self.cells[at].lost_at.unwrap_or(self.round);
         self.offer_beside(live, at);
+        let charged = self.restart_charge(closed.as_ref());
+        self.restart_defer(live, charged);
+        let deferred = self.restart_waited(closed.as_ref());
         let risen = self.rise(live, ground, (at, pair), (*tenure, control, now));
+        self.restart_rising(at, closed, (charged, deferred));
         let then = super::owners::Then::TakeOver {
             member,
             lost_at,
@@ -3558,8 +3842,9 @@ impl<'c> Fleet<'c> {
         }
     }
     /// `member`'s agent's view of cell `at`'s shard record, through a client whose requests the fleet counts as
-    /// record views (`Fleet::viewed`). An unavailable or absent record keeps the host's last read of that record; any
-    /// other read error stops the run, since the fleet does not model the client's withdrawal on it.
+    /// record views (`Fleet::viewed`). An unavailable or absent record keeps the host's last read of that record, and so
+    /// does a regressed one under the store-kill profile; any other read error stops the run, since the fleet does
+    /// not model the client's withdrawal on it.
     pub(super) fn read_record(&mut self, member: usize, at: usize) {
         let shard = self.cells[at].placement.shard;
         let counted = Faulted {
@@ -3573,7 +3858,8 @@ impl<'c> Fleet<'c> {
         let mut client = Client::open(counted, self.hosts[member].log.clone());
         let read = (client.as_mut().expect("a host's store client"))
             .read::<ShardRecord>(Key::Shard(shard));
-        let Some(read) = viewed(member, read) else {
+        let kill = self.config.profile == super::Profile::Arm(super::faults::Hostile::StoreKill);
+        let Some(read) = viewed(member, read, kill) else {
             return;
         };
         let records = &mut self.hosts[member].records;

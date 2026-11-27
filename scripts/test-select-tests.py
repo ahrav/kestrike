@@ -211,8 +211,9 @@ ROW_LINES = {
     "fleet-replay": [
         *(f"fleet: pinned {member}: credit pass; digest {'f1' * 32}"
           for member in ("six root 1", "six root 2", "dense root 1", "dense root 2", "host-loss root 1", "host-loss root 2",
+                         "restart-unknown-lost root 2", "takeover-cas-unknown-lost root 2",
                          "crash-table root 1")),
-        "fleet: 7 pinned digests reported alike by two fresh processes",
+        "fleet: 9 pinned digests reported alike by two fresh processes",
     ],
     "fleet-roots": [
         *(f"fleet: root {root} hosts {hosts} shards {shards}: one owner per tenure pass; volume kept pass; retained set pass; "
@@ -244,6 +245,12 @@ ROW_LINES = {
                         "census-and-settle-siblings root 2", "standby-need-dropped root 1",
                         "standby-need-dropped root 2", "retired-park-unpublished root 1", "pinned root 2", "unknown-confirm-committed root 1",
                         "unknown-reserve-committed root 1", "unknown-reserve-lost root 1", "unknown-page-lost root 1",
+                        "plane-outage root 2", "store-outage root 2", "store-latency root 2",
+                        "plane-call-control root 1", "stuck-enroll-detach root 1", "serving-outage root 2",
+                        "serving-latency root 2", "serving-unknown root 2", "serving-hit-read-controls root 1", "serving-plant-index root 1",
+                        "restart-outage root 2", "restart-latency root 2", "restart-unknown-committed root 2", "restart-unknown-lost root 1", "restart-unknown-lost root 2", "restart-kill root 2", "store-outage-unhealed root 1", "restart-controls root 1",
+                        "takeover-outage root 2", "takeover-latency root 2", "takeover-cas-unknown-committed root 2", "takeover-cas-unknown-lost root 1", "takeover-cas-unknown-lost root 2",
+                        "restart-planted-controls root 1", "takeover-planted-controls root 1",
                         "takeover-unknown-committed root 1", "handoff root 2", "handoff-ended root 2",
                         "handoff-target-unwaited root 1", "handoff-unscaled-grace root 1",
                         "handoff-parked-withdraws root 1", "untouched-controls root 1", "whole-share root 1",
@@ -257,7 +264,7 @@ ROW_LINES = {
           for index, call in enumerate(("reserve", "record", "attach", "enroll", "designate"))
           for at, ending in enumerate(("acknowledged", "committed", "lost"))
           if not (at == index % 3 and (kind == "fresh") == (index % 2 == 1))),
-        "fleet: scheduled repair-and-host: 51 checks and 25 crash cells passed",
+        "fleet: scheduled repair-and-host: 76 checks and 25 crash cells passed",
         *(f"fleet: scheduled roots-and-replays {check}: pass"
           for check in ("restarts-six root 2", "restarts-six root 3", "host-loss root 2", "host-loss-replay root 3",
                         "repair-replay root 1", "impaired-replay root 1", "hostile-profiles root 1")),
@@ -271,7 +278,7 @@ ROW_LINES = {
           for call in ("reserve", "record", "attach", "enroll", "designate")
           for ending in ("acknowledged", "committed", "lost")),
         *(f"fleet: scheduled alarms-control-{control}-row root 1: pass" for control in ("missing", "extra", "past-target", "quorum-unreachable")),
-        "fleet: scheduled alarms: 66 sets passed, 1 not run, 27 not judged, 4 controls failed by the rule",
+        "fleet: scheduled alarms: 66 sets passed, 1 not run, 44 not judged, 4 controls failed by the rule",
     ],
     "slot-reuse-cycles": [
         *(f"cycles: seed {seed} cycles 24: safety pass; containment pass; retention pass; progress pass; quiescent conservation pass; "
@@ -1887,7 +1894,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 195)
+        self.assertEqual(len(scheduled), 220)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -1904,7 +1911,7 @@ class SelectTests(unittest.TestCase):
             ("a short zone count", [line.replace("zone: 5 checks", "zone: 4 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
-            ("a short repair count", [line.replace("host: 51 checks", "host: 50 checks") for line in scheduled],
+            ("a short repair count", [line.replace("host: 76 checks", "host: 75 checks") for line in scheduled],
              f"missing witness {witnesses[2]!r}"),
             ("a skipped declared-hold control", [line for line in scheduled if " declared-three-control " not in line],
              "skipped members ['repair-and-host declared-three-control root 1']"),

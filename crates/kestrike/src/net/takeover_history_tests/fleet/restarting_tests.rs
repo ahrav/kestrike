@@ -1,0 +1,2691 @@
+//! The restart cells, H3's restart of s3 under a store fault of its owner process, and the takeover cells, H5's
+//! takeover of H0's third shard under one, with the altered reports and planted controls of their rules and
+//! witnesses.
+
+use super::degraded::{FAULT_ROUNDS, LATENCY_ROUNDS};
+use super::degraded_tests::{judged, unrun};
+use super::faults::Window;
+use super::hosts;
+use super::oracles;
+use super::repair_tests::planted;
+use super::restarting::{Cell, Ending, Incarnation, owner_actor};
+use super::volume_tests::passing;
+use super::*;
+use crate::failover::report::{RecoveryCheck, StoreClass};
+use crate::storage::store::Key;
+
+const SHARD: u32 = hosts::FAULTED as u32 + 1;
+
+fn window(report: &Report) -> &Window {
+    let actor = owner_actor(hosts::FAULTED);
+    let mut windows = report.degraded.windows.iter();
+    windows
+        .find(|window| window.reach.holds(actor))
+        .expect("the restart cell's store window")
+}
+
+fn incarnations(report: &Report) -> &[Incarnation] {
+    &report.degraded.restarts.incarnations
+}
+
+/// The positions in the log of the restarts of [`SHARD`] that ran in its owner's process. The log also holds the
+/// incarnations of other hosts' owner processes: the takeover periods of the shard's standby after a held restart.
+fn own_at(report: &Report) -> Vec<usize> {
+    let actor = owner_actor(hosts::FAULTED);
+    let all = incarnations(report).iter().enumerate();
+    let own = all.filter(|(_, of)| (of.shard, of.actor, of.takeover) == (SHARD, actor, false));
+    own.map(|(at, _)| at).collect()
+}
+
+/// The restarts of [`SHARD`] that ran in its owner's process, in order.
+fn restarts(report: &Report) -> Vec<&Incarnation> {
+    let own = own_at(report).into_iter();
+    own.map(|at| &incarnations(report)[at]).collect()
+}
+
+/// The position in the log of the takeover of [`SHARD`] by its standby that returned a tenure.
+fn superseding_at(report: &Report) -> Option<usize> {
+    let standby = report.shards[hosts::FAULTED].standby.get();
+    let mut all = incarnations(report).iter();
+    all.position(|of| {
+        (of.shard, of.host, of.takeover) == (SHARD, standby, true) && served(of).is_some()
+    })
+}
+
+fn served(incarnation: &Incarnation) -> Option<Tenure> {
+    match incarnation.ending {
+        Ending::Tenure { tenure, .. } => Some(tenure),
+        _ => None,
+    }
+}
+
+fn activated(report: &Report) -> Vec<Tenure> {
+    activated_on(report, SHARD)
+}
+
+fn activated_on(report: &Report, shard: u32) -> Vec<Tenure> {
+    let activations = report.evidence.activations.iter();
+    let of_shard = activations.filter(|(of, ..)| of.get() == shard);
+    of_shard.skip(1).map(|(_, tenure, _)| *tenure).collect()
+}
+
+fn window_cell(config: &Config) -> Report {
+    let report = passing(config);
+    let window = window(&report);
+    assert_eq!(window.healed(), Some(window.fired + FAULT_ROUNDS));
+    for shard in report
+        .shards
+        .iter()
+        .filter(|of| of.placement.shard.get() != SHARD)
+    {
+        assert_eq!(shard.recoveries.len(), 1, "{:?}", shard.placement.shard);
+    }
+    let last = *restarts(&report).last().expect("a restart");
+    let tenure = served(last).expect("the last restart serves");
+    assert_eq!(activated(&report), [tenure]);
+    assert_eq!(tenure.a, 2 * (u64::from(last.from) + 1));
+    assert_eq!(last.commands, ["report", "preempt", "report"]);
+    // The restart that serves sends exactly its intended operations on its two records.
+    assert_eq!(records_sent(&report, last), [(4, 0), (2, 1)], "{last:?}");
+    // The store holds the bump at the restart's return, and the tenure recovery returned names it.
+    let returned = last.returned.expect("the returned tenure's target");
+    assert_eq!((last.to, returned.attempts), (last.from + 1, last.from + 1));
+    assert_eq!(owners::tenure_at(returned), tenure);
+    report
+}
+
+/// The reads and writes `of` sent on its shard's volume record and on its shard record.
+fn records_sent(report: &Report, of: &Incarnation) -> [(u64, u64); 2] {
+    let cell = (report.shards.iter()).find(|cell| cell.placement.shard.get() == of.shard);
+    let placement = cell.expect("the incarnation's cell").placement;
+    let sent = |key: Key| {
+        let found = of.sent.iter().find(|(at, _)| *at == key);
+        found.map_or((0, 0), |(_, sent)| (sent.reads, sent.writes))
+    };
+    [
+        sent(Key::Volume(placement.volume)),
+        sent(Key::Shard(placement.shard)),
+    ]
+}
+
+/// Adds `reads` reads and `writes` writes of `key` to incarnation `at` of `report`, to its actor's whole-run counts
+/// and to its actor's counts in the store window that faults the actor, from the snapshot that closes the span of
+/// the incarnation's round on, so the incarnation's requests, the span's and the run's stay equal.
+fn send_more(report: &mut Report, at: usize, key: Key, (reads, writes): (u64, u64)) {
+    count_more(report, at, key, &|sent| {
+        sent.reads += reads;
+        sent.writes += writes;
+    });
+}
+
+/// Counts one more stopped request of `key` in incarnation `at` of `report`, wherever [`send_more`] adds a request.
+fn stop_more(report: &mut Report, at: usize, key: Key) {
+    count_more(report, at, key, &|sent| sent.stopped += 1);
+}
+
+/// The first incarnation of `report` an outage stopped at its one request, with the key of that request.
+fn stopped_at(report: &Report) -> (usize, Key) {
+    let rows = incarnations(report).iter().enumerate();
+    let mut stopped = rows.filter_map(|(at, of)| match of.sent.as_slice() {
+        [(key, sent)] if sent.stopped == 1 && sent.reads + sent.writes == 1 => Some((at, *key)),
+        _ => None,
+    });
+    stopped
+        .next()
+        .expect("an incarnation stopped at its one request")
+}
+
+/// Applies `add` to the count of `key` in incarnation `at` of `report`, in its actor's whole-run counts and in its
+/// actor's counts in the store window that faults the actor, from the snapshot that closes the span of the
+/// incarnation's round on.
+fn count_more(
+    report: &mut Report,
+    at: usize,
+    key: Key,
+    add: &dyn Fn(&mut crate::storage::store::sim::Sent),
+) {
+    use super::faults::Close;
+    let of = &mut report.degraded.restarts.incarnations[at];
+    match of.sent.iter_mut().find(|(held, _)| *held == key) {
+        Some((_, sent)) => add(sent),
+        None => {
+            of.sent.push((key, Default::default()));
+            add(&mut of.sent.last_mut().expect("the pushed entry").1);
+        }
+    }
+    let (actor, round) = (of.actor, of.round);
+    add(total(report, actor, key));
+    let windows = report.degraded.windows.iter_mut();
+    for window in windows.filter(|window| window.reach.holds(actor)) {
+        if let Close::Healed {
+            round: healed,
+            counts,
+            after,
+        } = &mut window.close
+        {
+            if round < *healed {
+                add(counts.entry((actor, key)).or_default());
+            }
+            if let Some(after) = after.as_mut() {
+                add(after.entry((actor, key)).or_default());
+            }
+        }
+    }
+}
+
+/// Takes one read of `key` from incarnation `at` of `report`, from its actor's whole-run counts and from its actor's
+/// counts in the store window that faults the actor, from the snapshot that closes the span of the incarnation's
+/// round on, so the incarnation's requests, the span's and the run's stay equal.
+fn send_fewer(report: &mut Report, at: usize, key: Key) {
+    use super::faults::Close;
+    let of = &mut report.degraded.restarts.incarnations[at];
+    let row = of.sent.iter_mut().find(|(held, _)| *held == key);
+    row.expect("the incarnation's reads").1.reads -= 1;
+    let (actor, round) = (of.actor, of.round);
+    total(report, actor, key).reads -= 1;
+    let windows = report.degraded.windows.iter_mut();
+    for window in windows.filter(|window| window.reach.holds(actor)) {
+        if let Close::Healed {
+            round: healed,
+            counts,
+            after,
+        } = &mut window.close
+        {
+            if round < *healed {
+                counts
+                    .get_mut(&(actor, key))
+                    .expect("the span's count")
+                    .reads -= 1;
+            }
+            if let Some(after) = after.as_mut() {
+                after
+                    .get_mut(&(actor, key))
+                    .expect("the window's count")
+                    .reads -= 1;
+            }
+        }
+    }
+}
+
+/// `actor`'s whole-run count of `key` in `report`'s incarnation log, added at zero when the log holds none.
+fn total(report: &mut Report, actor: u32, key: Key) -> &mut crate::storage::store::sim::Sent {
+    let totals = &mut report.degraded.restarts.totals;
+    let at = totals.iter().position(|(held, _)| *held == (actor, key));
+    let at = at.unwrap_or_else(|| {
+        totals.push(((actor, key), Default::default()));
+        totals.len() - 1
+    });
+    &mut totals[at].1
+}
+
+/// Sets `report`'s whole-run counts to the sum of its incarnations' requests, after an alteration that removed
+/// incarnations.
+fn retotal(report: &mut Report) {
+    let log = &mut report.degraded.restarts;
+    log.totals.clear();
+    for at in 0..log.incarnations.len() {
+        let actor = report.degraded.restarts.incarnations[at].actor;
+        for (key, sent) in report.degraded.restarts.incarnations[at].sent.clone() {
+            let sum = total(report, actor, key);
+            sum.reads += sent.reads;
+            sum.writes += sent.writes;
+            sum.stopped += sent.stopped;
+        }
+    }
+}
+
+/// Adds one read of `key` by `actor` to the snapshot that closes the fault span of `report`'s first store window, and
+/// with `first` to the one that closes its first recovery window instead: a request inside the span and outside
+/// every incarnation.
+fn stray(report: &mut Report, actor: u32, key: Key, first: bool) {
+    let super::faults::Close::Healed { counts, after, .. } = &mut report.degraded.windows[0].close
+    else {
+        unreachable!("a healed window");
+    };
+    let after = after.as_mut().expect("a closed first recovery window");
+    after.entry((actor, key)).or_default().reads += 1;
+    if !first {
+        counts.entry((actor, key)).or_default().reads += 1;
+    }
+}
+
+/// Removes the reads of incarnation `at`'s volume record and shard record from the incarnation, from its actor's
+/// whole-run counts and from its actor's counts in the store window that faults the actor, from the snapshot that
+/// closes the span of the incarnation's round on, so the incarnation's requests, the span's and the run's stay equal.
+fn drop_reads(report: &mut Report, at: usize) {
+    use super::faults::Close;
+    let of = &mut report.degraded.restarts.incarnations[at];
+    let (actor, round) = (of.actor, of.round);
+    let records = (of.sent.iter_mut()).filter(|(key, _)| !matches!(key, Key::Page(..)));
+    let mut dropped = Vec::new();
+    for (key, sent) in records {
+        dropped.push((*key, sent.reads, sent.stopped));
+        (sent.reads, sent.stopped) = (0, 0);
+    }
+    of.sent.retain(|(_, sent)| *sent != Default::default());
+    for (key, reads, stopped) in dropped {
+        let cut = |sent: &mut crate::storage::store::sim::Sent| {
+            (sent.reads, sent.stopped) = (sent.reads - reads, sent.stopped - stopped);
+        };
+        cut(total(report, actor, key));
+        let windows = report.degraded.windows.iter_mut();
+        for window in windows.filter(|window| window.reach.holds(actor)) {
+            if let Close::Healed {
+                round: healed,
+                counts,
+                after,
+            } = &mut window.close
+            {
+                if round < *healed {
+                    cut(counts.get_mut(&(actor, key)).expect("the span's count"));
+                }
+                if let Some(after) = after.as_mut() {
+                    cut(after.get_mut(&(actor, key)).expect("the window's count"));
+                }
+            }
+        }
+    }
+}
+
+/// Moves incarnation `at`, the first of its kind after the heal, two rounds later, past the first recovery window
+/// and with its requests out of that window's counts, and logs in its round an incarnation of the other kind, a
+/// takeover for a restart and a restart for a takeover, that sent one read of the volume record and ended refused.
+fn delay(report: &mut Report, at: usize) {
+    use super::faults::Close;
+    let log = &mut report.degraded.restarts;
+    let mut early = log.incarnations[at].clone();
+    let (actor, volume) = (early.actor, Key::Volume(early.volume));
+    early.takeover = !early.takeover;
+    (early.to, early.returned, early.standby) = (early.from, None, None);
+    early.commands.clear();
+    early.ending = Ending::Refused {
+        check: None,
+        store: None,
+        held: None,
+    };
+    let read = crate::storage::store::sim::Sent {
+        reads: 1,
+        ..Default::default()
+    };
+    let moved = std::mem::replace(&mut early.sent, vec![(volume, read)]);
+    log.incarnations[at].round += 2;
+    log.incarnations.insert(at, early);
+    total(report, actor, volume).reads += 1;
+    let windows = report.degraded.windows.iter_mut();
+    for window in windows.filter(|window| window.reach.holds(actor)) {
+        let Close::Healed {
+            after: Some(after), ..
+        } = &mut window.close
+        else {
+            unreachable!("a closed first recovery window");
+        };
+        for (key, sent) in &moved {
+            let count = after.get_mut(&(actor, *key)).expect("the window's count");
+            (count.reads, count.writes) = (count.reads - sent.reads, count.writes - sent.writes);
+        }
+        after.entry((actor, volume)).or_default().reads += 1;
+    }
+}
+
+/// Moves incarnation `at` to `round`, past its actor's store window and first recovery window, and takes its
+/// requests out of the window's two snapshots; the whole-run counts keep them.
+fn move_past(report: &mut Report, at: usize, round: u64) {
+    use super::faults::Close;
+    let of = &mut report.degraded.restarts.incarnations[at];
+    of.round = round;
+    let (actor, sent) = (of.actor, of.sent.clone());
+    let windows = report.degraded.windows.iter_mut();
+    for window in windows.filter(|window| window.reach.holds(actor)) {
+        let Close::Healed {
+            counts,
+            after: Some(after),
+            ..
+        } = &mut window.close
+        else {
+            unreachable!("a closed first recovery window");
+        };
+        for (key, sent) in &sent {
+            for snapshot in [&mut *counts, &mut *after] {
+                let count = snapshot.get_mut(&(actor, *key));
+                let count = count.expect("the window's count");
+                (count.reads, count.writes) =
+                    (count.reads - sent.reads, count.writes - sent.writes);
+            }
+        }
+    }
+}
+
+/// Removes every incarnation of `at` but the first from `report`, with its record reads out of its span's counts
+/// and of the whole-run counts.
+fn keep_first(report: &mut Report, at: &[usize]) {
+    for &at in &at[1..] {
+        drop_reads(report, at);
+    }
+    let mut index = 0;
+    report.degraded.restarts.incarnations.retain(|_| {
+        index += 1;
+        !at[1..].contains(&(index - 1))
+    });
+}
+
+/// Logs after incarnation `at`, eight rounds later and past the first recovery window, a standby wait of the same
+/// process with nine reads of `record`, counted in its actor's whole-run counts.
+fn wait_later(report: &mut Report, at: usize, record: Key) {
+    let log = &mut report.degraded.restarts;
+    let mut wait = log.incarnations[at].clone();
+    let actor = wait.actor;
+    wait.round += 8;
+    wait.takeover = false;
+    (wait.from, wait.returned, wait.standby) = (wait.to, None, None);
+    wait.commands.clear();
+    wait.ending = Ending::Waits;
+    let reads = crate::storage::store::sim::Sent {
+        reads: 9,
+        ..Default::default()
+    };
+    wait.sent = vec![(record, reads)];
+    log.incarnations.insert(at + 1, wait);
+    total(report, actor, record).reads += 9;
+}
+
+#[test]
+fn a_restart_under_a_store_outage_refuses_with_no_device_command_and_serves_at_the_first_restart_after_the_heal()
+ {
+    restart_outage_on(1);
+}
+
+pub(super) fn restart_outage_on(root: u64) {
+    let report = window_cell(&Config::restart(root, Cell::Outage));
+    let window = window(&report);
+    let healed = window.healed().expect("a heal");
+    // Each refused role read ends its incarnation `Rerun::Records`, and the fleet runs the next one a round later, as
+    // the process's supervisor does, until the first after the heal restarts s3.
+    let (restarted, refused) = incarnations(&report).split_last().expect("a restart");
+    let refused = refused.first().expect("a refused restart");
+    for of in &incarnations(&report)[..incarnations(&report).len() - 1] {
+        assert!(window.fired <= of.round && of.round < healed, "{of:?}");
+        assert_eq!(
+            of.ending,
+            Ending::Unread {
+                store: StoreClass::Unavailable
+            }
+        );
+        assert_eq!(of.commands, Vec::<&str>::new());
+        let [(Key::Volume(_), sent)] = of.sent.as_slice() else {
+            panic!("one volume-record read: {:?}", of.sent);
+        };
+        assert_eq!((sent.reads, sent.writes, sent.stopped), (1, 0, 1));
+    }
+    assert!(report.hosts.refused_reruns >= 1);
+    let shard = &report.shards[hosts::FAULTED];
+    assert!(
+        shard
+            .blockers
+            .iter()
+            .any(|blocker| blocker == "Unavailable")
+    );
+    assert_eq!(restarted.from, refused.from);
+    assert!(restarted.round >= healed);
+    let (rounds, _) = window.first().expect("a closed first recovery window");
+    assert!(rounds.contains(&restarted.round), "{rounds:?}");
+}
+
+#[test]
+fn a_restart_under_store_latency_waits_its_charged_rounds_and_serves_at_its_first_bump() {
+    restart_latency_on(1);
+}
+
+pub(super) fn restart_latency_on(root: u64) {
+    let report = window_cell(&Config::restart(root, Cell::Latency));
+    let [restarted] = incarnations(&report) else {
+        panic!("one restart: {:?}", incarnations(&report));
+    };
+    let Ending::Tenure {
+        charged, deferred, ..
+    } = restarted.ending
+    else {
+        unreachable!("the window cell's last restart serves");
+    };
+    let requests: u64 = (restarted.sent.iter())
+        .map(|(_, sent)| sent.reads + sent.writes)
+        .sum();
+    assert_eq!((charged, deferred), (requests * LATENCY_ROUNDS, charged));
+    let healed = window(&report).healed().expect("a heal");
+    assert!(
+        restarted.round + deferred < healed,
+        "the restart completes inside the window"
+    );
+}
+
+#[test]
+fn a_restart_whose_bump_reply_is_unknown_commands_nothing_more_and_a_later_restart_bumps_again() {
+    restart_unknown_on(1, true);
+}
+
+pub(super) fn restart_unknown_on(root: u64, commit: bool) {
+    let config = Config::restart(root, Cell::Unknown { commit });
+    let report = match commit {
+        true => window_cell(&config),
+        false => passing(&config),
+    };
+    let own = restarts(&report);
+    let unknown = own[0];
+    let boot = report
+        .evidence
+        .activations
+        .iter()
+        .find(|(shard, ..)| shard.get() == SHARD);
+    let held = boot.map(|(_, tenure, _)| *tenure).expect("the boot tenure");
+    assert_eq!(held.a, 2 * u64::from(unknown.from));
+    assert_eq!(
+        unknown.ending,
+        Ending::Refused {
+            check: Some(RecoveryCheck::Bump),
+            store: Some(StoreClass::Unknown),
+            held: Some(held),
+        }
+    );
+    assert_eq!(unknown.commands, ["report"]);
+    let shard = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("a shard"));
+    let writes = |of: &Incarnation| {
+        (of.sent.iter())
+            .find(|(key, _)| *key == shard)
+            .map(|(_, sent)| sent.writes)
+    };
+    assert_eq!(writes(unknown), Some(1));
+    if commit {
+        // The record names H3 one attempt above, so its standby's nominated takeovers take nothing over, and H3's
+        // return after the heal bumps the record the unknown bump left.
+        let [_, restarted] = own[..] else {
+            panic!("two restarts: {own:?}");
+        };
+        assert_eq!(restarted.from, unknown.from + 1);
+        assert_eq!(writes(restarted), Some(1));
+        assert_eq!(superseding_at(&report), None);
+        return;
+    }
+    // The bump did not commit and the restart holds: the record still names the attempt count the restart read, and
+    // the shard's standby takes it over there on its agent's nomination, one attempt above, and serves. H3 runs no
+    // further restart of the shard, and no tenure comes from the unknown bump's write.
+    assert_eq!(own.len(), 1, "{own:?}");
+    let at = superseding_at(&report).expect("the standby's takeover");
+    let taken = &incarnations(&report)[at];
+    let tenure = served(taken).expect("the standby's takeover serves");
+    assert_eq!(
+        (taken.from, taken.to),
+        (unknown.from, unknown.from + 1),
+        "{taken:?}"
+    );
+    assert_eq!(tenure.a, 2 * (u64::from(unknown.from) + 1));
+    assert!(taken.round > unknown.round && taken.commands.contains(&"lineage"));
+    assert_eq!(activated(&report), [tenure]);
+    let lost = Cell::Unknown { commit: false };
+    let superseded = |report: &Report| {
+        let witnesses = oracles::restart_witnesses(report, lost);
+        witnesses.contains(&(true, hosts::RESTART_SUPERSEDED))
+    };
+    assert!(superseded(&report));
+    // The standby's tenure counts as returned while its takeover holds the swap rule and ran on the standby's host.
+    let alter = |alter: &dyn Fn(&mut Incarnation)| {
+        let mut altered = report.clone();
+        alter(&mut altered.degraded.restarts.incarnations[at]);
+        altered
+    };
+    // The standby's tenure counts as returned while its takeover is the one the hold caused: it holds the swap rule,
+    // ran on the standby's host, and ran inside the cell's store window.
+    for uncaused in [
+        alter(&|of| of.to += 1),
+        alter(&|of| of.returned = None),
+        alter(&|of| of.host += 1),
+        alter(&|of| of.round += FAULT_ROUNDS),
+    ] {
+        assert_eq!(judged(&uncaused), Some(oracles::RESTART_MINTED));
+        assert!(!superseded(&uncaused));
+    }
+    // A takeover that read another attempt count than the held restart is no takeover of the held shard.
+    let mut earlier = report.clone();
+    earlier.degraded.restarts.incarnations[own_at(&report)[0]].from += 1;
+    assert!(!superseded(&earlier));
+    // The hold that caused the takeover is at the tenure of the record the held restart read, whose bump ended it: a
+    // restart logged as held one attempt above caused no takeover, and the standby's tenure is then one no
+    // incarnation returned.
+    let mut unheld = report.clone();
+    let own = own_at(&report)[0];
+    if let Ending::Refused {
+        held: Some(held), ..
+    } = &mut unheld.degraded.restarts.incarnations[own].ending
+    {
+        held.a += 2;
+    }
+    assert_eq!(judged(&unheld), Some(oracles::RESTART_MINTED));
+    assert!(!superseded(&unheld));
+    // The shard moves once: a second takeover by the standby, one attempt above the first, mints its tenure.
+    let mut twice = report.clone();
+    let mut second = taken.clone();
+    (second.round, second.from, second.to) = (taken.round + 1, taken.from + 1, taken.to + 1);
+    let returned = second
+        .returned
+        .as_mut()
+        .expect("the returned tenure's target");
+    returned.attempts += 1;
+    if let Ending::Tenure { tenure, .. } = &mut second.ending {
+        tenure.a += 2;
+    }
+    let again = served(&second).expect("the second takeover's tenure");
+    twice.degraded.restarts.incarnations.insert(at + 1, second);
+    let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
+    let standby = report.shards[hosts::FAULTED].standby;
+    twice.evidence.activations.push((s3, again, standby));
+    assert_eq!(judged(&twice), Some(oracles::RESTART_MINTED));
+    assert!(superseded(&twice));
+}
+
+pub(super) fn kill_cells_on(root: u64) {
+    for cell in [Cell::StaleCurrentRead, Cell::LostWrite] {
+        let config = Config::restart(root, cell);
+        let report = run_shared(&config).expect("a run inside the limits");
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "{}",
+            report.lines().join("\n")
+        );
+        assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
+        let own = restarts(&report);
+        match cell {
+            Cell::StaleCurrentRead => {
+                // The stale read regresses once with no command; the supervisor's rerun reads the current record,
+                // and every tenure s3 activates after its boot tenure is one such a rerun returned.
+                let regression = Ending::Unread {
+                    store: StoreClass::Regression,
+                };
+                let at = own.iter().position(|of| of.ending == regression);
+                let at = at.expect("the regressed read");
+                assert!(own[at].commands.is_empty());
+                assert!(own[..=at].iter().all(|of| served(of).is_none()));
+                let rerun: Vec<Tenure> = own[at + 1..].iter().filter_map(|of| served(of)).collect();
+                assert_eq!(activated(&report), rerun);
+            }
+            _ => {
+                // The store acknowledged the bump and dropped it. The restart holds at its coverage fencing, under
+                // the tenure the dropped bump would have made, and opens no session. The record still names the
+                // attempt count the restart read, and the shard's standby takes it over there and serves.
+                let [held] = own[..] else {
+                    panic!("one restart: {own:?}");
+                };
+                let Ending::Refused {
+                    check: Some(RecoveryCheck::Coverage),
+                    held: Some(target),
+                    ..
+                } = held.ending
+                else {
+                    panic!("a restart held at its coverage fencing: {held:?}");
+                };
+                assert_eq!(target.a, 2 * (u64::from(held.from) + 1));
+                assert_eq!((held.to, served(held)), (held.from, None));
+                let at = superseding_at(&report).expect("the standby's takeover");
+                let taken = &incarnations(&report)[at];
+                assert_eq!((taken.from, taken.to), (held.from, held.from + 1));
+                assert_eq!(activated(&report), [served(taken).expect("a tenure")]);
+                // The hold that caused the takeover is of a restart that sent its bump: with that write out of
+                // its log, of its window's counts and of the whole-run counts, the standby's tenure is one no
+                // incarnation returned.
+                let mut unwritten = report.clone();
+                let own = own_at(&report)[0];
+                let key = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("s3"));
+                let of = &mut unwritten.degraded.restarts.incarnations[own];
+                let actor = of.actor;
+                let row = of.sent.iter_mut().find(|(held, _)| *held == key);
+                row.expect("the bump").1.writes -= 1;
+                total(&mut unwritten, actor, key).writes -= 1;
+                let windows = unwritten.degraded.windows.iter_mut();
+                for window in windows.filter(|window| window.reach.holds(actor)) {
+                    if let super::faults::Close::Healed { counts, after, .. } = &mut window.close {
+                        let snapshots = [Some(counts), after.as_mut()];
+                        for snapshot in snapshots.into_iter().flatten() {
+                            snapshot.get_mut(&(actor, key)).expect("the count").writes -= 1;
+                        }
+                    }
+                }
+                assert_eq!(judged(&unwritten), Some(oracles::RESTART_MINTED));
+            }
+        }
+        let refused = run(&config.arm_legal()).expect_err("a legal run holds no kill arm");
+        let kill = faults::Kind::Hostile(faults::Hostile::StoreKill);
+        assert!(
+            matches!(refused, Stopped::Inadmissible(faults::Inadmissible { kind, .. }) if kind == kill),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dropped_bump_and_a_stale_current_read_end_the_restart_in_a_regression_that_mints_nothing() {
+    kill_cells_on(1);
+}
+
+/// The restart cells' live planted controls on the outage cell, run by the scheduled aggregate: a Report after each
+/// refused restart, a request storm inside the window and a heal the run drops each fail their rule.
+pub(super) fn restart_planted_controls_on(root: u64) {
+    let texts = [
+        (
+            oracles::RESTART_DEVICE,
+            "a restart that a store fault or a regressed read ended at its bump or before it logged a reservation command after its Report #1",
+        ),
+        (
+            oracles::RESTART_BOUND,
+            "a restart sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, during its store fault or over the whole run",
+        ),
+        (
+            oracles::RESTART_UNRECOVERED,
+            "the first restart after a restart cell's store window healed did not return a tenure",
+        ),
+    ];
+    for (rule, text) in texts {
+        assert_eq!(rule, text);
+    }
+    let outage = Config::restart(root, Cell::Outage);
+    let controls = [
+        (outage, Plant::DeviceAhead, oracles::RESTART_DEVICE),
+        (outage, Plant::RequestStorm, oracles::RESTART_BOUND),
+        (outage, Plant::Unhealed, oracles::RESTART_UNRECOVERED),
+    ];
+    for (config, plant, rule) in controls {
+        let report = planted(config, plant, 0);
+        assert_eq!(judged(&report), Some(rule), "{plant:?}");
+    }
+}
+
+pub(super) fn scheduled_controls_on(root: u64) {
+    let texts = [
+        (
+            oracles::RESTART_HEAL_BOUND,
+            "a restart sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, in the first recovery window",
+        ),
+        (
+            oracles::RESTART_DEVICE,
+            "a restart that a store fault or a regressed read ended at its bump or before it logged a reservation command after its Report #1",
+        ),
+    ];
+    for (rule, text) in texts {
+        assert_eq!(rule, text);
+    }
+    let controls = [
+        (Cell::Outage, Plant::HealBurst, oracles::RESTART_HEAL_BOUND),
+        (
+            Cell::Unknown { commit: true },
+            Plant::DeviceAhead,
+            oracles::RESTART_DEVICE,
+        ),
+        (Cell::Latency, Plant::DeviceAhead, oracles::RESTART_LATENCY),
+    ];
+    for (cell, plant, rule) in controls {
+        let report = planted(Config::restart(root, cell), plant, 0);
+        assert_eq!(judged(&report), Some(rule), "{} {plant:?}", cell.name());
+    }
+    let latency = Config::takeover(root, super::restarting::Takeover::Latency);
+    let report = planted(latency, Plant::DeviceAhead, 0);
+    assert_eq!(judged(&report), Some(oracles::TAKEOVER_LATENCY));
+    let outage = Config::takeover(root, super::restarting::Takeover::Outage);
+    let report = planted(outage, Plant::Unhealed, 0);
+    assert_eq!(judged(&report), Some(oracles::TAKEOVER_UNRECOVERED));
+}
+
+#[test]
+fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() {
+    let texts = [
+        (
+            oracles::RESTART_DEVICE,
+            "a restart that a store fault or a regressed read ended at its bump or before it logged a reservation command after its Report #1",
+        ),
+        (
+            oracles::RESTART_MINTED,
+            "a restart cell's shard activated a tenure that no incarnation of its restart returned",
+        ),
+        (
+            oracles::RESTART_BUMP,
+            "a restart returned a tenure other than one attempt above the record it read, or sent other than one write of the shard record",
+        ),
+        (
+            oracles::RESTART_LATENCY,
+            "a restart inside a store latency window started its bring-up before the rounds its requests were charged passed, or was charged other than the latency of each request it sent, or its process ran another incarnation in the latency cell",
+        ),
+        (
+            oracles::RESTART_BOUND,
+            "a restart sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, during its store fault or over the whole run",
+        ),
+        (
+            oracles::RESTART_HEAL_BOUND,
+            "a restart sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, in the first recovery window",
+        ),
+        (
+            oracles::RESTART_UNRECOVERED,
+            "the first restart after a restart cell's store window healed did not return a tenure",
+        ),
+        (
+            oracles::RESTART_KILLED,
+            "a restart under a store-kill arm returned a tenure before a regressed read ended an incarnation",
+        ),
+        (
+            oracles::RESTART_OTHERS,
+            "a shard other than a restart cell's restarting shard changed its tenure or missed a GET",
+        ),
+        (
+            oracles::RESTART_UNJUDGED,
+            "a restart cell lacks the incarnations or the closed store window its judgment reads, or holds a store window over its owner that its script does not name",
+        ),
+    ];
+    for (rule, text) in texts {
+        assert_eq!(rule, text);
+    }
+    let outage = passing(&Config::restart(1, Cell::Outage));
+    let rule = |alter: fn(&mut Report)| {
+        let mut report = outage.clone();
+        alter(&mut report);
+        judged(&report)
+    };
+    fn restarts(report: &mut Report) -> &mut Vec<Incarnation> {
+        &mut report.degraded.restarts.incarnations
+    }
+    assert_eq!(
+        rule(|r| restarts(r).clear()),
+        Some(oracles::RESTART_UNJUDGED)
+    );
+    assert_eq!(
+        rule(|r| r.degraded.windows.clear()),
+        Some(oracles::RESTART_UNJUDGED)
+    );
+    assert_eq!(
+        rule(|r| restarts(r)[0].commands.push("preempt")),
+        Some(oracles::RESTART_DEVICE)
+    );
+    assert_eq!(
+        rule(|r| {
+            let at = r.evidence.activations.len() - 1;
+            r.evidence.activations[at].1.a += 2;
+        }),
+        Some(oracles::RESTART_MINTED)
+    );
+    assert_eq!(
+        rule(|r| {
+            let last = restarts(r).last_mut().expect("a restart");
+            if let Ending::Tenure { tenure, .. } = &mut last.ending {
+                tenure.a += 2;
+            }
+        }),
+        Some(oracles::RESTART_BUMP)
+    );
+    assert_eq!(
+        rule(|r| {
+            let other = r.evidence.activations[0];
+            r.evidence.activations.push(other);
+        }),
+        Some(oracles::RESTART_OTHERS)
+    );
+    assert_eq!(
+        rule(|r| r.shards[0].neighbour.offered += 1),
+        Some(oracles::RESTART_OTHERS)
+    );
+    assert_eq!(
+        rule(|r| restarts(r)[0].sent[0].1.reads += 1),
+        Some(oracles::RESTART_BOUND)
+    );
+    // A stopped request is one of the incarnation's requests: two stopped of one sent, counted on both sides of
+    // each sum, is no history of the store double.
+    assert_eq!(
+        rule(|r| {
+            let (at, key) = stopped_at(r);
+            stop_more(r, at, key);
+        }),
+        Some(oracles::RESTART_BOUND)
+    );
+    // A read of another shard's volume, counted on both sides of the window's sum, is past every intended operation.
+    assert_eq!(
+        rule(|r| {
+            let other = Key::Volume(r.shards[0].placement.volume);
+            let read = crate::storage::store::sim::Sent {
+                reads: 1,
+                ..Default::default()
+            };
+            restarts(r)[0].sent.push((other, read));
+            let actor = restarts(r)[0].actor;
+            let super::faults::Close::Healed { counts, after, .. } =
+                &mut r.degraded.windows[0].close
+            else {
+                unreachable!("a healed window");
+            };
+            // The snapshots are cumulative, so the later one counts the read too.
+            for snapshot in [Some(counts), after.as_mut()].into_iter().flatten() {
+                snapshot.entry((actor, other)).or_default().reads += 1;
+            }
+        }),
+        Some(oracles::RESTART_BOUND)
+    );
+    assert_eq!(
+        rule(|r| {
+            let last = restarts(r).last_mut().expect("a restart");
+            last.sent[0].1.reads += 9;
+        }),
+        Some(oracles::RESTART_HEAL_BOUND)
+    );
+    assert_eq!(
+        rule(|r| {
+            let window = &mut r.degraded.windows[0];
+            let super::faults::Close::Healed { round, counts, .. } = window.close.clone() else {
+                unreachable!("a healed window");
+            };
+            window.close = super::faults::Close::Ended { round, counts };
+        }),
+        Some(oracles::RESTART_UNRECOVERED)
+    );
+    assert_eq!(judged(&outage), None);
+    let missing = |alter: fn(&mut Report)| {
+        let mut report = outage.clone();
+        alter(&mut report);
+        unrun(&report)
+    };
+    assert_eq!(
+        missing(|r| {
+            let last = restarts(r).len() - 1;
+            restarts(r)[..last]
+                .iter_mut()
+                .for_each(|of| of.ending = Ending::Waits);
+        }),
+        Some(hosts::RESTART_REFUSED)
+    );
+    let mut waiting = outage.clone();
+    restarts(&mut waiting).last_mut().expect("a restart").ending = Ending::Waits;
+    let witnesses = oracles::restart_witnesses(&waiting, Cell::Outage);
+    assert!(witnesses.contains(&(false, hosts::RESTART_AFTER_HEAL)));
+    let witnesses = oracles::restart_witnesses(&outage, Cell::Outage);
+    assert!(
+        witnesses.iter().all(|(reached, _)| *reached),
+        "{witnesses:?}"
+    );
+    let latency = passing(&Config::restart(1, Cell::Latency));
+    // The cell's window heals its episode's rounds after it fired: a heal one round earlier, with the counts kept, is
+    // another episode than the script's.
+    let mut early = latency.clone();
+    let super::faults::Close::Healed { round, .. } = &mut early.degraded.windows[0].close else {
+        unreachable!("a healed window");
+    };
+    *round -= 1;
+    assert_eq!(judged(&early), Some(oracles::UNSCRIPTED));
+    // The latency cell's owner process runs its one restart: a second incarnation that waits as standby and sends
+    // nothing is another history than the cell's.
+    let mut twice = latency.clone();
+    let mut waiting = twice.degraded.restarts.incarnations[0].clone();
+    (waiting.round, waiting.ending) = (waiting.round + 1, Ending::Waits);
+    (waiting.sent, waiting.commands) = (Vec::new(), Vec::new());
+    twice.degraded.restarts.incarnations.push(waiting);
+    assert_eq!(judged(&twice), Some(oracles::RESTART_LATENCY));
+    // A count past the ceiling fails before any sum reads it.
+    let mut vast = latency.clone();
+    let row = vast.degraded.restarts.incarnations[0].sent[0];
+    let more = crate::storage::store::sim::Sent {
+        reads: u64::MAX,
+        ..Default::default()
+    };
+    (vast.degraded.restarts.incarnations[0].sent).push((row.0, more));
+    assert_eq!(judged(&vast), Some(oracles::UNCOUNTED));
+    let mut undeferred = latency;
+    if let Ending::Tenure { deferred, .. } =
+        &mut undeferred.degraded.restarts.incarnations[0].ending
+    {
+        *deferred = 0;
+    }
+    assert_eq!(judged(&undeferred), Some(oracles::RESTART_LATENCY));
+    let stale =
+        run_shared(&Config::restart(1, Cell::StaleCurrentRead)).expect("a run inside the limits");
+    let mut minted = stale.clone();
+    minted.degraded.restarts.incarnations[0].ending = Ending::Tenure {
+        tenure: Tenure { g: 0, a: 0 },
+        charged: 0,
+        deferred: 0,
+    };
+    assert_eq!(judged(&minted), Some(oracles::RESTART_KILLED));
+    let mut commanded = stale.clone();
+    commanded.degraded.restarts.incarnations[0]
+        .commands
+        .push("report");
+    assert_eq!(judged(&commanded), Some(oracles::RESTART_DEVICE));
+    let mut unbounded = stale.clone();
+    unbounded.degraded.restarts.incarnations[0].sent[0].1.reads += 2;
+    assert_eq!(judged(&unbounded), Some(oracles::RESTART_BOUND));
+    let mut unregressed = stale;
+    let regression = Ending::Unread {
+        store: StoreClass::Regression,
+    };
+    let incarnations = &mut unregressed.degraded.restarts.incarnations;
+    let at = incarnations.iter().position(|of| of.ending == regression);
+    incarnations.truncate(at.expect("the regressed read") + 1);
+    incarnations.last_mut().expect("the regressed read").ending = Ending::Waits;
+    retotal(&mut unregressed);
+    let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
+    let activations = &mut unregressed.evidence.activations;
+    let mut seen = false;
+    activations.retain(|(of, ..)| *of != shard || !std::mem::replace(&mut seen, true));
+    assert_eq!(unrun(&unregressed), Some(hosts::RESTART_REGRESSED));
+}
+
+#[test]
+fn a_restart_kill_arm_takes_only_the_first_request_of_its_key_and_kind() {
+    use super::restarting::OnKey;
+    use crate::storage::store::sim::{Arm, Shared};
+    use crate::storage::store::{Outcome, Store, Write};
+    let store = Shared::new();
+    let shard = crate::net::ownership::Shard::new(1).expect("a shard");
+    let key = Key::Shard(shard);
+    let write = Write::Create(b"v1".to_vec());
+    let mut armed = OnKey {
+        inner: store.clone(),
+        arm: Some((key, true, Arm::LostWrite)),
+    };
+    assert!(matches!(armed.read(&key), Ok(None)));
+    assert!(matches!(
+        armed.write(&Key::Page(shard, 0), &write),
+        Outcome::Committed(_)
+    ));
+    assert!(matches!(armed.write(&key, &write), Outcome::Committed(_)));
+    assert!(store.0.borrow().current(&key).is_none());
+    assert!(armed.arm.is_none());
+    assert!(matches!(armed.write(&key, &write), Outcome::Committed(_)));
+    assert!(store.0.borrow().current(&key).is_some());
+}
+
+#[test]
+fn each_restart_cell_has_its_own_identity_and_name() {
+    use std::collections::BTreeSet;
+    let identities: BTreeSet<String> = (Cell::ALL.iter())
+        .map(|&cell| Config::restart(1, cell).identity())
+        .collect();
+    let names: BTreeSet<&str> = Cell::ALL.iter().map(|cell| cell.name()).collect();
+    assert_eq!(
+        (identities.len(), names.len()),
+        (Cell::ALL.len(), Cell::ALL.len())
+    );
+    let kill = Cell::ALL.iter().filter(|cell| cell.arm().is_some());
+    assert_eq!(kill.count(), 2);
+}
+
+const TAKEN: u32 = hosts::TAKEN as u32 + 1;
+
+fn takeovers(report: &Report) -> Vec<&Incarnation> {
+    let incarnations = incarnations(report).iter();
+    incarnations.filter(|of| of.shard == TAKEN).collect()
+}
+
+fn takeover_cell(config: &Config) -> Report {
+    let report = passing(config);
+    let last = *takeovers(&report).last().expect("a takeover of s2");
+    let tenure = served(last).expect("the last incarnation serves");
+    assert_eq!(activated_on(&report, TAKEN), [tenure]);
+    assert_eq!(last.commands, ["report", "register", "lineage", "report"]);
+    assert_eq!(last.host, 1006);
+    // The incarnation that serves sends exactly its intended operations on its two records: a takeover's, or a
+    // lineage restart's after a compare-and-swap that committed with an unknown reply.
+    let intended = match last.takeover {
+        true => [(4, 0), (4, 1)],
+        false => [(5, 0), (5, 1)],
+    };
+    assert_eq!(records_sent(&report, last), intended, "{last:?}");
+    report
+}
+
+#[test]
+fn a_takeover_under_a_store_outage_refuses_before_its_compare_and_swap_and_completes_after_the_heal()
+ {
+    takeover_outage_on(1);
+}
+
+pub(super) fn takeover_outage_on(root: u64) {
+    use super::restarting::Takeover;
+    let report = takeover_cell(&Config::takeover(root, Takeover::Outage));
+    let window = report
+        .degraded
+        .windows
+        .iter()
+        .find(|window| window.reach.holds(owner_actor(hosts::TAKER)));
+    let window = window.expect("the takeover cell's store window");
+    let healed = window.healed().expect("a heal");
+    assert_eq!(healed, window.fired + Takeover::Outage.rounds());
+    let all = takeovers(&report);
+    let (refused, served_after) = all.split_at(all.len() - 1);
+    assert!(
+        refused.len() as u64 >= FAULT_ROUNDS / 2,
+        "the witness stays valid: {}",
+        refused.len()
+    );
+    // The host loop's sweep of H3's two recoveries leaves one gap in H5's periods, and the outage outlasts it.
+    let rounds: Vec<u64> = refused.iter().map(|of| of.round).collect();
+    let long: Vec<_> = rounds
+        .windows(2)
+        .filter(|pair| pair[1] - pair[0] > 2)
+        .collect();
+    assert!(
+        matches!(long[..], [pair] if pair[1] + 2 < healed),
+        "{rounds:?}"
+    );
+    for of in refused {
+        assert!(
+            of.takeover && window.fired <= of.round && of.round < healed,
+            "{of:?}"
+        );
+        assert_eq!(of.commands, Vec::<&str>::new());
+        let [(Key::Volume(_), sent)] = of.sent.as_slice() else {
+            panic!("one stopped volume-record read: {of:?}");
+        };
+        assert_eq!((sent.reads, sent.writes, sent.stopped), (1, 0, 1));
+    }
+    let [after] = served_after else {
+        unreachable!("one last takeover");
+    };
+    assert!(after.takeover && after.round == healed + 1, "{after:?}");
+    let (rounds, _) = window.first().expect("a closed first recovery window");
+    assert!(rounds.contains(&after.round), "{rounds:?}");
+}
+
+#[test]
+fn a_takeover_under_store_latency_waits_its_charged_rounds_and_completes_later() {
+    takeover_latency_on(1);
+}
+
+pub(super) fn takeover_latency_on(root: u64) {
+    use super::restarting::Takeover;
+    let report = takeover_cell(&Config::takeover(root, Takeover::Latency));
+    let [taken] = takeovers(&report)[..] else {
+        panic!("one takeover: {:?}", takeovers(&report));
+    };
+    let Ending::Tenure {
+        charged, deferred, ..
+    } = taken.ending
+    else {
+        unreachable!("the takeover serves");
+    };
+    let requests: u64 = taken
+        .sent
+        .iter()
+        .map(|(_, sent)| sent.reads + sent.writes)
+        .sum();
+    assert!(taken.takeover);
+    assert_eq!((charged, deferred), (requests * LATENCY_ROUNDS, charged));
+}
+
+#[test]
+fn an_unknown_takeover_compare_and_swap_that_committed_ends_in_a_lineage_restart_that_serves_warm()
+{
+    takeover_unknown_on(1, true);
+}
+
+pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
+    use super::restarting::Takeover;
+    let config = Config::takeover(root, Takeover::Unknown { commit });
+    let report = match commit {
+        true => takeover_cell(&config),
+        false => passing(&config),
+    };
+    let all = takeovers(&report);
+    let [unknown, next, ..] = all[..] else {
+        panic!("a takeover and the next incarnation: {all:?}");
+    };
+    assert_eq!(all.len(), 2 + usize::from(!commit), "{all:?}");
+    assert!(unknown.takeover && !next.takeover);
+    assert_eq!(
+        unknown.ending,
+        Ending::Refused {
+            check: Some(RecoveryCheck::TakeOver),
+            store: Some(StoreClass::Unknown),
+            held: None,
+        }
+    );
+    assert_eq!(unknown.commands, Vec::<&str>::new());
+    // The unknown reply ends the takeover with no hold: the same takeover logged as held at a tenure fails the rule
+    // and reaches no witness.
+    let mut held = report.clone();
+    let log = &mut held.degraded.restarts.incarnations;
+    let at = log.iter().position(|of| of.shard == TAKEN && of.takeover);
+    log[at.expect("the unknown takeover")].ending = Ending::Refused {
+        check: Some(RecoveryCheck::TakeOver),
+        store: Some(StoreClass::Unknown),
+        held: Some(Tenure { g: 1, a: 2 }),
+    };
+    assert_eq!(judged(&held), Some(oracles::TAKEOVER_UNKNOWN));
+    let witnesses = oracles::takeover_witnesses(&held, Takeover::Unknown { commit });
+    assert!(witnesses.contains(&(false, hosts::UNKNOWN_TAKEOVER_CAS)));
+    match commit {
+        true => {
+            assert_eq!(next.from, unknown.from + 1);
+            let tenure = served(next).expect("the lineage restart serves");
+            assert_eq!(tenure.a, 2 * (u64::from(next.from) + 1));
+            let recovered = &report.shards[hosts::TAKEN].recoveries;
+            let last = recovered.last().expect("the successor's recovery");
+            assert_eq!(last.tenure, tenure);
+            assert!(
+                last.sweep
+                    .is_some_and(|(found, kept)| found == kept && found > 0),
+                "{last:?}"
+            );
+        }
+        false => {
+            assert_eq!((next.from, &next.ending), (unknown.from, &Ending::Waits));
+            assert_eq!(next.commands, Vec::<&str>::new());
+            // The agent sends its kept nomination again, and H5's next takeover of s2 takes it over and serves.
+            let again = all.last().expect("the repeated takeover");
+            let tenure = served(again).expect("the repeated takeover serves");
+            assert!(again.takeover && again.from == unknown.from);
+            assert_eq!(activated_on(&report, TAKEN), [tenure]);
+            let attempts: Vec<_> = (report.hosts.takeovers.iter())
+                .filter(|attempt| attempt.shard == TAKEN)
+                .map(|attempt| attempt.refused.as_deref())
+                .collect();
+            assert_eq!(attempts, [Some("TakeOver"), None]);
+            let at = (report.degraded.restarts.incarnations.iter())
+                .position(|of| of.shard == TAKEN && !of.takeover)
+                .expect("the waiting incarnation");
+            let mut commanded = report.clone();
+            commanded.degraded.restarts.incarnations[at]
+                .commands
+                .push("report");
+            assert_eq!(judged(&commanded), Some(oracles::TAKEOVER_UNKNOWN));
+            let mut moved = report.clone();
+            moved.degraded.restarts.incarnations[at].from += 1;
+            assert_eq!(judged(&moved), Some(oracles::TAKEOVER_UNKNOWN));
+            // The waiting incarnation read the predecessor's record by its two role reads: with them out of its log
+            // and of the whole-run counts, it waits under no record it read.
+            let mut unread = report.clone();
+            let of = &mut unread.degraded.restarts.incarnations[at];
+            let (actor, sent) = (of.actor, std::mem::take(&mut of.sent));
+            for (key, sent) in sent {
+                total(&mut unread, actor, key).reads -= sent.reads;
+            }
+            assert_eq!(judged(&unread), Some(oracles::TAKEOVER_UNKNOWN));
+            // The next incarnation runs as a second takeover, or returns the tenure the repeated takeover returned.
+            let mut retried = report.clone();
+            retried.degraded.restarts.incarnations[at].takeover = true;
+            assert_eq!(judged(&retried), Some(oracles::TAKEOVER_UNKNOWN));
+            let mut adopted = report.clone();
+            adopted.degraded.restarts.incarnations[at].ending = Ending::Tenure {
+                tenure,
+                charged: 0,
+                deferred: 0,
+            };
+            assert_eq!(judged(&adopted), Some(oracles::TAKEOVER_UNKNOWN));
+            // A next incarnation whose role read returned `Role::Unnamed` logs `Ending::Unnamed`; the unknown rule
+            // fails it and the standby witness reads unreached.
+            let mut unnamed = report.clone();
+            unnamed.degraded.restarts.incarnations[at].ending =
+                Fleet::waiting_ending(&crate::host::Role::Unnamed);
+            assert_eq!(judged(&unnamed), Some(oracles::TAKEOVER_UNKNOWN));
+            let lost = Takeover::Unknown { commit: false };
+            let standby = |report: &Report| {
+                let witnesses = oracles::takeover_witnesses(report, lost);
+                witnesses.contains(&(true, hosts::TAKEOVER_STANDBY))
+            };
+            assert!(standby(&report) && !standby(&commanded) && !standby(&adopted));
+            assert!(!standby(&unnamed));
+            // The waiting incarnation's role read returned the predecessor's record: the boot tenure's generation
+            // and host, at the attempt count the refused takeover read.
+            let activations = report.evidence.activations.iter();
+            let mut of_shard = activations.filter(|(shard, ..)| shard.get() == TAKEN);
+            let (_, boot, predecessor) = *of_shard.next().expect("the boot tenure");
+            let target = next.standby.expect("the standby role's target");
+            assert_eq!(owners::tenure_at(target), boot);
+            assert_eq!((target.owner, target.attempts), (predecessor, unknown.from));
+            let mut others = report.evidence.activations.iter();
+            let other = others.find(|(_, _, host)| *host != predecessor);
+            let (_, _, other) = *other.expect("another host's tenure");
+            let generation = crate::net::ownership::ShardGeneration::new(boot.g + 1);
+            let generation = generation.expect("a generation");
+            type Role = crate::failover::retire::Target;
+            let roles: [fn(Role, Role) -> Option<Role>; 4] = [
+                |_, _| None,
+                |target, wrong| {
+                    Some(Role {
+                        generation: wrong.generation,
+                        ..target
+                    })
+                },
+                |target, wrong| {
+                    Some(Role {
+                        owner: wrong.owner,
+                        ..target
+                    })
+                },
+                |target, wrong| {
+                    Some(Role {
+                        attempts: wrong.attempts,
+                        ..target
+                    })
+                },
+            ];
+            let wrong = Role {
+                generation,
+                owner: other,
+                attempts: target.attempts + 1,
+            };
+            for role in roles {
+                let mut renamed = report.clone();
+                renamed.degraded.restarts.incarnations[at].standby = role(target, wrong);
+                assert_eq!(
+                    judged(&renamed),
+                    Some(oracles::TAKEOVER_UNKNOWN),
+                    "{:?}",
+                    role(target, wrong)
+                );
+                assert!(!standby(&renamed), "{:?}", role(target, wrong));
+            }
+        }
+    }
+}
+
+/// The takeover cells' live planted controls on the outage cell, run by the scheduled aggregate: a Report after each
+/// refused takeover and a request storm inside the window each fail their rule.
+pub(super) fn takeover_planted_controls_on(root: u64) {
+    let texts = [
+        (
+            oracles::TAKEOVER_DEVICE,
+            "a takeover that a store fault refused at or before its compare-and-swap logged a reservation command",
+        ),
+        (
+            oracles::TAKEOVER_BOUND,
+            "a takeover sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, during its store fault or over the whole run",
+        ),
+    ];
+    for (rule, text) in texts {
+        assert_eq!(rule, text);
+    }
+    use super::restarting::Takeover;
+    let outage = Config::takeover(root, Takeover::Outage);
+    let controls = [
+        (outage, Plant::DeviceAhead, oracles::TAKEOVER_DEVICE),
+        (outage, Plant::RequestStorm, oracles::TAKEOVER_BOUND),
+    ];
+    for (config, plant, rule) in controls {
+        let report = planted(config, plant, 0);
+        assert_eq!(judged(&report), Some(rule), "{plant:?}");
+    }
+}
+
+#[test]
+fn each_takeover_rule_fails_an_altered_report_and_each_witness_needs_its_event() {
+    let texts = [
+        (
+            oracles::TAKEOVER_DEVICE,
+            "a takeover that a store fault refused at or before its compare-and-swap logged a reservation command",
+        ),
+        (
+            oracles::TAKEOVER_MINTED,
+            "a takeover cell's shard activated a tenure that no takeover or restart of its successor returned",
+        ),
+        (
+            oracles::TAKEOVER_UNKNOWN,
+            "after a takeover compare-and-swap with an unknown reply, the successor's next incarnation neither took the lineage arm one attempt above the committed write nor waited as standby under the predecessor's record",
+        ),
+        (
+            oracles::TAKEOVER_SWAP,
+            "a takeover or the restart that followed it acquired a tenure other than one attempt above the record it read, or sent other than one write of the shard record",
+        ),
+        (
+            oracles::TAKEOVER_LATENCY,
+            "a takeover inside a store latency window started its bring-up before the rounds its requests were charged passed, or was charged other than the latency of each request it sent, or its process ran another incarnation in the latency cell",
+        ),
+        (
+            oracles::TAKEOVER_BOUND,
+            "a takeover sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, during its store fault or over the whole run",
+        ),
+        (
+            oracles::TAKEOVER_HEAL_BOUND,
+            "a takeover sent more requests of a record in one incarnation than its intended operations, or its store actor sent a request outside an incarnation, in the first recovery window",
+        ),
+        (
+            oracles::TAKEOVER_UNRECOVERED,
+            "the first takeover after a takeover cell's store window healed did not return a tenure",
+        ),
+        (
+            oracles::TAKEOVER_UNJUDGED,
+            "a takeover cell lacks the takeover attempts or the closed store window its judgment reads, or holds a store window over its taker that its script does not name",
+        ),
+    ];
+    for (rule, text) in texts {
+        assert_eq!(rule, text);
+    }
+    use super::restarting::Takeover;
+    let committed = passing(&Config::takeover(1, Takeover::Unknown { commit: true }));
+    let at = |report: &Report| {
+        let incarnations = &report.degraded.restarts.incarnations;
+        let at = incarnations.iter().position(|of| of.shard == TAKEN);
+        at.expect("a takeover of s2")
+    };
+    let rule = |report: &Report, alter: &dyn Fn(&mut Report, usize)| {
+        let mut altered = report.clone();
+        let first = at(report);
+        alter(&mut altered, first);
+        judged(&altered)
+    };
+    assert_eq!(judged(&committed), None);
+    assert_eq!(
+        rule(&committed, &|r, at| r.degraded.restarts.incarnations[at]
+            .commands
+            .push("lineage")),
+        Some(oracles::TAKEOVER_DEVICE)
+    );
+    assert_eq!(
+        rule(&committed, &|r, at| r.degraded.restarts.incarnations
+            [at + 1]
+            .to += 1),
+        Some(oracles::TAKEOVER_SWAP)
+    );
+    assert_eq!(
+        rule(&committed, &|r, _| {
+            let last = r.evidence.activations.len() - 1;
+            r.evidence.activations[last].1.a += 2;
+        }),
+        Some(oracles::TAKEOVER_MINTED)
+    );
+    assert_eq!(
+        rule(&committed, &|r, at| r.degraded.restarts.incarnations
+            [at + 1]
+            .from += 1),
+        Some(oracles::TAKEOVER_UNKNOWN)
+    );
+    assert_eq!(
+        rule(&committed, &|r, _| r
+            .degraded
+            .restarts
+            .incarnations
+            .retain(|of| of.shard != TAKEN)),
+        Some(oracles::TAKEOVER_UNJUDGED)
+    );
+    assert_eq!(
+        rule(&committed, &|r, at| r.degraded.restarts.incarnations
+            [at + 1]
+            .sent[0]
+            .1
+            .reads += 9),
+        Some(oracles::TAKEOVER_BOUND)
+    );
+    let outage = passing(&Config::takeover(1, Takeover::Outage));
+    assert_eq!(judged(&outage), None);
+    let mut overstopped = outage.clone();
+    let (stopped, key) = stopped_at(&outage);
+    stop_more(&mut overstopped, stopped, key);
+    assert_eq!(judged(&overstopped), Some(oracles::TAKEOVER_BOUND));
+    assert_eq!(
+        rule(&outage, &|r, _| {
+            let last = r.degraded.restarts.incarnations.last_mut();
+            last.expect("a takeover").ending = Ending::Unopened;
+            r.evidence.activations.retain(|(of, ..)| of.get() != TAKEN);
+            let shard = crate::net::ownership::Shard::new(TAKEN).expect("s2");
+            let boot = (
+                Tenure { g: 3, a: 10 },
+                crate::failover::records::Host::new(1001),
+            );
+            r.evidence
+                .activations
+                .push((shard, boot.0, boot.1.expect("H0")));
+        }),
+        Some(oracles::TAKEOVER_UNRECOVERED)
+    );
+    assert_eq!(
+        rule(&outage, &|r, at| r.degraded.restarts.incarnations[at]
+            .sent[0]
+            .1
+            .reads += 1),
+        Some(oracles::TAKEOVER_BOUND)
+    );
+    assert_eq!(
+        rule(&outage, &|r, _| {
+            let last = r
+                .degraded
+                .restarts
+                .incarnations
+                .last_mut()
+                .expect("a takeover");
+            last.sent[0].1.reads += 9;
+        }),
+        Some(oracles::TAKEOVER_HEAL_BOUND)
+    );
+    assert_eq!(
+        rule(&outage, &|r, _| {
+            let window = &mut r.degraded.windows[0];
+            let super::faults::Close::Healed { round, counts, .. } = window.close.clone() else {
+                unreachable!("a healed window");
+            };
+            window.close = super::faults::Close::Ended { round, counts };
+        }),
+        Some(oracles::TAKEOVER_UNRECOVERED)
+    );
+    let latency = passing(&Config::takeover(1, Takeover::Latency));
+    assert_eq!(
+        rule(&latency, &|r, at| {
+            if let Ending::Tenure { deferred, .. } =
+                &mut r.degraded.restarts.incarnations[at].ending
+            {
+                *deferred = 0;
+            }
+        }),
+        Some(oracles::TAKEOVER_LATENCY)
+    );
+    // The latency cell's taker process runs its one takeover: a second incarnation that waits as standby and sends
+    // nothing is another history than the cell's.
+    assert_eq!(
+        rule(&latency, &|r, at| {
+            let mut waiting = r.degraded.restarts.incarnations[at].clone();
+            (waiting.round, waiting.ending) = (waiting.round + 1, Ending::Waits);
+            (waiting.sent, waiting.commands) = (Vec::new(), Vec::new());
+            r.degraded.restarts.incarnations.push(waiting);
+        }),
+        Some(oracles::TAKEOVER_LATENCY)
+    );
+    let mut silent = committed.clone();
+    let first = at(&silent);
+    silent.degraded.restarts.incarnations[first].ending = Ending::Waits;
+    let witnesses = oracles::takeover_witnesses(&silent, Takeover::Unknown { commit: true });
+    assert!(witnesses.contains(&(false, hosts::UNKNOWN_TAKEOVER_CAS)));
+    let mut stopped = outage.clone();
+    for of in &mut stopped.degraded.restarts.incarnations {
+        of.sent.iter_mut().for_each(|(_, sent)| sent.stopped = 0);
+    }
+    let witnesses = oracles::takeover_witnesses(&stopped, Takeover::Outage);
+    assert!(witnesses.contains(&(false, hosts::TAKEOVER_REFUSED)));
+    let mut quiet = outage.clone();
+    let super::faults::Close::Healed { counts, after, .. } = &mut quiet.degraded.windows[0].close
+    else {
+        unreachable!("a healed window");
+    };
+    *after = Some(counts.clone());
+    let witnesses = oracles::takeover_witnesses(&quiet, Takeover::Outage);
+    assert!(witnesses.contains(&(false, hosts::FIRST_TAKEOVER_REQUEST)));
+    for (report, cell) in [
+        (&outage, Takeover::Outage),
+        (&latency, Takeover::Latency),
+        (&committed, Takeover::Unknown { commit: true }),
+    ] {
+        let witnesses = oracles::takeover_witnesses(report, cell);
+        assert!(
+            witnesses.iter().all(|(reached, _)| *reached),
+            "{witnesses:?}"
+        );
+    }
+}
+
+#[test]
+fn each_takeover_cell_has_its_own_identity_and_name() {
+    use super::restarting::Takeover;
+    use std::collections::BTreeSet;
+    let identities: BTreeSet<String> = (Takeover::ALL.iter())
+        .map(|&cell| Config::takeover(1, cell).identity())
+        .collect();
+    let names: BTreeSet<&str> = Takeover::ALL.iter().map(|cell| cell.name()).collect();
+    assert_eq!(
+        (identities.len(), names.len()),
+        (Takeover::ALL.len(), Takeover::ALL.len())
+    );
+}
+
+/// Each clause of a restart rule fails alone on a legal report altered to break it, beside the clauses
+/// `each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event` alters: a serving restart that wrote
+/// its shard record twice or not at all fails the bump rule; a charge other than the latency of each request, with
+/// the bring-up waiting the whole charge, fails the latency rule; a second Report of a restart whose bump's reply was
+/// unknown fails the device rule; a second write of the shard record by that restart, one more volume-record read of
+/// the restart that serves, a read of a coverage page at the record's page count, and a request of the restart's
+/// actor outside every incarnation each fail the bound of their span; and one read more than the two of a role read
+/// that a regressed read ended fails the bound of the cell with no store window. That cell's bound reads the actor's
+/// whole-run counts: an incarnation logged with no request, one more request of the actor than its incarnations
+/// logged and a log with no counts each fail it, and one more read of a coverage page below the record's page count,
+/// logged and counted, passes. Under a kill arm an incarnation before the regressed read that acquired a tenure
+/// whose bring-up opened no session, or that the fleet dropped, fails the kill rule. In the outage cell such a tenure
+/// fails the bump rule with no shard-record write, with the record at another attempt count at the restart's return,
+/// and with no returned tenure or one that names another attempt, as a served tenure does with either of the last
+/// two; the serving restart's volume-record reads logged in two rows of the one key fail the bound of their span;
+/// and the judgment reads the faulted cell's shard through its owner's incarnations: with another shard's
+/// incarnation logged first a minted activation of s3 still fails the minted rule, and a log with no incarnation of
+/// s3 fails the unjudged rule. A first activation of s3 at another attempt than its boot tenure's fails the minted
+/// rule, and a restart logged with one page more than the shard record it read holds, with a read of the page at
+/// that record's count, fails the bound of its span. The unknown bump's witnesses read unreached when the
+/// incarnation with the unknown ending sent no write. Each witness reads unreached by its name when its event is
+/// removed: the unknown bump,
+/// the later restart one attempt above it, the bring-up that waited exactly its charge, the restart's request in the
+/// first recovery window, and the closed first recovery window.
+#[test]
+fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_without_its_event() {
+    let actor = owner_actor(hosts::FAULTED);
+    let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
+    let record = Key::Shard(shard);
+    let altered = |report: &Report, alter: &dyn Fn(&mut Report)| {
+        let mut report = report.clone();
+        alter(&mut report);
+        report
+    };
+    let outage = passing(&Config::restart(1, Cell::Outage));
+    let volume = Key::Volume(outage.shards[hosts::FAULTED].placement.volume);
+    let last = incarnations(&outage).len() - 1;
+    let writes = |delta: i64| {
+        move |r: &mut Report| {
+            let sent = &mut r.degraded.restarts.incarnations[last].sent;
+            let (_, sent) = sent
+                .iter_mut()
+                .find(|(key, _)| *key == record)
+                .expect("the bump");
+            sent.writes = sent.writes.checked_add_signed(delta).expect("a count");
+        }
+    };
+    for delta in [1, -1] {
+        let rule = judged(&altered(&outage, &writes(delta)));
+        assert_eq!(rule, Some(oracles::RESTART_BUMP), "{delta}");
+    }
+    let over = altered(&outage, &|r| send_more(r, last, volume, (1, 0)));
+    assert_eq!(judged(&over), Some(oracles::RESTART_HEAL_BOUND));
+    let pages = incarnations(&outage)[last].pages;
+    let past = altered(&outage, &|r| {
+        send_more(r, last, Key::Page(shard, pages), (1, 0))
+    });
+    assert_eq!(judged(&past), Some(oracles::RESTART_HEAL_BOUND));
+    let inside = altered(&outage, &|r| {
+        send_more(r, last, Key::Page(shard, pages - 1), (1, 0))
+    });
+    assert_eq!(judged(&inside), None);
+    // The serving restart's volume-record reads, logged in two rows of the one key, are within the bound row by row
+    // and twice the intended reads together.
+    let twice = altered(&outage, &|r| {
+        send_more(r, last, volume, (4, 0));
+        let sent = &mut r.degraded.restarts.incarnations[last].sent;
+        let row = sent.iter_mut().find(|(key, _)| *key == volume);
+        row.expect("the volume-record reads").1.reads -= 4;
+        let reads = crate::storage::store::sim::Sent {
+            reads: 4,
+            ..Default::default()
+        };
+        sent.push((volume, reads));
+    });
+    assert_eq!(judged(&twice), Some(oracles::RESTART_HEAL_BOUND));
+    // The verdict judges the faulted cell's shard through its owner's incarnations, whatever the log holds first.
+    let foreign = altered(&outage, &|r| {
+        let mut other = r.degraded.restarts.incarnations[0].clone();
+        (other.shard, other.actor) = (1, owner_actor(0));
+        (other.sent, other.ending) = (Vec::new(), Ending::Waits);
+        r.degraded.restarts.incarnations.insert(0, other);
+        let served = r.evidence.activations.len() - 1;
+        r.evidence.activations[served].1.a += 2;
+    });
+    assert_eq!(judged(&foreign), Some(oracles::RESTART_MINTED));
+    let elsewhere = altered(&outage, &|r| {
+        let restarts = r.degraded.restarts.incarnations.iter_mut();
+        restarts.for_each(|of| of.shard = 1);
+    });
+    assert_eq!(judged(&elsewhere), Some(oracles::RESTART_UNJUDGED));
+    // The serving restart logged under another host is no restart of the faulted cell's owner.
+    let rehosted = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].host += 1
+    });
+    assert_eq!(judged(&rehosted), Some(oracles::RESTART_MINTED));
+    // A tenure whose bring-up opened no session, and one the fleet dropped, are held to the bump rule as a served
+    // one is: one write of the shard record, the record one attempt above, and a returned tenure that names it.
+    for acquired in [Ending::Unopened, Ending::Discarded] {
+        let unwritten = altered(&outage, &|r| {
+            r.degraded.restarts.incarnations[0].ending = acquired.clone()
+        });
+        assert_eq!(judged(&unwritten), Some(oracles::RESTART_BUMP));
+        let unserved = |alter: &dyn Fn(&mut Incarnation)| {
+            let report = altered(&outage, &|r| {
+                let of = &mut r.degraded.restarts.incarnations[last];
+                of.ending = acquired.clone();
+                alter(of);
+            });
+            judged(&report)
+        };
+        // The serving restart's evidence passes the bump rule under either ending; its activation then has no
+        // incarnation that opened a session under it.
+        assert_eq!(unserved(&|_| {}), Some(oracles::RESTART_MINTED));
+        assert_eq!(unserved(&|of| of.to += 1), Some(oracles::RESTART_BUMP));
+        assert_eq!(unserved(&|of| of.to -= 1), Some(oracles::RESTART_BUMP));
+        assert_eq!(
+            unserved(&|of| of.returned = None),
+            Some(oracles::RESTART_BUMP)
+        );
+        let misnamed = |of: &mut Incarnation| {
+            let returned = of.returned.as_mut().expect("the returned tenure's target");
+            returned.attempts += 1;
+        };
+        assert_eq!(unserved(&misnamed), Some(oracles::RESTART_BUMP));
+    }
+    let stored = altered(&outage, &|r| r.degraded.restarts.incarnations[last].to += 1);
+    assert_eq!(judged(&stored), Some(oracles::RESTART_BUMP));
+    let unreturned = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].returned = None
+    });
+    assert_eq!(judged(&unreturned), Some(oracles::RESTART_BUMP));
+    // The first activation of the shard is its boot tenure, the tenure of the record the first restart read: a
+    // first row at another attempt is an activation no restart returned.
+    let unbooted = altered(&outage, &|r| {
+        let mut rows = r.evidence.activations.iter_mut();
+        let boot = rows.find(|(of, ..)| *of == shard);
+        boot.expect("the boot tenure").1.a += 2;
+    });
+    assert_eq!(judged(&unbooted), Some(oracles::RESTART_MINTED));
+    // The page bound is the page count of the shard record the restart read: a restart logged with one page more,
+    // and a read of the page at the record's count, fails the bound of its span.
+    let repaged = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].pages += 1;
+        send_more(r, last, Key::Page(shard, pages), (1, 0));
+    });
+    assert_eq!(judged(&repaged), Some(oracles::RESTART_HEAL_BOUND));
+    // A role read the outage refused is its one stopped read of the volume record: the same request logged and
+    // counted on the shard record is past the role read's footprint.
+    let rekeyed = altered(&outage, &|r| {
+        let row = &mut r.degraded.restarts.incarnations[0].sent[0];
+        assert_eq!(row.0, volume);
+        row.0 = record;
+        let moved = row.1;
+        let mut snapshots = vec![&mut r.degraded.restarts.totals];
+        let mut counts = Vec::new();
+        if let super::faults::Close::Healed {
+            counts: at, after, ..
+        } = &mut r.degraded.windows[0].close
+        {
+            counts.extend([Some(at), after.as_mut()].into_iter().flatten());
+        }
+        for count in counts {
+            let from = count.get_mut(&(actor, volume)).expect("the volume reads");
+            (from.reads, from.stopped) = (from.reads - moved.reads, from.stopped - moved.stopped);
+            let to = count.entry((actor, record)).or_default();
+            (to.reads, to.stopped) = (to.reads + moved.reads, to.stopped + moved.stopped);
+        }
+        for totals in snapshots.drain(..) {
+            let from = totals.iter_mut().find(|(at, _)| *at == (actor, volume));
+            let from = &mut from.expect("the volume reads").1;
+            (from.reads, from.stopped) = (from.reads - moved.reads, from.stopped - moved.stopped);
+            let to = totals.iter_mut().find(|(at, _)| *at == (actor, record));
+            let to = &mut to.expect("the shard-record requests").1;
+            (to.reads, to.stopped) = (to.reads + moved.reads, to.stopped + moved.stopped);
+        }
+    });
+    assert_eq!(judged(&rekeyed), Some(oracles::RESTART_BOUND));
+    // The returned tenure's whole target is the record the restart read, one attempt above, under its own host.
+    let other = outage.shards[0].owner;
+    assert_ne!(other, outage.shards[hosts::FAULTED].owner);
+    let retargeted = altered(&outage, &|r| {
+        let returned = r.degraded.restarts.incarnations[last].returned.as_mut();
+        returned.expect("the returned tenure's target").owner = other;
+    });
+    assert_eq!(judged(&retargeted), Some(oracles::RESTART_BUMP));
+    let regenerated = altered(&outage, &|r| {
+        let returned = r.degraded.restarts.incarnations[last].returned.as_mut();
+        let returned = returned.expect("the returned tenure's target");
+        let next = crate::net::ownership::ShardGeneration::new(returned.generation.get() + 1);
+        returned.generation = next.expect("a generation");
+    });
+    assert_eq!(judged(&regenerated), Some(oracles::RESTART_BUMP));
+    // The volume record a restart reads is its shard record's active volume: a restart logged under another shard's
+    // volume, with its volume-record reads logged and counted there, fails the bound of its span.
+    let elsewhere = Key::Volume(outage.shards[0].placement.volume);
+    let moved = altered(&outage, &|r| {
+        let of = &mut r.degraded.restarts.incarnations[last];
+        of.volume = r.shards[0].placement.volume;
+        let row = of.sent.iter_mut().find(|(key, _)| *key == volume);
+        let row = row.expect("the volume-record reads");
+        row.0 = elsewhere;
+        let reads = row.1;
+        if let super::faults::Close::Healed { after, .. } = &mut r.degraded.windows[0].close {
+            let after = after.as_mut().expect("a closed first recovery window");
+            let from = after.get_mut(&(actor, volume)).expect("the volume reads");
+            from.reads -= reads.reads;
+            after.entry((actor, elsewhere)).or_default().reads += reads.reads;
+        }
+        total(r, actor, volume).reads -= reads.reads;
+        total(r, actor, elsewhere).reads += reads.reads;
+    });
+    assert_eq!(judged(&moved), Some(oracles::RESTART_HEAL_BOUND));
+    // Every other shard's one activation is its boot tenure on its owner's host: a row at another attempt, with a
+    // record that would authorize it, is a changed tenure.
+    let changed = altered(&outage, &|r| {
+        let other = r.shards[0].placement.shard;
+        let mut rows = r.evidence.activations.iter_mut();
+        let row = rows.find(|(of, ..)| *of == other).expect("the boot tenure");
+        row.1.a += 2;
+        let histories = r.evidence.histories.iter_mut();
+        for (_, records) in histories.filter(|(of, _)| *of == other) {
+            let mut next = *records.last().expect("a record");
+            next.attempts += 1;
+            records.push(next);
+        }
+    });
+    assert_eq!(judged(&changed), Some(oracles::RESTART_OTHERS));
+    // A takeover by the owner's process is no restart of the cell: its tenure has no restart that returned it.
+    let taken = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].takeover = true
+    });
+    assert_eq!(judged(&taken), Some(oracles::RESTART_MINTED));
+    let outside = altered(&outage, &|r| stray(r, actor, record, false));
+    assert_eq!(judged(&outside), Some(oracles::RESTART_BOUND));
+    let late = altered(&outage, &|r| stray(r, actor, record, true));
+    assert_eq!(judged(&late), Some(oracles::RESTART_HEAL_BOUND));
+    let witnessed = |report: &Report, cell: Cell, witness: &'static str| {
+        let witnesses = oracles::restart_witnesses(report, cell);
+        assert!(
+            witnesses.iter().any(|(_, name)| *name == witness),
+            "{witness}"
+        );
+        witnesses.contains(&(true, witness))
+    };
+    let unclosed = |r: &mut Report| {
+        if let super::faults::Close::Healed { after, .. } = &mut r.degraded.windows[0].close {
+            *after = None;
+        }
+    };
+    assert!(witnessed(&outage, Cell::Outage, oracles::FAULT_HEALED));
+    // The refused role read's witness needs an incarnation that sent its stopped read of the volume record.
+    assert!(witnessed(&outage, Cell::Outage, hosts::RESTART_REFUSED));
+    let silent = altered(&outage, &|r| {
+        let refused = r.degraded.restarts.incarnations.iter_mut();
+        refused
+            .filter(|of| served(of).is_none())
+            .for_each(|of| of.sent.clear());
+    });
+    assert!(!witnessed(&silent, Cell::Outage, hosts::RESTART_REFUSED));
+    // The outage refuses every restart inside it: one of them logged and counted with no request leaves the
+    // witness unreached, whatever the others sent.
+    let second = own_at(&outage)[1];
+    assert!(served(&incarnations(&outage)[second]).is_none());
+    let quiet = altered(&outage, &|r| drop_reads(r, second));
+    assert_eq!(judged(&quiet), None);
+    assert!(!witnessed(&quiet, Cell::Outage, hosts::RESTART_REFUSED));
+    let waiting = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[second].ending = Ending::Waits
+    });
+    assert_eq!(judged(&waiting), None);
+    assert!(!witnessed(&waiting, Cell::Outage, hosts::RESTART_REFUSED));
+    // The fleet reruns a refused restart a round later for the whole outage: a report that keeps the first refused
+    // restart alone, with the others out of the log and of the counts, leaves the witness unreached.
+    let inside: Vec<usize> = (own_at(&outage).into_iter())
+        .filter(|&at| served(&incarnations(&outage)[at]).is_none())
+        .collect();
+    let once = altered(&outage, &|r| keep_first(r, &inside));
+    assert_eq!(judged(&once), None);
+    assert!(!witnessed(&once, Cell::Outage, hosts::RESTART_REFUSED));
+    // The reruns are a round apart: the same restarts all logged in the first one's round leave the witness
+    // unreached.
+    let bunched = altered(&outage, &|r| {
+        let round = r.degraded.restarts.incarnations[inside[0]].round;
+        for &at in &inside {
+            r.degraded.restarts.incarnations[at].round = round;
+        }
+    });
+    assert_eq!(judged(&bunched), None);
+    assert!(!witnessed(&bunched, Cell::Outage, hosts::RESTART_REFUSED));
+    // The restart judged after the heal is the first by round: a refused restart with no request, logged after the
+    // serving one with the heal's round, ran first and recovered nothing.
+    let healed = outage.degraded.windows[0].healed().expect("a heal");
+    let first_after = altered(&outage, &|r| {
+        let log = &mut r.degraded.restarts;
+        let mut refused = log.incarnations[inside[0]].clone();
+        refused.round = healed;
+        refused.sent.clear();
+        log.incarnations.push(refused);
+    });
+    assert_eq!(judged(&first_after), Some(oracles::RESTART_UNRECOVERED));
+    // A restart that acquired a tenure read its volume record and its shard record before its one write.
+    let unread = altered(&outage, &|r| drop_reads(r, last));
+    assert_eq!(judged(&unread), Some(oracles::RESTART_BUMP));
+    // The restart after the heal recovers the shard when the shard activated the tenure it returned.
+    let unactivated = altered(&outage, &|r| {
+        let rows = &mut r.evidence.activations;
+        let at = rows.iter().rposition(|(of, ..)| *of == shard);
+        rows.remove(at.expect("the restart's activation"));
+    });
+    assert_eq!(judged(&unactivated), Some(oracles::RESTART_UNRECOVERED));
+    assert!(!witnessed(
+        &unactivated,
+        Cell::Outage,
+        hosts::RESTART_AFTER_HEAL
+    ));
+    // The request in the first recovery window is the first restart's after the heal: with that restart past the
+    // window, a takeover logged for the owner's process inside the window is no witness.
+    assert!(witnessed(
+        &outage,
+        Cell::Outage,
+        hosts::FIRST_RESTART_REQUEST
+    ));
+    let delayed = altered(&outage, &|r| delay(r, last));
+    assert_eq!(judged(&delayed), None);
+    assert!(!witnessed(
+        &delayed,
+        Cell::Outage,
+        hosts::FIRST_RESTART_REQUEST
+    ));
+    // An incarnation past the first recovery window holds the bound as one inside a span does: a standby wait
+    // logged there with nine reads of the shard record, counted in the whole-run counts, is over its two.
+    let past = altered(&outage, &|r| wait_later(r, last, record));
+    assert_eq!(judged(&past), Some(oracles::RESTART_BOUND));
+    // A restart that serves logged its arm's whole command sequence: with no reservation command, or with no
+    // Report #2, its tenure is none a restart returned.
+    let silent = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].commands.clear()
+    });
+    assert_eq!(judged(&silent), Some(oracles::RESTART_MINTED));
+    let partial = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].commands.pop();
+    });
+    assert_eq!(judged(&partial), Some(oracles::RESTART_MINTED));
+    // A restart that serves sent its arm's record reads whole: with one read of its volume record fewer, in its log
+    // and in the counts, its tenure is none a restart returned.
+    let short = altered(&outage, &|r| send_fewer(r, last, volume));
+    assert_eq!(judged(&short), Some(oracles::RESTART_MINTED));
+    // A restart's bound is its own arm's: the serving restart preempts its own key, so a lineage preempt in its
+    // command log leaves its shard-record reads bounded at two.
+    let relined = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last]
+            .commands
+            .push("lineage");
+        send_more(r, last, record, (3, 0));
+    });
+    assert_eq!(judged(&relined), Some(oracles::RESTART_HEAL_BOUND));
+    assert!(!witnessed(
+        &altered(&outage, &unclosed),
+        Cell::Outage,
+        oracles::FAULT_HEALED
+    ));
+
+    let latency = passing(&Config::restart(1, Cell::Latency));
+    let charge = |charge: u64, wait: u64| {
+        move |r: &mut Report| {
+            let ending = &mut r.degraded.restarts.incarnations[0].ending;
+            if let Ending::Tenure {
+                charged, deferred, ..
+            } = ending
+            {
+                (*charged, *deferred) = (*charged + charge, *deferred + wait);
+            }
+        }
+    };
+    assert_eq!(
+        judged(&altered(&latency, &charge(1, 1))),
+        Some(oracles::RESTART_LATENCY)
+    );
+    let waited = altered(&latency, &charge(0, 1));
+    assert_eq!(judged(&waited), None);
+    assert_eq!(unrun(&waited), Some(hosts::RESTART_DEFERRED));
+    assert_eq!(unrun(&latency), None);
+    // The deferred bring-up is one of a tenure the shard activated.
+    let unactivated = altered(&latency, &|r| {
+        let rows = &mut r.evidence.activations;
+        let at = rows.iter().rposition(|(of, ..)| *of == shard);
+        rows.remove(at.expect("the restart's activation"));
+    });
+    assert_eq!(judged(&unactivated), None);
+    assert!(!witnessed(
+        &unactivated,
+        Cell::Latency,
+        hosts::RESTART_DEFERRED
+    ));
+    // The deferred bring-up is of a restart inside the latency window: the same restart logged past the window and
+    // its first recovery window, with its requests out of the window's counts, is no witness.
+    let later = altered(&latency, &|r| {
+        let round = r.degraded.windows[0].healed().expect("a heal") + 8;
+        move_past(r, 0, round)
+    });
+    assert_eq!(judged(&later), None);
+    assert!(!witnessed(&later, Cell::Latency, hosts::RESTART_DEFERRED));
+    // The cell's window is the fault its script names: a window of an outage, or of another latency, is another
+    // run's.
+    use super::faults::Action;
+    for action in [Action::Outage, Action::Latency(1)] {
+        let other = altered(&latency, &|r| r.degraded.windows[0].action = action.clone());
+        assert_eq!(judged(&other), Some(oracles::RESTART_UNJUDGED));
+    }
+    // The cell's script fires one window over the owner actor: a second one, of an outage or of the cell's own
+    // fault, is another run's.
+    for action in [Action::Outage, Action::Latency(LATENCY_ROUNDS)] {
+        let twice = altered(&latency, &|r| {
+            let mut second = r.degraded.windows[0].clone();
+            second.action = action.clone();
+            r.degraded.windows.push(second);
+        });
+        assert_eq!(judged(&twice), Some(oracles::RESTART_UNJUDGED));
+    }
+
+    let cell = Cell::Unknown { commit: true };
+    let unknown = passing(&Config::restart(1, cell));
+    let [bumped, rebumped] = own_at(&unknown)[..] else {
+        panic!("two restarts: {:?}", restarts(&unknown));
+    };
+    let (first, second) = (
+        &incarnations(&unknown)[bumped],
+        &incarnations(&unknown)[rebumped],
+    );
+    assert!(first.ending.unknown_bump() && served(second).is_some());
+    let reported = altered(&unknown, &|r| {
+        r.degraded.restarts.incarnations[bumped]
+            .commands
+            .push("report")
+    });
+    assert_eq!(judged(&reported), Some(oracles::RESTART_DEVICE));
+    // A restart that ended at its bump sent one write of the shard record: a second one fails the bump rule.
+    let rewritten = altered(&unknown, &|r| send_more(r, bumped, record, (0, 1)));
+    assert_eq!(judged(&rewritten), Some(oracles::RESTART_BUMP));
+    for witness in [
+        hosts::RESTART_REFUSED,
+        hosts::RESTART_REBUMPED,
+        hosts::FIRST_RESTART_REQUEST,
+        hosts::RESTART_AFTER_HEAL,
+        oracles::FAULT_HEALED,
+    ] {
+        assert!(witnessed(&unknown, cell, witness), "{witness}");
+    }
+    let waits = |at: usize| {
+        move |r: &mut Report| r.degraded.restarts.incarnations[at].ending = Ending::Waits
+    };
+    assert!(!witnessed(
+        &altered(&unknown, &waits(bumped)),
+        cell,
+        hosts::RESTART_REFUSED
+    ));
+    assert!(!witnessed(
+        &altered(&unknown, &waits(rebumped)),
+        cell,
+        hosts::RESTART_REBUMPED
+    ));
+    // Every restart that ends at an unknown bump sent that bump after its Report #1: a second one inside the window
+    // with its record reads and no write, counted in the span and the whole run, leaves the witness unreached, and
+    // so does the real one logged with no Report.
+    let unbumped = altered(&unknown, &|r| {
+        let log = &mut r.degraded.restarts;
+        let mut second = log.incarnations[bumped].clone();
+        second.round += 1;
+        second.to = second.from;
+        second.sent.clear();
+        log.incarnations.insert(bumped + 1, second);
+        send_more(r, bumped + 1, volume, (3, 0));
+        send_more(r, bumped + 1, record, (2, 0));
+    });
+    assert_eq!(judged(&unbumped), Some(oracles::RESTART_BUMP));
+    assert!(!witnessed(&unbumped, cell, hosts::RESTART_REFUSED));
+    let unreported = altered(&unknown, &|r| {
+        r.degraded.restarts.incarnations[bumped].commands.clear()
+    });
+    assert_eq!(judged(&unreported), Some(oracles::RESTART_DEVICE));
+    assert!(!witnessed(&unreported, cell, hosts::RESTART_REFUSED));
+    // A restart that ended at its bump reached it, whatever store class its ending names: one logged inside the
+    // window with an unavailable bump, no request and no command fails the bump rule.
+    let unreached = altered(&unknown, &|r| {
+        let log = &mut r.degraded.restarts;
+        let mut second = log.incarnations[bumped].clone();
+        second.round += 1;
+        second.to = second.from;
+        second.sent.clear();
+        second.commands.clear();
+        second.ending = Ending::Refused {
+            check: Some(RecoveryCheck::Bump),
+            store: Some(StoreClass::Unavailable),
+            held: None,
+        };
+        log.incarnations.insert(bumped + 1, second);
+    });
+    assert_eq!(judged(&unreached), Some(oracles::RESTART_BUMP));
+    // The unknown bump is the incarnation that sent it: with the real restart logged as a wait and an incarnation
+    // with the unknown ending and no request in its place, no witness of the unknown bump is reached.
+    let unsent = altered(&unknown, &|r| {
+        let mut empty = r.degraded.restarts.incarnations[bumped].clone();
+        empty.sent.clear();
+        r.degraded.restarts.incarnations[bumped].ending = Ending::Waits;
+        r.degraded.restarts.incarnations.insert(bumped + 1, empty);
+    });
+    assert!(!witnessed(&unsent, cell, hosts::RESTART_REFUSED));
+    assert!(!witnessed(&unsent, cell, hosts::RESTART_REBUMPED));
+    let unbumped = altered(&unknown, &|r| {
+        r.degraded.restarts.incarnations[rebumped].from -= 1
+    });
+    assert!(!witnessed(&unbumped, cell, hosts::RESTART_REBUMPED));
+    let quiet = altered(&unknown, &|r| {
+        if let super::faults::Close::Healed { counts, after, .. } = &mut r.degraded.windows[0].close
+        {
+            *after = Some(counts.clone());
+        }
+    });
+    assert!(!witnessed(&quiet, cell, hosts::FIRST_RESTART_REQUEST));
+
+    let stale =
+        run_shared(&Config::restart(1, Cell::StaleCurrentRead)).expect("a run inside the limits");
+    let regressed = Ending::Unread {
+        store: StoreClass::Regression,
+    };
+    let at = incarnations(&stale)
+        .iter()
+        .position(|of| of.ending == regressed);
+    let at = at.expect("the regressed read");
+    assert_eq!(
+        records_sent(&stale, &incarnations(&stale)[at]),
+        [(1, 0), (1, 0)]
+    );
+    let reread = altered(&stale, &|r| send_more(r, at, volume, (1, 0)));
+    assert_eq!(judged(&reread), Some(oracles::RESTART_BOUND));
+    // The cell has no store window, so its bound reads the actor's whole-run counts.
+    assert!(stale.degraded.windows.is_empty());
+    let unlogged = altered(&stale, &|r| {
+        r.degraded.restarts.incarnations[at].sent.clear()
+    });
+    assert_eq!(judged(&unlogged), Some(oracles::RESTART_BOUND));
+    assert!(witnessed(
+        &stale,
+        Cell::StaleCurrentRead,
+        hosts::RESTART_REGRESSED
+    ));
+    assert!(!witnessed(
+        &unlogged,
+        Cell::StaleCurrentRead,
+        hosts::RESTART_REGRESSED
+    ));
+    // A role read that a regressed read ended sent both role reads: with its volume-record read out of the
+    // incarnation and of the whole-run counts, the witness reads unreached.
+    let half = altered(&stale, &|r| {
+        let of = &mut r.degraded.restarts.incarnations[at];
+        let read = Key::Volume(of.volume);
+        let row = of.sent.iter().position(|(key, _)| *key == read);
+        let (_, sent) = of.sent.remove(row.expect("the volume-record read"));
+        total(r, actor, read).reads -= sent.reads;
+    });
+    assert_eq!(judged(&half), None);
+    assert!(!witnessed(
+        &half,
+        Cell::StaleCurrentRead,
+        hosts::RESTART_REGRESSED
+    ));
+    let strayed = altered(&stale, &|r| total(r, actor, record).reads += 1);
+    assert_eq!(judged(&strayed), Some(oracles::RESTART_BOUND));
+    // The cell's script fires no store window: a report that holds one over the owner actor, the outage cell's, is
+    // another run's.
+    let windowed = altered(&stale, &|r| {
+        r.degraded.windows.push(outage.degraded.windows[0].clone())
+    });
+    assert_eq!(judged(&windowed), Some(oracles::RESTART_UNJUDGED));
+    // A store window at the owner's host index reaches its owner process too: the same window scoped to H3's index
+    // is as unscripted, in this cell and beside the latency cell's own window.
+    let hosted = |report: &Report| {
+        altered(report, &|r| {
+            let mut window = outage.degraded.windows[0].clone();
+            window.reach = super::faults::Reach::Listed(vec![hosts::FAULTED as u32]);
+            r.degraded.windows.push(window);
+        })
+    };
+    assert_eq!(judged(&hosted(&stale)), Some(oracles::RESTART_UNJUDGED));
+    assert_eq!(judged(&hosted(&latency)), Some(oracles::RESTART_UNJUDGED));
+    // The rerun that serves logged its arm's whole command sequence: with none, the shard's activation is a tenure
+    // no restart returned.
+    let uncommanded = altered(&stale, &|r| {
+        let rerun = r.degraded.restarts.incarnations.len() - 1;
+        r.degraded.restarts.incarnations[rerun].commands.clear()
+    });
+    assert_eq!(judged(&uncommanded), Some(oracles::RESTART_MINTED));
+    let uncounted = altered(&stale, &|r| r.degraded.restarts.totals.clear());
+    assert_eq!(judged(&uncounted), Some(oracles::RESTART_BOUND));
+    let serving = incarnations(&stale).len() - 1;
+    let paged = altered(&stale, &|r| {
+        send_more(r, serving, Key::Page(shard, pages - 1), (1, 0))
+    });
+    assert_eq!(judged(&paged), None);
+    // The whole-run counts are summed by actor and key: a second row of one key, ahead of the real one, counts.
+    let recounted = altered(&stale, &|r| {
+        let extra = crate::storage::store::sim::Sent {
+            reads: 1,
+            ..Default::default()
+        };
+        r.degraded
+            .restarts
+            .totals
+            .insert(0, ((actor, record), extra));
+    });
+    assert_eq!(judged(&recounted), Some(oracles::RESTART_BOUND));
+    let lost = run_shared(&Config::restart(1, Cell::LostWrite)).expect("a run inside the limits");
+    assert_eq!(own_at(&lost), [0], "the held restart");
+    // The lost-write cell's restart holds at its coverage fencing: a hold that names another check has no takeover
+    // that supersedes it.
+    assert!(witnessed(&lost, Cell::LostWrite, hosts::RESTART_SUPERSEDED));
+    let elsewhere = altered(&lost, &|r| {
+        let Ending::Refused { check, .. } = &mut r.degraded.restarts.incarnations[0].ending else {
+            unreachable!("a held restart");
+        };
+        assert_eq!(*check, Some(RecoveryCheck::Coverage));
+        *check = Some(RecoveryCheck::Preempt);
+    });
+    assert!(!witnessed(
+        &elsewhere,
+        Cell::LostWrite,
+        hosts::RESTART_SUPERSEDED
+    ));
+    for acquired in [Ending::Unopened, Ending::Discarded] {
+        let before = altered(&stale, &|r| {
+            let restarts = &mut r.degraded.restarts.incarnations;
+            let mut earlier = restarts[at].clone();
+            earlier.ending = acquired.clone();
+            restarts.insert(at, earlier);
+        });
+        assert_eq!(
+            judged(&before),
+            Some(oracles::RESTART_KILLED),
+            "{acquired:?}"
+        );
+        let bumped = altered(&lost, &|r| {
+            r.degraded.restarts.incarnations[0].ending = acquired.clone();
+        });
+        assert_eq!(
+            judged(&bumped),
+            Some(oracles::RESTART_KILLED),
+            "{acquired:?}"
+        );
+    }
+}
+
+/// Each clause of a takeover rule fails alone on a legal report altered to break it, beside the clauses
+/// `each_takeover_rule_fails_an_altered_report_and_each_witness_needs_its_event` alters. After a compare-and-swap
+/// that committed with an unknown reply, a next incarnation that runs as a takeover, one that logged no lineage
+/// preempt, and one whose tenure is not one attempt above the committed write each fail the unknown rule. A window
+/// cell with no store window fails the unjudged rule; a charge other than the latency of each request, with the
+/// bring-up waiting the whole charge, fails the latency rule; one more volume-record read of the takeover that
+/// serves and a request of the taker's actor outside every incarnation fail the bound of their span; in the
+/// committed cell, which has no store window, a refused takeover logged with no request and one more request of the
+/// taker's actor than its incarnations logged fail the bound over the whole run. The takeover that serves and the
+/// lineage restart hold the swap rule: the record at another attempt count at the run's return, no returned tenure
+/// or one that names another attempt, and a takeover with no write of the shard record each fail it. The judgment
+/// reads the taken shard through H5's own incarnations: the lineage restart or the serving takeover logged under
+/// another actor or another host fails the minted rule, as does a first activation of s2 at another attempt than its
+/// boot tenure's; a takeover logged with one page more than the shard record it read holds, with a read of the page
+/// at that record's count, fails the bound of its span; and the unknown compare-and-swap's witness reads unreached
+/// when the takeover with the unknown ending sent no write. Each witness reads unreached by its name when its event
+/// is removed: the lineage restart, the takeover after the heal, the bring-up that waited exactly its charge, and the
+/// closed first recovery window of the outage and latency cells.
+#[test]
+fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_without_its_event() {
+    use super::restarting::Takeover;
+    let actor = owner_actor(hosts::TAKER);
+    let shard = crate::net::ownership::Shard::new(TAKEN).expect("the taken shard");
+    let altered = |report: &Report, alter: &dyn Fn(&mut Report)| {
+        let mut report = report.clone();
+        alter(&mut report);
+        report
+    };
+    let witnessed = |report: &Report, cell: Takeover, witness: &'static str| {
+        let witnesses = oracles::takeover_witnesses(report, cell);
+        assert!(
+            witnesses.iter().any(|(_, name)| *name == witness),
+            "{witness}"
+        );
+        witnesses.contains(&(true, witness))
+    };
+    let first = |report: &Report| {
+        let incarnations = report.degraded.restarts.incarnations.iter();
+        let at = incarnations.clone().position(|of| of.shard == TAKEN);
+        at.expect("a takeover of the taken shard")
+    };
+    let cell = Takeover::Unknown { commit: true };
+    let committed = passing(&Config::takeover(1, cell));
+    let next = first(&committed) + 1;
+    let lineage = &incarnations(&committed)[next];
+    assert!(!lineage.takeover && lineage.commands.contains(&"lineage"));
+    let retried = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[next].takeover = true
+    });
+    assert_eq!(judged(&retried), Some(oracles::TAKEOVER_UNKNOWN));
+    let plain = |r: &mut Report| {
+        let commands = &mut r.degraded.restarts.incarnations[next].commands;
+        commands.retain(|command| *command != "lineage");
+    };
+    assert_eq!(
+        judged(&altered(&committed, &plain)),
+        Some(oracles::TAKEOVER_UNKNOWN)
+    );
+    // The next incarnation and the shard's activation name one tenure, two attempts above the committed write.
+    let above = altered(&committed, &|r| {
+        let ending = &mut r.degraded.restarts.incarnations[next].ending;
+        if let Ending::Tenure { tenure, .. } = ending {
+            tenure.a += 2;
+        }
+        let mut activations = r.evidence.activations.iter_mut();
+        let last = activations.rfind(|(of, ..)| *of == shard);
+        last.expect("the lineage restart's activation").1.a += 2;
+    });
+    assert_eq!(judged(&above), Some(oracles::TAKEOVER_UNKNOWN));
+    assert!(witnessed(&committed, cell, hosts::TAKEOVER_LINEAGE));
+    assert!(!witnessed(
+        &altered(&committed, &plain),
+        cell,
+        hosts::TAKEOVER_LINEAGE
+    ));
+    let waiting = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[next].ending = Ending::Waits;
+    });
+    assert!(!witnessed(&waiting, cell, hosts::TAKEOVER_LINEAGE));
+    // The cell has no store window, so its bound reads the taker's whole-run counts.
+    assert!(committed.degraded.windows.is_empty());
+    let refused = first(&committed);
+    // The takeover's unknown reply is of the compare-and-swap it sent: logged with no request, it fails the rule.
+    let unlogged = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[refused].sent.clear()
+    });
+    assert_eq!(judged(&unlogged), Some(oracles::TAKEOVER_UNKNOWN));
+    let strayed = altered(&committed, &|r| {
+        total(r, actor, Key::Shard(shard)).reads += 1
+    });
+    assert_eq!(judged(&strayed), Some(oracles::TAKEOVER_BOUND));
+    // Every takeover whose compare-and-swap's reply was unknown has its next incarnation: a second such takeover,
+    // logged after the lineage restart at the record that restart left and counted in the whole-run counts, has
+    // none.
+    let again = altered(&committed, &|r| {
+        let log = &mut r.degraded.restarts;
+        let mut second = log.incarnations[refused].clone();
+        let lineage = &log.incarnations[next];
+        (second.round, second.from, second.to) = (lineage.round + 4, lineage.to, lineage.to);
+        let sent = second.sent.clone();
+        log.incarnations.push(second);
+        for (key, sent) in sent {
+            let sum = total(r, actor, key);
+            (sum.reads, sum.writes) = (sum.reads + sent.reads, sum.writes + sent.writes);
+        }
+    });
+    assert_eq!(judged(&again), Some(oracles::TAKEOVER_UNKNOWN));
+    // An unknown reply is the reply of a compare-and-swap the takeover sent: a second such takeover logged with no
+    // request, followed by a copy of the lineage restart counted in the whole-run counts, fails the rule.
+    let empty = altered(&committed, &|r| {
+        let log = &mut r.degraded.restarts;
+        let (mut second, mut copy) = (
+            log.incarnations[refused].clone(),
+            log.incarnations[next].clone(),
+        );
+        second.sent.clear();
+        (second.round, copy.round) = (copy.round + 4, copy.round + 5);
+        let sent = copy.sent.clone();
+        log.incarnations.extend([second, copy]);
+        for (key, sent) in sent {
+            let sum = total(r, actor, key);
+            (sum.reads, sum.writes) = (sum.reads + sent.reads, sum.writes + sent.writes);
+        }
+    });
+    assert_eq!(judged(&empty), Some(oracles::TAKEOVER_UNKNOWN));
+
+    // The judgment reads the incarnations in the order they ran: the lineage restart logged a round before the
+    // takeover ran first, so the shard's boot tenure is read at the record that restart read and is none the shard
+    // activated.
+    let earlier = altered(&committed, &|r| {
+        let log = &mut r.degraded.restarts;
+        log.incarnations[next].round = log.incarnations[refused].round - 1;
+    });
+    assert_eq!(judged(&earlier), Some(oracles::TAKEOVER_MINTED));
+    // The incarnation judged after an unknown compare-and-swap is the next one by round: with the lineage restart
+    // two rounds after the takeover, a standby wait with its two role reads, logged after that restart with the
+    // round between and counted in the whole-run counts, ran before it and continues nothing.
+    let between = altered(&committed, &|r| {
+        let log = &mut r.degraded.restarts;
+        let after = log.incarnations[refused].round;
+        log.incarnations[next].round = after + 2;
+        let mut wait = log.incarnations[next].clone();
+        wait.round = after + 1;
+        (wait.to, wait.returned, wait.standby) = (wait.from, None, None);
+        wait.commands.clear();
+        wait.ending = Ending::Waits;
+        let read = crate::storage::store::sim::Sent {
+            reads: 1,
+            ..Default::default()
+        };
+        let keys = [Key::Volume(wait.volume), Key::Shard(shard)];
+        wait.sent = keys.map(|key| (key, read)).to_vec();
+        log.incarnations.push(wait);
+        for key in keys {
+            total(r, actor, key).reads += 1;
+        }
+    });
+    assert_eq!(judged(&between), Some(oracles::TAKEOVER_UNKNOWN));
+    // The lineage restart's bump holds the swap rule: the record one attempt above at its return, and a returned
+    // tenure that names that attempt.
+    let moved = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[next].to += 1
+    });
+    assert_eq!(judged(&moved), Some(oracles::TAKEOVER_SWAP));
+    let unreturned = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[next].returned = None
+    });
+    assert_eq!(judged(&unreturned), Some(oracles::TAKEOVER_SWAP));
+    // The judgment reads the taken shard through H5's own incarnations: the lineage restart under another actor or
+    // another host is no incarnation of the successor, so the tenure it served has none that returned it.
+    let foreign = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[next].actor = owner_actor(0)
+    });
+    assert_eq!(judged(&foreign), Some(oracles::TAKEOVER_MINTED));
+    let elsewhere = altered(&committed, &|r| {
+        r.degraded.restarts.incarnations[next].host += 1
+    });
+    assert_eq!(judged(&elsewhere), Some(oracles::TAKEOVER_MINTED));
+
+    // The first activation of the taken shard is its boot tenure, the tenure of the record the takeover read.
+    let unbooted = altered(&committed, &|r| {
+        let mut rows = r.evidence.activations.iter_mut();
+        let boot = rows.find(|(of, ..)| *of == shard);
+        boot.expect("the boot tenure").1.a += 2;
+    });
+    assert_eq!(judged(&unbooted), Some(oracles::TAKEOVER_MINTED));
+    // The unknown compare-and-swap is the takeover that sent it: with the real takeover logged as a wait and a
+    // takeover with the unknown ending and no request in its place, its witness is unreached.
+    let unsent = altered(&committed, &|r| {
+        let mut empty = r.degraded.restarts.incarnations[refused].clone();
+        empty.sent.clear();
+        r.degraded.restarts.incarnations[refused].ending = Ending::Waits;
+        r.degraded.restarts.incarnations.insert(refused + 1, empty);
+    });
+    assert!(!witnessed(&unsent, cell, hosts::UNKNOWN_TAKEOVER_CAS));
+
+    let outage = passing(&Config::takeover(1, Takeover::Outage));
+    let volume = Key::Volume(outage.shards[hosts::TAKEN].placement.volume);
+    let unwindowed = altered(&outage, &|r| r.degraded.windows.clear());
+    assert_eq!(judged(&unwindowed), Some(oracles::TAKEOVER_UNJUDGED));
+    // The unknown cell's script fires no store window: a report that holds one over the taker's owner actor, the
+    // outage cell's, is another run's.
+    let windows = outage.degraded.windows.iter();
+    let over = windows.clone().find(|window| window.reach.holds(actor));
+    let over = over.expect("the outage cell's window");
+    let windowed = altered(&committed, &|r| r.degraded.windows.push(over.clone()));
+    assert_eq!(judged(&windowed), Some(oracles::TAKEOVER_UNJUDGED));
+    // A store window at the taker's host index reaches its owner process too: the same window scoped to H5's index
+    // is as unscripted, in this cell and beside the outage cell's own window.
+    let hosted = |report: &Report| {
+        altered(report, &|r| {
+            let mut window = over.clone();
+            window.reach = super::faults::Reach::Listed(vec![hosts::TAKER as u32]);
+            r.degraded.windows.push(window);
+        })
+    };
+    assert_eq!(
+        judged(&hosted(&committed)),
+        Some(oracles::TAKEOVER_UNJUDGED)
+    );
+    assert_eq!(judged(&hosted(&outage)), Some(oracles::TAKEOVER_UNJUDGED));
+    let last = incarnations(&outage).len() - 1;
+    assert!(incarnations(&outage)[last].takeover && incarnations(&outage)[last].shard == TAKEN);
+    // The takeover that serves holds the swap rule: one compare-and-swap, the record one attempt above at its
+    // return, and a returned tenure and a served tenure that name that attempt.
+    let taker = incarnations(&outage)[last].clone();
+    let swapped = taker.returned.expect("the returned tenure's target");
+    assert_eq!(
+        (taker.to, swapped.attempts),
+        (taker.from + 1, taker.from + 1)
+    );
+    assert_eq!(taker.host, outage.shards[hosts::TAKEN].standby.get());
+    let swap = |alter: &dyn Fn(&mut Incarnation)| {
+        judged(&altered(&outage, &|r| {
+            alter(&mut r.degraded.restarts.incarnations[last])
+        }))
+    };
+    assert_eq!(swap(&|of| of.to -= 1), Some(oracles::TAKEOVER_SWAP));
+    assert_eq!(swap(&|of| of.to += 1), Some(oracles::TAKEOVER_SWAP));
+    assert_eq!(swap(&|of| of.returned = None), Some(oracles::TAKEOVER_SWAP));
+    let misnamed = |of: &mut Incarnation| {
+        let returned = of.returned.as_mut().expect("the returned tenure's target");
+        returned.attempts += 1;
+    };
+    assert_eq!(swap(&misnamed), Some(oracles::TAKEOVER_SWAP));
+    let other = outage.shards[hosts::TAKEN].owner;
+    let retargeted = |of: &mut Incarnation| {
+        let returned = of.returned.as_mut().expect("the returned tenure's target");
+        returned.owner = other;
+    };
+    assert_eq!(swap(&retargeted), Some(oracles::TAKEOVER_SWAP));
+    let regenerated = |of: &mut Incarnation| {
+        let returned = of.returned.as_mut().expect("the returned tenure's target");
+        let next = crate::net::ownership::ShardGeneration::new(returned.generation.get() + 1);
+        returned.generation = next.expect("a generation");
+    };
+    assert_eq!(swap(&regenerated), Some(oracles::TAKEOVER_SWAP));
+    let unwritten = |of: &mut Incarnation| {
+        let record = Key::Shard(shard);
+        let row = of.sent.iter_mut().find(|(key, _)| *key == record);
+        row.expect("the compare-and-swap").1.writes = 0;
+    };
+    assert_eq!(swap(&unwritten), Some(oracles::TAKEOVER_SWAP));
+    // A takeover that acquired a tenure read its volume record and its shard record before its one write.
+    let unread = altered(&outage, &|r| drop_reads(r, last));
+    assert_eq!(judged(&unread), Some(oracles::TAKEOVER_SWAP));
+    // A takeover that serves logged the lineage arm's whole command sequence: with no reservation command, or with
+    // no lineage preempt, its tenure is none a takeover returned.
+    let silent = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].commands.clear()
+    });
+    assert_eq!(judged(&silent), Some(oracles::TAKEOVER_MINTED));
+    let unpreempted = altered(&outage, &|r| {
+        let commands = &mut r.degraded.restarts.incarnations[last].commands;
+        commands.retain(|command| *command != "lineage");
+    });
+    assert_eq!(judged(&unpreempted), Some(oracles::TAKEOVER_MINTED));
+    let unregistered = altered(&outage, &|r| {
+        let commands = &mut r.degraded.restarts.incarnations[last].commands;
+        commands.retain(|command| *command != "register");
+    });
+    assert_eq!(judged(&unregistered), Some(oracles::TAKEOVER_MINTED));
+    // A takeover that serves sent its arm's record reads whole: with one read of its volume record fewer, in its
+    // log and in the counts, its tenure is none a takeover returned.
+    let short = altered(&outage, &|r| send_fewer(r, last, volume));
+    assert_eq!(judged(&short), Some(oracles::TAKEOVER_MINTED));
+    // The takeover after the heal recovers the shard when the shard activated the tenure it returned.
+    let unactivated = altered(&outage, &|r| {
+        let rows = &mut r.evidence.activations;
+        let at = rows.iter().rposition(|(of, ..)| *of == shard);
+        rows.remove(at.expect("the takeover's activation"));
+    });
+    assert_eq!(judged(&unactivated), Some(oracles::TAKEOVER_UNRECOVERED));
+    assert!(!witnessed(
+        &unactivated,
+        Takeover::Outage,
+        hosts::TAKEOVER_AFTER_HEAL
+    ));
+    // The outage refuses every takeover inside it: one of them logged and counted with no request leaves the
+    // witness unreached, whatever the others sent.
+    let refused: Vec<usize> = (0..last)
+        .filter(|&at| incarnations(&outage)[at].shard == TAKEN)
+        .collect();
+    assert!(refused.len() >= 2, "{refused:?}");
+    assert!(witnessed(
+        &outage,
+        Takeover::Outage,
+        hosts::TAKEOVER_REFUSED
+    ));
+    let quiet = altered(&outage, &|r| drop_reads(r, refused[1]));
+    assert_eq!(judged(&quiet), None);
+    assert!(!witnessed(
+        &quiet,
+        Takeover::Outage,
+        hosts::TAKEOVER_REFUSED
+    ));
+    // The agent delivers the witness each period for the whole outage: a report that keeps the first refused
+    // takeover alone, with the others out of the log and of the counts, leaves the witness unreached.
+    let once = altered(&outage, &|r| keep_first(r, &refused));
+    assert_eq!(judged(&once), None);
+    assert!(!witnessed(&once, Takeover::Outage, hosts::TAKEOVER_REFUSED));
+    // The attempts are a period apart: the same takeovers all logged in the first one's round leave the witness
+    // unreached.
+    let bunched = altered(&outage, &|r| {
+        let round = r.degraded.restarts.incarnations[refused[0]].round;
+        for &at in &refused {
+            r.degraded.restarts.incarnations[at].round = round;
+        }
+    });
+    assert_eq!(judged(&bunched), None);
+    assert!(!witnessed(
+        &bunched,
+        Takeover::Outage,
+        hosts::TAKEOVER_REFUSED
+    ));
+    // The takeover judged after the heal is the first by round: a refused takeover with no request, logged after
+    // the serving one with the heal's round, ran first and recovered nothing.
+    let windows = outage.degraded.windows.iter();
+    let window = windows.clone().find(|window| window.reach.holds(actor));
+    let healed = window.and_then(|window| window.healed()).expect("a heal");
+    let first_after = altered(&outage, &|r| {
+        let log = &mut r.degraded.restarts;
+        let mut empty = log.incarnations[refused[0]].clone();
+        empty.round = healed;
+        empty.sent.clear();
+        log.incarnations.push(empty);
+    });
+    assert_eq!(judged(&first_after), Some(oracles::TAKEOVER_UNRECOVERED));
+    // The outage ends a takeover at its role read: the same attempts logged as ended at an unknown compare-and-swap
+    // leave the witness unreached.
+    let swapped_ending = altered(&outage, &|r| {
+        for &at in &refused {
+            r.degraded.restarts.incarnations[at].ending = Ending::Refused {
+                check: Some(RecoveryCheck::TakeOver),
+                store: Some(StoreClass::Unknown),
+                held: None,
+            };
+        }
+    });
+    assert!(!witnessed(
+        &swapped_ending,
+        Takeover::Outage,
+        hosts::TAKEOVER_REFUSED
+    ));
+    // The request in the first recovery window is the first takeover's after the heal: with that takeover past the
+    // window, a restart of the successor's process inside the window is no witness.
+    assert!(witnessed(
+        &outage,
+        Takeover::Outage,
+        hosts::FIRST_TAKEOVER_REQUEST
+    ));
+    let delayed = altered(&outage, &|r| delay(r, last));
+    assert_eq!(judged(&delayed), None);
+    assert!(!witnessed(
+        &delayed,
+        Takeover::Outage,
+        hosts::FIRST_TAKEOVER_REQUEST
+    ));
+    // An incarnation past the first recovery window holds the bound as one inside a span does: a standby wait
+    // logged there with nine reads of the shard record, counted in the whole-run counts, is over its two.
+    let past = altered(&outage, &|r| wait_later(r, last, Key::Shard(shard)));
+    assert_eq!(judged(&past), Some(oracles::TAKEOVER_BOUND));
+    // The takeover that serves, logged under another host, is no takeover of H5: the activation has no incarnation
+    // of the successor that returned it.
+    assert_eq!(swap(&|of| of.host += 1), Some(oracles::TAKEOVER_MINTED));
+    let over = altered(&outage, &|r| send_more(r, last, volume, (1, 0)));
+    assert_eq!(judged(&over), Some(oracles::TAKEOVER_HEAL_BOUND));
+    let pages = incarnations(&outage)[last].pages;
+    let repaged = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].pages += 1;
+        send_more(r, last, Key::Page(shard, pages), (1, 0));
+    });
+    assert_eq!(judged(&repaged), Some(oracles::TAKEOVER_HEAL_BOUND));
+    let outside = altered(&outage, &|r| stray(r, actor, Key::Shard(shard), false));
+    assert_eq!(judged(&outside), Some(oracles::TAKEOVER_BOUND));
+    let late = altered(&outage, &|r| stray(r, actor, Key::Shard(shard), true));
+    assert_eq!(judged(&late), Some(oracles::TAKEOVER_HEAL_BOUND));
+    for witness in [hosts::TAKEOVER_AFTER_HEAL, oracles::FAULT_HEALED] {
+        assert!(witnessed(&outage, Takeover::Outage, witness), "{witness}");
+    }
+    let unserved = altered(&outage, &|r| {
+        r.degraded.restarts.incarnations[last].ending = Ending::Waits
+    });
+    assert!(!witnessed(
+        &unserved,
+        Takeover::Outage,
+        hosts::TAKEOVER_AFTER_HEAL
+    ));
+    let unclosed = |r: &mut Report| {
+        if let super::faults::Close::Healed { after, .. } = &mut r.degraded.windows[0].close {
+            *after = None;
+        }
+    };
+    assert!(!witnessed(
+        &altered(&outage, &unclosed),
+        Takeover::Outage,
+        oracles::FAULT_HEALED
+    ));
+
+    let latency = passing(&Config::takeover(1, Takeover::Latency));
+    let taken = first(&latency);
+    let charge = |charge: u64, wait: u64| {
+        move |r: &mut Report| {
+            let ending = &mut r.degraded.restarts.incarnations[taken].ending;
+            if let Ending::Tenure {
+                charged, deferred, ..
+            } = ending
+            {
+                (*charged, *deferred) = (*charged + charge, *deferred + wait);
+            }
+        }
+    };
+    assert_eq!(
+        judged(&altered(&latency, &charge(1, 1))),
+        Some(oracles::TAKEOVER_LATENCY)
+    );
+    let waited = altered(&latency, &charge(0, 1));
+    assert_eq!(judged(&waited), None);
+    assert_eq!(unrun(&waited), Some(hosts::TAKEOVER_DEFERRED));
+    assert_eq!(unrun(&latency), None);
+    // The deferred bring-up is one of a tenure the shard activated.
+    let unactivated = altered(&latency, &|r| {
+        let rows = &mut r.evidence.activations;
+        let at = rows.iter().rposition(|(of, ..)| *of == shard);
+        rows.remove(at.expect("the takeover's activation"));
+    });
+    assert_eq!(judged(&unactivated), None);
+    assert!(!witnessed(
+        &unactivated,
+        Takeover::Latency,
+        hosts::TAKEOVER_DEFERRED
+    ));
+    // The deferred bring-up is of a takeover inside the latency window: the same takeover logged past the window
+    // and its first recovery window, with its requests out of the window's counts, is no witness.
+    let later = altered(&latency, &|r| {
+        let window = r
+            .degraded
+            .windows
+            .iter()
+            .find(|window| window.reach.holds(actor));
+        let round = window.and_then(|window| window.healed()).expect("a heal") + 8;
+        move_past(r, taken, round)
+    });
+    assert_eq!(judged(&later), None);
+    assert!(!witnessed(
+        &later,
+        Takeover::Latency,
+        hosts::TAKEOVER_DEFERRED
+    ));
+    // The cell's window is the fault its script names: a window of an outage, or of another latency, is another
+    // run's.
+    use super::faults::Action;
+    for action in [Action::Outage, Action::Latency(1)] {
+        let other = altered(&latency, &|r| {
+            let mut windows = r.degraded.windows.iter_mut();
+            let window = windows.find(|window| window.reach.holds(actor));
+            window.expect("the takeover cell's window").action = action.clone();
+        });
+        assert_eq!(judged(&other), Some(oracles::TAKEOVER_UNJUDGED));
+    }
+    // The cell's script fires one window over the taker's owner actor: a second one, of an outage or of the cell's
+    // own fault, is another run's.
+    for action in [Action::Outage, Action::Latency(LATENCY_ROUNDS)] {
+        let twice = altered(&latency, &|r| {
+            let windows = r.degraded.windows.iter();
+            let first = windows.clone().find(|window| window.reach.holds(actor));
+            let mut second = first.expect("the takeover cell's window").clone();
+            second.action = action.clone();
+            r.degraded.windows.push(second);
+        });
+        assert_eq!(judged(&twice), Some(oracles::TAKEOVER_UNJUDGED));
+    }
+    // The witness is the takeover's own deferred bring-up: the same incarnation logged as a restart reaches none.
+    let restarted = altered(&latency, &|r| {
+        let all = r.degraded.restarts.incarnations.iter_mut();
+        all.filter(|of| of.shard == TAKEN)
+            .for_each(|of| of.takeover = false);
+    });
+    assert!(!witnessed(
+        &restarted,
+        Takeover::Latency,
+        hosts::TAKEOVER_DEFERRED
+    ));
+    assert!(witnessed(
+        &latency,
+        Takeover::Latency,
+        oracles::FAULT_HEALED
+    ));
+    assert!(!witnessed(
+        &altered(&latency, &unclosed),
+        Takeover::Latency,
+        oracles::FAULT_HEALED
+    ));
+}

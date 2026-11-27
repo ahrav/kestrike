@@ -230,6 +230,21 @@ fn scenarios() -> Vec<(String, Config)> {
     all.extend(
         (ReplaceCell::all().into_iter()).map(|cell| (cell.name(), Config::replace(1, cell))),
     );
+    // The dependency-fault scenarios, which state no set.
+    let faulted: [(&str, Config); 7] = [
+        ("plane-outage", Config::plane_outage(1)),
+        ("store-outage", Config::store_outage(1)),
+        ("store-latency", Config::store_latency(1)),
+        ("enroll-outage", Config::enroll_outage(1)),
+        ("serving-outage", Config::serving_outage(1)),
+        ("serving-latency", Config::serving_latency(1)),
+        ("serving-unknown", Config::serving_unknown(1)),
+    ];
+    all.extend(faulted.map(|(name, config)| (name.to_owned(), config)));
+    let restarts = super::restarting::Cell::ALL.into_iter();
+    all.extend(restarts.map(|cell| (cell.name().to_owned(), Config::restart(1, cell))));
+    let takeovers = super::restarting::Takeover::ALL.into_iter();
+    all.extend(takeovers.map(|cell| (cell.name().to_owned(), Config::takeover(1, cell))));
     all
 }
 
@@ -331,7 +346,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (66, 1, 27));
+    assert_eq!((passed.len(), not_run, not_judged), (66, 1, 44));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";

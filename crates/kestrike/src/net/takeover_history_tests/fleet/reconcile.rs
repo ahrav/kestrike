@@ -181,6 +181,8 @@ pub(crate) struct ReconcilerActor {
     pub(crate) planned: usize,
     pub(crate) started: u64,
     pub(crate) held: Option<Survey>,
+    /// The round before which a latency charge defers the actor's next tick.
+    pub(crate) waits: u64,
 }
 
 impl ReconcilerActor {
@@ -197,6 +199,7 @@ impl ReconcilerActor {
             planned: 0,
             started: 0,
             held: None,
+            waits: 0,
         }
     }
 
@@ -581,15 +584,26 @@ impl Armed for Crashing {
 pub(crate) struct Effects<'a> {
     pub(crate) zone: &'a mut ZoneDouble,
     pub(crate) effects: Rc<RefCell<Effected>>,
+    /// Whether the zone's control plane is down.
+    pub(crate) down: bool,
+    /// The calls the outage failed.
+    pub(crate) refused: u32,
 }
 
 impl Effects<'_> {
+    /// Counts an attach, detach or create call of a live incarnation and returns the arm aimed at it, or `None` for
+    /// a call that fails unknown: every call of a dead incarnation, and every call while the control plane is down,
+    /// which counts as refused and leaves the arm aimed.
     fn call(&mut self, attaching: Option<VolumeId>) -> Option<Option<Arm>> {
         let mut effects = self.effects.borrow_mut();
         if effects.dead {
             return None;
         }
         effects.calls += 1;
+        if self.down {
+            self.refused += 1;
+            return None;
+        }
         match (effects.aim, attaching) {
             (Some((Aim::Attach(at), arm)), Some(volume)) if at == volume => {
                 effects.aim = None;
@@ -779,9 +793,9 @@ impl Fleet<'_> {
             .reconcilers
             .iter()
             .filter(|actor| actor.status == Status::Running);
-        running
-            .into_iter()
-            .all(|actor| actor.zone_loop.is_some() && actor.planned == 0)
+        running.into_iter().all(|actor| {
+            actor.zone_loop.is_some() && actor.planned == 0 && self.round >= actor.waits
+        })
     }
 
     pub(super) fn booted_all(&self) -> bool {
@@ -865,7 +879,7 @@ impl Fleet<'_> {
         }
     }
 
-    fn recon_store(&self, r: usize) -> ReconStore {
+    pub(super) fn recon_store(&self, r: usize) -> ReconStore {
         let actor = &self.reconcilers[r];
         Faulted {
             inner: AsReconciler(Crashing {
@@ -950,7 +964,10 @@ impl Fleet<'_> {
     fn open_loop(&self, r: usize) -> Loop {
         let actor = &self.reconcilers[r];
         let shards = self.zone_cells(actor.zone).len();
-        let config = zone_config(actor.zone, shards, actor.cap);
+        let mut config = zone_config(actor.zone, shards, actor.cap);
+        if self.config.scenario == Scenario::EnrollOutage {
+            config.enroll_stuck_us = super::degraded::STUCK_ENROLL_ROUNDS * ROUND_US;
+        }
         let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
         let bounds: ZoneBounds = bounds.expect("the fleet's zone configuration");
         ZoneLoop::new(self.recon_client(r), bounds)
@@ -1144,6 +1161,9 @@ impl Fleet<'_> {
         let mut ready: Vec<usize> = (0..self.reconcilers.len())
             .filter(|&r| self.reconcilers[r].status == Status::Running)
             .collect();
+        let running = ready.len();
+        ready.retain(|&r| !self.deferred(r));
+        let waited = ready.is_empty() && running > 0;
         let mut order = Vec::new();
         while ready.len() > 1 {
             let values: Vec<u64> = ready.iter().map(|&r| r as u64).collect();
@@ -1172,32 +1192,42 @@ impl Fleet<'_> {
         for r in order {
             self.reconcilers[r].ran = round;
             self.recon.calls += 1;
+            let before = self.tick_start(r);
             self.actuate_held(r);
-            surveyed.push((r, self.survey_turn(r)));
+            surveyed.push((r, self.survey_turn(r), before));
         }
         // The race runs reconciler 1's actuation inside reconciler 0's census read, so on a round it can fall due
         // reconciler 0 actuates first; reconciler 1's own survey of the round is then superseded.
         let racing = self.config.scenario == Scenario::Racing && !self.recon.raced;
-        if racing && let Some(at) = surveyed.iter().position(|(r, _)| *r == 0) {
+        if racing && let Some(at) = surveyed.iter().position(|(r, ..)| *r == 0) {
             let first = surveyed.remove(at);
             surveyed.insert(0, first);
         }
-        for (r, survey) in surveyed {
+        for (r, survey, before) in surveyed {
             if self.reconcilers[r].status != Status::Running {
+                self.ticked(r, before, None);
                 continue;
             }
             if self.hold(r, &survey) {
                 self.reconcilers[r].held = Some(survey);
+                self.ticked(r, before, None);
                 continue;
             }
+            let steps = survey.plan.steps.clone();
+            self.plant_storm(r);
             self.actuate_turn(r, survey);
             self.check_census(r);
+            self.ticked(r, before, Some(&steps));
         }
         self.unnamed_waits();
+        self.charge_latency();
         self.provided();
         let breaks: usize = self.zones.iter().map(|double| double.breaks.len()).sum();
         self.recon.unordered = breaks as u32;
-        self.recon.tick_after_settle();
+        // A round on which every running loop waited out a latency charge is no tick of the fixpoint count.
+        if !waited {
+            self.recon.tick_after_settle();
+        }
         self.plant_settled_write();
         let paused = self.hosts.iter().any(|host| host.up == Up::Paused);
         self.recon.paused_ticks += u32::from(paused);
@@ -1283,6 +1313,7 @@ impl Fleet<'_> {
         (self.sealers).seal(r, &tick.part, now, &mut self.alarms);
         self.count_past_target(&tick.part);
         let mut survey = tick.survey;
+        self.plant_listings(zone);
         self.plant_survey(&mut survey);
         survey
     }
@@ -1326,15 +1357,26 @@ impl Fleet<'_> {
             keys.iter().map(|key| store.commit_count(key)).sum()
         };
         let committed = total(self);
-        let outcomes = {
+        let down = self.plane_down(zone);
+        let planted = self.outage_call(zone);
+        let (outcomes, refused) = {
             let (actors, zones) = (&mut self.reconcilers, &mut self.zones);
             let zone_loop = actors[r].zone_loop.as_mut().expect("an open loop");
             let mut calls = Effects {
                 zone: &mut zones[at],
                 effects: effects.clone(),
+                down,
+                refused: 0,
             };
-            zone_loop.actuate(&gate, &survey, now, &mut calls)
+            if let Some((volume, instance)) = planted {
+                let _ = calls.attach(volume, instance);
+            }
+            let outcomes = zone_loop.actuate(&gate, &survey, now, &mut calls);
+            (outcomes, calls.refused)
         };
+        self.planted |= planted.is_some();
+        let complete = survey.status.complete;
+        self.plane_tick(zone, refused, (complete.instances, complete.volumes));
         let outcomes = match outcomes {
             Ok(outcomes) => outcomes,
             Err(Discard::Superseded) if self.superseded == Some(r) => Vec::new(),

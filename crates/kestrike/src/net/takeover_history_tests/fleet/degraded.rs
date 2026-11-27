@@ -1,0 +1,1275 @@
+//! Dependency faults of the fleet world: a zone's control-plane outage and the store faults of one actor or of
+//! all, each a window between its firing and its heal. [`DegradedLog`] holds each control-plane window's zone-double
+//! requests ([`Plane`]), the store windows' per-actor counts (`faults::Window`) and each reconciler tick's requests
+//! ([`Tick`]), and `oracles::degraded` judges each window three ways: the contract the fault keeps, the requests
+//! its actors sent while it lasted and after its heal, and the fleet's recovery once it healed. A store window's
+//! requests are bounded during the fault and in the first recovery window after the heal; a control-plane window's
+//! listings are bounded during the outage, and its first recovery window is recorded to show that it closed.
+//!
+//! While a zone's control plane is down its zone double fails every instance, volume and attachment listing, and
+//! the loops' attach, detach and create calls fail unknown before they reach the double. The store and the hosts'
+//! reports stay up, so a standby the volume record already enrolls takes a lost shard over. The loop, which confirms
+//! a host's loss from the instance listing, names `LossUnconfirmed` for the needs a loss leaves and repairs them
+//! after the heal.
+//!
+//! A latency window charges each request of its actor rounds, and the fleet defers a reconciler's next tick by the
+//! rounds its last tick was charged. The charge lands between ticks: the tick that sent the requests surveys and
+//! actuates in one round, so the loop's own clock sees no slow reply. A host's charge defers nothing.
+//!
+//! A store window over the serving duties' actors faults every tenure's own store lane while the owners serve the
+//! phase [`ServingLog`] records: GETs, a FILL and two held INVALIDATEs a shard. A latency charge on a duty actor
+//! defers that tenure's next duty turn, while its owner still polls and serves; an unknown-reply window gives each
+//! write of its actors a reply that does not say whether it committed. `oracles::degraded` judges the owners by their
+//! contract, by the requests of the fault (one record view, one coverage read and one coverage write a view period,
+//! which under latency bounds the coverage requests in total and by one of a kind a round), by one request a record
+//! in the first recovery window of one view period, and by the release of the held INVALIDATEs after the heal.
+//!
+//! In the stuck-enrollment scenario a store outage of one host, the replacement standby the loop attaches, stops each
+//! period of that host's enrollment wait at its first request. The attach stays live with no enrolled pair, the loop
+//! ends it after `enroll_stuck_us`, requests the detach of the host's instance and plans the release of the entry.
+//! `oracles::degraded` bounds the host's requests by the ticks of its outage.
+//!
+//! Invariant: an attach, detach or create reaches a zone double only while its control plane is up.
+
+use std::collections::BTreeSet;
+
+use crate::failover::records::VolumeId;
+use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::tests::world::Event;
+use crate::storage::store::sim::{Counts, Sent};
+use crate::storage::store::{Key, Store};
+
+use super::faults::{Action, Close, Episode, RECOVERY_ROUNDS, Trigger, Window};
+use super::{Fleet, Plant};
+
+/// The rounds a dependency fault of a fault scenario lasts before its heal.
+pub(crate) const FAULT_ROUNDS: u64 = 40;
+/// The rounds the control-plane outage of the plane-outage scenario lasts. H0 crashes inside the outage, H3 takes
+/// its first two shards over, and the fleet's host loop sweeps those two recoveries, which turns the fleet and
+/// steps no episode: on root 1 the outage fires at round 33 and the sweeps end at round 120. The outage lasts past
+/// them, so its heal runs in its scripted round and the run's tail, which counts from that round, covers the
+/// ticks in which the zone's loop confirms the two losses again and repairs them.
+pub(crate) const PLANE_ROUNDS: u64 = 100;
+/// The rounds a latency window charges each request.
+pub(crate) const LATENCY_ROUNDS: u64 = 3;
+/// The extra census reads or listings a request-storm or heal-burst plant adds to each of its actor's turns.
+pub(crate) const STORM: u64 = 2;
+
+/// Census slots as shard and host.
+pub(crate) type Slots = Vec<(u32, u64)>;
+
+/// What a control-plane window reads at its firing and again when it closes: the takeovers that had returned a
+/// session, the zone's census slots, each shard's owner, and the provider's call count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) taken: u32,
+    pub(crate) census: Slots,
+    pub(crate) owners: Vec<(u32, u64)>,
+    pub(crate) creates: usize,
+}
+
+/// One control-plane outage of a zone, in rounds since the hosts started. `during` holds the zone double's requests
+/// from the firing to the heal, or to the end of the run for an outage that never healed, and `first` those of the
+/// [`RECOVERY_ROUNDS`] rounds from the heal, once they passed; `ticks` counts the loop ticks of the zone while the
+/// plane was down, `refused` the attach, detach and create calls the outage failed, `enrolls` the volumes whose
+/// attachments a host's enrollment check listed, and `complete` whether each tick's status read its instance and
+/// its volume listing complete. `at_close` is the reading at the heal, or at the end of the run for an outage that
+/// never healed, and `None` while the plane is down and the run lasts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Plane {
+    pub(crate) zone: u16,
+    pub(crate) fired: u64,
+    pub(crate) healed: Option<u64>,
+    pub(crate) during: Vec<Event>,
+    pub(crate) first: Option<Vec<Event>>,
+    pub(crate) ticks: u32,
+    pub(crate) refused: u32,
+    pub(crate) enrolls: Vec<VolumeId>,
+    pub(crate) complete: Vec<(bool, bool)>,
+    pub(crate) at_fire: Reading,
+    pub(crate) at_close: Option<Reading>,
+    from: usize,
+    to: Option<usize>,
+}
+
+/// The kind of a plan step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Reserve,
+    RecordAttach,
+    Attach,
+    Designate,
+    Release,
+    End,
+    Detach,
+    ReleaseAttach,
+    Replace,
+}
+
+impl Kind {
+    fn of(step: &Step) -> Self {
+        match step {
+            Step::Reserve { .. } => Self::Reserve,
+            Step::RecordAttach { .. } => Self::RecordAttach,
+            Step::Attach { .. } => Self::Attach,
+            Step::Designate { .. } => Self::Designate,
+            Step::Release { .. } => Self::Release,
+            Step::End { .. } => Self::End,
+            Step::Detach { .. } => Self::Detach,
+            Step::ReleaseAttach { .. } => Self::ReleaseAttach,
+            Step::Replace { .. } => Self::Replace,
+        }
+    }
+
+    /// Whether the step asks the control plane to change an attachment or the provider to create a volume.
+    pub(crate) fn calls(self) -> bool {
+        matches!(self, Self::Attach | Self::Detach | Self::Replace)
+    }
+
+    /// The reads and writes a step of this kind sends on its zone's census and on its shard's record, volume record,
+    /// receipt and coverage page 0 when every request succeeds, each read and write one distinct operation of the
+    /// step's `Reconciler` call: `Reserve` and `Release` read the census, the shard record and the volume record and
+    /// write the census; `RecordAttach` reads the census for its slot, reads the volume record, the shard record and
+    /// the page to find the owner ready, reads all three again to record the attach, writes the volume record and
+    /// checks the tenure once more; `Attach` reads the shard record, the census and the volume record before its
+    /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
+    /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
+    /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
+    /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
+    /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, above 120 s
+    /// where a fleet round is 100 µs, so a `ReleaseAttach` step of a fleet run waits and sends none of its row.
+    fn footprint(self) -> Option<[(u64, u64); 5]> {
+        // In order: census, shard record, volume record, receipt, page 0.
+        Some(match self {
+            Self::Reserve | Self::Release => [(1, 1), (1, 0), (1, 0), (0, 0), (0, 0)],
+            Self::RecordAttach => [(1, 0), (3, 0), (2, 1), (0, 0), (3, 0)],
+            Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
+            Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
+            Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],
+            Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
+            Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
+            Self::Replace => return None,
+        })
+    }
+}
+
+/// One tick of a reconciler's loop in a run whose script holds a dependency fault: its round since the hosts
+/// started, the reconciler's actor id and zone, the zone's shards, each volume those shards' placements and records
+/// name with its shard, whether the tick actuated its survey, the kind and shard of each step of an actuated plan,
+/// and the requests the reconciler sent on each key from the survey's start to the actuation's end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tick {
+    pub(crate) round: u64,
+    pub(crate) actor: u32,
+    pub(crate) zone: u16,
+    pub(crate) shards: Vec<u32>,
+    pub(crate) volumes: Vec<(VolumeId, u32)>,
+    pub(crate) actuated: bool,
+    pub(crate) steps: Vec<(Kind, u32)>,
+    pub(crate) sent: Vec<(Key, Sent)>,
+}
+
+impl Tick {
+    /// The reads and writes the tick's intended operations send on `key`: one survey read of the zone's census and
+    /// of each of its shards' record, volume records and receipt, and the [`Kind::footprint`] of each step, on the
+    /// census for every step and on a shard's records for the steps of that shard. A key the tick's zone and shards
+    /// do not name allows nothing. `None` when the plan holds a step with no footprint.
+    pub(crate) fn allowed(&self, key: &Key) -> Option<(u64, u64)> {
+        let footprints: Option<Vec<_>> = (self.steps.iter())
+            .map(|(kind, shard)| Some((kind.footprint()?, *shard)))
+            .collect();
+        let footprints = footprints?;
+        let volume = |volume: &VolumeId| {
+            let named = self.volumes.iter().find(|(of, _)| of == volume);
+            named.map(|(_, shard)| *shard)
+        };
+        let (class, shard) = match key {
+            Key::Standbys(zone) if zone.0 == self.zone => (0, None),
+            Key::Shard(shard) => (1, Some(shard.get())),
+            Key::Volume(of) => (2, volume(of)),
+            Key::Replacement(shard) => (3, Some(shard.get())),
+            Key::Page(shard, 0) => (4, Some(shard.get())),
+            Key::Standbys(_) | Key::Page(..) => return Some((0, 0)),
+        };
+        let census = class == 0;
+        if !census && shard.is_none_or(|shard| !self.shards.contains(&shard)) {
+            return Some((0, 0));
+        }
+        let naming = footprints
+            .iter()
+            .filter(|(_, of)| census || shard == Some(*of));
+        let (reads, writes) = naming.fold((0u64, 0u64), |(reads, writes), (footprint, _)| {
+            (reads + footprint[class].0, writes + footprint[class].1)
+        });
+        Some((reads + u64::from(class != 4), writes))
+    }
+
+    /// The first key on which the tick sent more reads or writes than [`Tick::allowed`], with what it sent; `Err`
+    /// when the plan holds a step with no footprint.
+    pub(crate) fn over(&self) -> Result<Option<(Key, Sent)>, ()> {
+        for (key, sent) in &self.sent {
+            let (reads, writes) = self.allowed(key).ok_or(())?;
+            if sent.reads > reads || sent.writes > writes {
+                return Ok(Some((*key, *sent)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The phase of a store window a plant sends its requests in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Fault,
+    FirstRecovery,
+}
+
+/// The dependency faults of a run: each control-plane outage, each store window, each reconciler tick from the
+/// start of a run whose script holds a dependency fault, the reconciler ticks a latency charge deferred, the sum of
+/// the rounds latency charged reconcilers, for each zone's census the requests the store counted and those the
+/// actors' `Faulted` reaches passed on, the round since the hosts started at which the run ended, and the zones
+/// whose control plane is down as the log is read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DegradedLog {
+    pub(crate) planes: Vec<Plane>,
+    pub(crate) windows: Vec<Window>,
+    pub(crate) ticks: Vec<Tick>,
+    pub(crate) delayed: u32,
+    pub(crate) charged: u64,
+    pub(crate) census_requests: Vec<(u16, u64, u64)>,
+    pub(crate) end: u64,
+    pub(crate) down: BTreeSet<u16>,
+    /// The serving phase of an owner-fault scenario.
+    pub(crate) serving: ServingLog,
+    /// The owner-process incarnations of a restart or takeover cell.
+    pub(crate) restarts: super::restarting::RestartLog,
+}
+
+/// The rounds between two GETs of the serving phase to one shard.
+pub(crate) const GET_ROUNDS: u64 = 2;
+/// The rounds after the heal of the serving duties' store window through which the serving phase still sends GETs.
+pub(crate) const AFTER_HEAL_ROUNDS: u64 = 8;
+/// The rounds from a GET of the serving phase going out to its settling that a served GET stays within.
+pub(crate) const SETTLE_ROUNDS: u64 = 4;
+/// The record view periods from the heal within which the serving duties release every held INVALIDATE: the page
+/// job's hold for one period after an unknown or unavailable write, the next view, the write of the page whose
+/// condition the unknown commit moved and its rewrite, and one period for the phase of an owner's views against the
+/// heal's round. On root 1 owner 4's duties view at rounds 1, 4 and on to 37 while the other owners view at rounds
+/// 0, 3 and on to 39, and under unknown replies its release lands at round 52, twelve rounds after the heal.
+pub(crate) const RELEASE_PERIODS: u64 = 5;
+
+/// A point of an INVALIDATE of the serving phase, read without a store request: the round since the hosts started,
+/// the commits of the object's coverage page, the writes of that page whose reply was an acknowledged commit
+/// (`SimStore::replied`), the reads of that page the owner's duty actor sent, and what the page's committed versions
+/// show of the INVALIDATE's entry ([`carried`]): whether the last version covers it, the commit position of the last
+/// covering version whose write returned an acknowledged commit, and that of the last covering version whose write
+/// returned any other reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    pub(crate) round: u64,
+    pub(crate) commits: usize,
+    pub(crate) replied: usize,
+    pub(crate) reads: u64,
+    pub(crate) carries: bool,
+    pub(crate) acked: Option<usize>,
+    pub(crate) unacked: Option<usize>,
+}
+
+/// The fence a tenure writes on its coverage pages: its session, the value `Cell::settle_held` and
+/// `oracles::fence_commits` compute in place for their own reads of the page versions.
+pub(crate) fn fence_of(tenure: crate::oracle::Tenure) -> u64 {
+    (tenure.g << 32) | tenure.a
+}
+
+/// Whether the stored coverage page `value` covers `entry` for the tenure whose fence is `fence`: the value decodes,
+/// carries that fence, and is saturated or holds an entry of the key whose interval contains the entry's interval.
+/// `Cell::settle_held` reads the same versions for a tenure's close: it keeps saturation apart, since a saturated
+/// page excludes every key on it, and requires each stored page to decode.
+pub(crate) fn covers(
+    value: &[u8],
+    fence: u64,
+    entry: &crate::storage::page_coverage::Entry,
+) -> bool {
+    use crate::failover::records::{CoveragePage, Record};
+    let Ok(page) = CoveragePage::decode(value) else {
+        return false;
+    };
+    let (key, interval) = entry;
+    let holds = || {
+        let entries = crate::storage::page_coverage::decode_entries(&page.entries);
+        entries.is_some_and(|entries| {
+            entries.iter().any(|(of, stored)| {
+                of == key && stored.contains(interval.low()) && stored.contains(interval.high())
+            })
+        })
+    };
+    page.fence == fence && (page.saturated || holds())
+}
+
+/// What a coverage page's committed `versions`, oldest first, show of `entry` for the tenure whose fence is `fence`,
+/// given `acknowledged`, the commit positions whose write returned an acknowledged commit (`SimStore::acknowledged`):
+/// whether the last version covers the entry ([`covers`]), the position of the last covering version among
+/// `acknowledged`, and the position of the last covering version outside it. Positions count from one.
+pub(crate) fn carried(
+    versions: &[crate::storage::store::Item],
+    acknowledged: &[usize],
+    fence: u64,
+    entry: &crate::storage::page_coverage::Entry,
+) -> (bool, Option<usize>, Option<usize>) {
+    let covering: Vec<usize> = (versions.iter().enumerate())
+        .filter(|(_, item)| covers(&item.value, fence, entry))
+        .map(|(at, _)| at + 1)
+        .collect();
+    let last = covering.last().is_some_and(|&at| at == versions.len());
+    let acked = covering.iter().rfind(|at| acknowledged.contains(at));
+    let unacked = covering.iter().rfind(|at| !acknowledged.contains(at));
+    (last, acked.copied(), unacked.copied())
+}
+
+/// One INVALIDATE of the serving phase: its shard, tenure and object, the object's coverage page, its place in the
+/// run's order of holds, its marks at the hold, at the heal of the serving duties' store window and at the
+/// acknowledgment the duties adopted, and its place in the run's order of acknowledgments, `None` until each
+/// happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) shard: u32,
+    pub(crate) tenure: crate::oracle::Tenure,
+    pub(crate) n: u8,
+    pub(crate) page: Key,
+    pub(crate) order: u32,
+    pub(crate) held: Mark,
+    pub(crate) at_heal: Option<Mark>,
+    pub(crate) acknowledged: Option<Mark>,
+    pub(crate) released: Option<u32>,
+    /// The coverage pages' commits at the hold, which the admission log reads.
+    submitted: Vec<usize>,
+}
+
+impl Held {
+    /// The entry the INVALIDATE holds: the object's key over the interval every held INVALIDATE of the fleet covers.
+    pub(crate) fn entry(&self) -> crate::storage::page_coverage::Entry {
+        (
+            crate::storage::warm_sim::object_key(self.n),
+            super::super::interval(),
+        )
+    }
+
+    /// Whether `entry`, which the duties of `tenure` on shard `shard` acknowledged, is this INVALIDATE's own entry,
+    /// key and interval, under its shard and tenure.
+    pub(crate) fn answers(
+        &self,
+        (shard, tenure): (u32, crate::oracle::Tenure),
+        entry: &crate::storage::page_coverage::Entry,
+    ) -> bool {
+        self.shard == shard && self.tenure == tenure && self.entry() == *entry
+    }
+}
+
+/// A serving-phase GET requests object `n` in round `round`. `inside` records whether the serving duties' store
+/// window was open in that round, and `held` whether the phase asked for an object the shard holds an INVALIDATE of;
+/// the judgment classes the GET by its round and the window's (`oracles::sent_inside`) and by the hold records
+/// (`oracles::held_object`). `served` records
+/// whether the shard served the object's exact bytes, `missing` whether the owner answered Missing on an accepted
+/// route, and `settled` the round the GET settled in, `None` while it is in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Get {
+    pub(crate) shard: u32,
+    pub(crate) n: u8,
+    pub(crate) round: u64,
+    pub(crate) inside: bool,
+    pub(crate) held: bool,
+    pub(crate) served: Option<bool>,
+    pub(crate) missing: bool,
+    pub(crate) settled: Option<u64>,
+}
+
+/// The FILL a shard's serving tenure published at the firing of the serving duties' store window: its shard, the
+/// object it asked the tenure to fill, its round, and whether it published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fill {
+    pub(crate) shard: u32,
+    pub(crate) n: u8,
+    pub(crate) round: u64,
+    pub(crate) published: bool,
+}
+
+/// The object of the serving phase's FILL in a layout of `objects` checkpoint objects: two above them, one above
+/// the boot workload's FILL.
+pub(crate) fn serving_fill(objects: u8) -> u8 {
+    objects + 2
+}
+
+/// A shard's requests on its records as the store double counted them (`SimStore::requests`) and as the actors'
+/// `Faulted` reaches passed them on (`ActorFaults::passed`), at the firing of the serving duties' store window and
+/// at its close: the heal, or the end of the run for a window that never healed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShardCount {
+    pub(crate) shard: u32,
+    pub(crate) fired: (u64, u64),
+    pub(crate) closed: Option<(u64, u64)>,
+}
+
+/// The requests one serving-duty actor sent on one key in one round of the serving duties' store window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Requested {
+    pub(crate) round: u64,
+    pub(crate) actor: u32,
+    pub(crate) key: Key,
+    pub(crate) sent: Sent,
+}
+
+/// The serving phase of an owner-fault scenario (`hosts::Scenario::serving`). In the round the serving duties' store
+/// window fires, each shard's serving tenure holds two INVALIDATEs of objects on one coverage page, the one with
+/// the higher key first, and publishes a FILL; every [`GET_ROUNDS`] rounds while the window is open and for
+/// [`AFTER_HEAL_ROUNDS`] rounds after its heal, each shard with no such GET in flight is offered a GET of an object
+/// it holds, and inside the window every second such GET asks for a held object instead. `holds`, `gets`, `fills`
+/// and `store` log them, `deferred` counts the duty turns a latency charge held, and `charged` the rounds latency
+/// charged the duties. `sent` holds, for each round from the window's firing to its close, the requests each
+/// serving-duty actor sent on each key, in round order; a round's requests are the counts at the start of the next
+/// round less those at its own start, the instants the window's own counts are taken at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ServingLog {
+    pub(crate) holds: Vec<Held>,
+    pub(crate) gets: Vec<Get>,
+    pub(crate) fills: Vec<Fill>,
+    pub(crate) store: Vec<ShardCount>,
+    pub(crate) deferred: u32,
+    pub(crate) charged: u64,
+    pub(crate) sent: Vec<Requested>,
+    /// The duty turns a latency charge held, by the cell's serving-duty actor; `deferred` is their sum.
+    pub(crate) deferrals: std::collections::BTreeMap<u32, u32>,
+    /// The serving-duty actors' counts at the last sample, `None` before the first.
+    sampled: Option<Counts>,
+    /// The fleet round until which each cell's duties wait out a latency charge.
+    waits: std::collections::BTreeMap<usize, u64>,
+    started: bool,
+    released: u32,
+}
+
+impl ServingLog {
+    /// Takes `counts`, the serving-duty actors' request counts at the start of a round, as the next sample. With
+    /// `round`, the round before it when the window was open in that round, the requests each actor sent on each key
+    /// since the last sample are logged as that round's.
+    fn sample(&mut self, round: Option<u64>, counts: Counts) {
+        if let (Some(round), Some(before)) = (round, &self.sampled) {
+            for (&(actor, key), sent) in &counts {
+                let earlier = before.get(&(actor, key)).copied().unwrap_or_default();
+                let sent = sent.since(earlier);
+                if sent != Sent::default() {
+                    let requested = Requested {
+                        round,
+                        actor,
+                        key,
+                        sent,
+                    };
+                    self.sent.push(requested);
+                }
+            }
+        }
+        self.sampled = Some(counts);
+    }
+}
+
+/// The member whose store the stuck-enrollment scenario faults: H4, the host the loop of `small` reserves as the
+/// standby of [`STUCK_CELL`]'s shard once H5 is lost.
+pub(crate) const STUCK_HOST: usize = 4;
+/// H4 of `small`, the host of member [`STUCK_HOST`].
+pub(crate) const STUCK_HOST_ID: u64 = 1005;
+/// The cell whose replacement standby the stuck-enrollment scenario holds unenrolled: s4, owned by H2.
+pub(crate) const STUCK_CELL: usize = 4;
+/// [`STUCK_HOST`]'s store outage outlasts the scenario's enrollment deadline, [`STUCK_ENROLL_ROUNDS`] rounds from the
+/// first listing of its instance, and the detach request that follows the attach's end.
+pub(crate) const STUCK_ROUNDS: u64 = 140;
+/// The stuck-enrollment scenario's `enroll_stuck_us`, in rounds. The loop also ends a live, unenrolled entry whose
+/// last attach request is `attach_stuck_us` old. To isolate the enrollment rule, [`STUCK_HOST`]'s attach request
+/// must be younger than `attach_stuck_us` when the enrollment deadline expires.
+pub(crate) const STUCK_ENROLL_ROUNDS: u64 = 100;
+
+/// [`STUCK_CELL`]'s volume record holds a live attach of [`STUCK_HOST`] that enrolls no pair: the loop recorded the
+/// attach, and the host has yet to enroll.
+pub(super) fn attach_recorded(fleet: &Fleet<'_>) -> bool {
+    let host = fleet.topology.members[STUCK_HOST].host;
+    let volume = fleet.volume_now(STUCK_CELL);
+    volume.live(host).is_some() && volume.enrolled(host).is_none()
+}
+
+/// The episode of a fault scenario: `action` on `scope` from the first round every owner acknowledged its workload,
+/// healing [`FAULT_ROUNDS`] later.
+pub(super) fn window(scope: Vec<usize>, action: Action) -> Episode {
+    Episode {
+        trigger: Trigger::When(super::hosts::booted),
+        scope,
+        action,
+        heal: Some(FAULT_ROUNDS),
+    }
+}
+
+/// A host is down and the census slot of a shard whose record still names that host standby names a running host:
+/// the loop reserved the lost standby's replacement and has yet to designate it.
+pub(super) fn replacement_reserved(fleet: &Fleet<'_>) -> bool {
+    (0..fleet.cells.len()).any(|at| {
+        let record = fleet.record_now(at);
+        let lost = record.standby.filter(|&standby| fleet.lost(standby));
+        let census = fleet.census_now(fleet.zone_of(at));
+        let slot = census.and_then(|census| census.slot(record.shard).map(|entry| entry.host));
+        lost.is_some() && slot.is_some_and(|host| Some(host) != lost && !fleet.lost(host))
+    })
+}
+
+impl Fleet<'_> {
+    pub(super) fn plane_down(&self, zone: Zone) -> bool {
+        self.degraded.down.contains(&zone.0)
+    }
+
+    fn census_slots(&self, zone: Zone) -> Vec<(u32, u64)> {
+        let census = self.census_now(zone);
+        let cells = self.zone_cells(zone).into_iter();
+        let slot = |at: usize| {
+            let shard = self.cells[at].placement.shard;
+            let entry = census.as_ref()?.slot(shard)?;
+            Some((shard.get(), entry.host.get()))
+        };
+        cells.filter_map(slot).collect()
+    }
+
+    fn returned(&self) -> u32 {
+        let taken = self.log.takeovers.iter();
+        taken.filter(|attempt| attempt.refused.is_none()).count() as u32
+    }
+
+    fn events(&self, zone: Zone) -> Vec<Event> {
+        let double = self.zones.iter().find(|double| double.zone == zone);
+        double.map_or_else(Vec::new, |double| double.events())
+    }
+
+    fn reading(&self, zone: Zone) -> Reading {
+        let owner = |cell: usize| {
+            let record = self.record_now(cell);
+            (record.shard.get(), record.owner.get())
+        };
+        Reading {
+            taken: self.returned(),
+            census: self.census_slots(zone),
+            owners: self.zone_cells(zone).into_iter().map(owner).collect(),
+            creates: self.zone_provider_calls(zone),
+        }
+    }
+
+    /// Takes zone `zone`'s control plane down when `on` and brings it back otherwise.
+    pub(super) fn plane(&mut self, zone: u16, on: bool) {
+        let since = self.round - self.host_start;
+        let at = Zone(zone);
+        let logged = self.events(at).len();
+        let Some(double) = self.double(at) else {
+            unreachable!("`Faults::admit_planes` admits an outage of a zone with a double alone")
+        };
+        double.faults.instances = on;
+        double.faults.volumes = on;
+        double.faults.attachments = on;
+        let reading = self.reading(at);
+        if on {
+            self.degraded.down.insert(zone);
+            let plane = Plane {
+                zone,
+                fired: since,
+                healed: None,
+                during: Vec::new(),
+                first: None,
+                ticks: 0,
+                refused: 0,
+                enrolls: Vec::new(),
+                complete: Vec::new(),
+                at_fire: reading,
+                at_close: None,
+                from: logged,
+                to: None,
+            };
+            self.degraded.planes.push(plane);
+            return;
+        }
+        self.degraded.down.remove(&zone);
+        let events = self.events(at);
+        if let Some(plane) = self.plane_of(zone) {
+            plane.healed = Some(since);
+            plane.to = Some(logged);
+            plane.at_close = Some(reading);
+            plane.during = events[plane.from..logged].to_vec();
+        }
+    }
+
+    /// The control-plane window of `zone`, which has at most one.
+    fn plane_of(&mut self, zone: u16) -> Option<&mut Plane> {
+        let mut planes = self.degraded.planes.iter_mut();
+        planes.find(|plane| plane.zone == zone)
+    }
+
+    /// Counts a tick of zone `zone`'s loop while its control plane is down, the calls the outage failed, and whether
+    /// the tick's status read the instance and the volume listing complete.
+    pub(super) fn plane_tick(&mut self, zone: Zone, refused: u32, complete: (bool, bool)) {
+        if !self.plane_down(zone) {
+            return;
+        }
+        if let Some(plane) = self.plane_of(zone.0) {
+            plane.ticks += 1;
+            plane.refused += refused;
+            plane.complete.push(complete);
+        }
+    }
+
+    /// Counts a host's enrollment check that listed `volume`'s attachments while zone `zone`'s control plane is
+    /// down.
+    pub(super) fn plane_enroll(&mut self, zone: Zone, volume: VolumeId) {
+        if !self.plane_down(zone) {
+            return;
+        }
+        if let Some(plane) = self.plane_of(zone.0) {
+            plane.enrolls.push(volume);
+        }
+    }
+
+    /// Whether the run's script holds a store or control-plane fault, so the run logs its reconcilers' ticks.
+    fn faulted(&self) -> bool {
+        (self.faults.episodes.iter()).any(|episode| {
+            episode.action.counted() || matches!(episode.action, Action::PlaneOutage(_))
+        })
+    }
+
+    /// Reconciler `r`'s counts by key before its tick, in a run that logs its ticks.
+    pub(super) fn tick_start(&self, r: usize) -> Option<Vec<(Key, Sent)>> {
+        let actor = self.reconcilers[r].actor_id(self.topology.members.len());
+        (self.faulted()).then(|| self.faults.store.borrow().sent_by(actor))
+    }
+
+    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated.
+    pub(super) fn ticked(
+        &mut self,
+        r: usize,
+        before: Option<Vec<(Key, Sent)>>,
+        plan: Option<&[Step]>,
+    ) {
+        let Some(before) = before else {
+            return;
+        };
+        let (actor, zone) = {
+            let of = &self.reconcilers[r];
+            (of.actor_id(self.topology.members.len()), of.zone)
+        };
+        let after = self.faults.store.borrow().sent_by(actor);
+        let sent = after.into_iter().filter_map(|(key, sent)| {
+            let earlier = before.iter().find(|(of, _)| *of == key);
+            let sent = sent.since(earlier.map_or_else(Sent::default, |(_, sent)| *sent));
+            (sent != Sent::default()).then_some((key, sent))
+        });
+        let cells = self.zone_cells(zone);
+        let shard = |at: &usize| self.cells[*at].placement.shard.get();
+        let volumes = cells.iter().flat_map(|at| {
+            let record = self.record_now(*at);
+            let spare = record.spare.map(|(volume, _)| volume);
+            let named = [
+                Some(self.cells[*at].placement.volume),
+                Some(record.active),
+                spare,
+            ];
+            named
+                .into_iter()
+                .flatten()
+                .map(|volume| (volume, shard(at)))
+        });
+        let mut volumes: Vec<(VolumeId, u32)> = volumes.collect();
+        volumes.dedup();
+        let steps = plan.into_iter().flatten();
+        let tick = Tick {
+            round: self.round - self.host_start,
+            actor,
+            zone: zone.0,
+            shards: cells.iter().map(shard).collect(),
+            volumes,
+            actuated: plan.is_some(),
+            steps: steps
+                .map(|step| (Kind::of(step), step.shard().get()))
+                .collect(),
+            sent: sent.collect(),
+        };
+        self.degraded.ticks.push(tick);
+    }
+
+    /// The control-plane windows for the report: a window that never healed takes the zone double's requests and its
+    /// closing reading at the end of the run.
+    pub(super) fn planes(&self) -> Vec<Plane> {
+        let mut planes = self.degraded.planes.clone();
+        for plane in planes.iter_mut().filter(|plane| plane.healed.is_none()) {
+            let zone = Zone(plane.zone);
+            plane.during = self.events(zone)[plane.from..].to_vec();
+            plane.at_close = Some(self.reading(zone));
+        }
+        planes
+    }
+
+    /// Starts a round of the dependency faults: the store windows whose heal or first recovery window ends at this
+    /// round take their counts, and each control-plane window whose first recovery window ends takes the zone
+    /// double's requests of that window, before any request of the round.
+    pub(super) fn degraded_round(&mut self) {
+        let since = self.round - self.host_start;
+        self.faults.round(since);
+        for at in 0..self.degraded.planes.len() {
+            let plane = &self.degraded.planes[at];
+            let (Some(healed), Some(to), None) = (plane.healed, plane.to, &plane.first) else {
+                continue;
+            };
+            if since < healed.saturating_add(RECOVERY_ROUNDS) {
+                continue;
+            }
+            let events = self.events(Zone(plane.zone));
+            self.degraded.planes[at].first = Some(events[to..].to_vec());
+        }
+    }
+
+    /// Defers each reconciler whose last tick a latency window charged by the charged rounds.
+    pub(super) fn charge_latency(&mut self) {
+        let members = self.topology.members.len();
+        let mut faults = self.faults.store.borrow_mut();
+        for actor in &mut self.reconcilers {
+            let charge = faults.charge(actor.actor_id(members));
+            if charge > 0 {
+                actor.waits = self.round.saturating_add(charge);
+                self.degraded.charged = self.degraded.charged.saturating_add(charge);
+            }
+        }
+    }
+
+    /// Whether reconciler `r` waits out a latency charge this round, which counts as a deferred tick.
+    pub(super) fn deferred(&mut self, r: usize) -> bool {
+        let waits = self.round < self.reconcilers[r].waits;
+        self.degraded.delayed += u32::from(waits);
+        waits
+    }
+
+    /// Whether a store window that faults `actor` is in `phase`: fired and not yet healed, or healed and still
+    /// inside its first recovery window.
+    fn in_window(&self, actor: u32, phase: Phase) -> bool {
+        let since = self.round - self.host_start;
+        self.faults.windows.iter().any(|window| {
+            let inside = match (phase, &window.close) {
+                (Phase::Fault, Close::Open) => true,
+                (Phase::FirstRecovery, Close::Healed { round, .. }) => {
+                    since < round.saturating_add(window.recovery())
+                }
+                _ => false,
+            };
+            inside && window.reach.holds(actor)
+        })
+    }
+
+    /// The request-storm and heal-burst plants: on a tick of reconciler 0 inside its store window, or in the first
+    /// recovery window after the heal, loop 0's store reads its zone's census [`STORM`] more times.
+    pub(super) fn plant_storm(&mut self, r: usize) {
+        let phase = match self.config.profile {
+            super::Profile::Hostile(Plant::RequestStorm, _) => Phase::Fault,
+            super::Profile::Hostile(Plant::HealBurst, _) => Phase::FirstRecovery,
+            _ => return,
+        };
+        if r != 0 {
+            return;
+        }
+        let actor = &self.reconcilers[0];
+        let (zone, id) = (actor.zone, actor.actor_id(self.topology.members.len()));
+        if !self.in_window(id, phase) {
+            return;
+        }
+        let mut store = self.recon_store(0);
+        for _ in 0..STORM {
+            let _ = store.read(&Key::Standbys(zone));
+        }
+        self.planted = true;
+    }
+
+    /// The listing-storm plant: while a zone's control plane is down, its double takes [`STORM`] more instance
+    /// listings each tick of its loop.
+    pub(super) fn plant_listings(&mut self, zone: Zone) {
+        use crate::failover::zone_loop::sources::InstanceSource;
+        if !self.config.planted(Plant::ListingStorm) || !self.plane_down(zone) {
+            return;
+        }
+        if let Some(double) = self.double(zone) {
+            for _ in 0..STORM {
+                let _ = double.instances(zone);
+            }
+            self.planted = true;
+        }
+    }
+
+    /// The outage-call plant: while `zone`'s control plane is down, the attach of cell 0's volume to member 0's
+    /// instance that the loop's effect boundary takes on the tick.
+    pub(super) fn outage_call(
+        &self,
+        zone: Zone,
+    ) -> Option<(VolumeId, crate::failover::attachments::InstanceId)> {
+        let planted = self.config.planted(Plant::OutageCall) && self.plane_down(zone);
+        planted.then(|| {
+            (
+                self.cells[0].placement.volume,
+                self.topology.members[0].instance,
+            )
+        })
+    }
+
+    /// The unhealed plant drops the heal of every store outage, store latency, unknown-reply and control-plane outage
+    /// episode, so the fault lasts to the end of the run.
+    pub(super) fn plant_unhealed(&mut self) {
+        if !self.config.planted(Plant::Unhealed) {
+            return;
+        }
+        for episode in &mut self.faults.episodes {
+            let fault =
+                episode.action.store_window() || matches!(episode.action, Action::PlaneOutage(_));
+            if fault && episode.heal.is_some() {
+                episode.heal = None;
+                self.planted = true;
+            }
+        }
+    }
+
+    /// Each zone's census requests as the store counted them and as the actors' reaches passed them on.
+    pub(super) fn census_requests(&self) -> Vec<(u16, u64, u64)> {
+        let zones = 1..=self.config.shape.zones;
+        let faults = self.faults.store.borrow();
+        let store = self.store.0.borrow();
+        let counted = |zone: u16| {
+            let key = Key::Standbys(Zone(zone));
+            (zone, store.requests(&key), faults.passed(&key))
+        };
+        zones.map(counted).collect()
+    }
+
+    /// The store windows for the report: a window the run ends in takes the counts at the end of the run.
+    pub(super) fn store_windows(&self) -> Vec<Window> {
+        let mut windows = self.faults.windows.clone();
+        let round = self.round - self.host_start;
+        for window in windows
+            .iter_mut()
+            .filter(|window| window.close == Close::Open)
+        {
+            let counts = self.faults.store.borrow().counts().clone();
+            window.close = Close::Ended { round, counts };
+        }
+        windows
+    }
+}
+
+impl Fleet<'_> {
+    /// The store window of the serving duties in an owner-fault scenario: the first that faults cell 0's duty actor.
+    fn owner_window(&self) -> Option<&Window> {
+        let actor = super::duty_actor(0);
+        (self.faults.windows.iter()).find(|window| window.reach.holds(actor))
+    }
+
+    /// A reach of the store of cell `at`'s serving duties, counted under their actor and with their counts, as the
+    /// duties' own lane reaches it.
+    fn duty_reach(&self, at: usize) -> crate::storage::store::sim::Faulted<super::DutyCounted> {
+        crate::storage::store::sim::Faulted {
+            inner: self.duty_store(),
+            actor: super::duty_actor(at),
+            faults: self.faults.store.clone(),
+        }
+    }
+
+    /// The mark now of the INVALIDATE that `tenure` holds of object `n` on cell `at`'s coverage page `page`.
+    fn mark(&self, at: usize, (n, tenure): (u8, crate::oracle::Tenure), page: &Key) -> Mark {
+        let store = self.store.0.borrow();
+        let entry = (
+            crate::storage::warm_sim::object_key(n),
+            super::super::interval(),
+        );
+        let acknowledged = store.acknowledged(page);
+        let (carries, acked, unacked) =
+            carried(store.versions(page), acknowledged, fence_of(tenure), &entry);
+        let faults = self.faults.store.borrow();
+        Mark {
+            round: self.round - self.host_start,
+            commits: store.commit_count(page),
+            replied: store.replied.get(page).copied().unwrap_or(0),
+            reads: faults.sent(super::duty_actor(at), page).reads,
+            carries,
+            acked,
+            unacked,
+        }
+    }
+
+    /// Cell `at`'s requests on its records as the store double counted them and as the actors' reaches passed them to
+    /// the store. An owner process's request crosses its host's reach and then its owner actor's
+    /// (`Fleet::owner_client`), and each reach counts it, so the host's count of a passed request holds every request
+    /// the owner actor saw: the sum of the passed counts less the owner actors' reads and writes is what reached the
+    /// store.
+    fn shard_count(&self, at: usize) -> (u64, u64) {
+        let faults = self.faults.store.borrow();
+        let owners = (0..self.topology.members.len()).map(super::restarting::owner_actor);
+        let owners: Vec<u32> = owners.collect();
+        let passed = |key: &Key| {
+            let stacked = owners.iter().map(|&actor| faults.sent(actor, key));
+            let stacked: u64 = stacked.map(|sent| sent.reads + sent.writes).sum();
+            faults.passed(key) - stacked
+        };
+        let passed = self.cells[at].keys().map(|key| passed(&key)).sum();
+        (self.cells[at].requests(&self.store), passed)
+    }
+
+    /// Two objects of cell `at`'s checkpoint on one coverage page, the one with the higher key first, and an object
+    /// it serves beside them; object 1, which the boot workload invalidated, is none of them.
+    fn serving_objects(&self, at: usize) -> Option<((u8, u8), u8)> {
+        let pages = std::num::NonZeroU16::new(self.cells[at].pages)?;
+        let page = |n: u8| {
+            let key = crate::storage::warm_sim::object_key(n);
+            crate::storage::page_coverage::page_of(&key, pages)
+        };
+        let objects = 2..=self.config.shape.objects;
+        let (a, b) = objects.clone().find_map(|a| {
+            let b = (a + 1..=self.config.shape.objects).find(|&b| page(b) == page(a))?;
+            Some((a, b))
+        })?;
+        let key = crate::storage::warm_sim::object_key;
+        let pair = if key(a) > key(b) { (a, b) } else { (b, a) };
+        let served = objects.into_iter().find(|&n| n != a && n != b)?;
+        Some((pair, served))
+    }
+
+    /// One round of the serving phase, before the tenures step: in the round the serving duties' store window fires,
+    /// each shard holds its two INVALIDATEs and publishes its FILL, and in the round it heals, each INVALIDATE and
+    /// each shard's count take their heal marks; then the owner-burst plant, and the round's GETs.
+    pub(super) fn serving_round(&mut self, live: &mut super::Live<'_>) {
+        let since = self.round - self.host_start;
+        let Some(window) = self.owner_window() else {
+            return;
+        };
+        let (fired, healed, open) = (window.fired, window.healed(), window.close == Close::Open);
+        let recovery = window.recovery();
+        // Each round of the window takes a sample, and so does the round of the heal, which closes the requests of
+        // the round before it.
+        if healed.is_none_or(|healed| since <= healed) {
+            let last = since.checked_sub(1).filter(|last| *last >= fired);
+            let counts = self.duty_sent();
+            self.degraded.serving.sample(last, counts);
+        }
+        if !self.degraded.serving.started {
+            self.degraded.serving.started = true;
+            for at in 0..self.cells.len() {
+                self.serving_start(live, at);
+            }
+            self.plant_ack_unknown();
+        }
+        if healed == Some(since) {
+            self.serving_heal();
+        }
+        if let Some(healed) = healed
+            && since < healed.saturating_add(recovery)
+        {
+            self.plant_owner_burst();
+        }
+        let sending =
+            open || healed.is_some_and(|healed| since < healed.saturating_add(AFTER_HEAL_ROUNDS));
+        if sending && (since - fired).is_multiple_of(GET_ROUNDS) {
+            self.serving_gets(live, since, open);
+        }
+    }
+
+    /// The request counts of the serving duties' actors now, by actor and key (`faults::duty_scoped`).
+    fn duty_sent(&self) -> Counts {
+        let faults = self.faults.store.borrow();
+        let duties = faults
+            .counts()
+            .iter()
+            .filter(|((actor, _), _)| super::faults::duty_scoped(*actor));
+        duties.map(|(at, sent)| (*at, *sent)).collect()
+    }
+
+    /// Each INVALIDATE of the serving phase and each shard's count take their marks at the heal.
+    fn serving_heal(&mut self) {
+        let marks: Vec<Mark> = (self.degraded.serving.holds.iter())
+            .map(|held| {
+                let at = self.cell_of_shard(held.shard);
+                self.mark(at, (held.n, held.tenure), &held.page)
+            })
+            .collect();
+        let holds = self.degraded.serving.holds.iter_mut();
+        for (held, mark) in holds.zip(marks) {
+            held.at_heal = Some(mark);
+        }
+        let counts: Vec<(u64, u64)> = (0..self.cells.len())
+            .map(|at| self.shard_count(at))
+            .collect();
+        for entry in &mut self.degraded.serving.store {
+            let at = (self.cells.iter()).position(|cell| cell.placement.shard.get() == entry.shard);
+            entry.closed = at.map(|at| counts[at]);
+        }
+    }
+
+    /// The cell of shard `shard`.
+    fn cell_of_shard(&self, shard: u32) -> usize {
+        let shard = crate::net::ownership::Shard::new(shard);
+        let at = shard.and_then(|shard| self.cell_of(shard));
+        at.expect("a cell of the shard")
+    }
+
+    /// Each shard with serving duties has at most one GET of the phase in flight. While the window is `open`, a
+    /// shard's GETs cycle through a served object, the object held first, a served object and the object held
+    /// second; otherwise every GET asks for a served object.
+    fn serving_gets(&mut self, live: &mut super::Live<'_>, since: u64, open: bool) {
+        for at in 0..self.cells.len() {
+            let shard = self.cells[at].placement.shard.get();
+            let mut gets = self
+                .degraded
+                .serving
+                .gets
+                .iter()
+                .filter(|get| get.shard == shard);
+            let flying = gets.clone().any(|get| get.served.is_none());
+            let sent = gets.by_ref().count();
+            let serves = live[at]
+                .as_ref()
+                .is_some_and(|serving| serving.duties.is_some());
+            let objects = self.serving_objects(at).filter(|_| serves && !flying);
+            let Some(((first, second), n)) = objects else {
+                continue;
+            };
+            let held = open && sent % 2 == 1;
+            let object = match (held, sent / 2 % 2) {
+                (false, _) => n,
+                (true, 0) => first,
+                (true, _) => second,
+            };
+            let get = Get {
+                shard,
+                n: object,
+                round: since,
+                inside: open,
+                held,
+                served: None,
+                missing: false,
+                settled: None,
+            };
+            self.degraded.serving.gets.push(get);
+            self.send(live, at, object, super::Purpose::Degraded);
+        }
+    }
+
+    /// Cell `at`'s serving tenure holds its two INVALIDATEs and publishes a FILL of a new object.
+    fn serving_start(&mut self, live: &mut super::Live<'_>, at: usize) {
+        let Some(((a, b), _)) = self.serving_objects(at) else {
+            return;
+        };
+        let shard = self.cells[at].placement.shard;
+        let pages = std::num::NonZeroU16::new(self.cells[at].pages).expect("a cell's pages");
+        let Some(serving) = live[at].as_mut().filter(|serving| serving.duties.is_some()) else {
+            return;
+        };
+        let tenure = serving.tenure;
+        let count = ShardCount {
+            shard: shard.get(),
+            fired: self.shard_count(at),
+            closed: None,
+        };
+        self.degraded.serving.store.push(count);
+        for n in [a, b] {
+            let submitted = self.page_counts(at);
+            let serving = live[at].as_mut().expect("the serving tenure");
+            if super::super::hold(serving, n) != Ok(true) {
+                continue;
+            }
+            let key = crate::storage::warm_sim::object_key(n);
+            let page = Key::Page(shard, crate::storage::page_coverage::page_of(&key, pages));
+            let held = Held {
+                shard: shard.get(),
+                tenure,
+                n,
+                page,
+                order: self.degraded.serving.holds.len() as u32,
+                held: self.mark(at, (n, tenure), &page),
+                at_heal: None,
+                acknowledged: None,
+                released: None,
+                submitted,
+            };
+            self.degraded.serving.holds.push(held);
+        }
+        let fill = serving_fill(self.config.shape.objects);
+        let submitted = self.page_counts(at);
+        let serving = live[at].as_mut().expect("the serving tenure");
+        let published = serving.fill(&mut self.cells[at].world, fill);
+        let round = self.round - self.host_start;
+        let entry = Fill {
+            shard: shard.get(),
+            n: fill,
+            round,
+            published,
+        };
+        self.degraded.serving.fills.push(entry);
+        if published {
+            self.admit(at, tenure, super::oracles::Admitted::Fill, submitted);
+        }
+    }
+
+    /// After the tenures stepped: each INVALIDATE of the serving phase whose own entry, key and interval, a duty turn
+    /// acknowledged this round takes its acknowledgment mark and its place in the order of acknowledgments, in the
+    /// order the turn acknowledged it, and is recorded as the shard's INVALIDATE.
+    pub(super) fn serving_acks(&mut self, live: &super::Live<'_>) {
+        for (at, serving) in live.iter().enumerate().take(self.cells.len()) {
+            let Some(serving) = serving.as_ref() else {
+                continue;
+            };
+            let Some(duties) = serving.duties.as_ref() else {
+                continue;
+            };
+            let shard = self.cells[at].placement.shard.get();
+            let tenure = serving.tenure;
+            for entry in duties.acknowledged() {
+                let index = self.degraded.serving.holds.iter().position(|held| {
+                    held.answers((shard, tenure), entry) && held.acknowledged.is_none()
+                });
+                let Some(index) = index else {
+                    continue;
+                };
+                let held = &self.degraded.serving.holds[index];
+                let mark = self.mark(at, (held.n, held.tenure), &held.page);
+                let released = self.degraded.serving.released;
+                self.degraded.serving.released += 1;
+                let held = &mut self.degraded.serving.holds[index];
+                held.acknowledged = Some(mark);
+                held.released = Some(released);
+                let (n, submitted) = (held.n, held.submitted.clone());
+                let event = super::super::Event::Invalidate {
+                    n,
+                    tenure: Some(tenure),
+                };
+                self.cells[at].world.events.push(event);
+                self.cells[at].invalidated.insert(n);
+                let admitted = super::oracles::Admitted::Invalidate;
+                self.admit(at, tenure, admitted, submitted);
+            }
+        }
+    }
+
+    /// Settles the serving phase's GET in flight to cell `at`. For a GET served inside the store window, the
+    /// hit-read plant makes the duties' store of the cell at the index read its shard record once, and the
+    /// hit-direct plant reads it through the shared store, past every actor's reach.
+    pub(super) fn served(&mut self, at: usize, (served, missing): (bool, bool)) {
+        let shard = self.cells[at].placement.shard.get();
+        let round = self.round - self.host_start;
+        let gets = self.degraded.serving.gets.iter_mut();
+        let Some(get) = gets
+            .into_iter()
+            .find(|get| get.shard == shard && get.served.is_none())
+        else {
+            return;
+        };
+        get.served = Some(served);
+        get.missing = missing;
+        get.settled = Some(round);
+        if !(served && get.inside) {
+            return;
+        }
+        let key = Key::Shard(self.cells[at].placement.shard);
+        if self.config.planted_at(Plant::HitRead, at) {
+            let _ = self.duty_reach(at).read(&key);
+            self.planted = true;
+        }
+        if self.config.planted_at(Plant::HitDirect, at) {
+            let _ = self.store.read(&key);
+            self.planted = true;
+        }
+    }
+
+    /// The owner-burst plant: once, in the first recovery window after the serving duties' store window heals, the
+    /// duties' store of the cell at the index reads its shard record [`STORM`] times.
+    fn plant_owner_burst(&mut self) {
+        let super::Profile::Hostile(Plant::OwnerBurst, at) = self.config.profile else {
+            return;
+        };
+        let at = at as usize;
+        if self.planted || at >= self.cells.len() {
+            return;
+        }
+        let key = Key::Shard(self.cells[at].placement.shard);
+        let mut store = self.duty_reach(at);
+        for _ in 0..STORM {
+            let _ = store.read(&key);
+        }
+        self.planted = true;
+    }
+
+    /// The acknowledged-reply plant: at the firing, the duty actor of the cell at the index takes [`STORM`] queued
+    /// write arms that pass, ahead of the window's arm, so its first writes inside an unknown-reply window commit with
+    /// an acknowledged reply.
+    fn plant_ack_unknown(&mut self) {
+        use crate::storage::store::sim::Arm;
+        let super::Profile::Hostile(Plant::AckUnknown, at) = self.config.profile else {
+            return;
+        };
+        let at = at as usize;
+        if at >= self.cells.len() {
+            return;
+        }
+        let mut faults = self.faults.store.borrow_mut();
+        for _ in 0..STORM {
+            faults.arm_write(super::duty_actor(at), Arm::Pass);
+        }
+        self.planted = true;
+    }
+
+    /// The serving phase for the report: under a window that lasts to the end of the run, a shard's count with no
+    /// heal takes its count at the end of the run, and the run's last round takes its requests.
+    pub(super) fn serving_log(&self) -> ServingLog {
+        let mut serving = self.degraded.serving.clone();
+        let open = (self.owner_window()).filter(|window| window.close == Close::Open);
+        let ended = (self.round - self.host_start).checked_sub(1);
+        let last = open.and_then(|window| ended.filter(|last| *last >= window.fired));
+        serving.sample(last, self.duty_sent());
+        serving.sampled = None;
+        for entry in serving
+            .store
+            .iter_mut()
+            .filter(|entry| entry.closed.is_none())
+        {
+            let at = (self.cells.iter()).position(|cell| cell.placement.shard.get() == entry.shard);
+            entry.closed = at.map(|at| self.shard_count(at));
+        }
+        serving
+    }
+
+    /// Whether the duties of the tenure in slot `slot` wait out a latency charge this round, which counts as a
+    /// deferred duty turn.
+    pub(super) fn duty_waits(&mut self, slot: usize) -> bool {
+        let serving = &mut self.degraded.serving;
+        let waits = serving
+            .waits
+            .get(&slot)
+            .is_some_and(|&until| self.round < until);
+        if waits {
+            serving.deferred += 1;
+            *serving
+                .deferrals
+                .entry(super::duty_actor(slot))
+                .or_default() += 1;
+        }
+        waits
+    }
+
+    /// Defers the next turn of the duties of the tenure in slot `slot` by the rounds a latency window charged the
+    /// requests of its last turn.
+    pub(super) fn charge_duties(&mut self, slot: usize) {
+        if slot >= self.cells.len() {
+            return;
+        }
+        let charge = self
+            .faults
+            .store
+            .borrow_mut()
+            .charge(super::duty_actor(slot));
+        if charge > 0 {
+            let serving = &mut self.degraded.serving;
+            serving
+                .waits
+                .insert(slot, self.round.saturating_add(charge));
+            serving.charged = serving.charged.saturating_add(charge);
+        }
+    }
+}

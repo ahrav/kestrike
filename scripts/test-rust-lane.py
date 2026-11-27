@@ -2412,7 +2412,8 @@ class LaneCancellation(unittest.TestCase):
                            "envelope-names-its-install-record-by-repository-path",
                            "aggregation-binds-a-receipts-run-to-its-artifact-name",
                            "a-wrong-shape-receipt-is-only-its-lanes-incomplete-entry",
-                           "fleet-pinned-runs-report-one-digest-in-fresh-processes"]),
+                           "fleet-pinned-runs-report-one-digest-in-fresh-processes",
+                           "owner-path-cells-report-one-digest-in-fresh-processes"]),
             "search": ("--lib -- --nocapture --test-threads=1 --exact", "ServeCore search, pull-request bound",
                        ["serve-search-exhausts-its-pull-request-bound"]),
             "search-nightly": ("--lib -- --ignored --nocapture --test-threads=1 --exact", "ServeCore search, nightly bounds",
@@ -2424,7 +2425,8 @@ class LaneCancellation(unittest.TestCase):
                                 "fleet-volume-scenarios-pass-on-their-second-root-and-every-replacement-crash-cell",
                                 "fleet-zone-repair-and-host-scenarios-pass-on-their-second-root",
                                 "fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots",
-                                "fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three"]),
+                                "fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three",
+                                "dependency-fault-scenarios-pass-on-their-scheduled-roots"]),
         }
         for lane, (command, title, obligations) in expected.items():
             with self.subTest(lane=lane):

@@ -732,6 +732,7 @@ impl Fleet<'_> {
         then: Then,
         active: u64,
     ) -> Result<(), Stopped> {
+        self.restart_risen(at, tenure);
         self.reread_hosts(at);
         let Some(tenure) = tenure else {
             return Ok(());
@@ -1192,6 +1193,7 @@ impl Fleet<'_> {
                 .double(placement.zone)
                 .expect("a repairing fleet's zone double");
             let listed = ControlPlane::attachments(double, &placement.volume).unwrap_or_default();
+            self.plane_enroll(placement.zone, placement.volume);
             for (member, instance) in unenrolled {
                 if listed.iter().any(|attached| attached == instance.as_str()) {
                     due.push((at, member));
