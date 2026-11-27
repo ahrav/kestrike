@@ -148,6 +148,7 @@ pub(crate) fn catalog() -> Vec<Entry> {
         Entry::new("handoff-ended", Config::handoff_ended(1)),
         Entry::new("past-target", Config::past_target(1)),
         Entry::new("quorum-loss", Config::quorum_loss(1)),
+        Entry::new("enroll-outage", Config::enroll_outage(1)),
     ];
     let crash = CrashCell::all().into_iter();
     entries.extend(crash.map(|cell| Entry::new(cell.name(), Config::crash(1, cell))));

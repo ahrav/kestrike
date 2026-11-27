@@ -231,8 +231,9 @@ enum Phase {
 }
 
 /// The dependency faults of a run: each control-plane outage, each store window, each reconciler tick from the
-/// start of a run whose script holds a dependency fault, the reconciler ticks a latency charge deferred, the sum of
-/// the rounds latency charged reconcilers, for each zone's census the requests the store counted and those the
+/// start of a drawn-cycles run or of a run whose script holds a dependency fault, the reconciler ticks a latency
+/// charge deferred, the sum of the rounds latency charged reconcilers, each such charge with its reconciler's actor and
+/// the round since the hosts started at which the fleet took it, for each zone's census the requests the store counted and those the
 /// actors' `Faulted` reaches passed on, the round since the hosts started at which the run ended, and the zones
 /// whose control plane is down as the log is read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -242,6 +243,7 @@ pub(crate) struct DegradedLog {
     pub(crate) ticks: Vec<Tick>,
     pub(crate) delayed: u32,
     pub(crate) charged: u64,
+    pub(crate) charges: Vec<(u32, u64, u64)>,
     pub(crate) census_requests: Vec<(u16, u64, u64)>,
     pub(crate) end: u64,
     pub(crate) down: BTreeSet<u16>,
@@ -635,11 +637,13 @@ impl Fleet<'_> {
         }
     }
 
-    /// Whether the run's script holds a store or control-plane fault, so the run logs its reconcilers' ticks.
-    fn faulted(&self) -> bool {
-        (self.faults.episodes.iter()).any(|episode| {
-            episode.action.counted() || matches!(episode.action, Action::PlaneOutage(_))
-        })
+    /// Whether the run logs its reconcilers' ticks: every drawn-cycles run, and any other run whose script holds a
+    /// store or control-plane fault.
+    pub(super) fn faulted(&self) -> bool {
+        self.config.scenario == super::hosts::Scenario::Cycles
+            || (self.faults.episodes.iter()).any(|episode| {
+                episode.action.counted() || matches!(episode.action, Action::PlaneOutage(_))
+            })
     }
 
     /// Reconciler `r`'s counts by key before its tick, in a run that logs its ticks.
@@ -737,12 +741,15 @@ impl Fleet<'_> {
     /// Defers each reconciler whose last tick a latency window charged by the charged rounds.
     pub(super) fn charge_latency(&mut self) {
         let members = self.topology.members.len();
+        let since = self.round - self.host_start;
         let mut faults = self.faults.store.borrow_mut();
         for actor in &mut self.reconcilers {
-            let charge = faults.charge(actor.actor_id(members));
+            let id = actor.actor_id(members);
+            let charge = faults.charge(id);
             if charge > 0 {
                 actor.waits = self.round.saturating_add(charge);
                 self.degraded.charged = self.degraded.charged.saturating_add(charge);
+                self.degraded.charges.push((id, since, charge));
             }
         }
     }

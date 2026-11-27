@@ -394,7 +394,9 @@ impl Waits {
 /// What a shard's serving duties did on its records over `rounds` fleet rounds: the reads of its volume record, of
 /// its shard record and of any other of its records, the writes of its shard record and coverage pages, and the
 /// writes of its volume record. The duties' one volume-record write is the owner's drop of ended pairs the reclaim
-/// step returned (`host::Job::Drop`), which follows the zone loop's end of an attach.
+/// step returned (`host::Job::Drop`), which follows the zone loop's end of an attach. `faulted` counts the rounds of
+/// the interval in which a store outage or latency reaching the duties' actor, or that window's first recovery
+/// window, was in force, and `splits` the windows that reached them: such a window holds the views back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -403,6 +405,8 @@ pub(crate) struct Views {
     pub(crate) writes: u64,
     pub(crate) drops: u64,
     pub(crate) rounds: u64,
+    pub(crate) faulted: u64,
+    pub(crate) splits: u64,
 }
 
 impl Views {
@@ -414,11 +418,14 @@ impl Views {
         self.rounds.div_ceil(VIEW_ROUNDS)
     }
 
-    /// The fewest record views the duties submit over the interval: one each whole view period in it. A tenure
-    /// stepped once a round submits a view every [`VIEW_ROUNDS`] duty turns, so `rounds` turns hold at least
-    /// `floor(rounds / VIEW_ROUNDS)` of them.
+    /// The fewest record views the duties submit over the interval: one each whole view period of its rounds outside
+    /// the faulted ones, less one for each window that split them. A tenure stepped once a round submits a view every
+    /// [`VIEW_ROUNDS`] duty turns, so `rounds` turns hold at least `floor(rounds / VIEW_ROUNDS)` of them; the rounds a
+    /// store window reached are excused, and each window cuts the rest into one more span whose partial period holds
+    /// no view.
     pub(crate) fn due(&self) -> u64 {
-        self.rounds / VIEW_ROUNDS
+        let clean = self.rounds.saturating_sub(self.faulted) / VIEW_ROUNDS;
+        clean.saturating_sub(self.splits)
     }
 
     /// Whether the reads are the interval's record views, judged on per-key totals: as many volume-record reads as

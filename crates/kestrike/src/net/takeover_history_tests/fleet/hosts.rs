@@ -531,11 +531,13 @@ impl Scenario {
             return Err(Refused::Zones(shape.zones));
         }
         let reconcilers = match self {
-            Self::Racing => Some(2),
-            Self::Crash(_) | Self::Replace(_) | Self::Cycles => Some(1),
+            Self::Racing => Some(2..=2),
+            Self::Crash(_) | Self::Replace(_) => Some(1..=1),
+            // A drawn reconciler fault names one of its zone's reconcilers ([`super::cycles::Kind`]).
+            Self::Cycles => Some(1..=2),
             _ => None,
         };
-        if reconcilers.is_some_and(|count| shape.reconcilers != count) {
+        if reconcilers.is_some_and(|count| !count.contains(&shape.reconcilers)) {
             return Err(Refused::Reconcilers(shape.reconcilers));
         }
         if self.hosted() && shape.hosts as usize > DETECT_HOSTS {
@@ -1021,6 +1023,21 @@ pub(super) fn release_due(fleet: &Fleet<'_>) -> bool {
         None => (volumes.faulted_at, super::volumes::UNHELD_ROUNDS),
     };
     since.is_some_and(|since| fleet.round >= since + rounds)
+}
+
+/// The operator's release of the drawn cycles' volume loss is due: [`release_due`] with the injector's last loss of a
+/// volume in place of its last volume fault, so a stall or an impairment before the loss starts no clock. The draw
+/// admits one loss a run, so the last loss is the round's own.
+pub(super) fn loss_release_due(fleet: &Fleet<'_>) -> bool {
+    let volumes = &fleet.volumes;
+    let Some(lost) = volumes.lost_at else {
+        return false;
+    };
+    let (since, rounds) = match volumes.held_since {
+        Some(held) => (held, super::volumes::RELEASE_ROUNDS),
+        None => (lost, super::volumes::UNHELD_ROUNDS),
+    };
+    fleet.round >= since.saturating_add(rounds)
 }
 
 /// Every owner acknowledged its workload and, in every zone, the census covered every live named standby or the
@@ -1632,6 +1649,8 @@ pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing"
 pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
 pub(crate) const CYCLE_WORK: &str = "witness background-workload missing";
 pub(crate) const CYCLE_WINDOWS: &str = "witness census-reached-by-crash-windows missing";
+pub(crate) const CYCLE_ERRORS: &str = "witness device-errors-delivered missing";
+pub(crate) const CYCLE_LOSSES: &str = "witness volume-losses-released missing";
 pub(crate) const RERUN_AFTER_REFUSED_READ: &str = "witness rerun-after-refused-read missing";
 pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
@@ -1924,7 +1943,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         });
         changes.count()
     };
-    let in_stall = |stall: &(u32, usize)| moved_in_stall(report, *stall);
+    let in_stall = |stall: &(u32, usize, Option<usize>)| moved_in_stall(report, *stall);
     let moved_twice = (volumes.stall_versions.iter()).find(|stall| in_stall(stall) > 1);
     if let Some(stall) = moved_twice {
         let at = format!("shard {} moved {} times", stall.0, in_stall(stall));
@@ -2544,6 +2563,8 @@ impl Ends {
 }
 
 pub(super) struct Loss {
+    /// The loss's id, which its drawn GETs carry and its releases name.
+    pub(super) id: usize,
     round: u64,
     ends: Ends,
     lost: Vec<usize>,
@@ -2756,6 +2777,19 @@ impl<'c> Fleet<'c> {
         for &member in &running {
             let (heartbeats, probes) = self.agent_turn(live, member, t + self.agent_phase(member));
             self.carry(member, heartbeats, probes);
+        }
+        if self.faults.links.delaying() {
+            self.cycles.delay.rounds += 1;
+            let fired = (self.faults.episodes.iter().zip(&self.faults.fired))
+                .filter(|(episode, fired)| {
+                    matches!(episode.action, Action::Delay(..)) && fired.is_some()
+                })
+                .count();
+            let held = &mut self.cycles.delay.held;
+            held.resize(held.len().max(fired), 0);
+            if let Some(rounds) = fired.checked_sub(1).and_then(|last| held.get_mut(last)) {
+                *rounds += 1;
+            }
         }
     }
 
@@ -3149,8 +3183,9 @@ impl<'c> Fleet<'c> {
         };
         for (to, bytes) in heartbeats {
             if let Some(receiver) = receiver_of(self, to) {
-                let arrives =
-                    self.arrival(member, receiver, self.faults.links.delay(member, receiver));
+                let delay = self.faults.links.delay(member, receiver);
+                self.cycles.delay.messages += u32::from(delay > 0);
+                let arrives = self.arrival(member, receiver, delay);
                 self.hosts[receiver].inbox.push((arrives, bytes));
             }
         }
@@ -3173,7 +3208,9 @@ impl<'c> Fleet<'c> {
                 }
                 self.log.contested += u32::from(!before && held.0 && held.1);
             }
-            let arrives = self.arrival(member, receiver, self.faults.links.delay(member, receiver));
+            let delay = self.faults.links.delay(member, receiver);
+            self.cycles.delay.messages += u32::from(delay > 0);
+            let arrives = self.arrival(member, receiver, delay);
             self.hosts[receiver].probes.push((arrives, bytes));
         }
     }
@@ -3461,6 +3498,10 @@ impl<'c> Fleet<'c> {
                 }
                 Effect::Unstall(at) => self.unstall(at),
                 Effect::Impair(at, on) => self.impair(at, on),
+                Effect::DeviceError(at, true) => self.cells[at].erroring += 1,
+                Effect::DeviceError(at, false) => {
+                    self.cells[at].erroring = self.cells[at].erroring.saturating_sub(1)
+                }
                 Effect::Release(at) => self.release_hold(at),
                 Effect::Plane(zone, on) => self.plane(zone, on),
                 Effect::ReconcilerCrash(r) => self.crash_reconciler(r),
@@ -3671,7 +3712,8 @@ impl<'c> Fleet<'c> {
         let due = due?;
         for open in &mut self.losses {
             let taken = (open.episode.before.iter()).filter(|sampled| lost.contains(&sampled.at));
-            self.released.extend(taken.map(|sampled| sampled.at));
+            self.released
+                .extend(taken.map(|sampled| (open.id, sampled.at)));
             open.episode
                 .before
                 .retain(|sampled| !lost.contains(&sampled.at));
@@ -3687,7 +3729,10 @@ impl<'c> Fleet<'c> {
         let held = (lost.iter())
             .map(|&at| live[at].as_ref().map(|serving| serving.tenure))
             .collect();
+        let id = self.loss_seq;
+        self.loss_seq += 1;
         self.losses.push(Loss {
+            id,
             round: self.round,
             ends,
             lost,
@@ -3727,7 +3772,9 @@ impl<'c> Fleet<'c> {
                     self.planted |= serving.drop_entry(n);
                 }
                 self.cells[other].requested.push(n);
+                self.watching = Some(self.losses[loss].id);
                 self.send(live, other, n, Purpose::Neighbour);
+                self.watching = None;
             }
             self.losses[loss].episode.due = later;
         }
@@ -3833,7 +3880,10 @@ impl<'c> Fleet<'c> {
             }
             if let Some(due) = self.next_return()? {
                 self.neighbour_gets(live);
-                self.restart_returned(live, slots, due)?;
+                self.restarting_return = true;
+                let restarted = self.restart_returned(live, slots, due);
+                self.restarting_return = false;
+                restarted?;
                 continue;
             }
             self.neighbour_gets(live);
@@ -3890,6 +3940,41 @@ impl<'c> Fleet<'c> {
         Ok(())
     }
 
+    /// Whether the settle phase may start this round ([`Fleet::settle_phase`]): every episode healed, every loop
+    /// incarnation aged, the crash-table cell's crash behind it, the drawn cycles' returns over
+    /// ([`Fleet::returns_done`]) and every zone booted.
+    pub(super) fn settle_starts(&self) -> bool {
+        let since = self.round - self.host_start;
+        let last = self.faults.last_change().unwrap_or(0);
+        let healed = since >= last && self.faults.settled();
+        let round = self.round;
+        let running = (self.reconcilers.iter()).all(|actor| {
+            actor.status == Status::Running && round >= actor.started + super::reconcile::AGE_ROUNDS
+        });
+        let crashed =
+            !matches!(self.config.scenario, Scenario::Crash(_)) || !self.recon.crashed.is_empty();
+        healed && running && crashed && self.returns_done() && self.booted_all()
+    }
+
+    /// Whether the returns of the drawn cycles are over: no return of a shard is queued, no refused return waits for
+    /// its rerun ([`Fleet::rerun_refused`]), and no returning shard's restart runs, its first or a rerun, up to the
+    /// end of the bring-up it queued ([`Fleet::queue_rise`]). The host loop restarts a returning zone's shards one
+    /// after another, and in the drawn cycles, whose zones hold eight shards each, the settle phase starts only once
+    /// this holds, so its bound measures the repair after the returns and not the length of the harness's queue. A
+    /// return that a device step held ends at the hold; its shard's next restart is a rerun of a held restart
+    /// ([`Fleet::rerun_held`]), which this gate leaves to the settle phase. In a scenario other than the cycles the
+    /// returns do not gate the settle phase.
+    pub(super) fn returns_done(&self) -> bool {
+        use super::owners::Then;
+        let rising = (self.rises.iter())
+            .any(|rise| matches!(rise.then, Then::Restart { returned: true, .. }));
+        self.config.scenario != Scenario::Cycles
+            || self.returns.is_empty()
+                && self.returning.is_empty()
+                && !self.restarting_return
+                && !rising
+    }
+
     /// The first cell with a queued rerun whose host is not paused. A paused host's processes run nothing, so its
     /// rerun stays queued until the host resumes; a run that ends with the host still paused leaves it unrun.
     fn rerun_due(&self) -> Option<usize> {
@@ -3911,21 +3996,9 @@ impl<'c> Fleet<'c> {
     /// unsettled.
     pub(super) fn settle_phase(&mut self, live: &Live<'_>) {
         let since = self.round - self.host_start;
-        let last = self.faults.last_change().unwrap_or(0);
-        let healed = since >= last && self.faults.settled();
-        let round = self.round;
-        let running = (self.reconcilers.iter()).all(|actor| {
-            actor.status == Status::Running && round >= actor.started + super::reconcile::AGE_ROUNDS
-        });
-        let crashed =
-            !matches!(self.config.scenario, Scenario::Crash(_)) || !self.recon.crashed.is_empty();
-        // The host loop restarts a returning zone's shards one after another. In the drawn cycles, whose zones hold
-        // eight shards each, the phase starts once no return is queued, so the bound measures the repair after the
-        // returns and not the length of the harness's queue.
-        let returned = self.config.scenario != Scenario::Cycles || self.returns.is_empty();
         let phase = match self.recon.settle {
             Some(phase) => phase,
-            None if healed && running && crashed && returned && self.booted_all() => {
+            None if self.settle_starts() => {
                 let phase = super::reconcile::SettlePhase {
                     started: since,
                     turns: None,
@@ -4247,6 +4320,14 @@ impl<'c> Fleet<'c> {
         let sent_clock =
             self.witness_hold.is_some_and(|(_, sent)| sent) && self.held_witness.is_none();
         let read_at = if sent_clock { received } else { consumed };
+        // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as
+        // `serve::teardown` holds an ended tenure: the takeover waits for them.
+        if self.flights.iter().any(|flight| flight.at == at) {
+            self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, _| {
+                fleet.flights.iter().any(|flight| flight.at == at)
+            })?;
+        }
+        let cell = &self.cells[at];
         let (pair, local) = cell.local_of(member).expect("the standby's local record");
         let table = std::rc::Rc::clone(&cell.world.reservation);
         let from = table.borrow().log.len();
@@ -4634,11 +4715,16 @@ impl<'c> Fleet<'c> {
 }
 
 /// The owner changes of stalled shard `shard`'s record inside the stall's window, which opens at the first version
-/// committed once the stall began (`from`, the versions the record held then). Changes of hands before the stall are
-/// the takeover rules' to judge.
-pub(crate) fn moved_in_stall(report: &super::Report, (shard, from): (u32, usize)) -> usize {
+/// committed once the stall began (`from`, the versions the record held then) and ends at the last version committed
+/// before the stall closed (`until`, the versions the record held then), or at the history's end for a stall still
+/// open. Changes of hands before or after the stall are the takeover rules' to judge.
+pub(crate) fn moved_in_stall(
+    report: &super::Report,
+    (shard, from, until): (u32, usize, Option<usize>),
+) -> usize {
     let (_, versions) = &report.evidence.histories[shard as usize - 1];
-    let pairs = versions.windows(2).skip(from.saturating_sub(1));
+    let until = until.unwrap_or(versions.len()).min(versions.len());
+    let pairs = versions[..until].windows(2).skip(from.saturating_sub(1));
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
     changes.count()

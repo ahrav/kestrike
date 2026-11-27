@@ -437,14 +437,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_67_
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 51, 52, 53,
             54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100, 101, 102, 103,
             104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49, 60, 61, 62, 63,
-            64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86
+            64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 78);
+    assert_eq!(identities.len(), 79);
 }
 
 #[test]
@@ -1064,6 +1064,8 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             writes: 0,
             drops: 0,
             rounds: 9,
+            faulted: 0,
+            splits: 0,
         },
         waits: None,
     };
@@ -1227,6 +1229,114 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
     };
     let judged = oracles::untouched(&[moved], &served, 1);
     assert_eq!(judged.rule(), Some("an untouched shard changed its tenure"));
+    // The floor of views a store fault reached drops by the faulted rounds' periods and one view a window, and the
+    // ceiling stays; the watch's other rules judge them unchanged.
+    let faulted = |views: oracles::Views| Watched {
+        views: oracles::Views {
+            faulted: 9,
+            splits: 1,
+            ..views
+        },
+        ..watch
+    };
+    let partly = |shard: u64| Watched {
+        views: oracles::Views {
+            volume: shard,
+            shard,
+            faulted: 3,
+            splits: 1,
+            ..watch.views
+        },
+        ..watch
+    };
+    assert_eq!(
+        partly(0).views.due(),
+        1,
+        "six clean rounds less one for the split"
+    );
+    assert_eq!(oracles::untouched(&[partly(1)], &served, 1), Verdict::Pass);
+    assert_eq!(
+        oracles::untouched(&[partly(0)], &served, 1).rule(),
+        Some(reads),
+        "no view over the clean rounds"
+    );
+    let behind = faulted(oracles::Views {
+        volume: 0,
+        shard: 0,
+        ..watch.views
+    });
+    assert_eq!(
+        oracles::untouched(&[behind], &served, 1),
+        Verdict::Pass,
+        "no view over nine rounds of a faulted watch"
+    );
+    let over = faulted(oracles::Views {
+        volume: 4,
+        shard: 4,
+        ..watch.views
+    });
+    assert_eq!(
+        oracles::untouched(&[over], &served, 1).rule(),
+        Some(reads),
+        "four faulted views over nine rounds of three-round periods"
+    );
+    let uneven = faulted(oracles::Views {
+        volume: 1,
+        ..behind.views
+    });
+    assert_eq!(
+        oracles::untouched(&[uneven], &served, 1).rule(),
+        Some(reads)
+    );
+    let elsewhere = faulted(oracles::Views {
+        other: 1,
+        ..behind.views
+    });
+    assert_eq!(
+        oracles::untouched(&[elsewhere], &served, 1).rule(),
+        Some(reads)
+    );
+    let store = "an untouched shard's records took a store request other than its own record views";
+    let ruled = [
+        (
+            Watched {
+                requested: true,
+                ..behind
+            },
+            store,
+        ),
+        (
+            Watched {
+                views: oracles::Views {
+                    writes: 1,
+                    ..behind.views
+                },
+                ..behind
+            },
+            write,
+        ),
+        (
+            Watched {
+                moved: true,
+                ..behind
+            },
+            "an untouched shard changed its tenure",
+        ),
+        (
+            Watched {
+                waits: Some(oracles::Waits::of(&[(3, 0)])),
+                ..behind
+            },
+            bound,
+        ),
+    ];
+    for (watch, rule) in ruled {
+        assert_eq!(
+            oracles::untouched(&[watch], &served, 1).rule(),
+            Some(rule),
+            "a faulted watch: {watch:?}"
+        );
+    }
 }
 
 #[test]
@@ -1433,9 +1543,9 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
     let mut fleet = seeded(&config);
     fleet.window = true;
-    fleet.settle(0, Purpose::Neighbour, (true, false));
+    fleet.settle(0, (Purpose::Neighbour, None), (true, false));
     fleet.window = false;
-    fleet.settle(1, Purpose::Neighbour, (true, false));
+    fleet.settle(1, (Purpose::Neighbour, None), (true, false));
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
 }
@@ -2102,6 +2212,28 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");
 
+/// The lane's judge of the drawn cycles reads a link delay's rounds, a run's drawn rounds and the layout's zones as
+/// constants of its own, which must be the fleet's.
+#[test]
+fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
+    let judge = include_str!("../../../../../../scripts/select-tests.py");
+    let constant = |name: &str| {
+        let line = judge
+            .lines()
+            .find(|line| line.starts_with(&format!("{name} = ")));
+        let value = line
+            .and_then(|line| line.split_once(" = "))
+            .map(|(_, value)| value);
+        value
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{name} in the judge"))
+    };
+    assert_eq!(constant("FLEET_LINK_ROUNDS"), super::cycles::LINK_ROUNDS);
+    assert_eq!(constant("FLEET_CYCLE_ROUNDS"), super::cycles::ROUNDS as u64);
+    let zones = Config::large(1).shape.zones;
+    assert_eq!(constant("FLEET_CYCLE_ZONES"), u64::from(zones));
+}
+
 /// `inventory_row` panics if qualified lane `lane` lacks a row with `id`.
 fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
     let inventory: serde_json::Value = serde_json::from_str(INVENTORY).expect("the inventory");
@@ -2369,6 +2501,49 @@ fn the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots() {
         "fleet: scheduled roots-and-replays: {} checks passed",
         checks.len()
     );
+}
+
+/// The delay row's draw (`cycles::delayed_discovery`) is `Kinds::DRAWN` with the link delay on roots 1 to 4: the
+/// eleven kinds, the link drop, the volume impairment, the link delay and the volume loss. The row's credit judges
+/// a drawn loss and its release on those roots, so a change of `Kinds::DRAWN` or of the roots that moves the row's
+/// draw off this set fails here.
+#[test]
+fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
+    use super::cycles::{DELAY_ROOTS, Kind, Kinds};
+    let set = Kinds::ELEVEN
+        .with(Kind::LinkDrop)
+        .with(Kind::VolumeImpair)
+        .with(Kind::LinkDelay)
+        .with(Kind::VolumeLoss);
+    assert_eq!(Kinds::DRAWN.with(Kind::LinkDelay), set);
+    assert_eq!(DELAY_ROOTS, 1..=4);
+}
+
+/// The device-error witness's control: on root 1 of the drawn cycles with the window of device errors in the draw, the
+/// device double fails no command while the window is in force, and the run fails the witness by name. The control
+/// draws the device-error row's set, `Kinds::DRAWN` with the window, so its tape is that row's root 1. It asserts
+/// that root 1 draws a window before it judges the witness, so a draw set that leaves root 1 without one fails that
+/// assertion and not the witness.
+#[test]
+#[ignore = "the device-error witness's live control; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
+fn control_a_withheld_error_window_fails_the_device_error_witness() {
+    use super::cycles::{Kind, Kinds};
+    let config = Config {
+        drawn: Kinds::DRAWN.with(Kind::DeviceError),
+        ..Config::large(1)
+    };
+    let report = run(&config.hostile(Plant::ErrorsWithheld, 0)).expect("a run inside the limits");
+    assert!(report.planted);
+    let drawn = (report.cycles.kinds.iter()).any(|(kind, _)| *kind == Kind::DeviceError);
+    assert!(drawn, "root 1 draws a window of device errors");
+    assert_eq!(report.volumes.errored, 0);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness device-errors-delivered missing"),
+        "{}",
+        report.summary()
+    );
+    println!("fleet: scheduled cycles control errors-withheld root 1: pass");
 }
 
 /// A serving duty's volume-record write counts apart from its other writes, as a drop, only when it is the owner's

@@ -465,9 +465,10 @@ situations it requires in the row's `judged` table, or, for a hostile
 entry, its profile, its credit and the count of situations it requires in
 the row's `hostile` table beside its alternative of the member expression;
 the catalog is kept by hand, so a
-scenario with no entry runs in no scheduled member. The lane's judge
-(`judge_fleet_scenarios` and `judge_fleet_cycles` in
-`scripts/select-tests.py`) credits a member line only when it names those
+scenario with no entry runs in no scheduled member. The lane's judges
+(`judge_fleet_scenarios`, `judge_fleet_cycles` and, for the rows that
+`FLEET_CYCLE_SETS` names, `judge_fleet_cycle_set` in
+`scripts/select-tests.py`) credit a member line only when it names those
 verdicts in their order with every required situation reached, a hostile
 line only when its credit and its count of required situations equal the
 table's, and a closing line only when it stands once and its totals agree
@@ -479,9 +480,10 @@ judged by their sums.
 
 The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them
-`zone-paused` with its three zone-rule controls in `fleet-scheduled-roots`
-and the drawn cycles in the `fleet-cycles` row. `zone-paused`'s held-ends,
-pair-drop and detach witnesses keep their four controls on the fast tier.
+`zone-paused` with its three zone-rule controls and the live controls of a
+withheld listing and of withheld detaches in `fleet-scheduled-roots`, and the
+drawn cycles in the `fleet-cycles` row. `zone-paused`'s held-ends and
+pair-drop witnesses keep one planted control each on the fast tier.
 Its serving duties poll with the
 control plane the fleet publishes from its zone doubles before each round's
 duties run. The fleet reaches the pair drop, the detach and the gone mark
@@ -507,7 +509,28 @@ production owners it drops and requires both of its host-loss sites
 covered over the eight roots. The draw holds the kinds `cycles::Kinds::DRAWN`
 names. A kind held out of it runs only when a configuration names it: a fast
 test draws each such kind and asserts its episodes, and the frozen
-open-finding case runs one of them. The
+open-finding case names an explicit set of kinds of its own, so a kind that
+joins the draw leaves the frozen tape as it is. The drawn set plus the link
+delay runs on roots 1 to 4 as the `long-run` row `fleet-cycles-delay`: each
+run that drew delays is credited when each delay held a pair of hosts
+delayed for 40 host rounds or more, counted apart, and a message was sent
+under one, and a run that drew none delayed neither a round nor a message;
+under a link delay the untouched-shards check can read unrun, so that row
+witnesses no pass of it. Two more rows of the lane run the drawn set with
+one change each: `fleet-cycles-errors` adds a window of device errors on
+roots 1 to 4, where a run that drew windows is credited with one failed
+device command at least and the row with one window and one failed command
+over its roots; and `fleet-cycles-reconcilers` runs two reconcilers a zone
+on roots 1 and 2, each run credited with every reconciler ticking and each
+drawn reconciler fault's window naming the drawn reconciler alone while its
+zone's other reconciler ticks inside it, an outage stopping a request of
+the named one and none of its peer's. A set row's judge
+(`judge_fleet_cycle_set`) blocks the row when a line of its prefix is
+neither a root line in the form nor its one closing line, when a root
+breaks the set's rule or draws more faults than a run has rounds, or when
+the closing line's run count or totals differ from the root lines' or a
+named total is 0; a new set row takes a `FLEET_CYCLE_SETS` entry, or its
+expressions alone judge it. The
 `search-nightly` lane's `fleet-scheduled-roots` row runs the further roots
 and replays, and on root 1 the crash, store-result, restart and takeover
 cells and the planted controls that the fast tier leaves out. These runs are unpowered

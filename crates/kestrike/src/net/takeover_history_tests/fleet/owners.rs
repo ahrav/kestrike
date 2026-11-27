@@ -809,6 +809,11 @@ impl Fleet<'_> {
                 self.unhold(at);
                 let rounds = active - lost_at;
                 self.recovered(live, at, tenure, rounds, (after_loss, after_loss))?;
+                // A restart that serves over a volume that is up closes the cell's stall window, whichever path ran
+                // it.
+                if self.cells[at].device == super::volumes::Device::Up {
+                    self.close_stall(self.cells[at].placement.shard);
+                }
                 if returned {
                     self.restart_served(live, at, member, (tenure, from));
                 }

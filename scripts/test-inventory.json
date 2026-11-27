@@ -905,8 +905,11 @@
             "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule",
             "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_pair_drop_fails_the_zone_rule",
             "net::takeover_history_tests::fleet::zone_tests::control_a_detach_request_into_a_down_zone_fails_the_zone_rule",
+            "net::takeover_history_tests::fleet::zone_tests::control_duties_with_no_listing_fail_the_pair_drop_witness",
+            "net::takeover_history_tests::fleet::zone_tests::control_a_loop_that_withholds_its_detaches_fails_the_detach_witness",
             "net::takeover_history_tests::fleet::restarting_tests::open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fails_f5",
-            "net::takeover_history_tests::fleet::tests::the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay"
+            "net::takeover_history_tests::fleet::tests::the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay",
+            "net::takeover_history_tests::fleet::tests::control_a_withheld_error_window_fails_the_device_error_witness"
           ],
           "member": "^fleet: scheduled (\\S.* root [0-9]+): pass$",
           "members": [
@@ -1106,8 +1109,11 @@
             "zone-rule control role-end root 1",
             "zone-rule control pair-drop root 1",
             "zone-rule control detach root 1",
+            "zone-rule control listing-withheld root 1",
+            "zone-rule control detach-withheld root 1",
             "open-finding unknown-bump root 6",
             "sweeps credit-and-refusals root 1",
+            "cycles control errors-withheld root 1",
             "alarms-host-loss root 1",
             "alarms-partition-loss root 1",
             "alarms-partition-loss-at root 1",
@@ -2118,6 +2124,22 @@
             "quorum-loss root 14",
             "quorum-loss root 15",
             "quorum-loss root 16",
+            "enroll-outage root 1",
+            "enroll-outage root 2",
+            "enroll-outage root 3",
+            "enroll-outage root 4",
+            "enroll-outage root 5",
+            "enroll-outage root 6",
+            "enroll-outage root 7",
+            "enroll-outage root 8",
+            "enroll-outage root 9",
+            "enroll-outage root 10",
+            "enroll-outage root 11",
+            "enroll-outage root 12",
+            "enroll-outage root 13",
+            "enroll-outage root 14",
+            "enroll-outage root 15",
+            "enroll-outage root 16",
             "enroll-reserve-acknowledged root 1",
             "enroll-reserve-acknowledged root 2",
             "enroll-reserve-acknowledged root 3",
@@ -3321,7 +3343,7 @@
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "fence before admission"], "situations": 4, "scenarios": ["zone-loss"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "fence before admission"], "situations": 5, "scenarios": ["zone-impaired", "zone-deposed"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "fence before admission"], "situations": 9, "scenarios": ["zone-paused"]},
-            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "census cap"], "situations": 4, "scenarios": ["plane-outage", "store-outage", "store-latency"]},
+            {"verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards", "census cap"], "situations": 4, "scenarios": ["plane-outage", "store-outage", "store-latency", "enroll-outage"]},
             {"verdicts": ["one owner per tenure", "retained set", "host share"], "situations": 5, "scenarios": ["serving-outage", "serving-latency"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "situations": 4, "scenarios": ["unknown-confirm-committed", "unknown-confirm-lost", "unknown-reserve-committed", "unknown-reserve-lost", "unknown-page-committed", "unknown-page-lost"]},
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 4, "scenarios": ["takeover-outage"]},
@@ -3341,9 +3363,9 @@
             "restart-stale-current-read": {"profile": "hostile:store-kill", "credit": "unrun [a hostile profile earns no credit]", "situations": 1}
           },
           "witnesses": [
-            "^fleet: scenarios: 1840 legal runs passed and 80 hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report$",
-            "^fleet: situations reached: attach-deferred [1-9][0-9]*, attach-reclaimed [1-9][0-9]*, az-acknowledged [1-9][0-9]*, az-deposed [1-9][0-9]*, az-down [1-9][0-9]*, az-restarts [1-9][0-9]*, az-volumes-retained [1-9][0-9]*, census-at-cap [1-9][0-9]*, census-lists-every-shard [1-9][0-9]*, census-write-refused-condition [1-9][0-9]*, cold-start [1-9][0-9]*, crash-cell [1-9][0-9]*, deposed-fenced [1-9][0-9]*, deposed-offered [1-9][0-9]*, designated-host-recovered [1-9][0-9]*, device-failure-hold [1-9][0-9]*, displaced-volume-stranded [1-9][0-9]*, duty-acknowledged [1-9][0-9]*, duty-store-fault [1-9][0-9]*, ends-under-zone-hold [1-9][0-9]*, fault-healed [1-9][0-9]*, fence-before-admission-checked [1-9][0-9]*, first-owner-request [1-9][0-9]*, first-recovery-request [1-9][0-9]*, first-restart-request [1-9][0-9]*, first-takeover-request [1-9][0-9]*, five-designations [1-9][0-9]*, flips [1-9][0-9]*, fresh-host-designated [1-9][0-9]*, fresh-hosts [1-9][0-9]*, handoff-committed [1-9][0-9]*, held-object-missed [1-9][0-9]*, held-page-write-stopped [1-9][0-9]*, hit-during-store-fault [1-9][0-9]*, hit-during-store-outage [1-9][0-9]*, hold-latched [1-9][0-9]*, hold-latched-at-create [1-9][0-9]*, hold-released [1-9][0-9]*, host-losses [1-9][0-9]*, latency-deferred-ack [1-9][0-9]*, latency-deferred-tick [1-9][0-9]*, leftover-entries-ended [1-9][0-9]*, leftover-instances-detached [1-9][0-9]*, leftover-pairs-dropped [1-9][0-9]*, lineage-restart-after-unknown-cas [1-9][0-9]*, load-while-serving-own-shard [1-9][0-9]*, partition-lost [1-9][0-9]*, plane-outage-tick [1-9][0-9]*, quorum-unreachable [1-9][0-9]*, rebumped-after-unknown [1-9][0-9]*, redesignated-attached-host [1-9][0-9]*, reenrolled [1-9][0-9]*, refused-full [1-9][0-9]*, regression-alarm-reported [1-9][0-9]*, regression-rerun [1-9][0-9]*, regression-withdrawn [1-9][0-9]*, repair-demand [1-9][0-9]*, repaired-after-heal [1-9][0-9]*, rerun-after-refused-read [1-9][0-9]*, rerun-after-refused-records [1-9][0-9]*, reservation-conflict [1-9][0-9]*, restart-after-heal [1-9][0-9]*, restart-after-stall [1-9][0-9]*, restart-deferred [1-9][0-9]*, restart-refused-in-store-fault [1-9][0-9]*, restart-regressed [1-9][0-9]*, retaken-after-repeated-nomination [1-9][0-9]*, retirement-requested [1-9][0-9]*, return-after-commit [1-9][0-9]*, return-before-commit [1-9][0-9]*, second-reconciler-after-loss [1-9][0-9]*, self-suspect-blockers [1-9][0-9]*, silent-past-the-window [1-9][0-9]*, slot-moved-inside-designation [1-9][0-9]*, stale-designation-refused [1-9][0-9]*, stall-with-no-takeover [1-9][0-9]*, standby-past-target [1-9][0-9]*, standby-replaced [1-9][0-9]*, standby-takeover-after-held-restart [1-9][0-9]*, standby-wait-after-lost-cas [1-9][0-9]*, store-unavailable-blocker [1-9][0-9]*, successor-stopped-after-preempt [1-9][0-9]*, successor-stopped-before-preempt [1-9][0-9]*, takeover-after-heal [1-9][0-9]*, takeover-deferred [1-9][0-9]*, takeover-during-plane-outage [1-9][0-9]*, takeover-hosts [1-9][0-9]*, takeover-refused-in-store-outage [1-9][0-9]*, takeovers [1-9][0-9]*, takeovers-of-stalled-shard [1-9][0-9]*, target-lineage-served [1-9][0-9]*, target-parked [1-9][0-9]*, third-host [1-9][0-9]*, ticks-after-settle [1-9][0-9]*, two-loads-on-one-host [1-9][0-9]*, unknown-page-commit [1-9][0-9]*, unknown-page-reread [1-9][0-9]*, unknown-store-result-reported [1-9][0-9]*, unknown-takeover-cas [1-9][0-9]*, veto [1-9][0-9]*, volume-impaired-blocker [1-9][0-9]*, volume-lost [1-9][0-9]*, volume-stalled [1-9][0-9]*, warm-after-stall [1-9][0-9]*, withdrawn [1-9][0-9]*$",
-            "^fleet: 121 scenario digests of root 1 reported alike by two fresh processes$"
+            "^fleet: scenarios: 1856 legal runs passed and 80 hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report$",
+            "^fleet: situations reached: attach-deferred [1-9][0-9]*, attach-reclaimed [1-9][0-9]*, az-acknowledged [1-9][0-9]*, az-deposed [1-9][0-9]*, az-down [1-9][0-9]*, az-restarts [1-9][0-9]*, az-volumes-retained [1-9][0-9]*, census-at-cap [1-9][0-9]*, census-lists-every-shard [1-9][0-9]*, census-write-refused-condition [1-9][0-9]*, cold-start [1-9][0-9]*, crash-cell [1-9][0-9]*, deposed-fenced [1-9][0-9]*, deposed-offered [1-9][0-9]*, designated-host-recovered [1-9][0-9]*, detach-requested [1-9][0-9]*, device-failure-hold [1-9][0-9]*, displaced-volume-stranded [1-9][0-9]*, duty-acknowledged [1-9][0-9]*, duty-store-fault [1-9][0-9]*, ends-under-zone-hold [1-9][0-9]*, enrollment-held [1-9][0-9]*, fault-healed [1-9][0-9]*, fence-before-admission-checked [1-9][0-9]*, first-owner-request [1-9][0-9]*, first-recovery-request [1-9][0-9]*, first-restart-request [1-9][0-9]*, first-takeover-request [1-9][0-9]*, five-designations [1-9][0-9]*, flips [1-9][0-9]*, fresh-host-designated [1-9][0-9]*, fresh-hosts [1-9][0-9]*, handoff-committed [1-9][0-9]*, held-object-missed [1-9][0-9]*, held-page-write-stopped [1-9][0-9]*, hit-during-store-fault [1-9][0-9]*, hit-during-store-outage [1-9][0-9]*, hold-latched [1-9][0-9]*, hold-latched-at-create [1-9][0-9]*, hold-released [1-9][0-9]*, host-losses [1-9][0-9]*, latency-deferred-ack [1-9][0-9]*, latency-deferred-tick [1-9][0-9]*, leftover-entries-ended [1-9][0-9]*, leftover-instances-detached [1-9][0-9]*, leftover-pairs-dropped [1-9][0-9]*, lineage-restart-after-unknown-cas [1-9][0-9]*, load-while-serving-own-shard [1-9][0-9]*, partition-lost [1-9][0-9]*, plane-outage-tick [1-9][0-9]*, quorum-unreachable [1-9][0-9]*, rebumped-after-unknown [1-9][0-9]*, redesignated-attached-host [1-9][0-9]*, reenrolled [1-9][0-9]*, refused-full [1-9][0-9]*, regression-alarm-reported [1-9][0-9]*, regression-rerun [1-9][0-9]*, regression-withdrawn [1-9][0-9]*, release-planned [1-9][0-9]*, repair-demand [1-9][0-9]*, repaired-after-heal [1-9][0-9]*, rerun-after-refused-read [1-9][0-9]*, rerun-after-refused-records [1-9][0-9]*, reservation-conflict [1-9][0-9]*, restart-after-heal [1-9][0-9]*, restart-after-stall [1-9][0-9]*, restart-deferred [1-9][0-9]*, restart-refused-in-store-fault [1-9][0-9]*, restart-regressed [1-9][0-9]*, retaken-after-repeated-nomination [1-9][0-9]*, retirement-requested [1-9][0-9]*, return-after-commit [1-9][0-9]*, return-before-commit [1-9][0-9]*, second-reconciler-after-loss [1-9][0-9]*, self-suspect-blockers [1-9][0-9]*, silent-past-the-window [1-9][0-9]*, slot-moved-inside-designation [1-9][0-9]*, stale-designation-refused [1-9][0-9]*, stall-with-no-takeover [1-9][0-9]*, standby-past-target [1-9][0-9]*, standby-replaced [1-9][0-9]*, standby-takeover-after-held-restart [1-9][0-9]*, standby-wait-after-lost-cas [1-9][0-9]*, store-unavailable-blocker [1-9][0-9]*, successor-stopped-after-preempt [1-9][0-9]*, successor-stopped-before-preempt [1-9][0-9]*, takeover-after-heal [1-9][0-9]*, takeover-deferred [1-9][0-9]*, takeover-during-plane-outage [1-9][0-9]*, takeover-hosts [1-9][0-9]*, takeover-refused-in-store-outage [1-9][0-9]*, takeovers [1-9][0-9]*, takeovers-of-stalled-shard [1-9][0-9]*, target-lineage-served [1-9][0-9]*, target-parked [1-9][0-9]*, third-host [1-9][0-9]*, ticks-after-settle [1-9][0-9]*, two-loads-on-one-host [1-9][0-9]*, unknown-page-commit [1-9][0-9]*, unknown-page-reread [1-9][0-9]*, unknown-store-result-reported [1-9][0-9]*, unknown-takeover-cas [1-9][0-9]*, veto [1-9][0-9]*, volume-impaired-blocker [1-9][0-9]*, volume-lost [1-9][0-9]*, volume-stalled [1-9][0-9]*, warm-after-stall [1-9][0-9]*, withdrawn [1-9][0-9]*$",
+            "^fleet: 122 scenario digests of root 1 reported alike by two fresh processes$"
           ]
         },
         {
@@ -3352,7 +3374,7 @@
           "tests": [
             "fleet::seeded_fleet_cycles_pass_on_roots_1_to_8"
           ],
-          "member": "^fleet: cycles (root [0-9]+) profile legal: one owner per tenure pass; volume kept pass; retained set pass; settle or blocker pass; host share pass; untouched shards (?:pass|unrun \\[a request to an untouched shard was not served before the recovering session was active\\]); census cap pass; fence before admission pass; credit pass; situations 6 of 6; identity [0-9a-f]{16}$",
+          "member": "^fleet: cycles (root [0-9]+) profile legal: one owner per tenure pass; volume kept pass; retained set pass; settle or blocker pass; host share pass; untouched shards (?:pass|unrun \\[a request to an untouched shard was not served before the recovering session was active\\]); census cap pass; fence before admission pass; credit pass; situations 8 of 8; identity [0-9a-f]{16}$",
           "members": [
             "root 1",
             "root 2",
@@ -3365,8 +3387,57 @@
           ],
           "witnesses": [
             "^fleet: cycles census: covered 2 gap 0 undecided 8 not-required 30; gaps \\[\\]$",
-            "^fleet: cycles composed: host-restart [1-9][0-9]*, host-loss [1-9][0-9]*, host-pause [1-9][0-9]*, host-isolation [1-9][0-9]*, device-stall [1-9][0-9]*, reconciler-store-outage [1-9][0-9]*, reconciler-store-latency [1-9][0-9]*, duty-store-outage [1-9][0-9]*, duty-store-latency [1-9][0-9]*, control-plane-outage [1-9][0-9]*, zone-loss [1-9][0-9]*, link-drop [1-9][0-9]*, volume-impaired [1-9][0-9]*$",
+            "^fleet: cycles composed: host-restart [1-9][0-9]*, host-loss [1-9][0-9]*, host-pause [1-9][0-9]*, host-isolation [1-9][0-9]*, device-stall [1-9][0-9]*, reconciler-store-outage [1-9][0-9]*, reconciler-store-latency [1-9][0-9]*, duty-store-outage [1-9][0-9]*, duty-store-latency [1-9][0-9]*, control-plane-outage [1-9][0-9]*, zone-loss [1-9][0-9]*, link-drop [1-9][0-9]*, volume-impaired [1-9][0-9]*, volume-loss-released [1-9][0-9]*$",
             "^fleet: cycles: 8 runs of 16 rounds passed and replayed; boundary samples [1-9][0-9]* conserved; crashes [1-9][0-9]*; owner changes [1-9][0-9]*; untouched shards passed in [1-8] runs; boundary controls failed by name$"
+          ]
+        },
+        {
+          "id": "fleet-cycles-delay",
+          "kind": "campaign",
+          "tests": [
+            "fleet::seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4"
+          ],
+          "member": "^fleet: cycles-delay (root [0-9]+): credit pass; link delays [0-9]+; delayed rounds [0-9]+ messages [0-9]+; rounds by delay \\[(?:[0-9]+(?:, [0-9]+)*)?\\]; identity [0-9a-f]{16}$",
+          "members": [
+            "root 1",
+            "root 2",
+            "root 3",
+            "root 4"
+          ],
+          "witnesses": [
+            "^fleet: cycles-delay: 4 runs of 16 rounds under link delays passed and replayed; link delays [1-9][0-9]*; delayed rounds [1-9][0-9]*; messages sent under a delay [1-9][0-9]*$"
+          ]
+        },
+        {
+          "id": "fleet-cycles-errors",
+          "kind": "campaign",
+          "tests": [
+            "fleet::seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4"
+          ],
+          "member": "^fleet: cycles-errors (root [0-9]+): credit pass; error windows [0-9]+; failed commands [0-9]+; identity [0-9a-f]{16}$",
+          "members": [
+            "root 1",
+            "root 2",
+            "root 3",
+            "root 4"
+          ],
+          "witnesses": [
+            "^fleet: cycles-errors: 4 runs of 16 rounds under device-error windows passed and replayed; error windows [1-9][0-9]*; failed commands [1-9][0-9]*$"
+          ]
+        },
+        {
+          "id": "fleet-cycles-reconcilers",
+          "kind": "campaign",
+          "tests": [
+            "fleet::seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2"
+          ],
+          "member": "^fleet: cycles-reconcilers (root [0-9]+): credit pass; reconcilers ticked 4; reconciler faults [0-9]+ reached [0-9]+; identity [0-9a-f]{16}$",
+          "members": [
+            "root 1",
+            "root 2"
+          ],
+          "witnesses": [
+            "^fleet: cycles-reconcilers: 2 runs of 16 rounds on two reconcilers a zone passed and replayed; reconciler faults [1-9][0-9]*, each reaching its named reconciler$"
           ]
         },
         {

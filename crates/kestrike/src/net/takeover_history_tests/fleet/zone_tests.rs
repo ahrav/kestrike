@@ -1155,6 +1155,7 @@ fn stalled_with_a_reclaim_due(plant: Plant) -> Report {
 /// drops H0's ended pairs, and the loop sends no detach. The reclaims stay due, so the run stalls, and the stalled
 /// fleet's report fails the witness by name.
 #[test]
+#[ignore = "the pair-drop witness's live control; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_duties_with_no_listing_fail_the_pair_drop_witness() {
     let report = stalled_with_a_reclaim_due(Plant::ListingWithheld);
     assert!(report.planted);
@@ -1166,12 +1167,14 @@ fn control_duties_with_no_listing_fail_the_pair_drop_witness() {
         "{}",
         report.summary()
     );
+    println!("fleet: scheduled zone-rule control listing-withheld root 1: pass");
 }
 
 /// The detach witness's control: a loop that actuates its surveys without their `Detach` steps after the return
 /// leaves H0's instances attached. The owners' polls drop the three pairs, the reclaims stay due, so the run stalls,
 /// and the stalled fleet's report fails the witness by name.
 #[test]
+#[ignore = "the detach witness's live control; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
     let report = stalled_with_a_reclaim_due(Plant::DetachWithheld);
     assert!(report.planted);
@@ -1183,6 +1186,7 @@ fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
         "{}",
         report.summary()
     );
+    println!("fleet: scheduled zone-rule control detach-withheld root 1: pass");
 }
 
 /// The zone rule's classifier of one down-zone volume-record commit ([`zones::ends_one_leftover`]), over a record
@@ -1387,7 +1391,7 @@ fn control_a_pair_gone_before_the_owners_poll_fails_the_pair_drop_witness() {
     );
 }
 
-/// The restart queue of root 15's drawn zone loss (decision L491): H0, H2 and H4 of zone 1 stop and return, five of
+/// The restart queue of root 15's drawn zone loss: H0, H2 and H4 of zone 1 stop and return, five of
 /// their eight queued restarts run, and H2 stops again while its cell 4 still waits. Its second return queues each
 /// of its cells once, and a stopped host's queued restart leaves the queue until that return.
 #[test]

@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 57 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 60 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -281,6 +281,18 @@ mod cases {
         (FLEET_DIGESTS, every_scenario_reports_its_root_1_digest),
         (FLEET_CYCLES, seeded_fleet_cycles_pass_on_roots_1_to_8),
         (
+            FLEET_DELAYS,
+            seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4,
+        ),
+        (
+            FLEET_ERRORS,
+            seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4,
+        ),
+        (
+            FLEET_RECONCILERS,
+            seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2,
+        ),
+        (
             PUBLISHING,
             seeded_restart_cycles_load_the_published_cut_plus_the_suffix,
         ),
@@ -329,6 +341,17 @@ mod cases {
     /// The long-run lane selects `FLEET_CYCLES` with `--ignored`.
     const FLEET_CYCLES: &str = "fleet::seeded_fleet_cycles_pass_on_roots_1_to_8";
 
+    /// The long-run lane selects `FLEET_DELAYS` with `--ignored`.
+    const FLEET_DELAYS: &str = "fleet::seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4";
+
+    /// The long-run lane selects `FLEET_ERRORS` with `--ignored`.
+    const FLEET_ERRORS: &str =
+        "fleet::seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4";
+
+    /// The long-run lane selects `FLEET_RECONCILERS` with `--ignored`.
+    const FLEET_RECONCILERS: &str =
+        "fleet::seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2";
+
     /// The case that runs the seeded restart cycles of a publishing owner through the host driver; ignored, as
     /// [`LONG_RUN`] is.
     const PUBLISHING: &str =
@@ -352,7 +375,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 13] = [
+    pub(super) const IGNORED: [&str; 16] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -366,6 +389,9 @@ mod cases {
         FLEET_SCENARIOS,
         FLEET_DIGESTS,
         FLEET_CYCLES,
+        FLEET_DELAYS,
+        FLEET_ERRORS,
+        FLEET_RECONCILERS,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -5840,6 +5866,33 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "16 rounds of drawn legal fault episodes on the large fleet layout, roots 1 to 8, as unpowered discovery; the long-run lane runs it with --ignored"]
     fn seeded_fleet_cycles_pass_on_roots_1_to_8() -> Result<(), String> {
         for line in crate::net::takeover_history_tests::fleet::cycles::discovery(1..=8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes with link delays on the large fleet layout, roots 1 to 4; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::cycles;
+        for line in cycles::delayed_discovery(cycles::DELAY_ROOTS)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes with device-error windows on the large fleet layout, roots 1 to 4; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::cycles;
+        for line in cycles::errored_discovery(cycles::ERROR_ROOTS)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes on the large fleet layout with two reconcilers a zone, roots 1 to 2; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::cycles;
+        for line in cycles::reconciled_discovery(cycles::RECONCILER_ROOTS)? {
             println!("{line}");
         }
         Ok(())

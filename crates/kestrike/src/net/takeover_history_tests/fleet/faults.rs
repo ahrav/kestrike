@@ -8,9 +8,9 @@
 //!
 //! The legal profile admits the faults a correct deployment meets: a host crash and its return, a pause, a link drop, a
 //! delay, a partition, an isolation, a contract store arm, a store outage, store latency, a window of unknown write
-//! replies, a zone's control-plane outage, a volume's stall, loss or control-plane impairment, the operator's
-//! release of a held replacement, a planned handoff, a report that reaches its zone loop altered, and an attachment
-//! of a fleet volume that no actor of the fleet made. Each store arm, store outage, store latency and unknown-reply episode keeps a
+//! replies, a zone's control-plane outage, a volume's stall, loss, window of device errors or control-plane
+//! impairment, the operator's release of a held replacement, a planned handoff, a report that reaches its zone loop
+//! altered, and an attachment of a fleet volume that no actor of the fleet made. Each store arm, store outage, store latency and unknown-reply episode keeps a
 //! [`Window`] of every actor's request counts at its firing, at its heal and one first recovery window after the heal
 //! ([`RECOVERY_ROUNDS`], or [`OWNER_RECOVERY_ROUNDS`] for a window over serving duties alone), so the heal is a phase
 //! of its own. The fleet calls [`Faults::round`] at the start of every round, which records a timed store window's heal
@@ -108,6 +108,10 @@ pub(crate) enum Action {
     /// first shard-record read for a stale read arm, and on its second shard-record read, a restart's step-1 read
     /// after its role read, for `Arm::Unavailable`.
     RestartArm(Arm),
+    /// At the start of each round from the firing to the heal, each read or write command that the device of the
+    /// shard at this cell index holds and has not executed is armed to complete with an I/O error; a command
+    /// submitted and executed inside one owner step passes.
+    DeviceError(usize),
     /// The reconciler at this index crashes: its zone loop is dropped and it restarts after
     /// [`RESTART_ROUNDS`](super::reconcile::RESTART_ROUNDS) under a new loop incarnation.
     ReconcilerCrash(usize),
@@ -155,7 +159,7 @@ pub(crate) enum Kind {
     ReconcilerCrash,
     StoreArm,
     StoreOutage,
-    /// A stall, a loss or a control-plane impairment of one volume.
+    /// A stall, a loss, a window of device errors or a control-plane impairment of one volume.
     Volume,
     OperatorRelease,
     StoreLatency,
@@ -241,6 +245,7 @@ impl Kind {
             | Action::LoseVolume(_)
             | Action::Impair(_)
             | Action::Rerun(_)
+            | Action::DeviceError(_)
             | Action::KeepCommand(_) => Self::Volume,
             Action::Release(_) => Self::OperatorRelease,
             Action::ReconcilerCrash(_) => Self::ReconcilerCrash,
@@ -291,6 +296,11 @@ pub(crate) struct HostLinks {
 impl HostLinks {
     pub(crate) fn reaches(&self, from: usize, to: usize) -> bool {
         from == to || !self.cut.contains_key(&(from, to))
+    }
+
+    /// Whether a delay is in force on any pair.
+    pub(crate) fn delaying(&self) -> bool {
+        !self.delay.is_empty()
     }
 
     /// The largest delay in force on the pair.
@@ -383,6 +393,8 @@ pub(crate) enum Effect {
     /// The zone's control plane goes down when `true` and comes back when `false`.
     Plane(u16, bool),
     ReconcilerCrash(usize),
+    /// The cell's volume completes its commands with an I/O error when `true`, and as the device does when `false`.
+    DeviceError(usize, bool),
     /// The planned handoff of the cell at the index; `true` ends the target's attach inside the transfer.
     Handoff(usize, bool),
     /// The next report of the host at the index reaches its zone loop with its tag altered.
@@ -832,6 +844,7 @@ impl Faults {
             Action::Stall(at) => vec![Effect::Unstall(*at)],
             Action::LoseVolume(at) if on => vec![Effect::LoseVolume(*at)],
             Action::Impair(at) => vec![Effect::Impair(*at, on)],
+            Action::DeviceError(at) => vec![Effect::DeviceError(*at, on)],
             Action::Release(at) if on => vec![Effect::Release(*at)],
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],
             Action::ReconcilerCrash(r) if on => vec![Effect::ReconcilerCrash(*r)],

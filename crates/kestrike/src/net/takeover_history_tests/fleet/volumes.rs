@@ -208,9 +208,10 @@ pub(crate) struct VolumeLog {
     /// The shards whose volume stalled, and those whose volume the injector marked lost.
     pub(crate) stalled: Vec<u32>,
     pub(crate) lost: Vec<u32>,
-    /// Each stall's shard and the versions its shard record held when the stall began, in stall order: the stall's
-    /// window opens at the next version.
-    pub(crate) stall_versions: Vec<(u32, usize)>,
+    /// Each stall's shard, the versions its shard record held when the stall began and, once the stall closed, the
+    /// versions it held then, in stall order: the stall's window opens at the next version and ends at the closing
+    /// count. A stall closes when the restart after its clearing serves, or when its shard stalls again.
+    pub(crate) stall_versions: Vec<(u32, usize, Option<usize>)>,
     /// Status rows that newly named `VolumeImpaired` for a shard.
     pub(crate) retained: u32,
     /// Replacement receipts a decide call first read held.
@@ -218,6 +219,8 @@ pub(crate) struct VolumeLog {
     /// Create steps that refused `Held` over a receipt no decide call had read held: the step latched the hold itself.
     pub(crate) latched_at_create: u32,
     pub(crate) released: u32,
+    /// The shards whose held replacement receipt read unreleased before the operator's release and released after it.
+    pub(crate) cleared: Vec<u32>,
     /// The provider's calls when the operator released the hold.
     pub(crate) calls_at_release: Option<usize>,
     /// The provider's calls, the volumes it made, and each volume a create step returned with its shard.
@@ -243,6 +246,10 @@ pub(crate) struct VolumeLog {
     pub(crate) held_since: Option<u64>,
     /// The round of the injector's last loss or impairment of a volume.
     pub(crate) faulted_at: Option<u64>,
+    /// The round of the injector's last loss of a volume.
+    pub(crate) lost_at: Option<u64>,
+    /// The device commands a window of device errors failed.
+    pub(crate) errored: u32,
     /// Each restart that served through its lineage arm: the shard, the host, and the round counted from the first
     /// host round, as a designation's round is.
     pub(crate) arm: Vec<(u32, u64, u64)>,
@@ -328,9 +335,14 @@ impl Fleet<'_> {
     ) -> Result<(), Stopped> {
         self.drain(live)?;
         if device == Device::Lost && live[at].is_some() {
-            // The history's grouped judgement needs a tenure that read before a damage row to have read every object.
-            let objects: Vec<u8> = self.cells[at].world.objects.iter().map(|o| o.n).collect();
-            for n in objects {
+            // The history's grouped judgement needs a tenure that read before a damage row to have read every object,
+            // those published during the sweep's own turns included.
+            let mut read = std::collections::BTreeSet::new();
+            while let Some(n) = (self.cells[at].world.objects.iter())
+                .map(|o| o.n)
+                .find(|n| !read.contains(n))
+            {
+                read.insert(n);
                 self.send(live, at, n, super::Purpose::Sweep);
                 self.drain(live)?;
             }
@@ -347,6 +359,7 @@ impl Fleet<'_> {
         match device {
             Device::Lost => {
                 self.volumes.lost.push(shard.get());
+                self.volumes.lost_at = Some(self.round);
                 self.cells[at].world.events.push(Event::VolumeLost);
                 let lost = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
                 // The plant changes the run only where a zone double lists the volume.
@@ -359,7 +372,10 @@ impl Fleet<'_> {
             _ => {
                 self.volumes.stalled.push(shard.get());
                 let versions = self.store.0.borrow().versions(&Key::Shard(shard)).len();
-                self.volumes.stall_versions.push((shard.get(), versions));
+                self.close_stall(shard);
+                self.volumes
+                    .stall_versions
+                    .push((shard.get(), versions, None));
             }
         }
         self.crashes += 1;
@@ -407,6 +423,17 @@ impl Fleet<'_> {
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
     }
 
+    /// Closes the open stall window of `shard` at the versions its shard record holds now.
+    pub(super) fn close_stall(&mut self, shard: crate::net::ownership::Shard) {
+        let versions = self.store.0.borrow().versions(&Key::Shard(shard)).len();
+        let open = (self.volumes.stall_versions.iter_mut())
+            .rev()
+            .find(|(of, _, until)| *of == shard.get() && until.is_none());
+        if let Some((_, _, until)) = open {
+            *until = Some(versions);
+        }
+    }
+
     /// The stall of cell `at`'s volume cleared: the host the shard record names owner is due its restart.
     pub(super) fn unstall(&mut self, at: usize) {
         self.cells[at].device = Device::Up;
@@ -433,7 +460,12 @@ impl Fleet<'_> {
         };
         let mut reconciler = self.recon_client(0);
         let released = reconciler.release_hold(&OperatorRelease::diagnosed(), receipt.request);
-        self.volumes.released += u32::from(released.is_ok_and(|read| read.value().released));
+        let released = released.is_ok_and(|read| read.value().released);
+        self.volumes.released += u32::from(released);
+        if released && receipt.held && !receipt.released {
+            let shard = self.cells[at].placement.shard.get();
+            self.volumes.cleared.push(shard);
+        }
     }
 
     /// The zone doubles' provider calls.
@@ -585,7 +617,10 @@ impl Fleet<'_> {
         cell.device_holds.remove(&member);
         cell.rerun_from = ended;
         let restarted = if returning {
-            self.restart_returned(live, slots, (at, member))
+            self.restarting_return = true;
+            let restarted = self.restart_returned(live, slots, (at, member));
+            self.restarting_return = false;
+            restarted
         } else {
             (self.restart_by(live, slots, (at, after_loss, false), member)).map(|_| ())
         };

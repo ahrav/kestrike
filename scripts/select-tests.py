@@ -868,6 +868,11 @@ FLEET_CYCLE_COMPOSED = "fleet: cycles composed: "
 FLEET_CYCLE_COUNT = "fleet: cycles: "
 FLEET_CYCLE_TOTALS = re.compile(r"^fleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,9}) rounds passed and replayed; .*; "
                                 r"untouched shards passed in ([0-9]{1,9}) runs; ")
+# The zones of the drawn cycles' layout (`Config::large`); a test of the fleet module reads it here.
+FLEET_CYCLE_ZONES = 2
+# The most rounds of a kind one run of the drawn cycles draws: one zone loss, one volume loss and one control-plane
+# outage a zone.
+FLEET_CYCLE_MOST = {"zone-loss": 1, "volume-loss-released": 1, "control-plane-outage": FLEET_CYCLE_ZONES}
 # The crash-window census's required sites, as its gap list names them: the host-or-device class's persistence and
 # response sites.
 FLEET_CYCLE_SITES = ("HostOrDevice/qualified-persistence", "HostOrDevice/external-response-observation")
@@ -965,7 +970,7 @@ def judge_fleet_scenarios(row, lines):
 def judge_fleet_cycles(row, lines):
     """The reasons the drawn cycles' lines disagree: every root line has the form of a passing legal run, the totals
     line counts the runs and the runs whose untouched-shards check passed, the composed kinds sum to one a round of
-    every run, the crash census places each required site as covered or gap and names each gap's site once, and each
+    every run and count no kind of `FLEET_CYCLE_MOST` more often than the runs draw it at most, the crash census places each required site as covered or gap and names each gap's site once, and each
     of the three closing lines stands once."""
     del row
     judged = [found.group(1) for found in map(FLEET_CYCLE.match, lines) if found]
@@ -983,6 +988,10 @@ def judge_fleet_cycles(row, lines):
         counted = counts_of(composed, FLEET_CYCLE_COMPOSED) if composed else None
         if composed and (counted is None or sum(counted) != runs * rounds):
             reasons.append(f"the composed kinds count {counted and sum(counted)} rounds, {runs} runs of {rounds} rounds")
+        named = dict(item.rsplit(" ", 1) for item in composed[len(FLEET_CYCLE_COMPOSED):].split(", ")) if composed and counted else {}
+        over = [kind for kind, most in FLEET_CYCLE_MOST.items() if int(named.get(kind, 0)) > most * runs]
+        if over:
+            reasons.append(f"the composed kinds {over} count more rounds than the {runs} runs draw at most")
     census = FLEET_CYCLE_CENSUS.match(closing_line(lines, FLEET_CYCLE_CENSUS_LINE, reasons) or "")
     if census:
         covered, gap = int(census.group(1)), int(census.group(2))
@@ -998,7 +1007,95 @@ def judge_fleet_cycles(row, lines):
     return reasons
 
 
-FLEET_JUDGES = {"fleet-scenarios": judge_fleet_scenarios, "fleet-cycles": judge_fleet_cycles}
+# The drawn cycles' link delay holds a pair of hosts delayed for this many host rounds (`cycles::LINK_ROUNDS`), and a
+# run of the drawn cycles draws this many rounds (`cycles::ROUNDS`); a test of the fleet module reads both here.
+FLEET_LINK_ROUNDS = 40
+FLEET_CYCLE_ROUNDS = 16
+FLEET_COUNT = "([0-9]{1,9})"
+FLEET_COUNTS = r"\[(?P<held>(?:[0-9]{1,9}(?:, [0-9]{1,9})*)?)\]"
+# Each set of the drawn cycles with one change, by row id: the lines' prefix; the root line, whose first group is the
+# root and whose later groups are counts, or a bracketed list of counts for the delay's rounds; the closing line,
+# whose first group is the run count and whose later groups are totals; the rule each root's counts keep; the root
+# count of the drawn faults, which a root's rounds bound; the root counts each closing total sums, in order; and the
+# totals that must each reach 1.
+FLEET_CYCLE_SETS = {
+    "fleet-cycles-delay": {
+        "prefix": "fleet: cycles-delay",
+        "root": re.compile(rf"^fleet: cycles-delay root {FLEET_COUNT}: credit pass; link delays {FLEET_COUNT}; delayed rounds {FLEET_COUNT} messages {FLEET_COUNT}; rounds by delay {FLEET_COUNTS}; identity [0-9a-f]{{16}}$"),
+        "closing": re.compile(rf"^fleet: cycles-delay: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds under link delays passed and replayed; link delays {FLEET_COUNT}; delayed rounds {FLEET_COUNT}; messages sent under a delay {FLEET_COUNT}$"),
+        # Each drawn delay held its own window for its rounds, and the run sent a message under one; a run that drew
+        # none delayed neither a round nor a message.
+        "keeps": lambda drawn, rounds, messages, held: (rounds, messages, held) == (0, 0, ()) if drawn == 0
+        else len(held) == drawn and min(held) >= FLEET_LINK_ROUNDS and sum(held) == rounds and messages > 0,
+        "drawn": 0,
+        "summed": (0, 1, 2),
+        "nonzero": (0, 1, 2),
+    },
+    "fleet-cycles-errors": {
+        "prefix": "fleet: cycles-errors",
+        "root": re.compile(rf"^fleet: cycles-errors root {FLEET_COUNT}: credit pass; error windows {FLEET_COUNT}; failed commands {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
+        "closing": re.compile(rf"^fleet: cycles-errors: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds under device-error windows passed and replayed; error windows {FLEET_COUNT}; failed commands {FLEET_COUNT}$"),
+        "keeps": lambda windows, commands: commands == 0 if windows == 0 else commands >= 1,
+        "drawn": 0,
+        "summed": (0, 1),
+        "nonzero": (0, 1),
+    },
+    "fleet-cycles-reconcilers": {
+        "prefix": "fleet: cycles-reconcilers",
+        "root": re.compile(rf"^fleet: cycles-reconcilers root {FLEET_COUNT}: credit pass; reconcilers ticked {FLEET_COUNT}; reconciler faults {FLEET_COUNT} reached {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
+        "closing": re.compile(rf"^fleet: cycles-reconcilers: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds on two reconcilers a zone passed and replayed; reconciler faults {FLEET_COUNT}, each reaching its named reconciler$"),
+        "keeps": lambda ticked, faults, reached: ticked == 4 and reached == faults,
+        "drawn": 1,
+        "summed": (1,),
+        "nonzero": (0,),
+    },
+}
+
+
+def cycle_counts(found):
+    """The counts of a set's root line after its root: an integer for each count and a tuple for a named list."""
+    lists = set(found.re.groupindex.values())
+    return tuple(tuple(int(item) for item in group.split(", ") if item) if at in lists else int(group)
+                 for at, group in enumerate(found.groups()[1:], start=2))
+
+
+def judge_fleet_cycle_set(row, lines):
+    """The reasons a set of the drawn cycles' lines disagree: every line that names the set's prefix, followed by a
+    space, a colon or nothing, is a root line in the set's form or its one closing line in the form; each root's
+    counts keep the set's rule and draw no more faults than a run has rounds; and the closing line counts the root
+    lines and holds the sums of the root counts the set's table names, each total the table names at least 1."""
+    form = FLEET_CYCLE_SETS[row["id"]]
+    prefix = form["prefix"]
+    reasons = []
+    named = [line for line in lines if line.startswith(prefix) and line[len(prefix):len(prefix) + 1] in (" ", ":", "")]
+    roots = [found for found in map(form["root"].match, named) if found]
+    candidates = [line for line in named if line.startswith(prefix + ":")]
+    unread = len(named) - len(roots) - len(candidates)
+    if unread:
+        reasons.append(f"{unread} {prefix} lines are neither root lines in the form nor its closing line")
+    counts = [cycle_counts(found) for found in roots]
+    kept = [roots[at].group(1) for at, of in enumerate(counts)
+            if of[form["drawn"]] > FLEET_CYCLE_ROUNDS or not form["keeps"](*of)]
+    if kept:
+        reasons.append(f"roots {kept} do not hold their drawn faults")
+    line = closing_line(candidates, prefix + ":", reasons)
+    totals = form["closing"].match(line or "")
+    if not candidates:
+        reasons.append(f"no {prefix} closing line")
+    if line is not None and not totals:
+        reasons.append(f"the {prefix} closing line is outside the form")
+    if totals:
+        runs, *summed = map(int, totals.groups())
+        expected = [sum(of[at] for of in counts) for at in form["summed"]]
+        if runs != len(counts) or summed != expected:
+            reasons.append(f"the closing line names {runs} runs and totals {summed}, the root lines {len(counts)} and {expected}")
+        if any(summed[at] < 1 for at in form["nonzero"]):
+            reasons.append(f"the closing line's totals {summed} hold no drawn fault")
+    return reasons
+
+
+FLEET_JUDGES = {"fleet-scenarios": judge_fleet_scenarios, "fleet-cycles": judge_fleet_cycles,
+                **dict.fromkeys(FLEET_CYCLE_SETS, judge_fleet_cycle_set)}
 
 
 def custom_harnesses(crate):

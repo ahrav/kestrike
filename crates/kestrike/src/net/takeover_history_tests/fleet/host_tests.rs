@@ -1616,17 +1616,58 @@ fn a_cycles_shape_below_the_ledgers_object_floor_is_refused_before_any_draw() {
     }
 }
 
-/// A drawn reconciler fault names its zone's one reconciler, so a cycles shape with two reconcilers a zone is
-/// refused before any draw.
+/// A drawn reconciler fault names one of its zone's reconcilers, so the cycles admit one or two reconcilers a zone
+/// and refuse three before any draw. With two a zone, the drawn reconciler faults name each of the four reconcilers
+/// by its number, and a fault of reconciler `r` reaches the store actor and the zone loop of index `r - 1`, zone by
+/// zone as the fleet numbers them.
 #[test]
-fn a_cycles_shape_of_two_reconcilers_a_zone_is_refused_before_any_draw() {
+fn a_cycles_shape_admits_two_reconcilers_a_zone_and_its_faults_name_one() {
+    use super::cycles::{Kind, Kinds};
+    use super::topology::Topology;
     let mut config = Config::large(1);
-    config.shape.reconcilers = 2;
+    config.shape.reconcilers = 3;
     let refused = run(&config).map(|report| report.summary());
     assert_eq!(
         refused,
-        Err(Stopped::Shape(bounds::Refused::Reconcilers(2)))
+        Err(Stopped::Shape(bounds::Refused::Reconcilers(3)))
     );
+    config.shape.reconcilers = 2;
+    assert_eq!(Scenario::Cycles.admits(&config.shape), Ok(()));
+    let reconciler = |kind| {
+        matches!(
+            kind,
+            Kind::ReconcilerOutage | Kind::ReconcilerLatency | Kind::ReconcilerCrash
+        )
+    };
+    let mut named = BTreeSet::new();
+    for root in 1..=64 {
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+        let members = topology.members.len();
+        let drawn = Kinds::DRAWN.with(Kind::ReconcilerCrash);
+        let (episodes, rounds) =
+            super::cycles::draw((&topology, 2), &mut draws, drawn).expect("a drawn script");
+        let mut at = 0;
+        for &(kind, target) in &rounds {
+            let of = &episodes[at];
+            at += kind.episodes();
+            if !reconciler(kind) {
+                continue;
+            }
+            assert!(
+                (1..=4).contains(&target),
+                "root {root}: {}:{target}",
+                kind.name()
+            );
+            named.insert(target);
+            let index = target as usize - 1;
+            match kind {
+                Kind::ReconcilerCrash => assert_eq!(of.action, Action::ReconcilerCrash(index)),
+                _ => assert_eq!(of.scope, [members + index]),
+            }
+        }
+    }
+    assert_eq!(named, BTreeSet::from([1, 2, 3, 4]));
 }
 
 /// A host scenario's owners each acknowledge an INVALIDATE of object 1, so a shape of one object leaves a GET
@@ -3687,7 +3728,7 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
         let drawn = super::cycles::Kinds::DRAWN;
         let (_, rounds) =
-            super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
+            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
         let handed = |kind: Kind| matches!(kind, Kind::Loss | Kind::Pause | Kind::Isolation);
         let Some(&(kind, target)) = rounds.iter().find(|(kind, _)| handed(*kind)) else {
             continue;
@@ -3699,6 +3740,166 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
             kind.name()
         );
     }
+}
+
+/// A drawn volume loss leaves its zone's hosts and volumes out of every later round, and lands on a shard whose boot
+/// tenure serves. On 64 roots of each kind set the long-run rows draw (the drawn kinds, and those with link delays or
+/// with device errors beside them), no round after the loss restarts, loses, pauses, isolates, cuts or delays a host
+/// of the loss's zone, loses the zone, or stalls, impairs or errors a volume in it, and no earlier round restarted,
+/// took over, stalled or errored the lost shard's boot owner's shards. The sets reach a link delay after a loss and a
+/// window of device errors before and after one.
+#[test]
+fn a_drawn_volume_loss_leaves_its_zone_hosts_and_volumes_out_of_every_later_round() {
+    use super::cycles::{Kind, Kinds};
+    use super::topology::Topology;
+    let sets = [
+        Kinds::DRAWN,
+        Kinds::DRAWN.with(Kind::LinkDelay),
+        Kinds::DRAWN.with(Kind::DeviceError),
+    ];
+    let (mut delayed_after, mut errored_before, mut errored_after) = (0, 0, 0);
+    for drawn in sets {
+        let mut losses = 0;
+        for root in 1..=64 {
+            let mut draws = Draws::record(root);
+            let topology =
+                Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+            let (_, rounds) =
+                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            let Some(at) = rounds
+                .iter()
+                .position(|(kind, _)| *kind == Kind::VolumeLoss)
+            else {
+                continue;
+            };
+            losses += 1;
+            let lost = rounds[at].1 as usize;
+            let zone = topology.placements[lost].zone;
+            let owner = topology.placements[lost].owner as u64;
+            for &(kind, target) in &rounds[..at] {
+                errored_before += usize::from(kind == Kind::DeviceError);
+                let moved = match kind {
+                    Kind::Restart
+                    | Kind::RestartOutage
+                    | Kind::RestartUnknown
+                    | Kind::LossUnknown
+                    | Kind::Loss
+                    | Kind::Pause
+                    | Kind::Isolation => target == owner,
+                    Kind::Stall | Kind::DeviceError => target as usize == lost,
+                    Kind::ZoneLoss => target == u64::from(zone.0),
+                    _ => false,
+                };
+                assert!(
+                    !moved,
+                    "root {root}: {} before the loss of cell {lost}",
+                    kind.name()
+                );
+            }
+            for &(kind, target) in &rounds[at + 1..] {
+                delayed_after += usize::from(kind == Kind::LinkDelay);
+                errored_after += usize::from(kind == Kind::DeviceError);
+                let inside = match kind {
+                    Kind::Restart
+                    | Kind::RestartOutage
+                    | Kind::RestartUnknown
+                    | Kind::LossUnknown
+                    | Kind::Loss
+                    | Kind::Pause
+                    | Kind::Isolation
+                    | Kind::LinkDrop
+                    | Kind::LinkDelay => topology.members[target as usize].zone == zone,
+                    Kind::Stall | Kind::VolumeImpair | Kind::DeviceError => {
+                        topology.placements[target as usize].zone == zone
+                    }
+                    Kind::ZoneLoss => target == u64::from(zone.0),
+                    _ => false,
+                };
+                assert!(
+                    !inside,
+                    "root {root}: {}:{target} after the loss in zone {zone:?}",
+                    kind.name()
+                );
+            }
+        }
+        assert!(
+            losses > 8,
+            "the draw placed {losses} volume losses on 64 roots of {drawn:?}"
+        );
+    }
+    assert!(
+        delayed_after > 0 && errored_before > 0 && errored_after > 0,
+        "delays after {delayed_after}, errors before {errored_before} and after {errored_after}"
+    );
+}
+
+/// The drawn kinds act on what they target: a link drop cuts its host from the next host of its zone, a link delay
+/// delays its host's links to every other host, and an impairment and a volume loss name their cells, the loss with
+/// the impairment of the first other cell of its zone and a release of its own receipt.
+#[test]
+fn the_link_and_volume_kinds_act_on_their_targets() {
+    use super::cycles::{Kind, Kinds};
+    use super::topology::Topology;
+    let mut seen = std::collections::BTreeSet::new();
+    for root in 1..=64 {
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+        let drawn = Kinds::DRAWN.with(Kind::LinkDelay);
+        let (episodes, rounds) =
+            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+        let mut at = 0;
+        for &(kind, target) in &rounds {
+            let of = &episodes[at..at + kind.episodes()];
+            at += kind.episodes();
+            let member = target as usize;
+            match kind {
+                Kind::LinkDrop => {
+                    let Action::Drop(to) = &of[0].action else {
+                        panic!("root {root}: a link drop's action {:?}", of[0].action);
+                    };
+                    assert_eq!(of[0].scope, [member]);
+                    assert_eq!(to.len(), 1);
+                    assert_ne!(to[0], member, "root {root}: a drop of a host from itself");
+                    assert_eq!(topology.members[to[0]].zone, topology.members[member].zone);
+                }
+                Kind::LinkDelay => {
+                    assert_eq!(of[0].scope, [member]);
+                    let others: Vec<usize> = (0..topology.members.len())
+                        .filter(|&m| m != member)
+                        .collect();
+                    assert_eq!(of[0].action, Action::Delay(others, 1));
+                }
+                Kind::VolumeImpair => assert_eq!(of[0].action, Action::Impair(member)),
+                Kind::VolumeLoss => {
+                    let beside = (0..topology.placements.len())
+                        .find(|&o| {
+                            o != member
+                                && topology.placements[o].zone == topology.placements[member].zone
+                        })
+                        .expect("a shard beside");
+                    let actions: Vec<&Action> = of.iter().map(|e| &e.action).collect();
+                    assert_eq!(
+                        actions,
+                        [
+                            &Action::Impair(beside),
+                            &Action::LoseVolume(member),
+                            &Action::Release(member)
+                        ]
+                    );
+                }
+                _ => continue,
+            }
+            seen.insert(kind);
+        }
+        assert_eq!(at, episodes.len());
+    }
+    let kinds = [
+        Kind::LinkDrop,
+        Kind::LinkDelay,
+        Kind::VolumeImpair,
+        Kind::VolumeLoss,
+    ];
+    assert!(kinds.iter().all(|kind| seen.contains(kind)), "{seen:?}");
 }
 
 /// The background workload's FILL and fresh INVALIDATE objects lie above the checkpoint objects and above the FILL
@@ -3742,7 +3943,7 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
             let drawn = Kinds::DRAWN.with(composed);
             let (episodes, rounds) =
-                super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
+                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
             let fired = |rounds: &[(Kind, u64)]| -> usize {
                 rounds.iter().map(|(kind, _)| kind.episodes()).sum()
             };
@@ -3792,9 +3993,10 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
     }
 }
 
-/// Every kind outside [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN) other than the three composed ones draws one
-/// episode at its round's first round: a reconciler crash of its zone's reconciler with no heal, and a delay of one
-/// round on the links between its host and every other host, healed after `LINK_ROUNDS`. A kind with no expectation
+/// Every kind outside [`Kinds::DRAWN`](super::cycles::Kinds::DRAWN) other than the composed kinds draws one
+/// episode at its round's first round: a reconciler crash of its zone's reconciler with no heal, a delay of one
+/// round on the links between its host and every other host, healed after `LINK_ROUNDS`, and a window of device errors
+/// on its cell's volume, healed after `ERROR_ROUNDS`. A kind with no expectation
 /// here fails the test, and each kind is judged on at least one root of 64.
 #[test]
 fn each_held_out_standalone_kind_draws_its_one_episode() {
@@ -3813,8 +4015,16 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
             let drawn = Kinds::DRAWN.with(kind);
             let (episodes, rounds) =
-                super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
-            assert_eq!(episodes.len(), rounds.len(), "root {root}");
+                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            let firsts: Vec<usize> = (rounds.iter())
+                .scan(0, |next, (of, _)| {
+                    let first = *next;
+                    *next += of.episodes();
+                    Some(first)
+                })
+                .collect();
+            let total: usize = rounds.iter().map(|(of, _)| of.episodes()).sum();
+            assert_eq!(episodes.len(), total, "root {root}");
             for (round, &(of, target)) in rounds.iter().enumerate() {
                 if of != kind {
                     continue;
@@ -3834,9 +4044,13 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
                         let delay = Action::Delay(others.collect(), 1);
                         (vec![target], delay, Some(LINK_ROUNDS))
                     }
+                    Kind::DeviceError => {
+                        let errors = Action::DeviceError(target);
+                        (Vec::new(), errors, Some(super::cycles::ERROR_ROUNDS))
+                    }
                     other => panic!("{} is held out with no expectation", other.name()),
                 };
-                let episode = &episodes[round];
+                let episode = &episodes[firsts[round]];
                 let at = FIRST_ROUND + round as u64 * SPAN_ROUNDS;
                 assert!(
                     matches!(episode.trigger, Trigger::AtTime(time) if time == at),
@@ -3851,7 +4065,7 @@ fn each_held_out_standalone_kind_draws_its_one_episode() {
         }
         assert!(judged > 0, "{} judged on no root of 64", kind.name());
     }
-    assert_eq!(kinds, 2, "the held-out standalone kinds");
+    assert_eq!(kinds, 3, "the held-out standalone kinds");
 }
 
 /// A scripted crash of the tiny fleet's one reconciler, with no other fault: the running loop drops and the crash
@@ -3907,7 +4121,7 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
             let drawn = Kinds::DRAWN.with(composed);
             let (_, rounds) =
-                super::cycles::draw(&topology, &mut draws, drawn).expect("a drawn script");
+                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
             let boot_roles = rounds.iter().take_while(|(kind, _)| !hands_over(*kind));
             for &(_, target) in boot_roles.filter(|(kind, _)| *kind == composed) {
                 judged += 1;
@@ -6852,6 +7066,749 @@ fn an_unnamed_period_whose_shard_read_regresses_fails_the_run_by_name() {
         fleet.faults.store.borrow_mut().arm(3, arm);
     }
     fleet.unnamed_waits();
+}
+
+/// A seeded fleet of `config` with every episode healed, no loop to age and every zone booted.
+fn settle_ready(config: &Config) -> Fleet<'_> {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults.episodes.clear();
+    fleet.faults.fired.clear();
+    fleet.recon.booted = (1..=config.shape.zones).collect();
+    assert!(fleet.reconcilers.is_empty() && fleet.booted_all());
+    fleet
+}
+
+/// The settle phase of the drawn cycles starts only once their returns are over: on a fleet with every episode
+/// healed, no loop to age and every zone booted, a queued return, a refused return waiting for its rerun, a running
+/// return and a return whose bring-up rises each keep the phase's start guard (`Fleet::settle_starts`, which
+/// `settle_phase` reads) closed, a rise of a restart that is no return leaves it open, and the same fleet opens it
+/// once all four are clear. In a repair scenario other than the cycles the returns do not gate the phase.
+#[test]
+fn the_settle_gate_waits_for_every_queued_refused_and_running_return() {
+    let ready = settle_ready;
+    let starts = |fleet: &mut Fleet| fleet.settle_starts();
+    let config = Config::large(1);
+    assert_eq!(config.scenario, Scenario::Cycles);
+    let mut fleet = ready(&config);
+    assert!(starts(&mut fleet), "no return");
+    let member = fleet.cells[0].holder;
+    fleet.returns.push((0, member));
+    assert!(!starts(&mut fleet), "a queued return");
+    fleet.returns.clear();
+    fleet.returning.insert((0, member));
+    assert!(
+        !starts(&mut fleet),
+        "a refused return waiting for its rerun"
+    );
+    fleet.returning.clear();
+    fleet.restarting_return = true;
+    assert!(!starts(&mut fleet), "a running return");
+    fleet.restarting_return = false;
+    let rise = |returned| owners::Rise {
+        at: 0,
+        tenure: Tenure { g: 1, a: 4 },
+        member,
+        since: 0,
+        source: super::super::Source::Named,
+        opened: false,
+        booted_at: None,
+        active_at: None,
+        then: owners::Then::Restart {
+            member,
+            lost_at: 0,
+            after_loss: true,
+            lineage: false,
+            from: 1,
+            returned,
+        },
+    };
+    fleet.rises.push(rise(true));
+    assert!(!starts(&mut fleet), "a return whose bring-up rises");
+    fleet.rises[0] = rise(false);
+    assert!(starts(&mut fleet), "a rise of no return");
+    fleet.rises.clear();
+    assert!(starts(&mut fleet), "every return over");
+    let config = Config::zone_loss(1);
+    assert!(config.scenario.repairs());
+    let mut zone = ready(&config);
+    zone.returns.push((0, zone.cells[0].holder));
+    zone.restarting_return = true;
+    assert!(
+        starts(&mut zone),
+        "a repair scenario's returns gate no phase"
+    );
+}
+
+/// A background GET whose tenure dropped before its outcome counts interrupted. Bytes its client surfaced join the
+/// shard's history as one read cut short, under the GET's tenure and object and with the route's high-water and the
+/// client's admission of the turn they first surfaced; a later turn's reading leaves them as they were, and bytes a
+/// route surfaced while refusing a frame join as a read the client did not accept. A GET that surfaced no byte adds no
+/// read. None earns a hit.
+#[test]
+fn an_interrupted_background_get_records_its_first_surfaced_bytes_as_a_cut_read() {
+    use super::super::{Answer, Event};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let (at, n) = (0, 1);
+    let tenure = Tenure { g: 3, a: 10 };
+    let flight = |bytes: Vec<u8>| Flight {
+        at,
+        id: crate::net::requests::RequestId::from_wire(1),
+        n,
+        purpose: Purpose::Background,
+        unrouted: 2,
+        bytes,
+        tenure,
+        pages: Vec::new(),
+        surfaced: None,
+        loss: None,
+    };
+    let mut quiet = flight(Vec::new());
+    quiet.surface(2, Some(tenure));
+    assert_eq!(quiet.surfaced, None, "no byte surfaced");
+    let events = fleet.cells[at].world.events.len();
+    let served = fleet.cycles.work.served;
+    fleet.interrupt(quiet);
+    assert_eq!(fleet.cycles.work.interrupted, 1);
+    assert_eq!(fleet.cells[at].world.events.len(), events);
+    let mut cut = flight(vec![7, 8]);
+    let earlier = Tenure { g: 3, a: 8 };
+    cut.surface(2, Some(earlier));
+    assert_eq!(cut.surfaced, Some((Some(earlier), true)));
+    cut.surface(3, Some(tenure));
+    assert_eq!(
+        cut.surfaced,
+        Some((Some(earlier), true)),
+        "the first surfacing turn's reading"
+    );
+    fleet.interrupt(cut);
+    assert_eq!(fleet.cycles.work.interrupted, 2);
+    assert_eq!(
+        fleet.cycles.work.served, served,
+        "an interrupted GET earns no hit"
+    );
+    let world = &fleet.cells[at].world;
+    assert_eq!(world.events.len(), events + 1);
+    let Some(Event::Read {
+        n: read,
+        tenure: of,
+        high_water,
+        accepted,
+        answer: Answer::Cut(label, bytes),
+    }) = world.events.last()
+    else {
+        panic!("the last event is no read cut short");
+    };
+    assert_eq!(
+        (*read, *of, *high_water, *accepted),
+        (n, tenure, Some(earlier), true)
+    );
+    assert!(*label == super::super::first(n), "the object's first label");
+    assert_eq!(bytes, &[7, 8]);
+    let mut refused = flight(vec![7]);
+    refused.surface(3, Some(tenure));
+    assert_eq!(
+        refused.surfaced,
+        Some((Some(tenure), false)),
+        "a route that refused a frame"
+    );
+    fleet.interrupt(refused);
+    assert_eq!(fleet.cycles.work.interrupted, 3);
+    assert_eq!(fleet.cycles.work.served, served);
+    let world = &fleet.cells[at].world;
+    assert_eq!(world.events.len(), events + 2, "a second cut read");
+    let Some(Event::Read {
+        high_water,
+        accepted,
+        answer: Answer::Cut(_, bytes),
+        ..
+    }) = world.events.last()
+    else {
+        panic!("the last event is no read cut short");
+    };
+    assert_eq!((*high_water, *accepted), (Some(tenure), false));
+    assert_eq!(bytes, &[7]);
+}
+
+/// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
+/// delayed rounds for each delay drawn, each at least `LINK_ROUNDS` and together the run's delayed rounds, and one
+/// message at least; a run that drew none delayed neither a round nor a message. Equal totals do not pass for a
+/// delay that held fewer rounds than its own, whatever another delay held.
+#[test]
+fn a_drawn_delay_counts_only_when_each_delay_held_its_rounds() {
+    use super::cycles::{Delay, LINK_ROUNDS, delayed};
+    let full = LINK_ROUNDS as u32;
+    let held = |by: &[u32], messages| Delay {
+        rounds: by.iter().sum(),
+        messages,
+        held: by.to_vec(),
+    };
+    assert!(delayed(0, &held(&[], 0)));
+    assert!(
+        !delayed(0, &held(&[1], 0)),
+        "a delayed round with none drawn"
+    );
+    assert!(
+        !delayed(0, &held(&[], 1)),
+        "a delayed message with none drawn"
+    );
+    assert!(delayed(1, &held(&[full], 1)));
+    assert!(!delayed(1, &held(&[full - 1], 1)), "one round short");
+    assert!(!delayed(1, &held(&[full], 0)), "no message sent under it");
+    assert!(delayed(2, &held(&[full, full + 3], 3)));
+    assert!(
+        !delayed(2, &held(&[2 * full, 0], 3)),
+        "equal totals, one delay with no round"
+    );
+    assert!(!delayed(2, &held(&[2 * full], 3)), "one delay counted");
+    assert!(!delayed(1, &held(&[full, full], 3)), "a delay not drawn");
+    let uncounted = Delay {
+        rounds: 3 * full,
+        ..held(&[full, full], 3)
+    };
+    assert!(!delayed(2, &uncounted), "rounds no delay holds");
+}
+
+/// A drawn volume loss counts only when the shard it drew lost its volume and the operator's release cleared that
+/// shard's held receipt, and nothing else was lost or cleared: a run that drew none lost and cleared nothing. The
+/// totals alone do not pass: a loss or a cleared receipt of another shard fails, and so does a release that cleared
+/// nothing, which a receipt already released before the operator's call records.
+#[test]
+fn a_drawn_volume_loss_counts_only_with_its_own_shard_lost_and_cleared() {
+    use super::cycles::lost_and_released;
+    let log = |lost: Vec<u32>, cleared: Vec<u32>| super::volumes::VolumeLog {
+        lost,
+        released: cleared.len() as u32,
+        cleared,
+        ..Default::default()
+    };
+    assert!(lost_and_released(&[], &log(Vec::new(), Vec::new())));
+    assert!(!lost_and_released(&[], &log(vec![3], Vec::new())));
+    assert!(!lost_and_released(&[], &log(Vec::new(), vec![3])));
+    assert!(lost_and_released(&[3], &log(vec![3], vec![3])));
+    let failing = [
+        ("a loss never cleared", log(vec![3], Vec::new())),
+        ("a clear with no loss", log(Vec::new(), vec![3])),
+        ("a second volume lost", log(vec![3, 4], vec![3])),
+        ("another shard lost", log(vec![4], vec![3])),
+        ("another shard cleared", log(vec![3], vec![4])),
+        ("another shard lost and cleared", log(vec![4], vec![4])),
+    ];
+    for (what, volumes) in failing {
+        assert!(!lost_and_released(&[3], &volumes), "{what}");
+    }
+    let already = super::volumes::VolumeLog {
+        released: 1,
+        ..log(vec![3], Vec::new())
+    };
+    assert!(
+        !lost_and_released(&[3], &already),
+        "a release that found the receipt released"
+    );
+}
+
+/// The release of a drawn volume loss runs on the loss's clock. An impairment sets the injector's last volume fault
+/// and no loss, and the release is never due on it, where [`hosts::release_due`] is. After a loss at round `r` the
+/// release is due from `r + UNHELD_ROUNDS` while no hold latched and from `held_since + RELEASE_ROUNDS` once one
+/// did, and not a round earlier; an impairment before the loss moves neither.
+#[test]
+fn a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments() {
+    use super::volumes::{RELEASE_ROUNDS, UNHELD_ROUNDS};
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let (impaired, lost, held) = (100, 500, 510);
+    fleet.volumes.faulted_at = Some(impaired);
+    fleet.round = lost - 1;
+    assert!(impaired + UNHELD_ROUNDS < fleet.round && hosts::release_due(&fleet));
+    assert!(
+        !hosts::loss_release_due(&fleet),
+        "an impairment and no loss"
+    );
+    fleet.volumes.faulted_at = Some(lost);
+    fleet.volumes.lost_at = Some(lost);
+    for (round, due) in [
+        (lost + UNHELD_ROUNDS - 1, false),
+        (lost + UNHELD_ROUNDS, true),
+    ] {
+        fleet.round = round;
+        assert_eq!(
+            hosts::loss_release_due(&fleet),
+            due,
+            "unheld, round {round}"
+        );
+    }
+    fleet.volumes.held_since = Some(held);
+    for (round, due) in [
+        (held + RELEASE_ROUNDS - 1, false),
+        (held + RELEASE_ROUNDS, true),
+    ] {
+        fleet.round = round;
+        assert_eq!(hosts::loss_release_due(&fleet), due, "held, round {round}");
+    }
+}
+
+/// The two-reconciler witness on a topology of 12 hosts, whose reconcilers are actors 12 to 15, two a zone: every
+/// reconciler ticked, and the drawn reconciler fault of script position 0 on reconciler 3 (actor 14) reached it
+/// alone. Each failing form keeps all four reconcilers ticking and is refused by one condition, so `reached` reads 0:
+/// a window of another position, of another action, naming another reconciler or two of them, a second window of the
+/// position, a window that never healed, an outage that stopped no request of the named one, one that stopped a
+/// request of its peer, a latency with no charge of the named one in its rounds or with a charge of its peer, and
+/// windows inside which no other reconciler
+/// of the named one's zone ticked, whether only the named one, only the other zone, or the peer one round before the
+/// firing or at the heal ticked. A latency draw reaches its window as an outage does, and a reconciler that never
+/// ticked fails `complete`.
+#[test]
+fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
+    use super::cycles::{Kind as Drawn, Reconciled};
+    use super::degraded::{DegradedLog, LATENCY_ROUNDS, Tick};
+    use super::faults::{Close, Reach, Window};
+    use crate::storage::store::Key;
+    use crate::storage::store::sim::{Counts, Sent};
+    const MEMBERS: u32 = 12;
+    let shape = Shape {
+        reconcilers: 2,
+        ..Config::large(1).shape
+    };
+    assert_eq!(shape.hosts * u32::from(shape.zones), MEMBERS);
+    let tick = |actor: u32, zone: u16, round: u64| Tick {
+        round,
+        actor,
+        zone,
+        shards: Vec::new(),
+        volumes: Vec::new(),
+        actuated: false,
+        steps: Vec::new(),
+        sent: Vec::new(),
+    };
+    let key = Key::Standbys(crate::failover::standbys::Zone(2));
+    // Each actor's requests in the window: (actor, reads, stopped).
+    let sent = |requests: &[(u32, u64, u64)]| -> Counts {
+        let mut counts = Counts::new();
+        for &(actor, reads, stopped) in requests {
+            let sent = Sent {
+                reads,
+                writes: 0,
+                stopped,
+            };
+            counts.insert((actor, key), sent);
+        }
+        counts
+    };
+    let named = [(14, 2, 2), (15, 3, 0)];
+    let window = |listed: Vec<u32>, close: Close| Window {
+        episode: 0,
+        action: Action::Outage,
+        reach: Reach::Listed(listed),
+        fired: 100,
+        at_fire: sent(&[]),
+        close,
+    };
+    let healed = |requests: &[(u32, u64, u64)]| Close::Healed {
+        round: 140,
+        counts: sent(requests),
+        after: None,
+    };
+    let log = |ticks: Vec<Tick>, windows: Vec<Window>| DegradedLog {
+        ticks,
+        windows,
+        ..Default::default()
+    };
+    let ticks_at = |peer: u64| {
+        vec![
+            tick(12, 1, 90),
+            tick(13, 1, 92),
+            tick(14, 2, 94),
+            tick(15, 2, peer),
+        ]
+    };
+    let ticks = || ticks_at(120);
+    let outage = || window(vec![14], healed(&named));
+    let kinds = [(Drawn::ReconcilerOutage, 3)];
+    let reached = Reconciled::of(&log(ticks(), vec![outage()]), &kinds, MEMBERS);
+    assert_eq!(
+        reached,
+        Reconciled {
+            ticking: 4,
+            faults: 1,
+            reached: 1
+        }
+    );
+    assert!(reached.complete(&shape));
+    let latency = Action::Latency(LATENCY_ROUNDS);
+    let delayed = |requests: &[(u32, u64, u64)]| Window {
+        action: latency.clone(),
+        ..window(vec![14], healed(requests))
+    };
+    let slow = [(Drawn::ReconcilerLatency, 3)];
+    let charged = |charges: Vec<(u32, u64, u64)>| DegradedLog {
+        charges,
+        ..log(ticks(), vec![delayed(&[(14, 2, 0)])])
+    };
+    let read = Reconciled::of(&charged(vec![(14, 120, 3)]), &slow, MEMBERS);
+    assert_eq!(read.reached, 1, "a latency: {read:?}");
+    let at_heal = Reconciled::of(&charged(vec![(14, 140, 3)]), &slow, MEMBERS);
+    assert_eq!(at_heal.reached, 1, "a charge taken at the heal's round");
+    let failing = [
+        (
+            "another position",
+            &kinds,
+            log(
+                ticks(),
+                vec![Window {
+                    episode: 1,
+                    ..outage()
+                }],
+            ),
+        ),
+        (
+            "another action",
+            &kinds,
+            log(ticks(), vec![delayed(&named)]),
+        ),
+        (
+            "another reconciler drawn",
+            &[(Drawn::ReconcilerOutage, 4)],
+            log(ticks(), vec![outage()]),
+        ),
+        (
+            "two reconcilers named",
+            &kinds,
+            log(ticks(), vec![window(vec![14, 15], healed(&named))]),
+        ),
+        (
+            "a second window",
+            &kinds,
+            log(ticks(), vec![outage(), outage()]),
+        ),
+        (
+            "never healed",
+            &kinds,
+            log(
+                ticks(),
+                vec![window(
+                    vec![14],
+                    Close::Ended {
+                        round: 140,
+                        counts: sent(&named),
+                    },
+                )],
+            ),
+        ),
+        (
+            "nothing stopped",
+            &kinds,
+            log(
+                ticks(),
+                vec![window(vec![14], healed(&[(14, 2, 0), (15, 3, 0)]))],
+            ),
+        ),
+        (
+            "the peer stopped",
+            &kinds,
+            log(
+                ticks(),
+                vec![window(vec![14], healed(&[(14, 2, 2), (15, 3, 1)]))],
+            ),
+        ),
+        ("a latency with no charge", &slow, charged(Vec::new())),
+        (
+            "a latency charged after the heal",
+            &slow,
+            charged(vec![(14, 141, 3)]),
+        ),
+        (
+            "a latency charged before the firing",
+            &slow,
+            charged(vec![(14, 99, 3)]),
+        ),
+        (
+            "a latency that charged the peer",
+            &slow,
+            charged(vec![(14, 120, 3), (15, 121, 3)]),
+        ),
+        (
+            "only the named one inside",
+            &kinds,
+            log(
+                vec![
+                    tick(12, 1, 90),
+                    tick(13, 1, 92),
+                    tick(14, 2, 120),
+                    tick(15, 2, 150),
+                ],
+                vec![outage()],
+            ),
+        ),
+        (
+            "only the other zone inside",
+            &kinds,
+            log(
+                vec![
+                    tick(12, 1, 120),
+                    tick(13, 1, 92),
+                    tick(14, 2, 94),
+                    tick(15, 2, 150),
+                ],
+                vec![outage()],
+            ),
+        ),
+        (
+            "the peer before the firing",
+            &kinds,
+            log(ticks_at(99), vec![outage()]),
+        ),
+        (
+            "the peer at the heal",
+            &kinds,
+            log(ticks_at(140), vec![outage()]),
+        ),
+    ];
+    for (what, drawn, degraded) in failing {
+        let read = Reconciled::of(&degraded, drawn, MEMBERS);
+        assert_eq!(
+            (read.ticking, read.faults, read.reached),
+            (4, 1, 0),
+            "{what}: {read:?}"
+        );
+        assert!(!read.complete(&shape), "{what}");
+    }
+    let peer_at_fire = Reconciled::of(&log(ticks_at(100), vec![outage()]), &kinds, MEMBERS);
+    assert_eq!(peer_at_fire.reached, 1, "the peer at the firing round");
+    let silent = log(
+        vec![tick(12, 1, 90), tick(14, 2, 94), tick(15, 2, 120)],
+        vec![outage()],
+    );
+    let read = Reconciled::of(&silent, &kinds, MEMBERS);
+    assert_eq!((read.ticking, read.reached), (3, 1));
+    assert!(!read.complete(&shape), "a reconciler that never ticked");
+}
+
+/// The rounds and the store windows on cell 3's serving duties that the watch from host round `from` to `now` shares,
+/// on a fleet whose host rounds start at round 7 (`Fleet::duty_faulted`).
+fn duty_window_overlaps(
+    fleet: &mut Fleet,
+    windows: Vec<super::faults::Window>,
+    from: u64,
+    now: u64,
+) -> (u64, u64) {
+    const START: u64 = 7;
+    fleet.host_start = START;
+    fleet.faults.windows = windows;
+    fleet.round = START + now;
+    fleet.duty_faulted(3, START + from)
+}
+
+/// A store outage or latency on a cell's serving duties reaches the watches whose half-open rounds share one with the
+/// window's from its firing to the end of its first recovery window, or to now while it is open; a watch that ends at
+/// the firing round or starts at the recovery's end, another cell's duties, a reconciler's window and an unknown-reply
+/// window reach none; the shared rounds sum over the windows and stop at the watch's own. The watch of a reached cell
+/// is kept: its views' floor drops by the shared rounds' view periods and one view a window, so 84 views over 300
+/// rounds pass the view rule and its tenure rule still judges the watch, 83 fail the view rule, and a planted read of
+/// its records fails it by the store-request rule. The same watch with no window needs 100 views.
+#[test]
+fn a_duty_store_fault_excuses_only_the_view_floor_of_the_watches_it_reaches() {
+    use super::faults::{Close, OWNER_RECOVERY_ROUNDS, Reach, Window};
+    use crate::storage::store::sim::Counts;
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let window = |actors: Vec<u32>, action: Action, healed: Option<u64>| Window {
+        episode: 0,
+        action,
+        reach: Reach::Listed(actors),
+        fired: 100,
+        at_fire: Counts::new(),
+        close: match healed {
+            Some(round) => Close::Healed {
+                round,
+                counts: Counts::new(),
+                after: None,
+            },
+            None => Close::Open,
+        },
+    };
+    let outage = || window(vec![duty_actor(3)], Action::Outage, Some(140));
+    let end = 140 + OWNER_RECOVERY_ROUNDS;
+    let mut shared = |windows: Vec<Window>, from: u64, now: u64| {
+        duty_window_overlaps(&mut fleet, windows, from, now)
+    };
+    assert_eq!(
+        shared(vec![outage()], 50, 350),
+        (end - 100, 1),
+        "the window and its recovery"
+    );
+    assert_eq!(shared(vec![outage()], 120, 130), (10, 1));
+    assert_eq!(
+        shared(vec![outage(), outage()], 120, 130),
+        (10, 2),
+        "two windows, at most the watch's rounds"
+    );
+    let mut reaches = |windows: Vec<Window>, from: u64, now: u64| shared(windows, from, now).1 > 0;
+    assert!(reaches(vec![outage()], 50, 101), "shares the firing round");
+    assert!(
+        !reaches(vec![outage()], 50, 100),
+        "ends at the firing round"
+    );
+    assert!(
+        reaches(vec![outage()], end - 1, end + 50),
+        "the last recovery round"
+    );
+    assert!(
+        !reaches(vec![outage()], end, end + 50),
+        "starts once recovery ended"
+    );
+    let latency = Action::Latency(super::degraded::LATENCY_ROUNDS);
+    let delayed = window(vec![duty_actor(3)], latency, Some(140));
+    assert!(reaches(vec![delayed], 120, 130), "a latency window");
+    let open = || window(vec![duty_actor(3)], Action::Outage, None);
+    assert!(reaches(vec![open()], 300, 301), "an open window");
+    assert!(!reaches(vec![open()], 50, 100), "before an open window");
+    let every = Window {
+        reach: Reach::Every,
+        ..outage()
+    };
+    assert!(reaches(vec![every], 120, 130), "a window over every actor");
+    let members = config.shape.hosts * u32::from(config.shape.zones);
+    let unreached = [
+        window(vec![duty_actor(4)], Action::Outage, Some(140)),
+        window(vec![members], Action::Outage, Some(140)),
+        Window {
+            action: Action::Unknown { commit: false },
+            ..outage()
+        },
+    ];
+    for window in unreached {
+        assert!(!reaches(vec![window.clone()], 120, 130), "{window:?}");
+    }
+
+    let at = 3;
+    let shard = fleet.cells[at].placement.shard;
+    fleet.round = fleet.host_start + 50;
+    let episode = super::Episode {
+        dropped: false,
+        before: vec![fleet.sample(at)],
+        due: Vec::new(),
+    };
+    fleet.round = fleet.host_start + 350;
+    let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
+    let served = [(shard, true)];
+    let judged = |fleet: &mut Fleet, windows: Vec<Window>| {
+        fleet.faults.windows = windows;
+        fleet.watched.clear();
+        fleet.watch(&live, &episode);
+        let [watch] = fleet.watched[..] else {
+            panic!("one watch: {:?}", fleet.watched);
+        };
+        (watch, oracles::untouched(&[watch], &served, 1))
+    };
+    // The watch's 300 rounds hold 100 view periods; the window and its recovery take 43 of them, leaving 85 whole
+    // periods less one for the split: 84 views are due under the window and 100 without it.
+    // The duties' views are store reads the duty counts attribute to them; each call reads up to `count` of each.
+    let mut read = 0;
+    let mut views = |fleet: &mut Fleet, count: u64| {
+        let keys: Vec<Key> = fleet.cells[at].keys().collect();
+        let viewed = keys
+            .into_iter()
+            .filter(|key| matches!(key, Key::Volume(_) | Key::Shard(_)));
+        for key in viewed.collect::<Vec<_>>() {
+            for _ in read..count {
+                assert!(Store::read(&mut fleet.store.clone(), &key).is_ok());
+            }
+            fleet.duty_counts.borrow_mut().insert(key, (count, 0));
+        }
+        read = count;
+    };
+    views(&mut fleet, 83);
+    let (watch, verdict) = judged(&mut fleet, vec![outage()]);
+    assert_eq!((watch.views.faulted, watch.views.splits), (end - 100, 1));
+    assert_eq!((watch.views.rounds, watch.views.due()), (300, 84));
+    assert_eq!(
+        verdict.rule(),
+        Some(oracles::VIEW_READS),
+        "one view short: {watch:?}"
+    );
+    views(&mut fleet, 84);
+    let (watch, verdict) = judged(&mut fleet, vec![outage()]);
+    assert_eq!(verdict.rule(), Some(oracles::TENURE_MOVED), "{watch:?}");
+    let (watch, verdict) = judged(&mut fleet, Vec::new());
+    assert_eq!((watch.views.faulted, watch.views.due()), (0, 100));
+    assert_eq!(verdict.rule(), Some(oracles::VIEW_READS), "{watch:?}");
+    let planted = Store::read(&mut fleet.store.clone(), &Key::Shard(shard));
+    assert!(planted.is_ok(), "a planted read of the shard's record");
+    let (watch, verdict) = judged(&mut fleet, vec![outage()]);
+    assert!(watch.views.faulted > 0 && watch.requested);
+    assert_eq!(verdict.rule(), Some(oracles::STORE_REQUEST), "{watch:?}");
+}
+
+/// Every drawn-cycles run logs its reconcilers' ticks, a script with no store or control-plane fault included; a run
+/// of another scenario logs them only for such a fault.
+#[test]
+fn a_cycles_run_logs_its_reconciler_ticks_with_no_store_fault() {
+    for (config, logs) in [(Config::large(1), true), (Config::six(1), false)] {
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults.episodes.clear();
+        assert_eq!(fleet.faulted(), logs, "{:?}", config.scenario);
+    }
+}
+
+/// A served neighbour GET is judged against the watch of the loss that drew it: with two losses watching one cell and
+/// the first released from it, a GET of the first goes unjudged even though the second's watch of the cell is kept,
+/// a GET of the second is judged, and an unserved GET of the first is still judged. A GET with no loss keeps the
+/// cell rule: it goes unjudged only while some loss released the cell and no watch of the cell was kept.
+#[test]
+fn a_neighbour_get_is_judged_against_its_own_loss_watch() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let at = 2;
+    let shard = fleet.cells[at].placement.shard;
+    let settled = |loss: Option<usize>, served: bool| super::Settled {
+        at,
+        served,
+        inside: true,
+        beside: false,
+        loss,
+    };
+    fleet.neighbours = vec![
+        settled(Some(0), true),
+        settled(Some(1), true),
+        settled(Some(0), false),
+        settled(None, true),
+    ];
+    fleet.released.insert((0, at));
+    let kept = Watched {
+        shard,
+        requested: false,
+        moved: false,
+        views: oracles::Views::default(),
+        waits: None,
+    };
+    let judged = |fleet: &Fleet, watched: &[Watched]| -> Vec<(Option<usize>, bool)> {
+        let judged = fleet.judged_neighbours(watched);
+        judged
+            .iter()
+            .map(|settled| (settled.loss, settled.served))
+            .collect()
+    };
+    assert_eq!(
+        judged(&fleet, &[kept]),
+        [(Some(1), true), (Some(0), false), (None, true)]
+    );
+    assert_eq!(
+        judged(&fleet, &[]),
+        [(Some(1), true), (Some(0), false)],
+        "no kept watch of the cell"
+    );
 }
 
 /// A shard record version above the host's watermark that fails to decode gives the period's role read a codec

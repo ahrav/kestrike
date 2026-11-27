@@ -369,7 +369,7 @@ pub(super) fn a_reconciler_store_outage_names_store_unavailable_and_repairs_afte
     assert_eq!(oracles::degraded(&report), None);
     // The recovery judgment's final reading: a shard that ends unserved fails it with no blocker and with a blocker
     // other than the two volume-side ones F5 leaves carried, and is F5's to judge under `VolumeImpaired` or
-    // `CorrelatedHold` (decision L543).
+    // `CorrelatedHold`.
     let ended = |blocker: Option<Blocker>| {
         let mut report = report.clone();
         let settled = &mut report.evidence.settled[0];

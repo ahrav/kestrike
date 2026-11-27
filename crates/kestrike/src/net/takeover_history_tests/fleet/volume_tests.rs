@@ -989,8 +989,11 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let unheld = altered(&stalled, |r| without(r, Blocker::DeviceFailureHold));
     assert_eq!(unheld, missing(hosts::DEVICE_HOLD));
     // The stalled shard moved once, to its named standby. One more move, back to the host the record then names
-    // standby, fails the at-most-once rule.
+    // standby, fails the at-most-once rule while the stall's window is open: on a log whose stall did not close.
     let back = altered(&stalled, |r| {
+        for stall in r.volumes.stall_versions.iter_mut() {
+            stall.2 = None;
+        }
         let versions = &mut r.evidence.histories[FAULTED].1;
         let (first, last) = (versions[0], *versions.last().unwrap());
         versions.push(ShardRecord {
@@ -1010,11 +1013,11 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     // the rule counts the moves from the first version committed once the stall began. The same two changes inside
     // the window, beside the stall's own move, count three.
     let stall = (stalled.volumes.stall_versions.iter())
-        .find(|(shard, _)| *shard == S3)
+        .find(|(shard, ..)| *shard == S3)
         .copied()
         .expect("the stall of s3");
     assert_eq!(hosts::moved_in_stall(&stalled, stall), 1);
-    let (_, from) = stall;
+    let (_, from, _) = stall;
     let at = from.max(1);
     let mut twice = stalled.clone();
     let versions = &mut twice.evidence.histories[FAULTED].1;
@@ -1025,15 +1028,37 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     };
     versions.splice(at..at, [away, before]);
     assert_eq!(
-        hosts::moved_in_stall(&twice, (S3, at + 2)),
+        hosts::moved_in_stall(&twice, (S3, at + 2, None)),
         1,
         "two moves before the stall"
     );
     assert_eq!(
-        hosts::moved_in_stall(&twice, (S3, at)),
+        hosts::moved_in_stall(&twice, (S3, at, None)),
         3,
         "two moves inside the window"
     );
+    // The same two changes after the stall closed, at the end of the history, leave the window with its one move,
+    // and the stall the fleet closed at the successor's restart counts its one move.
+    let mut after = stalled.clone();
+    let versions = &mut after.evidence.histories[FAULTED].1;
+    let until = versions.len();
+    let last = versions[until - 1];
+    let away = ShardRecord {
+        owner: last.standby.expect("a named standby"),
+        ..last
+    };
+    versions.extend([away, last]);
+    assert_eq!(hosts::moved_in_stall(&after, (S3, from, None)), 3);
+    assert_eq!(
+        hosts::moved_in_stall(&after, (S3, from, Some(until))),
+        1,
+        "two moves after the stall closed"
+    );
+    assert!(
+        stall.2.is_some(),
+        "the stall of s3 closed at its successor's restart"
+    );
+    assert_eq!(hosts::moved_in_stall(&after, stall), 1);
 
     // Judged as the impaired cases, the stall log lacks the impaired blocker; with that blocker logged it lacks each
     // outcome the stall did not have.
