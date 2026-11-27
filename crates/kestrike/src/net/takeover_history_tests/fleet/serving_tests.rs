@@ -1444,3 +1444,177 @@ fn a_duty_acknowledgment_answers_a_hold_by_its_key_its_interval_its_shard_and_it
     assert!(!held.answers((held.shard, next), &own));
     assert!(!held.answers((held.shard + 1, held.tenure), &own));
 }
+
+/// The first-owner-request witness counts a read or a write of the owner in its first recovery window: owner 0's
+/// first window holding only a stopped count on one key, with no read or write, reads `Unrun`.
+#[test]
+fn a_first_owner_request_is_a_read_or_a_write_and_not_a_stopped_count_alone() {
+    let outage = passing(&Config::serving_outage(1));
+    let stopped_only = edited(&outage, &|r: &mut Report| {
+        let Close::Healed { counts, after, .. } = &mut r.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let after = after.as_mut().expect("a closed first window");
+        let actor = duty_actor(0);
+        let keys: Vec<_> = (after.keys())
+            .filter(|(of, _)| *of == actor)
+            .copied()
+            .collect();
+        for key in &keys {
+            after.insert(*key, counts.get(key).copied().unwrap_or_default());
+        }
+        after.get_mut(&keys[0]).expect("a key of owner 0").stopped += 1;
+    });
+    assert_eq!(judged(&stopped_only), None);
+    assert_eq!(unrun(&stopped_only), Some(hosts::FIRST_OWNER_REQUEST));
+}
+
+/// The release judgment reads a mark at the top of its range as a refusal: a hold whose commit count at the hold is
+/// `usize::MAX` fails the commit rule, and a mark at the heal whose reply count or commit count is `usize::MAX`
+/// fails the release rule, each with no arithmetic overflow.
+#[test]
+fn a_maximal_hold_or_heal_mark_fails_its_release_rule() {
+    let unknown = passing(&Config::serving_unknown(1));
+    let held = edited(&unknown, &|r| {
+        r.degraded.serving.holds[0].held.commits = usize::MAX
+    });
+    assert_eq!(judged(&held), Some(oracles::OWNER_ACK_UNCOMMITTED));
+    let heal = |r: &mut Report| {
+        *r.degraded.serving.holds[0]
+            .at_heal
+            .as_mut()
+            .expect("a heal mark")
+    };
+    let replied = edited(&unknown, &|r| {
+        let mut mark = heal(r);
+        mark.replied = usize::MAX;
+        r.degraded.serving.holds[0].at_heal = Some(mark);
+    });
+    assert_eq!(judged(&replied), Some(oracles::OWNER_UNRELEASED));
+    let committed = edited(&unknown, &|r| {
+        let mut mark = heal(r);
+        mark.commits = usize::MAX;
+        r.degraded.serving.holds[0].at_heal = Some(mark);
+    });
+    assert_eq!(judged(&committed), Some(oracles::OWNER_UNRELEASED));
+}
+
+/// A shard's two holds stand in the round its window fired: both holds moved three rounds later fail the unjudged
+/// rule.
+#[test]
+fn the_paired_holds_stand_in_the_round_the_window_fired() {
+    let outage = passing(&Config::serving_outage(1));
+    let later = edited(&outage, &|r| {
+        let holds = r.degraded.serving.holds.iter_mut();
+        holds.for_each(|hold| hold.held.round += 3);
+    });
+    assert_eq!(judged(&later), Some(oracles::OWNER_UNJUDGED));
+}
+
+/// A GET that settled in a round before it went out has no timely settlement: a served GET of an object its shard
+/// serves, settled the round before it was sent, fails the missed rule.
+#[test]
+fn a_get_settled_before_it_went_out_fails_the_missed_rule() {
+    let outage = passing(&Config::serving_outage(1));
+    let early = edited(&outage, &|r| {
+        let mut gets = r.degraded.serving.gets.iter_mut();
+        let get = gets.find(|get| !get.held && get.round > 0);
+        let get = get.expect("a GET of a served object after round 0");
+        get.settled = Some(get.round - 1);
+    });
+    assert_eq!(judged(&early), Some(oracles::OWNER_MISSED));
+}
+
+/// The unknown commit lies among the page's commits at the heal: a mark at the heal whose unacknowledged covering
+/// version sits past the page's commit count reads the unknown-commit witness `Unrun`.
+#[test]
+fn an_unknown_commit_past_the_heals_commits_reads_the_unknown_commit_witness_unrun() {
+    let unknown = passing(&Config::serving_unknown(1));
+    let beyond = edited(&unknown, &|r| {
+        for hold in &mut r.degraded.serving.holds {
+            let heal = hold.at_heal.as_mut().expect("a heal mark");
+            heal.unacked = Some(heal.commits + 5);
+        }
+    });
+    assert_eq!(judged(&beyond), None);
+    assert_eq!(unrun(&beyond), Some(hosts::UNKNOWN_COMMIT));
+}
+
+/// The latency witness sums the deferrals and the charged requests with checked arithmetic, since it runs before
+/// the judgment's count ceiling: a deferral of `u32::MAX` reads the witness `Unrun`, and an owner count of
+/// `u64::MAX` reads the run's count failure, each with no overflow.
+#[test]
+fn the_latency_witness_refuses_sums_past_their_range() {
+    let latency = passing(&Config::serving_latency(1));
+    let deferred = edited(&latency, &|r| {
+        let deferrals = &mut r.degraded.serving.deferrals;
+        let first = *deferrals.keys().next().expect("a deferral");
+        deferrals.insert(first, u32::MAX);
+    });
+    assert_eq!(unrun(&deferred), Some(hosts::LATENCY_ACK));
+    let counted = edited(&latency, &|r| {
+        let Close::Healed { counts, .. } = &mut r.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let mut rows = counts.iter_mut();
+        let (_, sent) = rows
+            .find(|((of, _), _)| *of == duty_actor(0))
+            .expect("an owner row");
+        sent.reads = u64::MAX;
+    });
+    assert_eq!(hosts::expected(&counted).rule(), Some(oracles::UNCOUNTED));
+}
+
+/// The outage witnesses read a count row without adding its counts and sum a shard's held-page rows with checked
+/// arithmetic, since they run before the judgment's count ceiling: an owner row of `u64::MAX` reads and writes in
+/// the first recovery window, and two held pages of one shard at `u64::MAX` reads each during the outage, each
+/// read the run's count failure, with no overflow.
+#[test]
+fn the_outage_witnesses_refuse_counts_past_their_range() {
+    let outage = passing(&Config::serving_outage(1));
+    let recovering = edited(&outage, &|r| {
+        let Close::Healed { after, .. } = &mut r.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let rows = after.as_mut().expect("a closed first recovery window");
+        let mut rows = rows.iter_mut();
+        let (_, sent) = rows
+            .find(|((of, _), _)| *of == duty_actor(0))
+            .expect("an owner row");
+        (sent.reads, sent.writes) = (u64::MAX, u64::MAX);
+    });
+    assert_eq!(
+        hosts::expected(&recovering).rule(),
+        Some(oracles::UNCOUNTED)
+    );
+    let paged = edited(&outage, &|r| {
+        let shard = r.shards[0].placement.shard;
+        let pages = [Key::Page(shard, 0), Key::Page(shard, 1)];
+        let holds = r.degraded.serving.holds.iter_mut();
+        let mut holds = holds.filter(|hold| hold.shard == shard.get());
+        let second = holds.nth(1).expect("the shard's second hold");
+        assert_eq!(second.page, pages[0]);
+        second.page = pages[1];
+        let Close::Healed { counts, .. } = &mut r.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        for page in pages {
+            counts.entry((duty_actor(0), page)).or_default().reads = u64::MAX;
+        }
+    });
+    assert_eq!(hosts::expected(&paged).rule(), Some(oracles::UNCOUNTED));
+}
+
+/// The held-object witness counts a missed GET of a held object that settled within the settle rounds: with every
+/// such GET still in flight, the witness reads `Unrun`.
+#[test]
+fn a_held_object_miss_in_flight_reads_the_held_object_witness_unrun() {
+    let outage = passing(&Config::serving_outage(1));
+    let unsettled = edited(&outage, &|r| {
+        let gets = r.degraded.serving.gets.iter_mut();
+        gets.filter(|get| get.held)
+            .for_each(|get| get.settled = None);
+    });
+    assert_eq!(judged(&unsettled), None);
+    assert_eq!(unrun(&unsettled), Some(hosts::HELD_MISSED));
+}

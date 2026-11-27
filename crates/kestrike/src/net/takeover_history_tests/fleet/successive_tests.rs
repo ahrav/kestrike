@@ -313,8 +313,9 @@ fn successor_of(report: &Report, shard: u32) -> Tenure {
 
 /// A report of the deposed-stale-view cell built from the isolated cell's legal run `isolated`: its scenario names the
 /// stale-view cell, and each deposed tenure held its INVALIDATE, sent one read and one write of its shard's coverage
-/// page 0 and no request on its record, met no Reservation Conflict and withdrew by the cause of a fence on page 0
-/// that is its successor's session, as the live cell's run logs them. The live runs are on the scheduled row.
+/// page 0 and no request on its record, met no Reservation Conflict, saw no Report of its owner go out over the
+/// offer and withdrew by the cause of a fence on page 0 that is its successor's session, as the live cell's run logs
+/// them. The live runs are on the scheduled row.
 fn stale_view_of(isolated: &Report) -> Report {
     let mut report = isolated.clone();
     report.config.scenario = Scenario::Successive(Cell::StaleView);
@@ -327,6 +328,7 @@ fn stale_view_of(isolated: &Report) -> Report {
         of.conflicted = 0;
         of.requests = vec![(Key::Page(shard, 0), (1, 1))];
         of.withdrawal = Some(Cause::NewerFence { page: 0, fence });
+        of.reports.1 = of.reports.0;
     }
     report
 }
@@ -698,12 +700,12 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
             .extend([(key_of(of), (0, 1)), (key_of(of), (1, 0))]);
     };
     assert_eq!(missing(&stale, &read_twice), Some(hosts::DEPOSED_FENCED));
-    // A write of the shard's record with no read of it leaves the witness: the rule is of the record's reads.
+    // A write of the shard's record with no read of it is a request outside coverage page 0.
     let wrote = |r: &mut Report| {
         let of = &mut r.degraded.successive.deposed[2];
         of.requests.push((key_of(of), (0, 1)));
     };
-    assert_eq!(missing(&stale, &wrote), None);
+    assert_eq!(missing(&stale, &wrote), Some(hosts::DEPOSED_FENCED));
     // The request evidence holds no coverage write of page 0: none at all, a read alone, and a write of another
     // shard's page.
     let unsent = |r: &mut Report| r.degraded.successive.deposed[2].requests.clear();
@@ -727,12 +729,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     // deposed tenure that committed; a history that ends before the successor's fence; a history with no version of
     // the deposed tenure's session; and a shard with no page history.
     fn page_of(r: &mut Report, at: usize) -> &mut Vec<u64> {
+        &mut pages_of(r, at)[0]
+    }
+    fn pages_of(r: &mut Report, at: usize) -> &mut Vec<Vec<u64>> {
         let shard = r.degraded.successive.deposed[at].shard;
         let mut fences = r.evidence.fences.iter_mut();
         let (_, pages) = fences
             .find(|(of, _)| of.get() == shard)
             .expect("the shard's pages");
-        &mut pages[0]
+        pages
     }
     let committed = |r: &mut Report| {
         let own = super::degraded::fence_of(r.degraded.successive.deposed[1].tenure);
@@ -788,7 +793,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         pages[1].push(own);
     };
     assert_eq!(missing(&stale, &other_page), Some(hosts::DEPOSED_FENCED));
-    // A deposed tenure other than the shard's boot tenure, with the shard's first activation and the page's
+    // A deposed tenure other than the shard's boot tenure, with the shard's first activation and every page's
     // versions moved to it: the deposed tenure is bound to the first version of the shard's record history.
     let unseeded = |r: &mut Report| {
         let (shard, was) = {
@@ -805,14 +810,16 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
             super::degraded::fence_of(was),
             super::degraded::fence_of(now),
         );
-        for fence in page_of(r, 0).iter_mut().filter(|fence| **fence == was) {
-            *fence = now;
+        for fence in pages_of(r, 0).iter_mut().flatten() {
+            if *fence == was {
+                *fence = now;
+            }
         }
     };
     assert_eq!(missing(&stale, &unseeded), Some(hosts::DEPOSED_FENCED));
     // A successor one attempt above the one the shard's record names: the takeover's counts, target and tenure,
-    // the shard's second activation, the deposed tenure's cause and the page's versions all name it, and no version
-    // of the shard's record does.
+    // the shard's second activation, the deposed tenure's cause and every page's versions all name it, and no
+    // version of the shard's record does.
     let unwritten_successor = |r: &mut Report| {
         let shard = r.degraded.successive.deposed[0].shard;
         let incarnations = r.degraded.restarts.incarnations.iter_mut();
@@ -834,8 +841,10 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         activated.nth(1).expect("s0's second activation").1 = raised;
         let fence = super::degraded::fence_of(raised);
         r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
-        for of in page_of(r, 0).iter_mut().filter(|of| **of == was) {
-            *of = fence;
+        for of in pages_of(r, 0).iter_mut().flatten() {
+            if *of == was {
+                *of = fence;
+            }
         }
     };
     assert_eq!(
@@ -2953,6 +2962,17 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     assert_ne!(earlier.identity, returning.identity());
     let stopped = replay(&returning, &earlier).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    // A recording of the stale-view cell under the tag `fleet-v59-witnesses`, whose deposed log holds no count of the
+    // owner's Reports around the offer, is refused by its identity before its tape is read, an unreadable tape
+    // included.
+    let stale = Config::successive(1, Cell::StaleView);
+    let earlier = Recording {
+        identity: stale.identity_tagged(b"fleet-v59-witnesses"),
+        tape: vec![0xff; 3],
+    };
+    assert_ne!(earlier.identity, stale.identity());
+    let stopped = replay(&stale, &earlier).unwrap_err();
+    assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
 }
 
 /// The planted controls, one live run for each successive rule: a competing write the store's `DoubleWin` arm
@@ -3030,12 +3050,124 @@ pub(super) fn successive_controls_on(root: u64) {
 /// The ownership monitor's reading of the `StaleDeviceEffect` control: the deposed tenure's FILL write, which the
 /// device executes once the plant drops the Reservation Conflict script, follows its successor's `Fenced` step, which
 /// the takeover emits where its compare-and-swap committed, so the shard's history fails O1 and the retained-set
-/// verdict names it.
+/// verdict names it: the first shard, in shard order, whose deposed tenure offered its FILL first, holding no
+/// INVALIDATE.
 fn stale_effect_is_after_the_fence(report: &Report) {
-    assert_eq!(
-        report.verdicts.retained.rule(),
-        Some(crate::oracle::ownership::O1),
-        "{:?}",
-        report.verdicts.retained
-    );
+    let deposed = report.degraded.successive.deposed.iter();
+    let shard = deposed.filter(|of| !of.held).map(|of| of.shard).min();
+    let shard = shard.expect("a deposed tenure that offered its FILL first");
+    let named = Verdict::Fail(crate::oracle::ownership::O1, format!("shard {shard}"));
+    assert_eq!(report.verdicts.retained, named);
+}
+
+/// An alteration of a report with the name a failed assertion prints.
+type Named<'a> = (&'static str, &'a dyn Fn(&mut Report));
+
+/// The deposed-fenced witness binds each deposed tenure's offer, activations and page histories whole: a read of
+/// coverage page 1, a missing read of page 0, a first activation on another host than the seeded owner's, a third
+/// activation of the shard, a Reservation Conflict, an owner Report over the offer, a page count the shard's last record shortens with the second
+/// page's history gone, and a session between the deposed tenure's and its successor's on page 0 each read
+/// `deposed-fenced` `Unrun`.
+#[test]
+fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
+    let stale =
+        run_shared(&Config::successive(1, Cell::StaleView)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&stale), Verdict::Pass);
+    let missing = |alter: &dyn Fn(&mut Report)| {
+        let mut report = stale.clone();
+        alter(&mut report);
+        unrun(&report)
+    };
+    let shard = |r: &Report| Shard::new(r.degraded.successive.deposed[0].shard).expect("a shard");
+    let other_page = |r: &mut Report| {
+        let page = Key::Page(shard(r), 1);
+        r.degraded.successive.deposed[0]
+            .requests
+            .push((page, (1, 0)));
+    };
+    let unread = |r: &mut Report| r.degraded.successive.deposed[0].requests[0].1 = (0, 1);
+    let elsewhere = |r: &mut Report| {
+        let at = shard(r);
+        let mut activations = r.evidence.activations.iter_mut();
+        let first = activations
+            .find(|(of, ..)| *of == at)
+            .expect("the first activation");
+        first.2 = crate::failover::records::Host::new(H5).expect("a host");
+    };
+    let third = |r: &mut Report| {
+        let at = shard(r);
+        let mut activations = r.evidence.activations.iter().filter(|(of, ..)| *of == at);
+        let (_, tenure, host) = *activations.nth(1).expect("the second activation");
+        let next = Tenure {
+            a: tenure.a + 2,
+            ..tenure
+        };
+        r.evidence.activations.push((at, next, host));
+    };
+    let conflicted = |r: &mut Report| r.degraded.successive.deposed[0].conflicted = 1;
+    let shortened = |r: &mut Report| {
+        let at = shard(r);
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories
+            .find(|(of, _)| *of == at)
+            .expect("the shard's history");
+        versions.last_mut().expect("a version").pages = std::num::NonZeroU16::MIN;
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences.find(|(of, _)| *of == at).expect("the shard's pages");
+        pages.truncate(1);
+    };
+    let between = |r: &mut Report| {
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[0].tenure);
+        let at = shard(r);
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences.find(|(of, _)| *of == at).expect("the shard's pages");
+        let last = pages[0].len() - 1;
+        pages[0].insert(last, own + 1);
+    };
+    let reported = |r: &mut Report| r.degraded.successive.deposed[0].reports.1 += 1;
+    let alterations: [Named<'_>; 8] = [
+        ("reported", &reported),
+        ("other page", &other_page),
+        ("unread", &unread),
+        ("elsewhere", &elsewhere),
+        ("third", &third),
+        ("conflicted", &conflicted),
+        ("shortened", &shortened),
+        ("between", &between),
+    ];
+    for (name, alter) in alterations {
+        assert_eq!(missing(alter), Some(hosts::DEPOSED_FENCED), "{name}");
+    }
+}
+
+/// The returning cell's replies are whole versions of the shard's record: the takeover after the restart's bump
+/// reading a record whose active volume differs from every version reads `return-before-commit` `Unrun`, and a wait
+/// of H0 reading a record whose page count differs from every version reads `return-after-commit` `Unrun`.
+#[test]
+fn a_returning_reply_that_is_no_version_of_the_record_reads_its_witness_unrun() {
+    let returning = passing(&Config::successive(1, Cell::Returning));
+    let missing = |alter: &dyn Fn(&mut Report)| {
+        let mut report = returning.clone();
+        alter(&mut report);
+        unrun(&report)
+    };
+    let other_volume = returning.shards[0].placement.volume;
+    let lost = |r: &mut Report| {
+        let log = r.degraded.restarts.incarnations.iter_mut();
+        let lost = log.filter(|of| of.shard == SHARD && of.takeover && of.host == H5);
+        for of in lost {
+            if let Some(reply) = of.replied.as_mut() {
+                reply.active = other_volume;
+            }
+        }
+    };
+    assert_eq!(missing(&lost), Some(hosts::RETURN_BEFORE_COMMIT));
+    let waited = |r: &mut Report| {
+        let log = r.degraded.restarts.incarnations.iter_mut();
+        for of in log.filter(|of| of.host == H0 && of.ending == Ending::Unnamed) {
+            let reply = of.replied.as_mut().expect("the wait's reply");
+            reply.pages = std::num::NonZeroU16::MIN;
+        }
+    };
+    assert_eq!(missing(&waited), Some(hosts::RETURN_AFTER_COMMIT));
 }

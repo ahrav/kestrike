@@ -211,13 +211,19 @@ impl Tick {
         Some((reads + u64::from(class != 4), writes))
     }
 
-    /// The first key on which the tick sent more reads or writes than [`Tick::allowed`], with what it sent; `Err`
-    /// when the plan holds a step with no footprint.
+    /// The first key on which the tick sent more reads or writes than [`Tick::allowed`], with what it sent on the
+    /// key summed over its rows; `Err` when the plan holds a step with no footprint.
     pub(crate) fn over(&self) -> Result<Option<(Key, Sent)>, ()> {
-        for (key, sent) in &self.sent {
+        for (key, _) in &self.sent {
             let (reads, writes) = self.allowed(key).ok_or(())?;
+            let rows = self.sent.iter().filter(|(of, _)| of == key);
+            let sent = rows.fold(Sent::default(), |sum, (_, sent)| Sent {
+                reads: sum.reads.saturating_add(sent.reads),
+                writes: sum.writes.saturating_add(sent.writes),
+                stopped: sum.stopped.saturating_add(sent.stopped),
+            });
             if sent.reads > reads || sent.writes > writes {
-                return Ok(Some((*key, *sent)));
+                return Ok(Some((*key, sent)));
             }
         }
         Ok(None)

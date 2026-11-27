@@ -98,8 +98,9 @@ pub(crate) type Requests = Vec<(crate::storage::store::Key, (u64, u64))>;
 /// it published, whether its owner admitted the INVALIDATE the harness offered it as held and whether that INVALIDATE
 /// was acknowledged, the device commands its device completed with Reservation Conflict over the attempt, the SHA-256
 /// digests of the volume's media before and after it, each key its duties sent a request on over the offer with the
-/// reads and the writes they sent on it (the differences of the duties' counts by key taken around the offer), and the
-/// cause its authority names for its withdrawal when the offer ends, `None` while the authority reads `Serving`.
+/// reads and the writes they sent on it (the differences of the duties' counts by key taken around the offer), the
+/// cause its authority names for its withdrawal when the offer ends, `None` while the authority reads `Serving`, and
+/// the owner's count of submitted Reports before and after the offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Deposed {
     pub(crate) shard: u32,
@@ -111,6 +112,7 @@ pub(crate) struct Deposed {
     pub(crate) media: ([u8; 32], [u8; 32]),
     pub(crate) requests: Requests,
     pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
+    pub(crate) reports: (usize, usize),
 }
 
 impl Deposed {
@@ -269,6 +271,7 @@ impl Fleet<'_> {
         let media = world.a.media.borrow().clone();
         let counted = self.duty_counts.borrow().clone();
         let conflicted = serving.conflicted.len();
+        let reports = super::super::reports(serving);
         let fill = deposed_fill(self.config.shape.objects);
         let objects = 1..=self.config.shape.objects;
         let invalidated = &self.cells[at].invalidated;
@@ -299,7 +302,7 @@ impl Fleet<'_> {
         };
         let offered = (published, held, acknowledged);
         let since = (&media[..], conflicted, self.duty_requests_since(&counted));
-        let deposed = deposed(&self.cells[at], serving, offered, since);
+        let deposed = deposed(&self.cells[at], serving, offered, since, reports);
         self.degraded.successive.deposed.push(deposed);
     }
 
@@ -357,7 +360,7 @@ impl Fleet<'_> {
         assert_eq!(serving.withdrawn, withdrew, "a withdrawal noted late");
         let offered = (false, held, acknowledged);
         let since = (&media[..], conflicted, self.duty_requests_since(&counted));
-        let deposed = deposed(&self.cells[at], serving, offered, since);
+        let deposed = deposed(&self.cells[at], serving, offered, since, reports);
         self.degraded.successive.deposed.push(deposed);
     }
 
@@ -416,12 +419,14 @@ impl Fleet<'_> {
 
 /// The log of the deposed tenure `serving` of `cell` after the harness's offer. `offered` holds whether its FILL
 /// published, whether its INVALIDATE held and whether that INVALIDATE was acknowledged; `since` holds the volume's
-/// media and the tenure's Reservation Conflict count before the offer, and its duties' requests by key over it.
+/// media and the tenure's Reservation Conflict count before the offer, and its duties' requests by key over it;
+/// `reports` the owner's count of submitted Reports before the offer.
 fn deposed(
     cell: &super::Cell,
     serving: &super::super::Serving<'_>,
     (published, held, acknowledged): (bool, bool, bool),
     (media, conflicted, requests): (&[u8], usize, Requests),
+    reports: usize,
 ) -> Deposed {
     Deposed {
         shard: cell.placement.shard.get(),
@@ -440,6 +445,7 @@ fn deposed(
         },
         requests,
         withdrawal: super::withdrawn(serving.owner.authority_report()),
+        reports: (reports, super::super::reports(serving)),
     }
 }
 
