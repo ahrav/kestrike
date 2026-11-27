@@ -463,8 +463,8 @@ GAMEDAY_BOUNDS = {"GD-1": {("planned-handoff-dark-time", "planned-handoff-stagin
                            ("re-enrollment-drain", "reconciler-stop-staging")},
                   "GD-14": {("alarm-delivery-time", "paging-route-drill-staging")}}
 GAMEDAY_ACTIONS = {"GD-8": "aws:ebs:pause-volume-io"}
-GAMEDAY_PREREQUISITES = {"GD-1": 5, "GD-2": 4, "GD-3": 6, "GD-4": 4, "GD-5": 3, "GD-6": 4, "GD-7": 4, "GD-8": 6,
-                         "GD-9": 4, "GD-10": 4, "GD-11": 2, "GD-12": 5, "GD-13": 5, "GD-14": 3}
+GAMEDAY_PREREQUISITES = {"GD-1": 5, "GD-2": 4, "GD-3": 6, "GD-4": 4, "GD-5": 3, "GD-6": 7, "GD-7": 6, "GD-8": 7,
+                         "GD-9": 4, "GD-10": 4, "GD-11": 4, "GD-12": 5, "GD-13": 5, "GD-14": 3}
 GAMEDAY_SAFETY = {"GD-1": ["planned-handoff-staging-safety"], "GD-2": ["host-loss-multi-shard-staging-safety"],
                   "GD-3": ["owner-standby-loss-staging-safety"], "GD-4": ["partition-loss-staging-safety"],
                   "GD-5": ["az-loss-return-staging-safety"], "GD-6": ["store-outage-staging-safety"],

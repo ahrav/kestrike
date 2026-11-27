@@ -1,5 +1,958 @@
 {
  "index": "failover-runbooks",
  "version": 1,
- "entries": []
+ "entries": [
+  {
+   "id": "RB-activation",
+   "file": "docs/runbooks/failover/RB-activation.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/host/gate.rs",
+     "symbol": "pub struct HostGate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct StandbyGate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub struct OperatorRelease",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/sources.rs",
+     "symbol": "pub struct NoReports",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/geometry.rs",
+     "symbol": "pub const EXTENT_PAYLOAD",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/config.rs",
+     "symbol": "pub fn validate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/sources.rs",
+     "symbol": "pub trait RequestSink",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/request.rs",
+     "symbol": "pub struct PlannedRequest",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod capture",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/layout.rs",
+     "symbol": "pub enum LayoutError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub const MAX_ATTACHED",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "scripts/readiness.py",
+     "symbol": "def judge",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-blocker",
+   "file": "docs/runbooks/failover/RB-blocker.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub enum Next",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn restart_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub fn classify",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub fn class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn entry_class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub enum StoreError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub enum Refusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn host_side",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "pub struct Watch",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/arbiter.rs",
+     "symbol": "pub enum Decline",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn taken_over",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "recovery-stuck",
+    "shard-blocked"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-control-plane",
+   "file": "docs/runbooks/failover/RB-control-plane.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/cli.rs",
+     "symbol": "pub const EXIT_WITHDRAWN",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "pub struct Watch",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/poll.rs",
+     "symbol": "pub fn poll",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub const LISTING_GAP_TICKS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/ec2/actions.rs",
+     "symbol": "pub struct VolumeActions",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/ec2/pages.rs",
+     "symbol": "pub struct ZoneListing",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/ec2/instances.rs",
+     "symbol": "const ZONE_INSTANCES",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "enumeration-unlisted",
+    "status-absent"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-correlated-hold",
+   "file": "docs/runbooks/failover/RB-correlated-hold.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn release_hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub fn decide",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn volume_health",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub struct Client",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "replacement-held"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-hold-device",
+   "file": "docs/runbooks/failover/RB-hold-device.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub fn decide",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "fn lineage_device",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/bounds.rs",
+     "symbol": "pub struct Bounds",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub fn registrant",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/reservation.rs",
+     "symbol": "pub struct EndedPreempt",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn loss_run",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "hold-device",
+    "hold-recorded-holder"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-hold-no-holder",
+   "file": "docs/runbooks/failover/RB-blocker.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub enum Next",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn restart_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub fn classify",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub fn class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn entry_class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub enum StoreError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub enum Refusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn host_side",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "pub struct Watch",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/arbiter.rs",
+     "symbol": "pub enum Decline",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn taken_over",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "hold-no-holder"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-hold-store",
+   "file": "docs/runbooks/failover/RB-blocker.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub enum Next",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn restart_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub fn classify",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub fn class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn entry_class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub enum StoreError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub enum Refusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn host_side",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "pub struct Watch",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/arbiter.rs",
+     "symbol": "pub enum Decline",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn taken_over",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "hold-store"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-retirement",
+   "file": "docs/runbooks/failover/RB-retirement.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn flip_for",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn retire",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/retire.rs",
+     "symbol": "pub fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/serving.rs",
+     "symbol": "pub fn requests_flip",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/ec2/actions.rs",
+     "symbol": "pub struct VolumeActions",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/evidence.rs",
+     "symbol": "pub enum NotSole",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub fn retirement",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/authority.rs",
+     "symbol": "pub(crate) const REFUSAL_PREFIX",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "retirement-requested"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-store-degraded",
+   "file": "docs/runbooks/failover/RB-store-degraded.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub enum Alarm",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/dynamo.rs",
+     "symbol": "pub struct Table",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/state.rs",
+     "symbol": "pub fn init",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/config.rs",
+     "symbol": "pub const DYNAMODB",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub struct Dynamo",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub enum Outcome",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/withhold.rs",
+     "symbol": "pub const W_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub const INVALIDATIONS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/watermark.rs",
+     "symbol": "pub enum Regression",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "mutation-backlog-full",
+    "store-unknown-rate",
+    "store-unknown-rate-reconciler"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-suffix-only",
+   "file": "docs/runbooks/failover/RB-blocker.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Check",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub enum Next",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn restart_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub fn classify",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub fn class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn entry_class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub enum StoreError",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub enum Refusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn host_side",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "pub struct Watch",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/arbiter.rs",
+     "symbol": "pub enum Decline",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn taken_over",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "suffix-only"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-unknown-write",
+   "file": "docs/runbooks/failover/RB-unknown-write.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/recovery.rs",
+     "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/takeover.rs",
+     "symbol": "pub fn next",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/client.rs",
+     "symbol": "pub fn transfer",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/exit.rs",
+     "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "mod roll",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/dynamo.rs",
+     "symbol": "pub fn text",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn stand_by",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "unknown-recovery-write"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-volume-unnamed",
+   "file": "docs/runbooks/failover/RB-volume-unnamed.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn retire",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn release_hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn created",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "pub(super) fn retire_displaced",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/ec2/actions.rs",
+     "symbol": "pub const TOKEN_TAG",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub fn token",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn pending",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "volume-unnamed"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  }
+ ]
 }

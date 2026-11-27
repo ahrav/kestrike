@@ -16,8 +16,8 @@
   "acceptance_sha256": "5601b3c51236eef374865c0f7644d5e0a30c8f59f70a7967c250367d64b84dc8",
   "hardware_profiles_sha256": "6d5e24091344bdd9e3a81bdb561dafe9b8d1a439721185b4ac3cc8516085cb28",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "99b8497219bc2a2981dfd0a43cbf796b308173accd94ebadd58e70e213d78c41",
-  "runbooks_sha256": "035583ca90b9bf6991bfa24f122ea233a1c37c8480c1cc4646379dbff6a2d10a",
+  "gamedays_sha256": "1906b6f3a7fb2a9395eddfd92ca390d5616eb61230c5a061d3fcb6f2d645c473",
+  "runbooks_sha256": "55436a8106bdc7da75d2c58cb5bf3009cf651528c43a975b10d55b55d0014ee1",
   "alarms_sha256": null
  },
  "kinds": [
@@ -918,7 +918,7 @@
    "kind": "staging", "source": "gameday:GD-10", "applicability": "applicable", "invalidators": ["revision", "catalog", "guardrail"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner (O-7): the live game-day runs #255 defers"},
   {"id": "unknown-write-tabletop", "domain": "resilience-tests", "class": "unknown-write", "requirement": "R7",
-   "criterion": "a non-author tabletop of an unknown takeover and transfer write reads the record first, issues no device command and reaches the restart the reread record decides",
+   "criterion": "a non-author tabletop of an unknown takeover and transfer write reads the record first, issues no device command and reaches the step the reread record decides, a restart or the standby wait",
    "kind": "rehearsal", "source": "gameday:GD-11", "applicability": "applicable",
    "invalidators": ["revision", "runbook", "catalog", "guardrail"], "max_age_days": null, "floor": null, "gap_owner": "the owner (O-7): the live game-day runs #255 defers"},
   {"id": "deploy-restart-staging", "domain": "resilience-tests", "class": "deploy-restart", "requirement": "R6",

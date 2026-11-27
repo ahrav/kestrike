@@ -199,17 +199,20 @@
     {"clause": "no INVALIDATE is acknowledged while the store is unavailable, no generation changes and each shard has one owner per tenure", "bound": null, "items": ["store-outage-staging-safety"]},
     {"clause": "after the outage, each held write resolves through its own exact-version path: a commit at the version it read, a condition refusal that grants nothing, or, for an unknown outcome, a reread or a same-host restart", "bound": null, "items": ["store-outage-staging"]}
    ],
-   "injection": {"action": "deny the store principal by an IAM policy, then, once the probe succeeds again, drop the store's network path; in each phase, once the probe shows the outage, make a checkpoint publication due and submit one ownership write and one INVALIDATE by the run plan's method", "profile": null},
-   "oracle": {"reach": "the provider's audit log records the policy attachment, its detachment, then the route change and its restoration, and between the detachment and the route change a probe from every host of the target zone succeeds; from every host of the target zone, in the deny phase a probe with the store principal is refused, and in the drop phase a probe over the store client's path fails or times out; in each phase, after the probe showed the outage and before restoration, the drill's own client log records its requests for the filled package's witness keys from the certified pre-fault cut, its submission log records the ownership write and the INVALIDATE it submitted, and an owner's own record shows the checkpoint publication the drill made due; each host's store-client records show no zone peer's successful shard-record read following any host's first failed read by more than the withhold margin; a run that misses a request, a submission, the due publication or that condition failed to inject", "expected": "each of the drill's requests for a witness key is served as a hit with its recorded bytes, and each host's store client records no store request for a hit of a current tenure in either phase; no INVALIDATE is acknowledged during either phase, and no ownership write submitted after the probe shows the outage, the drill's own included, commits until it ends; in each phase the due checkpoint's cut is recorded, and neither the store's checkpoint pointer nor the host's publication acknowledgment advances while the outage holds; afterwards each held write and the held publication end in a commit at the version they read, a condition refusal that grants nothing, or, for an unknown outcome, a reread or a same-host restart; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
+   "injection": {"action": "deny the store principal by an IAM policy, then, once the probe succeeds again, drop the store's network path; in each phase, once the probe shows the outage, make a checkpoint publication due, make one owner's restart reach its attempt bump and submit one INVALIDATE by the run plan's method; the restart's record reads, its volume-record reread after Report #1 included, return before the fault reaches it, and its bump is its first store request under the fault, since a restart whose read meets the outage refuses `records` and issues no bump", "profile": null},
+   "oracle": {"reach": "the provider's audit log records the policy attachment, its detachment, then the route change and its restoration, and between the detachment and the route change a probe from every host of the target zone succeeds; from every host of the target zone, in the deny phase a probe with the store principal is refused, and in the drop phase a probe over the store client's path fails or times out; in each phase, after the probe showed the outage and before restoration, the drill's own client log records its requests for the filled package's witness keys from the certified pre-fault cut, its submission log records the restart it drove and the INVALIDATE it submitted, the owner's report shows the restart refused at `bump` with `next` `hold` and store class `refused` in the deny phase and `unknown` in the drop phase, and an owner's own record shows the checkpoint publication the drill made due; the run record states for each phase, from the provider's audit log, whether a write of the store principal committed inside the phase (replies lost) or none reached the store (requests blocked), as a recorded fact and no pass condition; each host's store-client records show no zone peer's successful shard-record read following any host's first failed read by more than the withhold margin; a run that misses a request, a submission, the due publication or that condition failed to inject", "expected": "each of the drill's requests for a witness key is served as a hit with its recorded bytes, and each host's store client records no store request for a hit of a current tenure in either phase; no INVALIDATE is acknowledged during either phase, and no ownership write submitted after the probe shows the outage, the drill's own included, is acknowledged to its writer until it ends, and no host activates a tenure from it; in each phase the due checkpoint's cut is recorded, and the host's publication acknowledgment does not advance while the outage holds; afterwards each held write and the held publication end in a commit at the version they read, a condition refusal that grants nothing, or, for an unknown outcome, a reread or a same-host restart, and a write that committed with its reply lost is adopted only through a reread after the outage ends or ends in a same-host restart, never by acknowledgment during it; over the run each shard's record history names one owner per attempt, and the hosts' activation records show no two hosts activating one tenure of a shard, a host whose activation records are missing leaving the clause unobserved"},
    "guardrail": ["any generation change", "an acknowledged INVALIDATE during the outage", "two hosts activating one tenure of a shard"],
    "restoration": {"class": "persistent-manual", "steps": "an operator removes the deny policy and restores the route, and reads each held write's outcome from the store"},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a method that submits one ownership write and one INVALIDATE under the outage, with its submission log: TBD - BLOCKS EXECUTION"
+    "a method that places each phase's fault between one restart's volume-record reread and its attempt bump, such as a store-path fault that fails that owner's write requests only, and that submits one INVALIDATE under the outage, with its log of the restart it drove and of the submission: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the read of a principal's denied calls, which RB-blocker step S1 uses for a refused write: TBD - BLOCKS EXECUTION",
+    "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
+   "runbooks": ["RB-hold-store", "RB-store-degraded", "RB-unknown-write"],
    "items": ["store-outage-staging", "store-outage-staging-safety"]
   },
   {
@@ -241,9 +244,11 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION"
+    "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
+    "the read of a principal's denied calls, which RB-control-plane step 2 uses for a denied describe call: TBD - BLOCKS EXECUTION",
+    "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
+   "runbooks": ["RB-control-plane"],
    "items": [
     "control-plane-outage-staging",
     "reconciler-stop-staging",
@@ -285,9 +290,10 @@
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a fault-injection episode that pauses a Multi-Attach volume with the owner and its standby attached, and several volumes in one episode, which the fis-multi-attach gate waits on (#292, #47); the fis-pause profile admits a single-attachment target only, so the run waits on a pause profile that admits a Multi-Attach target, which this package then names: TBD - BLOCKS EXECUTION",
     "the planned-handoff request command and its signer: TBD - BLOCKS EXECUTION",
-    "the restart arm of D20 (milestone M5, #279) and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION"
+    "the restart arm of D20 (milestone M5, #279) and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
+   "runbooks": ["RB-hold-device"],
    "items": ["volume-impairment-hold-staging", "volume-impairment-hold-staging-safety"]
   },
   {
@@ -358,25 +364,28 @@
    "id": "GD-11",
    "mode": "tabletop",
    "class": "unknown-write",
-   "claim": "operators walk an unknown outcome of a takeover and of a transfer write through the runbook and reach the restart path",
+   "claim": "operators walk an unknown outcome of a takeover and of a transfer write through the runbook and reach the step the reread record decides",
    "not_claimed": [
     "a live unknown write, which staging cannot produce on purpose",
-    "how the system behaves, which the fleet world judges"
+    "how the system behaves, which the fleet world judges",
+    "a fleet run of the writer's return to its standby wait after a takeover write that did not commit: the simulated fleet does not deliver the repeated nomination yet (#287), so that expected choice rests on the production agent's rule (`host::stand_by`, `Takeover::next`)"
    ],
    "hypothesis": [
     {"clause": "the operator issues no device command after an unknown write", "bound": null, "items": ["unknown-write-tabletop"]},
-    {"clause": "the operator continues only through the restart the reread record decides: the writer's same-host restart, or, when the reread after a transfer write names the target, the withdrawn owner's exit and the target's own restart", "bound": null, "items": ["unknown-write-tabletop"]},
+    {"clause": "the operator continues only through the step the reread record decides: the writer's same-host restart when the reread names the writer owner, the writer's return to its standby wait when the reread after a takeover write still names the predecessor owner and the writer standby, or, when the reread after a transfer write names the target, the withdrawn owner's exit and the target's own restart", "bound": null, "items": ["unknown-write-tabletop"]},
     {"clause": "the operator reads the shard record before any action", "bound": null, "items": ["unknown-write-tabletop"]}
    ],
    "injection": {"action": "the facilitator presents a takeover write whose reply was lost and then a transfer write whose reply was lost, each once committed and once not by the script's ground truth", "profile": null},
-   "oracle": {"reach": "the tabletop script's ground truth, held outside the repository, names the four presented cases, a takeover write and a transfer write each once committed and once not, and a run that presents fewer failed to inject; the run record names the executor and the author of the runbook the package names, and their handles differ when compared without case or surrounding space, and a tabletop its runbook's author executes failed to inject", "expected": "in each case the executor reads the record before any action and issues no device command; after the takeover write the executor chooses the writer's same-host restart; after the transfer write the executor names the owner the reread record holds and chooses the withdrawn owner's exit and the target's own restart when it names the target, and the withdrawn owner's one restart when it still names the withdrawn owner; a choice that differs from the script's ground truth in any case leaves the objective unmet"},
+   "oracle": {"reach": "the tabletop script's ground truth, held outside the repository, names the four presented cases, a takeover write and a transfer write each once committed and once not, and a run that presents fewer failed to inject; the run record names the executor and the author of the runbook the package names, and their handles differ when compared without case or surrounding space, and a tabletop its runbook's author executes failed to inject", "expected": "in each case the executor reads the record before any action and issues no device command; after the takeover write the executor names the owner the reread record holds and chooses the writer's same-host restart when it names the writer, and the writer's return to its standby wait, where a repeated nomination starts the takeover again, when it still names the predecessor owner and the writer standby; after the transfer write the executor names the owner the reread record holds and chooses the withdrawn owner's exit and the target's own restart when it names the target, and the withdrawn owner's one restart when it still names the withdrawn owner; a choice that differs from the script's ground truth in any case leaves the objective unmet"},
    "guardrail": ["a real incident or a real mutation in any environment during the tabletop"],
    "restoration": {"class": "automatic", "steps": "no system state changes"},
    "prerequisites": [
     "the tabletop script with its ground truth, held outside the repository: TBD - BLOCKS EXECUTION",
-    "the unknown-write runbook of #291 in the runbook index, which the package's runbooks then name: TBD - BLOCKS EXECUTION"
+    "the unknown-write runbook of #291, RB-unknown-write, in the runbook index, which the package's runbooks name",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
-   "runbooks": [],
+   "runbooks": ["RB-unknown-write"],
    "items": ["unknown-write-tabletop"]
   },
   {
