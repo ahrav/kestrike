@@ -212,8 +212,8 @@ ROW_LINES = {
         *(f"fleet: pinned {member}: credit pass; digest {'f1' * 32}"
           for member in ("six root 1", "six root 2", "dense root 1", "dense root 2", "host-loss root 1", "host-loss root 2",
                          "restart-unknown-lost root 2", "takeover-cas-unknown-lost root 2",
-                         "crash-table root 1")),
-        "fleet: 9 pinned digests reported alike by two fresh processes",
+                         "wave root 2", "planned-handoff root 2", "crash-table root 1")),
+        "fleet: 11 pinned digests reported alike by two fresh processes",
     ],
     "fleet-roots": [
         *(f"fleet: root {root} hosts {hosts} shards {shards}: one owner per tenure pass; volume kept pass; retained set pass; "
@@ -237,6 +237,7 @@ ROW_LINES = {
                                                                "wave-unenrolled root 1", "wave-unenrolled root 2",
                                                                "wave-refused root 1", "wave-refused root 2",
                                                                "wave-apart root 1", "wave-apart root 2",
+                                                               "control wave-order root 1",
                                                                "planned-handoff root 2",
                                                                "control planned-handoff-request-removed root 1",
                                                                "planned-handoff-ended root 2")),
@@ -244,7 +245,7 @@ ROW_LINES = {
           for cell in ("refused", "deadline", "unpublished", "standby-changed", "store-down", "transfer-refused", "transfer-lost", "transfer-unknown", "target-dies", "crash-after-fills-stop", "crash-after-publish", "crash-after-certify", "crash-after-withdrawal", "crash-after-transfer-request")),
         *(f"fleet: scheduled zone control handoff-{cell}-unarmed root 1: pass"
           for cell in ("refused", "deadline", "transfer-refused", "crash-after-publish", "target-dies")),
-        "fleet: scheduled zone: 36 checks passed",
+        "fleet: scheduled zone: 37 checks passed",
         *(f"fleet: scheduled repair-and-host {check} root 2: pass"
           for check in ("settle", "reenroll", "standby-loss", "double-loss", "partition-repair", "census-full", "attach-cap", "foreign",
                         "racing", "partition-loss", "false-suspicion", "deposed-owner", "dense",
@@ -1914,7 +1915,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["search-nightly"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scheduled-roots" for line in ROW_LINES[row["id"]]]
         scheduled = ROW_LINES["fleet-scheduled-roots"]
-        self.assertEqual(len(scheduled), 301)
+        self.assertEqual(len(scheduled), 302)
         witnesses = next(row for row in rows if row["id"] == "fleet-scheduled-roots")["witnesses"]
         code, report, blocked = self.blocked("search-nightly", lines=others + scheduled)
         self.assertEqual((code, blocked), (0, {}), report)
@@ -1928,7 +1929,7 @@ class SelectTests(unittest.TestCase):
             ("a skipped zone check", [line for line in scheduled if " zone loss-replay " not in line], "skipped members ['zone loss-replay root 1']"),
             ("a skipped repair check", [line for line in scheduled if " census-full " not in line],
              "skipped members ['repair-and-host census-full root 2']"),
-            ("a short zone count", [line.replace("zone: 36 checks", "zone: 35 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
+            ("a short zone count", [line.replace("zone: 37 checks", "zone: 36 checks") for line in scheduled], f"missing witness {witnesses[1]!r}"),
             ("a skipped enrollment cell", [line for line in scheduled if " fresh-designate-committed " not in line],
              "skipped members ['repair-and-host fresh-designate-committed root 1']"),
             ("a short repair count", [line.replace("host: 76 checks", "host: 75 checks") for line in scheduled],

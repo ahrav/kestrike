@@ -228,6 +228,11 @@ pub(crate) struct WaveLog {
     pub(crate) met: Vec<super::handoff_faults::Step>,
     pub(crate) armed: bool,
     pub(crate) crashed: bool,
+    /// Each admitted restart that came before the checkpoint of a new tenure it waits for: the round, the zone, the
+    /// admitted shard and the earlier admitted shard whose record, read from the store at the admission, kept the
+    /// attempt count of its own admission or named no checkpoint of its tenure. The earlier shards read are the
+    /// zone's first admitted restart and every admitted restart of a host of an earlier color.
+    pub(crate) early: Vec<(u64, u16, u32, u32)>,
     /// The duty store's answer to each write that met a step of the cell's fault, and the rounds in which the armed
     /// cell's duty store was down.
     pub(crate) answered: Vec<super::handoff_faults::Answered>,
@@ -243,6 +248,9 @@ pub(crate) struct Waves {
     links: Rc<RefCell<BTreeMap<usize, &'static Link>>>,
     controllers: BTreeMap<u16, Controller>,
     pending: Vec<(u16, u64, usize, u32)>,
+    /// Every admitted restart of the run, in order: the zone, the host, the cell, the attempt count at admission, and
+    /// whether a record its zone's loop logged since then named the checkpoint of the tenure that restart opened.
+    restarts: Vec<(u16, u64, usize, u32, bool)>,
     /// The hosts of each zone that the report its loop read last showed with an exit in progress or an active roll.
     exiting_now: BTreeMap<u16, Vec<u64>>,
     /// The cell whose handed transfer opens the neighbours' window on the host loop's next pass.
@@ -783,6 +791,24 @@ impl<'c> Fleet<'c> {
         let records: Vec<(usize, crate::failover::records::ShardRecord)> = (cells.iter())
             .map(|&at| (at, self.record_now(at)))
             .collect();
+        // An admitted restart's new tenure named its checkpoint once a record shows the attempt count above the
+        // admission's on the admitted host with a checkpoint of that tenure's session; a record that names another
+        // owner ends the wait, as a takeover of the admitted shard does.
+        for (of, by, at, before, published) in &mut self.waves.restarts {
+            let record = (records.iter())
+                .find(|(cell, _)| cell == at)
+                .map(|(_, r)| r);
+            let Some(record) = record.filter(|_| *of == zone.0 && !*published) else {
+                continue;
+            };
+            let session = u32::try_from(record.generation.get()).ok().and_then(|g| {
+                let epoch = record.attempts.checked_mul(2)?;
+                Some(crate::net::ownership::session_of(g, epoch))
+            });
+            let named =
+                (record.checkpoint.zip(session)).is_some_and(|(named, own)| named.session == own);
+            *published = record.owner.get() != *by || (record.attempts > *before && named);
+        }
         let restarted: Vec<usize> = (self.waves.pending.iter().enumerate())
             .filter(|&(_, &(of, _, at, attempts))| {
                 of == zone.0
@@ -927,6 +953,27 @@ impl<'c> Fleet<'c> {
                     (log.unprotected).push((round, host, record.shard.get()));
                 }
             }
+            if matches!(
+                action.kind,
+                crate::failover::rollout::ActionKind::Restart { .. }
+            ) {
+                let color = |by: u64| {
+                    let member = self.member_of(crate::failover::sim::host(by))?;
+                    let partition = self.topology.members[member].partition.0;
+                    COLORS.iter().position(|c| u32::from(c.0) == partition)
+                };
+                let own = color(host);
+                let waited = (self.waves.restarts.iter())
+                    .filter(|(of, ..)| *of == zone.0)
+                    .enumerate()
+                    .filter(|(at, (_, by, ..))| *at == 0 || color(*by) < own);
+                for (_, &(_, _, at, _, published)) in waited {
+                    if !published {
+                        let other = self.cells[at].placement.shard.get();
+                        (log.early).push((round, zone.0, shard.get(), other));
+                    }
+                }
+            }
             let earlier =
                 (self.waves.pending.iter()).find(|(of, held, ..)| *of == zone.0 && *held == host);
             if let Some(&(_, _, at, _)) = earlier {
@@ -937,6 +984,14 @@ impl<'c> Fleet<'c> {
                 .find(|&at| self.cells[at].placement.shard == shard)
                 .expect("an admitted shard of the zone");
             self.waves.pending.push((zone.0, host, at, attempts));
+            if matches!(
+                action.kind,
+                crate::failover::rollout::ActionKind::Restart { .. }
+            ) {
+                self.waves
+                    .restarts
+                    .push((zone.0, host, at, attempts, false));
+            }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
                 (log.transfers).push(Transfer {
@@ -1009,10 +1064,11 @@ impl<'c> Fleet<'c> {
 /// whose earlier admitted restart had yet to restart its shard ([`WAVE_ONE_LOAD`](super::oracles::WAVE_ONE_LOAD)),
 /// an admission with a shard's owner host and standby host in flight together
 /// ([`WAVE_APART`](super::oracles::WAVE_APART)), an admission of a host that owned a shard with no live standby
-/// holding an enrolled pair ([`WAVE_UNPROTECTED`](super::oracles::WAVE_UNPROTECTED)), and a deploy phase that read an
+/// holding an enrolled pair ([`WAVE_UNPROTECTED`](super::oracles::WAVE_UNPROTECTED)), a deploy phase that read an
 /// admitted restart held or refused while its gate did not halt
-/// ([`WAVE_REFUSAL_UNHALTED`](super::oracles::WAVE_REFUSAL_UNHALTED)). The log is that of any scenario whose duties
-/// take planned requests, the deploy waves and the planned handoffs alike.
+/// ([`WAVE_REFUSAL_UNHALTED`](super::oracles::WAVE_REFUSAL_UNHALTED)), and an admitted restart before the checkpoint
+/// of a new tenure it waits for ([`WAVE_EARLY`](super::oracles::WAVE_EARLY)). The log is that of any scenario whose
+/// duties take planned requests, the deploy waves and the planned handoffs alike.
 pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
     use super::oracles::{WAVE_APART, WAVE_ONE_LOAD, WAVE_UNRESTARTED};
     let log = &report.waves;
@@ -1038,6 +1094,10 @@ pub(crate) fn checked(report: &super::Report) -> Option<super::Verdict> {
             super::oracles::WAVE_REFUSAL_UNHALTED,
             at,
         ));
+    }
+    if let Some((round, zone, shard, earlier)) = log.early.first() {
+        let at = format!("round {round} zone {zone} shard {shard} before shard {earlier}");
+        return Some(super::Verdict::Fail(super::oracles::WAVE_EARLY, at));
     }
     None
 }

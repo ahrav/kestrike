@@ -35,6 +35,10 @@ pub(crate) enum Plant {
     StandbyUnchecked,
     /// A refused or held restart of an admitted action latches no halt.
     RefusalUnread,
+    /// A color reads done once each shard of its hosts holds basic evidence.
+    ColorOnBasic,
+    /// The canary releases its release's next action on basic evidence.
+    CanaryOnBasic,
 }
 
 thread_local! {

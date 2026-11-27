@@ -354,10 +354,16 @@ pub(crate) enum Plant {
     /// The handoff fault cells arm no fault: the request is handed and the handoff runs unfaulted. The plant ignores
     /// the profile's index.
     FaultUnarmed,
+    /// The zone loops' deploy gates read a color done once each shard of its hosts holds basic evidence (the gate's
+    /// own color-on-basic plant). The plant ignores the profile's index.
+    ColorOnBasic,
+    /// The zone loops' deploy gates let a release's canary free its next action on basic evidence (the gate's own
+    /// canary-on-basic plant). The plant ignores the profile's index.
+    CanaryOnBasic,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 55] = [
+    pub(crate) const ALL: [Self; 57] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -413,6 +419,8 @@ impl Plant {
         Self::StandbyUnchecked,
         Self::RefusalUnread,
         Self::FaultUnarmed,
+        Self::ColorOnBasic,
+        Self::CanaryOnBasic,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -473,6 +481,8 @@ impl Plant {
             Self::StandbyUnchecked => 63,
             Self::RefusalUnread => 64,
             Self::FaultUnarmed => 65,
+            Self::ColorOnBasic => 66,
+            Self::CanaryOnBasic => 67,
         }
     }
 }
@@ -5216,7 +5226,9 @@ pub(crate) const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
 /// The runs the worker's fleet report case runs, replays and prints a digest of, in its own process and in two fresh
 /// ones, on every pull request and push: each pin costs that path four runs with their replays. One restart cell and
 /// one takeover cell stand here for the owner-path cells; [`REPLAYED`] holds the other six.
-pub(crate) const PINNED: [Pinned; 8] = [
+/// The deploy wave and the planned handoff stand here on root 2: the gate, the deploy phase, the request sink and the
+/// duties' planned exit run in no other pinned run.
+pub(crate) const PINNED: [Pinned; 10] = [
     ("six", Config::six, 1),
     ("six", Config::six, 2),
     ("dense", Config::dense, 1),
@@ -5233,6 +5245,8 @@ pub(crate) const PINNED: [Pinned; 8] = [
         |root| Config::takeover(root, restarting::Takeover::Unknown { commit: false }),
         2,
     ),
+    ("wave", Config::wave, 2),
+    ("planned-handoff", Config::planned_handoff, 2),
 ];
 
 /// The owner-path cells that the scheduled tier's pinned check runs, replays and runs again to one digest in one

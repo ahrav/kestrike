@@ -143,6 +143,8 @@ pub(super) fn a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_s
     restarts.sort_unstable();
     assert_eq!(requests, restarts, "{:?}", log.handed);
     assert!(log.together.is_empty() && log.loads.is_empty() && log.unrestarted.is_empty());
+    // The second color and each release's second restart wait for the new tenures' checkpoints, read from the records.
+    assert!(log.early.is_empty(), "{:?}", log.early);
 }
 
 /// Changing zone 1's final gate state in the passing wave's log from `Done` to a `ProgressUnverified` halt preserves
@@ -191,6 +193,43 @@ fn a_wave_whose_gate_counts_a_host_verified_without_its_restart_fails_the_wave_c
         (WAVE_UNRESTARTED, WAVE_ONE_LOAD, WAVE_APART),
         (unrestarted, one_load, apart)
     );
+}
+
+/// Controls of the wave's order check on root 1 (`WAVE_EARLY`): the checkpoint of a new tenure that an admission
+/// waits for. A gate that reads a color done once each shard of its hosts holds basic evidence
+/// (`Plant::ColorOnBasic`) lets zone 1's controller start the second color, and admits a host of it, while a shard
+/// of the first color names no checkpoint of its new tenure. A gate whose canary frees the release's next action on
+/// basic evidence (`Plant::CanaryOnBasic`) admits H0's second shard before its first names one. Each run fails the
+/// check by name, at an admission of zone 1, and the unplanted wave logs no early admission.
+pub(super) fn a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_check_by_name(
+    early: &str,
+) {
+    assert_eq!(super::oracles::WAVE_EARLY, early);
+    assert!(passing(&Config::wave(1)).waves.early.is_empty());
+    let first_color = [1, 2, 3];
+    for (plant, admitted, waited) in [
+        (
+            Plant::ColorOnBasic,
+            [4, 5].as_slice(),
+            first_color.as_slice(),
+        ),
+        (Plant::CanaryOnBasic, &[2], &[1]),
+    ] {
+        let planted = run(&Config::wave(1).hostile(plant, 0)).expect("a run inside the limits");
+        assert_eq!(
+            planted.credit().rule(),
+            Some(early),
+            "{plant:?}: {}",
+            planted.summary()
+        );
+        let &(_, zone, shard, earlier) = planted.waves.early.first().expect("an early admission");
+        assert_eq!(zone, 1, "{plant:?}");
+        assert!(
+            admitted.contains(&shard) && waited.contains(&earlier),
+            "{plant:?}: {:?}",
+            planted.waves.early
+        );
+    }
 }
 
 /// The wide wave under caps of two hosts: before zone 1's first color starts, H3's owner process runs a planned

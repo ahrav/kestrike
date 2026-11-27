@@ -863,7 +863,8 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
     let apart = "an admission put a shard's owner host and standby host in flight together";
     let hold = "witness wave-held-by-an-unprotected-shard missing";
-    let checks: [(&str, &dyn Fn()); 17] = [
+    let early = "an admitted restart came before the checkpoint of a new tenure it waits for: its zone's first admitted restart, or a restart of an earlier color";
+    let checks: [(&str, &dyn Fn()); 18] = [
         ("loss root 2", &|| {
             let second = passing(&Config::zone_loss(2));
             keeps_its_volumes_and_returns_fenced_and_warm(&second);
@@ -899,6 +900,9 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         }),
         ("wave-apart root 2", &|| {
             super::wave_tests::a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(2);
+        }),
+        ("control wave-order root 1", &|| {
+            super::wave_tests::a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_check_by_name(early)
         }),
         ("planned-handoff root 2", &|| {
             super::planned_handoff_tests::a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving_on(2);

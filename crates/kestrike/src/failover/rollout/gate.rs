@@ -1727,8 +1727,14 @@ impl Gate {
         (observation.hosts.iter())
             .filter(|fact| fact.placement.color == color)
             .all(|fact| {
-                (observation.owned(fact.host))
-                    .all(|record| self.verified(release.id, fact.host, record) == Some(true))
+                (observation.owned(fact.host)).all(|record| {
+                    let verified = self.verified(release.id, fact.host, record);
+                    #[cfg(test)]
+                    if super::tests::planted(super::tests::Plant::ColorOnBasic) {
+                        return verified.is_some();
+                    }
+                    verified == Some(true)
+                })
             })
     }
 
@@ -1820,6 +1826,11 @@ impl Gate {
                     && admitted.progress != Progress::Replaced
             });
             let pending = |canary: &Admitted| {
+                #[cfg(test)]
+                if super::tests::planted(super::tests::Plant::CanaryOnBasic) {
+                    return canary.action.id != action.id
+                        && !matches!(canary.progress, Progress::Verified { .. });
+                }
                 canary.action.id != action.id
                     && canary.progress != Progress::Verified { full: true }
             };

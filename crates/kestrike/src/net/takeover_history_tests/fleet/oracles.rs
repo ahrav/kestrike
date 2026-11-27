@@ -709,6 +709,7 @@ pub(crate) const ALARM_UNSEALED: &str = "a report or status writer refused a due
 pub(crate) const ALARM_NOT_JUDGED: &str = "the scenario states no expected alarm set";
 pub(crate) const ALARM_PLANTED: &str = "a planted run's alarm set is not judged";
 pub(crate) const ALARM_INCOMPLETE: &str = "a scenario's alarm set was not judged";
+pub(crate) const WAVE_EARLY: &str = "an admitted restart came before the checkpoint of a new tenure it waits for: its zone's first admitted restart, or a restart of an earlier color";
 
 pub(crate) const UNCOMMITTED_PAIRS: &str = "a judgment read a volume record that differs from its committed version at the read's store version";
 

@@ -1127,9 +1127,18 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
     assert_eq!(zone.requests().len(), 1);
 }
 
-/// One tick of `cell`'s loop over reports that follow the shard record: its owner reports a serving entry at the
-/// record's tenure with `exit`, its named standby a standby entry, and every other host no entry.
+/// One tick of `cell`'s loop over the reports of [`surveyed_with`].
 fn turn(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
+    let survey = surveyed_with(cell, exit);
+    cell.actuate(&survey);
+    cell.enroll_listed();
+    cell.now_us += 10 * S;
+    survey
+}
+
+/// A survey of `cell`'s loop over reports that follow the shard record: its owner reports a serving entry at the
+/// record's tenure with `exit`, its named standby a standby entry, and every other host no entry.
+fn surveyed_with(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
     let record = cell.shard(1);
     let name = record.active;
     for number in 1..=cell.fixture.hosts {
@@ -1152,11 +1161,60 @@ fn turn(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
         cell.fixture.publish(number, &entries);
     }
     let directory = Ok(cell.fixture.directory());
-    let survey = (cell.zone).survey(directory, &mut cell.fixture.world, cell.now_us);
-    cell.actuate(&survey);
-    cell.enroll_listed();
-    cell.now_us += 10 * S;
-    survey
+    (cell.zone).survey(directory, &mut cell.fixture.world, cell.now_us)
+}
+
+/// APART at the loop's survey: the plan a survey returns holds no designation of a host in flight for a shard whose
+/// owner host is in flight too. The loop plans the designation of a host an unreleased row keeps in flight while the
+/// owner's report shows no exit, leaves it out of each survey that reads the owner's exit in progress, and plans it
+/// again once that exit reads exited.
+#[test]
+fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_flight() {
+    let mut cell = Actuated::new(6, 1);
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
+    let record = cell.shard(1);
+    let named = (planned.plan.steps.iter())
+        .find_map(|step| match *step {
+            Step::Designate { host, .. } => Some(host),
+            _ => None,
+        })
+        .expect("a planned designation");
+    assert_ne!(named, record.owner);
+    let row = crate::failover::rollout::Action {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        host: named,
+        shard: (record.shard, record.generation, record.attempts),
+        kind: crate::failover::rollout::ActionKind::Transfer {
+            target: record.owner,
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: cell.now_us,
+        retry: 0,
+    };
+    assert_eq!(
+        cell.zone.rebuild_deploy(vec![row], cell.now_us),
+        Some(Ok(()))
+    );
+    let designated = |survey: &Survey| {
+        let designates =
+            |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
+        survey.plan.steps.iter().any(designates)
+    };
+    let exit = |status| {
+        let operation = ExitOperation::new([9; 16]).unwrap();
+        Some(Exit { operation, status })
+    };
+    let alone = surveyed_with(&mut cell, None);
+    assert!(designated(&alone), "{:?}", alone.plan.steps);
+    for status in [ExitStatus::Draining, ExitStatus::Withdrawn] {
+        let paired = surveyed_with(&mut cell, exit(status));
+        assert!(!designated(&paired), "{status:?}: {:?}", paired.plan.steps);
+    }
+    let exited = surveyed_with(&mut cell, exit(ExitStatus::Exited));
+    assert!(designated(&exited), "{:?}", exited.plan.steps);
 }
 
 #[test]

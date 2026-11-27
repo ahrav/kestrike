@@ -810,10 +810,12 @@
             "host-loss root 2",
             "restart-unknown-lost root 2",
             "takeover-cas-unknown-lost root 2",
+            "wave root 2",
+            "planned-handoff root 2",
             "crash-table root 1"
           ],
           "witnesses": [
-            "^fleet: 9 pinned digests reported alike by two fresh processes$"
+            "^fleet: 11 pinned digests reported alike by two fresh processes$"
           ]
         }
       ]
@@ -949,6 +951,7 @@
             "zone wave-refused root 2",
             "zone wave-apart root 1",
             "zone wave-apart root 2",
+            "zone control wave-order root 1",
             "zone planned-handoff root 2",
             "zone control planned-handoff-request-removed root 1",
             "zone planned-handoff-ended root 2",
@@ -1201,7 +1204,7 @@
           ],
           "witnesses": [
             "^fleet: scheduled volume: 12 checks and 21 crash cells passed$",
-            "^fleet: scheduled zone: 36 checks passed$",
+            "^fleet: scheduled zone: 37 checks passed$",
             "^fleet: scheduled repair-and-host: 76 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
             "^fleet: scheduled alarms: 115 sets passed, 1 not run, 17 not judged, 4 controls failed by the rule$"

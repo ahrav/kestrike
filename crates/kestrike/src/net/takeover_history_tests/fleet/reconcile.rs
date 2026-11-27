@@ -1412,6 +1412,12 @@ impl Fleet<'_> {
                 super::Profile::Hostile(Plant::RefusalUnread, _) => {
                     Some(crate::failover::rollout::tests::Plant::RefusalUnread)
                 }
+                super::Profile::Hostile(Plant::ColorOnBasic, _) => {
+                    Some(crate::failover::rollout::tests::Plant::ColorOnBasic)
+                }
+                super::Profile::Hostile(Plant::CanaryOnBasic, _) => {
+                    Some(crate::failover::rollout::tests::Plant::CanaryOnBasic)
+                }
                 _ => None,
             };
             let outcomes = match plant {

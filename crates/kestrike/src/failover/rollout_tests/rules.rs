@@ -1796,6 +1796,14 @@ fn a_rebuild_refuses_a_log_longer_than_one_row_per_zone_host() {
     let mut restarted = Gate::new(bounds());
     let refused = restarted.rebuild((0..=max).map(row), world.now_us);
     assert_eq!(refused, Err(RebuildError::Length));
+    // The bound counts the log's rows, so copies of one row, which add no action, are refused past it too.
+    let copies = |rows: usize| {
+        let mut restarted = Gate::new(bounds());
+        let rebuilt = restarted.rebuild(std::iter::repeat_n(row(0), rows), world.now_us);
+        (rebuilt, restarted.unreleased().count())
+    };
+    assert_eq!(copies(max), (Ok(()), 1));
+    assert_eq!(copies(max + 1), (Err(RebuildError::Length), 0));
 }
 
 #[test]
@@ -2230,6 +2238,48 @@ fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
         assert_eq!(repeated, Ok(()), "a repeated log repeats both rows");
         assert_eq!(restarted.unreleased().count(), 1);
     }
+}
+
+/// A logged row under an action's retry identity that names another shard is no retry of that action. The rebuilt
+/// gate keeps the action unreleased beside the row, and once the action has resumed and its backoff has passed, the
+/// gate holds `Resumed` and admits no retry under the identity the row holds.
+#[test]
+fn a_rebuilt_row_under_a_retry_identity_that_names_another_shard_replaces_nothing_and_takes_the_retry_s_place()
+ {
+    let mut world = solo();
+    let mut first = gate();
+    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
+    let action = admitted.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut first, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut first, &mut world, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard.0), (1, shard(1)));
+    let other = &world.records[&shard(5)];
+    assert_eq!(other.owner, action.host);
+    let row = Action {
+        shard: (other.shard, other.generation, other.attempts),
+        ..retry
+    };
+    let mut restarted = Gate::new(bounds());
+    restarted.rebuild([action, row], world.now_us).unwrap();
+    let unreleased = |gate: &Gate| -> Vec<_> {
+        let ids = gate.unreleased().map(|action| (action.id, action.shard.0));
+        ids.collect()
+    };
+    let both = [(action.id, shard(1)), (row.id, shard(5))];
+    assert_eq!(unreleased(&restarted), both, "the row replaces no action");
+    world.later(1);
+    tick(&mut restarted, &mut world, vec![start(A, release(1, NEW))]);
+    world.later(100);
+    let held = tick(&mut restarted, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, held.reason, held.admitted.len()),
+        (State::Held, Some(Reason::Resumed), 0),
+        "the resumed action takes no retry under an identity the gate holds"
+    );
+    assert_eq!(unreleased(&restarted), both);
 }
 
 #[test]
@@ -2706,6 +2756,15 @@ fn a_rebuild_refuses_rows_that_leave_more_unverified_actions_than_one_per_zone_h
         "one more row than a zone's hosts, over two logs"
     );
     assert_eq!(gate.unreleased().count(), max);
+    // Each new row of one log counts toward the bound: a gate one row short of it counts the first of two new rows,
+    // refuses the log at the second and keeps none of the log's rows.
+    let mut short = Gate::new(bounds());
+    short.rebuild((0..max - 1).map(row), world.now_us).unwrap();
+    assert_eq!(
+        short.rebuild([row(max - 1), row(max)], world.now_us),
+        Err(RebuildError::Length)
+    );
+    assert_eq!(short.unreleased().count(), max - 1);
 }
 
 #[test]
