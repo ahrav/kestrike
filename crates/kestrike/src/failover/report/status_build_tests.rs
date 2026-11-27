@@ -320,7 +320,7 @@ fn an_owner_entry_decides_only_while_the_owner_report_is_fresh() {
 /// A held restart's diagnostic entry in the owner's fresh report reads `blocked` at the record's tenure and one
 /// attempt above the read, with the owner live, in conflict or unknown, as a failed instance listing leaves it; the
 /// survey's match, which needs a live owner, is absent in the last two. A silent report reads `silent`, a lost owner
-/// `fresh`, and an entry two attempts below the record or for another volume decides nothing.
+/// `fresh`, and an entry two attempts below the record, for another volume or for another shard decides nothing.
 #[test]
 fn a_held_restart_entry_in_the_owner_s_fresh_report_reads_blocked_under_each_verdict_but_lost() {
     let read = records(1, v3(), vec![]).record;
@@ -332,7 +332,10 @@ fn a_held_restart_entry_in_the_owner_s_fresh_report_reads_blocked_under_each_ver
         let owner = host_view(11, verdict, Some(reported(11, vec![entry])));
         let mut records = records(1, v3(), vec![]);
         records.record.attempts += bumps;
-        let matched = verdict == HostEvidence::Live && bumps < 2 && entry.volume == read.active;
+        let matched = verdict == HostEvidence::Live
+            && bumps < 2
+            && entry.volume == read.active
+            && entry.shard == read.shard;
         records.held = matched.then_some((host(11), entry));
         let shards = [(row(1, ShardState::Protected, None), Some(records))];
         let fed = [(&owner, silent)];
@@ -366,6 +369,16 @@ fn a_held_restart_entry_in_the_owner_s_fresh_report_reads_blocked_under_each_ver
             class(verdict, false, 0, elsewhere),
             Class::Silent,
             "{verdict:?}"
+        );
+        let other = VolumeEntry {
+            shard: shard(2),
+            ..entry
+        };
+        assert_ne!(other.shard, read.shard);
+        assert_eq!(
+            class(verdict, false, 0, other),
+            Class::Silent,
+            "another shard, {verdict:?}"
         );
     }
     assert_eq!(class(HostEvidence::Lost, false, 0, entry), Class::Fresh);

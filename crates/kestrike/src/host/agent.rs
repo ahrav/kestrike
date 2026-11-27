@@ -76,8 +76,11 @@
 //!   the volume that passes the replay checks, a new incarnation's `Starting` status included (STARTING-ORDER in
 //!   [`super`]); on a sync that lists no record of the shard, or lists one at or past the status's target unless it
 //!   names this host owner of the volume at the target or one attempt above it; and with the agent, which keeps it
-//!   in memory only. A final status that arrives after such a sync sets no latch, so the two orders of a sync and
-//!   a final status end in one state, and the agent keeps a latched volume's status for as long as the latch stands.
+//!   in memory only. The agent judges a final status against its last sync alone. A final status that arrives
+//!   while the last sync is such a sync sets no latch, so that sync and the final status leave no latch in either
+//!   order. A final status that arrives after a lagging sync of a record older than its target latches, also where
+//!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
+//!   a latched volume's status for as long as the latch stands.
 //!   A `Starting` status names the volume's newest process and the process whose status it replaced, until a
 //!   `Closing` status of the newest process or a final held status the agent takes ends the record, or the agent
 //!   keeps no status of the volume. The agent drops a final status of the replaced process, which a successor's
@@ -741,8 +744,9 @@ impl Agent {
     /// volume, which it replaces. A `Closing` status of the newest process or a final held status the agent takes
     /// ends the record, since the volume's newest process has then ended. A final held status that no record of the
     /// last sync supports ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared
-    /// it; before the first sync every final held status latches. Returns `false` for a final status of the replaced
-    /// process, which the agent drops. `receive` calls this before it replaces the volume's kept status.
+    /// it; before the first sync every final held status the agent takes latches. Returns `false` for a final status
+    /// of the replaced process, which the agent drops. `receive` calls this before it replaces the volume's kept
+    /// status.
     fn latch(&mut self, status: &Status) -> bool {
         let volume = status.volume;
         let at = (self.latched.iter()).position(|held| held.volume == volume);

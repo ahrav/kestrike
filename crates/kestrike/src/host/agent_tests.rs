@@ -3648,8 +3648,18 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     // A redelivery of the latched status keeps it.
     let mut agent = synced(&records, &[held]);
     assert!(latched(&mut agent, REPORT_US, &[held], None));
-    // A sync at the read target and at one attempt above it keeps the latch; another owner, another active volume
-    // or a target two above clears it.
+    // A sync at the read target and at one attempt above it keeps the latch; another owner, another active volume,
+    // a target two above, a record of another shard older than the read, or a record of a later generation at the
+    // read's attempts clears it.
+    let other_shard = ShardRecord {
+        attempts: 1,
+        ..record(2, OWN, None)
+    };
+    let generation = records[0].generation.get() + 1;
+    let later_generation = ShardRecord {
+        generation: ShardGeneration::new(generation).unwrap(),
+        ..records[0]
+    };
     let bumped = ShardRecord {
         attempts: records[0].attempts + 1,
         ..records[0]
@@ -3669,6 +3679,8 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
             attempts: records[0].attempts + 2,
             ..records[0]
         },
+        other_shard,
+        later_generation,
     ] {
         let mut agent = synced(&records, &[held]);
         assert!(
@@ -3687,7 +3699,10 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     // A sync that lists no record of the shard ends the host's role in it and clears the latch, and a later sync
     // that lists the record again sets none.
     let mut agent = synced(&records, &[held]);
-    let other = [record(2, OWN, None)];
+    let other = [ShardRecord {
+        attempts: 1,
+        ..record(2, OWN, None)
+    }];
     assert!(!latched(&mut agent, REPORT_US, &[], Some(&other)));
     assert!(!latched(&mut agent, 2 * REPORT_US, &[], Some(&records)));
     // A final status that arrives after the sync that would have cleared its latch sets none, in either order of
@@ -3701,6 +3716,8 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
             attempts: records[0].attempts + 2,
             ..records[0]
         },
+        other_shard,
+        later_generation,
     ] {
         let mut agent = synced(&[moved], &[]);
         assert!(
@@ -3718,6 +3735,47 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     assert!(latched(&mut unsynced, REPORT_US, &[held], None));
     // The agent keeps the latch in memory only, so an agent that starts again holds none until a final status
     // reaches it.
+}
+
+/// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
+/// restart's read and then a lagging sync of a record older than the read, the restart's final held status latches,
+/// since a record older than the read supports a latch. The latch stands on a turn with no sync and clears on the
+/// next sync that does not support it, here the moved record's, after which the final status delivered again sets
+/// no latch.
+#[test]
+fn a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_current_sync() {
+    let records = [record(1, OWN, None)];
+    let held = held_final(&records[0], 7);
+    let latched = |agent: &mut Agent, now, statuses: &[Status], sync: Option<&[ShardRecord]>| {
+        let entries = sealed_entries(agent, now, statuses, sync);
+        entries.iter().any(VolumeEntry::held_restart)
+    };
+    let moved = ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..records[0]
+    };
+    let older = ShardRecord {
+        attempts: records[0].attempts - 1,
+        ..records[0]
+    };
+    let mut agent = synced(&[moved], &[]);
+    assert!(!latched(&mut agent, REPORT_US, &[], Some(&[older])));
+    assert!(
+        latched(&mut agent, 2 * REPORT_US, &[held], None),
+        "the final status after the lagging sync"
+    );
+    assert!(
+        latched(&mut agent, 3 * REPORT_US, &[], None),
+        "a turn with no sync"
+    );
+    assert!(
+        !latched(&mut agent, 4 * REPORT_US, &[], Some(&[moved])),
+        "the moved record's sync"
+    );
+    assert!(
+        !latched(&mut agent, 5 * REPORT_US, &[held], None),
+        "the final status again, after the moved record's sync"
+    );
 }
 
 /// A lagging sync of a record older than the restart's read keeps the latch past the restart grace, and with it
