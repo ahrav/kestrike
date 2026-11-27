@@ -8,7 +8,9 @@ Usage:
 The judge reads DIR in the layout `docs/agents/ci.md` states, GD-2 from `verification/readiness/gamedays.json`,
 `scripts/fis-profiles.json` and the two Rust files that declare FLEET_BOUNDS, all of its own tree, and nothing else;
 it makes no git or network call. It writes FILE once and replaces no entry. Exit 0 delivers a HELD record, 1 any
-other record, 2 no record of this run. The layout
+other record, 2 no record of this run. A HELD record states that DIR as it stands, under the seal it holds, meets
+GD-2's oracle, and establishes no origin of DIR: a writer of DIR can seal changed files again, and only the
+`seal_sha256` that the inputs of `scripts/readiness.py judge` pin outside DIR tells that seal from the first. The layout
 (each file, its writer and its keys), the texts, the reach, the eleven rules, the record and every refusal are stated
 once, in the subsection "The evidence layout, the rules and the record" of `docs/agents/ci.md`; its capitalized names
 are this script's constants.

@@ -4412,3 +4412,100 @@ fn an_observation_moves_an_exit_by_its_authority_and_record() {
         }
     }
 }
+
+/// HELD-RESTART-SHAPE: an entry of phase held whose recovery part is the unknown-bump hold and that carries a tenure
+/// decodes only as the held restart's diagnostic entry ([`VolumeEntry::held_restart`]), so a reader that keys on the
+/// tenure tells that entry apart by phase and recovery. The diagnostic entry with one more field present, a present
+/// zero count or an exit request among them, is refused as a field; the same field beside another recovery part or
+/// another phase decodes, as does such an entry with no tenure.
+#[test]
+fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let held = crate::host::agent::tests::held_final(&read, 7)
+        .entry
+        .expect("the held restart's entry");
+    assert!(held.held_restart());
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&held)), Ok(held));
+    let operation = ExitOperation::new([7; 16]).unwrap();
+    let departures = [
+        (
+            "served",
+            VolumeEntry {
+                served: Some(0),
+                ..held
+            },
+        ),
+        (
+            "read defects",
+            VolumeEntry {
+                read_defects: Some(0),
+                ..held
+            },
+        ),
+        (
+            "report age",
+            VolumeEntry {
+                report_age_us: Some(0),
+                ..held
+            },
+        ),
+        (
+            "exit request",
+            VolumeEntry {
+                exit: Some(Exit {
+                    operation,
+                    status: ExitStatus::Received,
+                }),
+                ..held
+            },
+        ),
+        (
+            "role",
+            VolumeEntry {
+                role: Some(RecordedRole::Standby),
+                ..held
+            },
+        ),
+    ];
+    let untenured = VolumeEntry {
+        tenure: None,
+        served: Some(0),
+        ..held
+    };
+    assert!(!untenured.held_restart());
+    assert_eq!(
+        VolumeEntry::decode(&entry_bytes(&untenured)),
+        Ok(untenured),
+        "an entry with no tenure joins no tenure and decodes"
+    );
+    for (name, departed) in departures {
+        assert!(!departed.held_restart(), "{name}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&departed)),
+            Err(ReportError::Field),
+            "{name}"
+        );
+        assert_eq!(departed.encode(), Err(ReportError::Field), "{name}");
+        let other_phase = VolumeEntry {
+            phase: Some(Phase::Parked),
+            ..departed
+        };
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&other_phase)),
+            Ok(other_phase),
+            "{name} under phase parked"
+        );
+        let other_recovery = VolumeEntry {
+            recovery: Recovery {
+                store: Some(StoreClass::Unavailable),
+                ..departed.recovery
+            },
+            ..departed
+        };
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&other_recovery)),
+            Ok(other_recovery),
+            "{name} under store class unavailable"
+        );
+    }
+}

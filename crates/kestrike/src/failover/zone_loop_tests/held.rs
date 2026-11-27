@@ -149,8 +149,8 @@ fn a_held_restart_entry_matches_only_its_owner_volume_generation_and_one_attempt
 }
 
 /// The readers of an entry's tenure, at `E` and `E + 1`: the join keeps the entry out of `ShardRecords::entries` and
-/// in `ShardRecords::held`; the standby census credits nothing; `device_hold`, which `holds_device` reads, reads no
-/// hold.
+/// sets `ShardRecords::held` for it; the standby census credits nothing; `device_hold`, which `holds_device` reads,
+/// reads no hold.
 #[test]
 fn every_reader_of_an_entry_s_tenure_reads_the_held_restart_entry_as_a_diagnostic_at_e_and_e_plus_one()
  {
@@ -191,7 +191,7 @@ fn every_reader_of_an_entry_s_tenure_reads_the_held_restart_entry_as_a_diagnosti
             "bumps {bumps}: {:?}",
             records.entries
         );
-        assert_eq!(records.held, Some((host(2), entry)), "bumps {bumps}");
+        assert!(records.held, "bumps {bumps}");
         let owner = (view.hosts.iter())
             .find(|view| view.entry.host == host(2))
             .unwrap();

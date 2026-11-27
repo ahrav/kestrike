@@ -810,7 +810,7 @@ mod survey {
             receipt: None,
             replacement: None,
             entries: Vec::new(),
-            held: None,
+            held: false,
             judgement: VolumeJudgement {
                 health: Some(Health::Available),
                 others: 0,

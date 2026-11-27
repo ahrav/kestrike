@@ -46,7 +46,8 @@
 //! - A restart held after a bump whose reply is unknown reports one diagnostic entry ([`VolumeEntry::held_restart`]):
 //!   its tenure is the `(g, 2E)` of the `(g, owner, E)` the restart read, which names no session of the held
 //!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
-//!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series.
+//!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
+//!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
 //!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
 //!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
@@ -1358,7 +1359,9 @@ impl VolumeEntry {
     /// request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read: the shard
     /// record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
     /// incarnation and can equal the tenure of the earlier session whose bump set `E`, so a reader that keys a series
-    /// or a join on an entry's tenure tells this entry apart by this predicate.
+    /// or a join on an entry's tenure tells this entry apart by this predicate. A decoded entry of phase `Held` beside
+    /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and
+    /// tenure in any other shape.
     pub fn held_restart(&self) -> bool {
         let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
         let diagnostic = Self {
@@ -2002,7 +2005,11 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.read_defects = f.count()?;
     out.served = f.count()?;
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
-    Ok(())
+    // HELD-RESTART-SHAPE: phase held beside the unknown-bump hold and a tenure is the held restart's diagnostic entry
+    // alone.
+    let reserved =
+        out.phase == Some(Phase::Held) && out.tenure.is_some() && out.recovery.unknown_bump_hold();
+    field(!reserved || out.held_restart())
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage

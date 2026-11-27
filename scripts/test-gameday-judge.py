@@ -988,12 +988,19 @@ class Refusals(Judging):
 
     def test_lists_past_the_fleets_declared_bounds_are_refused_before_any_set_is_built(self):
         # The test reads MAX_HOSTS and MAX_SLOTS from their Rust declarations so its boundary cases track the fleet
-        # limits.
+        # limits. It builds a list one entry past each bound, so a declaration past BUILT_MAX fails here by name
+        # before the test builds the boundary-case list for that declaration.
+        BUILT_MAX = 1 << 16
+
         def declared(rel, name):
             text = gj.read_file(ROOT / rel, rel).replace(b"\r\n", b"\n").decode("utf-8")
             found = re.findall(rf"^pub const {name}: usize = ([0-9]+);$", text, re.MULTILINE)
             self.assertEqual(len(found), 1, f"{rel} declares {name} once")
-            return int(found[0])
+            self.assertLessEqual(len(found[0]), 20, f"{rel} declares {name} with more digits than a 64-bit usize")
+            bound = int(found[0])
+            self.assertLessEqual(bound, BUILT_MAX, f"{rel} declares {name} = {bound}, past the {BUILT_MAX} entries "
+                                 "this test builds a list of")
+            return bound
 
         hosts = declared("crates/kestrike/src/failover/zone_loop/directory.rs", "MAX_HOSTS")
         slots = declared("crates/kestrike/src/failover/standbys.rs", "MAX_SLOTS")

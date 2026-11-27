@@ -1114,7 +1114,7 @@ of DIR, checked for shape: a seal removed and written again over changed files, 
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
 The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
-there. The run's producers write every file of DIR,
+there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,
 so a directory with a shard, a row or a date left out or changed reads as an honest one does, and a `HELD` record states
 that the evidence delivered meets GD-2's oracle. The record's `package_sha256` covers `package.json` alone (the lists,
 the revision and the date): `readiness.py judge` compares it with its inputs entry, which binds them when that entry's

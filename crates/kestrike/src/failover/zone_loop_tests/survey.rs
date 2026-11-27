@@ -115,7 +115,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         receipt: None,
         replacement: None,
         entries: Vec::new(),
-        held: None,
+        held: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -651,6 +651,29 @@ fn a_held_owner_still_gets_a_standby_enrollment() {
         state_of(&plan, 1),
         (enrolling, Some(Blocker::DeviceFailureHold))
     );
+}
+
+/// HELD-RESTART: a shard whose owner's report matches a held restart's diagnostic entry, and whose owner entry holds
+/// its device, still reserves a standby for its need, and its blocker is `RestartHeld` ahead of the device hold.
+#[test]
+fn a_held_restart_match_still_gets_a_standby_enrollment_and_names_restart_held_first() {
+    let mut scene = Scene::standby_needs(1);
+    scene.shards[0].entries = vec![owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held))];
+    let device = scene.plan();
+    assert_eq!(reserves(&device), [(1, 12)]);
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: host(12),
+    };
+    assert_eq!(
+        state_of(&device, 1),
+        (enrolling, Some(Blocker::DeviceFailureHold))
+    );
+    scene.shards[0].held = true;
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(1, 12)]);
+    assert_eq!(state_of(&plan, 1), (enrolling, Some(Blocker::RestartHeld)));
 }
 
 /// The record a planned transfer leaves when the end of its target's attach committed between the transfer job's

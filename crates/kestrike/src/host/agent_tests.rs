@@ -3975,7 +3975,8 @@ fn a_latched_held_restart_counts_its_owned_role_missing() {
 #[test]
 fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
     use crate::failover::report::{
-        Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, StoreClass,
+        Exit as ExitRequest, ExitOperation, ExitStatus, Recovery, RecoveryCheck, RecoveryKind,
+        RecoveryNext, StoreClass,
     };
     let entry = held_final(&record(1, OWN, None), 7).entry.unwrap();
     assert!(entry.held_restart());
@@ -4046,6 +4047,23 @@ fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
             "report age",
             VolumeEntry {
                 report_age_us: Some(1),
+                ..entry
+            },
+        ),
+        (
+            "read defects",
+            VolumeEntry {
+                read_defects: Some(0),
+                ..entry
+            },
+        ),
+        (
+            "exit request",
+            VolumeEntry {
+                exit: Some(ExitRequest {
+                    operation: ExitOperation::new([7; 16]).unwrap(),
+                    status: ExitStatus::Received,
+                }),
                 ..entry
             },
         ),

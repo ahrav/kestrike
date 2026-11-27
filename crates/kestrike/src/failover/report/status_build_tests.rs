@@ -106,7 +106,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         receipt: None::<Receipt>,
         replacement: None,
         entries,
-        held: None,
+        held: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -337,7 +337,7 @@ fn a_held_restart_entry_in_the_owner_s_fresh_report_reads_blocked_under_each_ver
             && bumps < 2
             && entry.volume == read.active
             && entry.shard == read.shard;
-        records.held = matched.then_some((host(11), entry));
+        records.held = matched;
         let shards = [(row(1, ShardState::Protected, None), Some(records))];
         let fed = [(&owner, silent)];
         let part = build_fed(&fed, &shards, &mut Memory::default(), &wide(), 5);

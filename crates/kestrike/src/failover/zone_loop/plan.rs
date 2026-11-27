@@ -600,7 +600,7 @@ impl<'a> Zone<'a> {
     /// The host-side blocker: `RestartHeld` for a HELD-RESTART-MATCH, then the owner entry's recorded-holder or
     /// device hold, then the named standby's `SelfSuspect`.
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        if records.held.is_some() {
+        if records.held {
             return Some(Blocker::RestartHeld);
         }
         let owner_side = owner.and_then(|entry| {
