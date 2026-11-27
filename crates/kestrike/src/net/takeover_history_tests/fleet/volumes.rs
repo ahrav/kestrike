@@ -345,7 +345,11 @@ impl Fleet<'_> {
                 self.volumes.lost.push(shard.get());
                 self.cells[at].world.events.push(Event::VolumeLost);
                 let lost = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
-                self.set_condition(at, lost);
+                let listed = self.config.planted_at(super::Plant::LostListedHealthy, at);
+                self.planted |= listed;
+                if !listed {
+                    self.set_condition(at, lost);
+                }
             }
             _ => self.volumes.stalled.push(shard.get()),
         }

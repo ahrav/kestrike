@@ -15,7 +15,7 @@ use super::super::Serving;
 /// a turn, it takes the exit the owner's state names ([`serve::ended`](crate::host::serve::ended)) over the duties'
 /// own. A turn whose duties withdrew the authority emits the tenure's `Commands` and `Withdrawn` steps at once, so
 /// the ownership monitor judges every later round of its device, the teardown's drain included. Returns the exit of
-/// this turn, which `serving` keeps.
+/// this turn, which `serving` keeps with the shard's records as that turn left them (`Serving::exit_seen`).
 pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
     let now = serving.step();
     if serving.duty_exit.is_some() {
@@ -29,6 +29,7 @@ pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
     }
     let exit = crate::host::serve::ended(&serving.owner).or(named)?;
     serving.duty_exit = Some(exit.clone());
+    serving.exit_seen = Some(serving.records_seen());
     Some(exit)
 }
 

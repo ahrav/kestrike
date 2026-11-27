@@ -843,6 +843,59 @@ fn a_turn_whose_duties_withdrew_the_tenure_notes_the_withdrawal_before_the_teard
     );
 }
 
+/// A deposition's exit is judged by the records the duties met when they named it. A tenure whose exit names
+/// `Rerun(RecordedHolder)` while its own pair holds the shard's reservation, and whose record a later write moves
+/// past it before its close, ends at an exit the scenario does not script: a write after the exit excuses nothing,
+/// whether the exit came from no duties turn or from a turn that met the tenure's own reservation. A `Deposed` the
+/// duties named under a record that already named a later tenure is the scenario's.
+#[test]
+fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet() {
+    let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
+    assert_eq!(hosts::DUTY_EXIT, unscripted);
+    use crate::host::{Exit, Rerun};
+    let judged = |seen: bool| {
+        driven(
+            &six(),
+            (&ALL, &[]),
+            |_| {},
+            |mut fleet| {
+                let mut serving = fleet.live[2].take().expect("a live tenure");
+                serving.duty_exit = Some(Exit::Rerun(Rerun::RecordedHolder));
+                if seen {
+                    serving.exit_seen = Some(serving.records_seen());
+                    assert_eq!(serving.exit_seen.map(|(_, other)| other), Some(false));
+                }
+                fleet.record_later_attempt(2);
+                let _ = fleet.fleet.tear_down(2, serving);
+                let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+                hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
+            },
+        )
+    };
+    assert_eq!(judged(false), Some(hosts::DUTY_EXIT));
+    assert_eq!(judged(true), Some(hosts::DUTY_EXIT));
+    let deposed = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            fleet.record_later_attempt(2);
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            for _ in 0..64 {
+                if serving.duty_exit.is_some() {
+                    break;
+                }
+                let _ = super::actors::duties(&mut serving);
+            }
+            assert_eq!(serving.duty_exit, Some(Exit::Deposed));
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            hosts::unscripted_exit(&report)
+        },
+    );
+    assert_eq!(deposed, None);
+}
+
 /// A published capture's `Captured` rows name the entries its checkpoint holds, whatever the tenure's resident set
 /// is when the World observes the publication. s0's boot tenure runs its duties under a capture policy, with no
 /// observation after its turns, until the shard record names a checkpoint the history holds no capture of. An

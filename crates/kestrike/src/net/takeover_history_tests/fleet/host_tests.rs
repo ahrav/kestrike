@@ -1811,7 +1811,10 @@ pub(super) fn a_regressed_read_withdraws_the_tenure_and_the_hosts_report_carries
         .collect();
     assert_eq!(exits, [(shard, faulted.tenure, withdrawn.clone())]);
     // The record at the withdrawn tenure's close still names that tenure: its rerun's bump follows the close.
-    assert_eq!(page.duties.exits[0].3, (faulted.tenure.g, faulted.tenure.a));
+    assert_eq!(
+        page.duties.exits[0].3.closed,
+        (faulted.tenure.g, faulted.tenure.a)
+    );
     reran(&page, faulted.tenure);
 
     let record = store_killed(&Config::record_regressed(root));
@@ -2053,14 +2056,19 @@ fn a_standby_read_of_another_shards_record_fails_the_bound_and_that_shards_reque
         "an untouched shard's records took a store request other than its own record views";
     let (s4, s5) = (hosts::DUTY_CELL, hosts::DUTY_CELL + 1);
     let strayed = |reader: usize, read: usize| {
-        let config = Config::host_loss(1).hostile(Plant::StandbyExtraRead, reader as u32);
-        let mut draws = Draws::record(config.root);
-        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-        let mut fleet = seeded.expect("a recorded topology");
-        fleet.standby_extra = Some(Key::Shard(fleet.cells[read].placement.shard));
-        let _inline = Inline::set();
-        let report = (fleet.play_script(draws)).expect("a run inside the limits");
+        let index = super::standby_extra_index(reader, read);
+        let config = Config::host_loss(1).hostile(Plant::StandbyExtraRead, index);
+        let report = run(&config).expect("a run inside the limits");
         assert!(report.planted, "the extra read changed the run");
+        // The index names both cells, so the replay reads the same record and reports the same run.
+        let replayed = replay(&config, &report.recording()).expect("a replay inside the limits");
+        assert_eq!(replayed, report);
+        let own = Config::host_loss(1).hostile(Plant::StandbyExtraRead, reader as u32);
+        assert_ne!(
+            config.identity(),
+            own.identity(),
+            "the identity names the read cell"
+        );
         report
     };
     let (third, foreign) = (strayed(s4, s5), strayed(s5, s4));
@@ -2155,6 +2163,287 @@ fn a_rerun_queued_for_a_paused_host_waits_for_its_resume() {
     );
 }
 
+/// A tenure that names its exit on a host that then pauses waits for the resume to be torn down, as its rerun
+/// does: a paused host's processes run nothing. s4's tenure names `Rerun(Withdrawn)` and H2 pauses before the round
+/// that would tear it down: the round leaves the tenure in its slot, lists no teardown and queues no rerun. Once H2
+/// runs again the next round tears the tenure down and queues its rerun.
+#[test]
+fn a_tenure_whose_host_paused_waits_for_the_resume_to_be_torn_down() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let serving = live[at].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        let member = fleet.cells[at].holder;
+        fleet.hosts[member].up = hosts::Up::Paused;
+        fleet.turn(live);
+        assert!(live[at].is_some(), "the paused host's tenure stays");
+        assert!(fleet.torn.is_empty(), "{:?}", fleet.torn);
+        assert!(fleet.reruns.is_empty());
+        assert!(
+            !fleet.ending(live),
+            "a paused host's ended tenure holds no run open"
+        );
+        fleet.hosts[member].up = hosts::Up::Running;
+        assert!(fleet.ending(live));
+        fleet.turn(live);
+        assert!(live[at].is_none(), "the resumed host's tenure is torn down");
+        assert_eq!(fleet.torn.len(), 1);
+        assert!(
+            fleet.reruns.contains_key(&at),
+            "the teardown queued the rerun"
+        );
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(report.hosts.rerun_pending, 0, "{}", report.summary());
+}
+
+/// A tenure that withdrew and named its exit, and that a takeover then deposed while its host is paused, waits for
+/// the resume as well: `Fleet::withdraw` ends a deposed tenure only on a running host. s4's tenure withdraws and
+/// names `Rerun(Withdrawn)`, H2 pauses, and the tenure moves to a deposed slot as a standby's takeover moves it. The
+/// next round leaves it there, lists no teardown and records no withdrawal. Once H2 runs again the next round tears
+/// it down and records its withdrawal. In the run that ends with H2 still paused, the tenure closes at the run's
+/// end and counts as no deposed tenure still serving.
+#[test]
+fn a_deposed_tenure_on_a_paused_host_waits_for_the_resume_to_be_torn_down() {
+    for resumes in [true, false] {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let at = hosts::DUTY_CELL;
+        let ran = fleet.play_script_with(draws, |fleet, live, _| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            let serving = live[at].as_mut().expect("the boot tenure");
+            serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+            serving.withdrawn = true;
+            let member = fleet.cells[at].holder;
+            fleet.hosts[member].up = hosts::Up::Paused;
+            let deposed = live[at].take().expect("the boot tenure");
+            live.push(Some(deposed));
+            fleet.deposed.push((at, member));
+            let slot = live.len() - 1;
+            fleet.turn(live);
+            assert!(live[slot].is_some(), "the paused host's tenure stays");
+            assert!(fleet.torn.is_empty(), "{:?}", fleet.torn);
+            assert!(fleet.log.withdrawals.is_empty());
+            if resumes {
+                fleet.hosts[member].up = hosts::Up::Running;
+                fleet.turn(live);
+                assert!(
+                    live[slot].is_none(),
+                    "the resumed host's tenure is torn down"
+                );
+                assert_eq!(fleet.torn.len(), 1);
+            }
+            Ok(())
+        });
+        let report = ran.expect("a run inside the limits");
+        let log = &report.hosts;
+        assert_eq!(
+            (log.withdrawals.len(), log.unwithdrawn),
+            (usize::from(resumes), 0),
+            "{}",
+            report.summary()
+        );
+    }
+}
+
+/// A run that ends with a rerun still queued for a paused host reports it pending, and a tenure still awaiting its
+/// teardown there closes uncounted. s4's tenure names `Rerun(Withdrawn)` and is torn down; s3's tenure withdraws its
+/// authority and names the same exit; then both their hosts pause and the host loop ends with s4's rerun queued and s3's tenure in its slot. The
+/// report counts one pending rerun and no withdrawal of s3, and its host line names the count. A report whose rerun
+/// was replaced before its turn fails by name.
+#[test]
+fn a_rerun_left_queued_at_the_runs_end_is_reported_pending() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let withdrawn = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
+        live[at].as_mut().expect("the boot tenure").duty_exit = Some(withdrawn.clone());
+        fleet.turn(live);
+        assert!(fleet.reruns.contains_key(&at), "the exit queued a rerun");
+        let s3 = live[3].as_mut().expect("s3's boot tenure");
+        let now = s3.turn * ROUND_US;
+        use crate::failover::serving::{Cause, Event};
+        s3.owner
+            .authority_event(Event::Withdraw(Cause::Unheld), now);
+        s3.duty_exit = Some(withdrawn);
+        for of in [at, 3] {
+            let member = fleet.cells[of].holder;
+            fleet.hosts[member].up = hosts::Up::Paused;
+        }
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    let log = &report.hosts;
+    assert_eq!(
+        (log.rerun_pending, log.rerun_dropped),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.evidence.settle[3].withdrawals,
+        0,
+        "{}",
+        report.summary()
+    );
+    let lines = report.lines().join("\n");
+    assert!(
+        lines.contains(" rerun-pending 1 rerun-displaced 0 "),
+        "{lines}"
+    );
+    assert_eq!(
+        hosts::RERUN_DISPLACED,
+        "a queued rerun was replaced before its turn"
+    );
+    let mut displaced = report.clone();
+    displaced.hosts.rerun_displaced = 1;
+    assert_eq!(
+        hosts::expected(&displaced).rule(),
+        Some(hosts::RERUN_DISPLACED)
+    );
+}
+
+/// A handoff fault's crash that drops a tenure while a rerun is queued for its cell replaces that rerun, and the run
+/// fails by name. A rerun is queued for s4's cell while its boot tenure serves, and the fault hook reads that tenure
+/// crashed at its transfer request: `Fleet::crash_handed` drops the tenure, queues its process's next incarnation in
+/// place of the queued one and counts the replaced rerun, and the report of the run that ends there fails
+/// `RERUN_DISPLACED`.
+#[test]
+fn a_handed_crash_that_replaces_a_queued_rerun_fails_the_run_by_name() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let tenure = live[at].as_ref().expect("the boot tenure").tenure;
+        fleet.reruns.insert(at, (member, tenure, fleet.round));
+        let shard = fleet.cells[at].placement.shard;
+        let host = fleet.topology.members[member].host;
+        {
+            let mut hook = fleet.waves.fault.borrow_mut();
+            let fault = HandoffFault::Crash(Boundary::TransferSent);
+            hook.armed = Some((fault, at, shard, host, host));
+            hook.crashed = true;
+        }
+        fleet.crash_handed(live);
+        assert!(live[at].is_none(), "the crashed tenure is dropped");
+        assert!(
+            fleet.reruns.contains_key(&at),
+            "its next incarnation is queued"
+        );
+        assert_eq!(fleet.log.rerun_displaced, 1);
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(report.hosts.rerun_displaced, 1, "{}", report.summary());
+    assert_eq!(
+        hosts::expected(&report).rule(),
+        Some(hosts::RERUN_DISPLACED),
+        "{}",
+        report.summary()
+    );
+}
+
+/// A crash ends the process whose next incarnation is queued. s4's tenure names `Rerun(Withdrawn)` and is torn
+/// down, and its host pauses before the host loop gives the rerun its turn; the host then crashes and returns at
+/// once. The crash drops the queued rerun and counts it, and the return restarts s4 once, as the shard its host held
+/// at its stop: s4 recovers at boot and at that return, and at no rerun beside it.
+#[test]
+fn a_crash_drops_the_rerun_queued_for_its_hosts_ended_tenure() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let at = hosts::DUTY_CELL;
+    let member = fleet.cells[at].holder;
+    let crash = Episode {
+        trigger: Trigger::When(|fleet| {
+            let paused = |member: &usize| fleet.hosts[*member].up == hosts::Up::Paused;
+            fleet.reruns.values().any(|(member, ..)| paused(member))
+        }),
+        scope: vec![member],
+        action: Action::Crash,
+        heal: Some(0),
+    };
+    fleet.faults = Faults::new(vec![crash], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut ended = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let serving = live[at].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        ended = Some(serving.tenure);
+        fleet.turn(live);
+        assert!(fleet.reruns.contains_key(&at), "the exit queued a rerun");
+        fleet.hosts[member].up = hosts::Up::Paused;
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.episodes(live, slots)?;
+            if fleet.faults.fired[0].is_some() {
+                break;
+            }
+            fleet.turn(live);
+        }
+        assert!(fleet.faults.fired[0].is_some(), "the crash fired");
+        assert!(
+            fleet.reruns.is_empty(),
+            "the crash dropped the queued rerun"
+        );
+        assert_eq!(fleet.log.rerun_dropped, 1);
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    let ended = ended.expect("the ended tenure");
+    assert_eq!(report.duties.torn, [(hosts::DUTY_SHARD, ended, true)]);
+    assert_eq!(report.hosts.fired.len(), 1);
+    assert!(report.hosts.fired[0].is_some(), "{}", report.summary());
+    assert_eq!(report.hosts.rerun_dropped, 1, "{}", report.summary());
+    let recoveries = &report.shards[at].recoveries;
+    assert_eq!(recoveries.len(), 2, "{}", report.summary());
+    let returned: Vec<_> = (report.zones.restarts.iter())
+        .map(|&(shard, _, tenure, _)| (shard, tenure))
+        .collect();
+    assert_eq!(returned, [(hosts::DUTY_SHARD, recoveries[1].tenure)]);
+}
+
 /// Fast witnesses of the untouched-shard rule's exact form, over H0's loss with the report altered: one extra read of
 /// s4's shard record through its duties' store fails it by the reads rule, and one rewrite of that record, with the
 /// read before it, by the writes rule; the unaltered run passes. The scheduled case runs the live controls ([`untouched_controls_on`]) on
@@ -2240,7 +2529,11 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
             shard,
             tenure,
             crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn),
-            (tenure.g, tenure.a),
+            super::ExitRecords {
+                named: Some((tenure.g, tenure.a)),
+                held_by_other: false,
+                closed: (tenure.g, tenure.a),
+            },
         ));
     });
     assert_eq!(exited.rule(), Some(rerun));
@@ -2387,6 +2680,12 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
     assert_eq!(hosts::DUTY_EXIT, unscripted);
     let unwound = crate::host::Exit::Rerun(crate::host::Rerun::Unwound);
+    let own = |tenure: Tenure| (tenure.g, tenure.a);
+    let seen = |named: (u64, u64), other: bool, closed: (u64, u64)| super::ExitRecords {
+        named: Some(named),
+        held_by_other: other,
+        closed,
+    };
     let exited = |report: &Report, at: u32| {
         let mut report = report.clone();
         let (_, history) = &report.evidence.histories[at as usize - 1];
@@ -2395,10 +2694,12 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
             g: last.generation.get(),
             a: u64::from(last.attempts) * 2,
         };
-        report
-            .duties
-            .exits
-            .push((at, tenure, unwound.clone(), (tenure.g, tenure.a)));
+        report.duties.exits.push((
+            at,
+            tenure,
+            unwound.clone(),
+            seen(own(tenure), false, own(tenure)),
+        ));
         report.credit()
     };
     let host_loss = passing(&Config::host_loss(1));
@@ -2411,17 +2712,19 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     superseded
         .duties
         .exits
-        .push((1, earlier, unwound.clone(), later));
+        .push((1, earlier, unwound.clone(), seen(later, false, later)));
     assert_eq!(
         superseded.credit().rule(),
         Some(hosts::DUTY_EXIT),
         "a superseded tenure's unwind"
     );
     let mut deposed = host_loss.clone();
-    deposed
-        .duties
-        .exits
-        .push((1, earlier, crate::host::Exit::Deposed, later));
+    deposed.duties.exits.push((
+        1,
+        earlier,
+        crate::host::Exit::Deposed,
+        seen(later, false, later),
+    ));
     assert_eq!(
         deposed.credit(),
         Verdict::Pass,
@@ -2431,24 +2734,61 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     // (the shard's last record names a later tenure), is no deposition: it fails by name.
     let mut reran = host_loss.clone();
     let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
-    reran
-        .duties
-        .exits
-        .push((1, earlier, holder, (earlier.g, earlier.a)));
+    reran.duties.exits.push((
+        1,
+        earlier,
+        holder.clone(),
+        seen(own(earlier), false, own(earlier)),
+    ));
     assert_eq!(
         reran.credit().rule(),
         Some(hosts::DUTY_EXIT),
         "an exit its own rerun superseded"
+    );
+    // A recorded-holder exit is the scenario's when another pair held the reservation in its turn and the record at
+    // the close names the successor; a later record with the tenure's own pair holding excuses nothing, nor does a
+    // `Deposed` whose turn met the tenure's own record.
+    let held = |other: bool, exit: &crate::host::Exit, named: (u64, u64)| {
+        let mut report = host_loss.clone();
+        report
+            .duties
+            .exits
+            .push((1, earlier, exit.clone(), seen(named, other, later)));
+        report.credit()
+    };
+    assert_eq!(held(true, &holder, own(earlier)), Verdict::Pass);
+    assert_eq!(
+        held(false, &holder, own(earlier)).rule(),
+        Some(hosts::DUTY_EXIT)
+    );
+    let deposed = crate::host::Exit::Deposed;
+    assert_eq!(
+        held(true, &deposed, own(earlier)).rule(),
+        Some(hosts::DUTY_EXIT)
+    );
+    let mut unnamed = host_loss.clone();
+    let records = super::ExitRecords {
+        named: None,
+        held_by_other: false,
+        closed: later,
+    };
+    unnamed.duties.exits.push((1, earlier, deposed, records));
+    assert_eq!(
+        unnamed.credit().rule(),
+        Some(hosts::DUTY_EXIT),
+        "an exit no duties turn named"
     );
     let page = store_killed(&Config::page_regressed(1));
     assert_eq!(hosts::unscripted_exit(&page), None);
     let mut other = page.clone();
     let faulted = other.duties.faulted.as_ref().unwrap().tenure;
     let withdrawn = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
-    other
-        .duties
-        .exits
-        .push((6, faulted, withdrawn, (faulted.g, faulted.a)));
+    other.duties.exits.push((
+        6,
+        faulted,
+        withdrawn,
+        seen(own(faulted), false, own(faulted)),
+    ));
     assert_eq!(
         hosts::unscripted_exit(&other).and_then(|v| v.rule()),
         Some(hosts::DUTY_EXIT),
@@ -3515,6 +3855,73 @@ fn a_role_read_that_names_no_owner_tenure_logs_no_planted_activation() {
     assert_eq!(fleet.cells[3].blockers, ["Retired"]);
     assert_eq!(fleet.activations, []);
     assert!(!fleet.planted);
+}
+
+/// A standby period that ends at an exit the fleet does not model fails a host scenario's credit by name, from an
+/// idle period, a period with a witness or an unnamed host's period, and a later period removes no listed exit: a
+/// nomination that acquires the shard follows the listed one and the run still fails. The modeled exits stay off the
+/// list: `Stopped`, the role read's reruns, a takeover's `Rerun(Takeover)` and `Held`, and an idle period's `Fault`,
+/// which the waiting-phase rule names. H0's loss lists none on any shard.
+#[test]
+fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
+    use super::owners::Wait;
+    use crate::host::{Exit, Rerun};
+    assert_eq!(
+        hosts::WAIT_UNMODELED,
+        "a standby period ended at an exit the fleet does not model"
+    );
+    let held = Exit::Held {
+        recovery: crate::failover::retire::Target {
+            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+            owner: crate::failover::records::Host::new(1).unwrap(),
+            attempts: 1,
+        },
+    };
+    let modeled = [
+        (Wait::Idle, Exit::Stopped),
+        (Wait::Idle, Exit::Rerun(Rerun::RoleChanged)),
+        (Wait::Idle, Exit::Rerun(Rerun::Records)),
+        (Wait::Idle, Exit::Fault("device".into())),
+        (Wait::Nominated, Exit::Rerun(Rerun::Takeover)),
+        (Wait::Nominated, held.clone()),
+        (Wait::Nominated, Exit::Stopped),
+        (Wait::Unnamed, Exit::Rerun(Rerun::Records)),
+    ];
+    for (wait, exit) in &modeled {
+        assert!(wait.models(exit), "{wait:?} {exit:?}");
+    }
+    let unmodeled = [
+        (Wait::Idle, Exit::Deposed),
+        (Wait::Idle, Exit::Rerun(Rerun::Takeover)),
+        (Wait::Idle, held),
+        (Wait::Nominated, Exit::Fault("device".into())),
+        (Wait::Nominated, Exit::Retired),
+        (Wait::Nominated, Exit::Rerun(Rerun::Withdrawn)),
+        (Wait::Unnamed, Exit::Fault("device".into())),
+    ];
+    for (wait, exit) in &unmodeled {
+        assert!(!wait.models(exit), "{wait:?} {exit:?}");
+    }
+    let report = passing(&Config::host_loss(1));
+    assert!(
+        report
+            .shards
+            .iter()
+            .all(|shard| shard.unmodeled_waits.is_empty())
+    );
+    let config = Config::host_loss(1);
+    let (mut fleet, _) = hosted(&config);
+    let at = hosts::DUTY_CELL;
+    for (wait, exit) in unmodeled.iter().take(1).chain(&modeled) {
+        fleet.cells[at].note_wait_exit(*wait, exit);
+    }
+    assert_eq!(fleet.cells[at].unmodeled_waits, ["Idle Deposed"]);
+    let mut edited = report.clone();
+    edited.shards[at].unmodeled_waits = fleet.cells[at].unmodeled_waits.clone();
+    assert_eq!(
+        edited.credit(),
+        Verdict::Fail(hosts::WAIT_UNMODELED, "shard 5 [\"Idle Deposed\"]".into())
+    );
 }
 
 /// The exit and phase table: a waiting phase holds no device. In the host-loss case every view period of

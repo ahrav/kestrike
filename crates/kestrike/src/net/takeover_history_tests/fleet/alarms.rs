@@ -308,7 +308,19 @@ const ZONE_LOST: &[&str] = &[
 /// slot's host and the named standby both hold an attach. The foreign registrant withdraws s0's owner, whose entry
 /// reads the foreign registrant and the retirement request, and the status rows its shard blocked; a zone loss under
 /// impaired evidence rows its shards blocked the same way. The regressed shard-record read puts the store
-/// regression watermark on the faulted tenure's entry.
+/// regression watermark on the faulted tenure's entry, and its read under another namespace the store-instance
+/// watermark (`store-instance-change`). A reconciler loop whose read of a shard record returns it under another
+/// namespace, or below a version its client read, withdraws its store client, which its status names
+/// (`store-instance-change-reconciler`, `store-regression-reconciler`).
+///
+/// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
+/// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
+/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); a loss while
+/// another volume of the zone reads impaired holds the replacement until the operator releases it
+/// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
+/// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
+/// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
+/// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
@@ -400,6 +412,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         OwnerIsolation => &["producer-missing", "self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
+        RecordNamespace => &["store-instance-change"],
         Settle if cap_below => &["census-cap-below-shards", "census-near-cap"],
         Settle => &[],
         StandbyLoss | StandbySilent => &["host-silent"],
@@ -408,6 +421,15 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         AttachSurvivor => SILENT,
         DoubleLoss => FRESH,
         QuorumLoss => &["host-silent", "quorum-unreachable", "shard-silent"],
+        UnknownBump => &["unknown-recovery-write"],
+        Forged => &["report-forged"],
+        ReconcilerNamespace => &["store-instance-change-reconciler"],
+        ReconcilerRegressed => &["store-regression-reconciler"],
+        ForeignAttach => &[
+            "enumeration-foreign",
+            "retirement-requested",
+            "shard-blocked",
+        ],
         Crash(cell) if !cell.fresh => &["host-silent"],
         Crash(cell) if cell.call == Call::Designate && cell.ending != Ending::Lost => {
             &["attach-closed", "host-silent", "need-fresh", "shard-silent"]

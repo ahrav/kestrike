@@ -436,9 +436,12 @@ fn each_owner_rule_fails_on_its_altered_report() {
     let withdrawn = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
     let exit = |r: &mut Report| {
         let tenure = r.degraded.serving.holds[0].tenure;
-        r.duties
-            .exits
-            .push((1, tenure, withdrawn.clone(), (tenure.g, tenure.a)));
+        let records = super::ExitRecords {
+            named: None,
+            held_by_other: false,
+            closed: (tenure.g, tenure.a),
+        };
+        r.duties.exits.push((1, tenure, withdrawn.clone(), records));
     };
     let swapped = |r: &mut Report| {
         let holds = &mut r.degraded.serving.holds;

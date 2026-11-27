@@ -1043,6 +1043,46 @@ impl WaitCounts {
     }
 }
 
+/// The kind of a standby process's view period, which names the exits the fleet models for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wait {
+    /// A period of a named standby's wait with no witness (`Fleet::standby_waits`).
+    Idle,
+    /// A period with a nomination's witness (`Fleet::take_over`).
+    Nominated,
+    /// A period of an attached host the volume record does not enroll (`Fleet::unnamed_waits`).
+    Unnamed,
+}
+
+impl Wait {
+    /// Whether the fleet models `exit` of a period of this kind: `Stopped`, and the role read's `Rerun(RoleChanged)`
+    /// and `Rerun(Records)`, each of whose next incarnation the host loop runs; for a period with a witness also its
+    /// takeover's `Rerun(Takeover)` and `Held`; for an idle period also `Fault`, which the waiting-phase rule fails
+    /// by name (`hosts::WAIT_DEVICE`).
+    pub(super) fn models(self, exit: &Exit) -> bool {
+        use crate::host::Rerun;
+        let read = matches!(
+            exit,
+            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::Records)
+        );
+        read || match self {
+            Self::Idle => matches!(exit, Exit::Fault(_)),
+            Self::Nominated => matches!(exit, Exit::Rerun(Rerun::Takeover) | Exit::Held { .. }),
+            Self::Unnamed => false,
+        }
+    }
+}
+
+impl Cell {
+    /// Lists `exit` of a standby period of kind `wait` in `Cell::unmodeled_waits` when the fleet does not model it.
+    /// The list only grows: a later period, a nomination that acquires the shard included, removes nothing.
+    pub(super) fn note_wait_exit(&mut self, wait: Wait, exit: &Exit) {
+        if !wait.models(exit) {
+            self.unmodeled_waits.push(format!("{wait:?} {exit:?}"));
+        }
+    }
+}
+
 thread_local! {
     /// The arena and fencer clock a standby's view period with no witness takes: such a period starts no takeover
     /// and nothing attaches over them. Its fencer connects only under `Plant::WaitDevice`, which starts the device
@@ -1058,8 +1098,8 @@ impl Fleet<'_> {
     /// shard's records to `Cell::waited`, by key. Each
     /// period's reads and writes join the shard's wait tally (`Cell::waits`), and a period that ended other than
     /// `Exit::Stopped` is listed (`Cell::wait_exits`); the untouched-shard rule bounds every period at two reads and
-    /// no write. Under [`super::Plant::StandbyExtraRead`] the standby of the shard at the index reads the
-    /// shard record once more in each period. A waiting process whose host the record names owner while another
+    /// no write. Under [`super::Plant::StandbyExtraRead`] the standby of the shard the index names reads a shard
+    /// record once more in each period: its own, or the one the index also names. A waiting process whose host the record names owner while another
     /// member holds the cell, the target of a planned handoff, keeps its period too: that period reads the restart
     /// role and ends `Rerun(RoleChanged)`, the host log lists the role change, and the process's next incarnation is
     /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record.
@@ -1106,10 +1146,9 @@ impl Fleet<'_> {
             let of = self.topology.members[member];
             let counts = WaitCounts::default();
             let mut client = self.standby_client(member, &counts);
-            if self.config.planted_at(super::Plant::StandbyExtraRead, at) {
+            if let Some(read) = self.config.standby_extra_read(at) {
                 self.planted = true;
-                let own = crate::storage::store::Key::Shard(cell.placement.shard);
-                let key = self.standby_extra.unwrap_or(own);
+                let key = crate::storage::store::Key::Shard(self.cells[read].placement.shard);
                 let _ = client.read::<crate::failover::records::ShardRecord>(key);
                 counts.returned.borrow_mut().clear();
             }
@@ -1135,6 +1174,7 @@ impl Fleet<'_> {
             let cell = &mut self.cells[at];
             cell.excuse(&counts);
             cell.waits.push((reads, writes));
+            cell.note_wait_exit(Wait::Idle, &exit);
             if exit != Exit::Stopped {
                 cell.wait_exits.push(format!("{exit:?}"));
                 cell.waiting = None;
@@ -1256,9 +1296,10 @@ impl Fleet<'_> {
                 "host {member}'s enrollment client of s{at} was withdrawn"
             );
             drop(client);
-            let Stood::Ended(..) = stood else {
+            let Stood::Ended(exit, _) = stood else {
                 panic!("an unnamed host's view period with no witness acquired a tenure");
             };
+            self.cells[at].note_wait_exit(Wait::Unnamed, &exit);
             assert!(
                 failed.borrow().is_empty(),
                 "host {member}'s view period of s{at} read values the layer cannot decode under their keys: {:?}",

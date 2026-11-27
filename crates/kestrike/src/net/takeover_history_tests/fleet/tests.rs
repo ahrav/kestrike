@@ -418,22 +418,22 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_59_95_to_99_105_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_13_to_26_30_to_45_50_to_67_95_to_105_110_118_and_119()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 51, 52, 53,
-            54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 105, 30, 31, 32, 33,
-            34, 35, 36, 37, 38, 39, 60, 61, 62, 63, 64, 65, 66, 67
+            54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100, 101, 102, 103,
+            104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 60, 61, 62, 63, 64, 65, 66, 67
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 58);
+    assert_eq!(identities.len(), 64);
 }
 
 #[test]

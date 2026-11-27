@@ -113,6 +113,18 @@ pub(crate) enum Action {
         at: usize,
         ended: bool,
     },
+    /// The next report each scoped host seals reaches its zone loop with the last byte of its tag flipped, as a
+    /// report corrupted or forged on its way would; the run's alarm log keeps the report as the host sealed it.
+    ForgeReport,
+    /// The zone double lists the volume of the shard at this cell index attached to one more instance, which no host
+    /// of the fleet runs and no volume record names.
+    AttachForeign(usize),
+    /// The next read of the shard record of the cell at this index by reconciler 0's loop returns the record under
+    /// another namespace when `namespace`, and its version before the last otherwise.
+    ReconcilerRead {
+        at: usize,
+        namespace: bool,
+    },
 }
 
 impl Action {
@@ -144,6 +156,10 @@ pub(crate) enum Kind {
     PlaneOutage,
     /// A planned handoff of one shard to its named standby.
     Handoff,
+    /// A report that reaches its zone loop altered.
+    Telemetry,
+    /// An attachment of a fleet volume that no actor of the fleet made, as an operator's stray attach makes.
+    Attachment,
     /// `Hostile(StoreKill)` covers the kill arms of the store double: a lost write, a double win or a stale
     /// current read.
     Hostile(Hostile),
@@ -212,6 +228,10 @@ impl Kind {
             Action::Latency(_) => Self::StoreLatency,
             Action::PlaneOutage(_) => Self::PlaneOutage,
             Action::Register(_) => Self::Hostile(Hostile::ForeignRegistrant),
+            Action::AttachForeign(_) => Self::Attachment,
+            // A read that serves another instance's record or a regressed version is a kill fault of the store, which
+            // `play_within` requires the store-kill profile for.
+            Action::ReconcilerRead { .. } => Self::StoreArm,
             Action::Stall(_)
             | Action::LoseVolume(_)
             | Action::Impair(_)
@@ -219,6 +239,7 @@ impl Kind {
             | Action::KeepCommand(_) => Self::Volume,
             Action::Release(_) => Self::OperatorRelease,
             Action::Handoff { .. } => Self::Handoff,
+            Action::ForgeReport => Self::Telemetry,
         }
     }
 
@@ -357,6 +378,10 @@ pub(crate) enum Effect {
     Plane(u16, bool),
     /// The planned handoff of the cell at the index; `true` ends the target's attach inside the transfer.
     Handoff(usize, bool),
+    /// The next report of the host at the index reaches its zone loop with its tag altered.
+    ForgeReport(usize),
+    AttachForeign(usize),
+    ReconcilerRead(usize, bool),
 }
 
 /// The rounds of the first recovery window after a heal: one tick of a reconciler's loop.
@@ -796,6 +821,14 @@ impl Faults {
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],
             Action::KeepCommand(at) if on => vec![Effect::KeepCommand(*at)],
             Action::Handoff { at, ended } if on => vec![Effect::Handoff(*at, *ended)],
+            Action::ForgeReport if on => scope.map(Effect::ForgeReport).collect(),
+            Action::ForgeReport => Vec::new(),
+            Action::AttachForeign(at) if on => vec![Effect::AttachForeign(*at)],
+            Action::AttachForeign(_) => Vec::new(),
+            Action::ReconcilerRead { at, namespace } if on => {
+                vec![Effect::ReconcilerRead(*at, *namespace)]
+            }
+            Action::ReconcilerRead { .. } => Vec::new(),
             Action::Register(_)
             | Action::LoseVolume(_)
             | Action::Release(_)

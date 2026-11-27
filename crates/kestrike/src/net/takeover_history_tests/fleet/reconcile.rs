@@ -286,6 +286,10 @@ pub(crate) struct SettlePhase {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ReconLog {
     pub(crate) calls: u32,
+    /// The reads of a loop that returned a record its incarnation's aim named ([`Effected::stale`]).
+    pub(crate) stale_reads: u32,
+    /// The loop incarnations that ended after a tick whose status read their store client withdrawn.
+    pub(crate) withdrawn_loops: u32,
     pub(crate) incarnations: Vec<u32>,
     pub(crate) covered: std::collections::BTreeSet<u16>,
     pub(crate) reservations: u32,
@@ -462,6 +466,11 @@ pub(crate) struct Effected {
     pub(crate) hook: Option<(Key, Box<dyn FnOnce()>)>,
     pub(crate) after: Option<Key>,
     pub(crate) read: Option<Key>,
+    /// The next read of this shard's record returns the record as [`super::Stale`] names it: the version before its
+    /// last, or its current version under [`super::OTHER_NAMESPACE`]; the read clears the aim.
+    pub(crate) stale: Option<(crate::net::ownership::Shard, super::Stale)>,
+    /// Whether a read served the aim.
+    pub(crate) stale_served: bool,
 }
 
 /// A loop incarnation's crash boundary over the counted shared store: once the incarnation's arm fired, every read
@@ -489,7 +498,35 @@ impl Store for Crashing {
         if self.effects.borrow().dead {
             return Err(Unavailable);
         }
-        let read = self.store.read(key);
+        let mut read = self.store.read(key);
+        let aimed = self.effects.borrow().stale;
+        if let (Some((shard, stale)), Key::Shard(of)) = (aimed, key)
+            && *of == shard
+        {
+            let store = self.store.inner.0.borrow();
+            let versions = store.versions(key);
+            let served = match stale {
+                super::Stale::Namespace => versions.last().cloned().map(|mut item| {
+                    let record = ShardRecord::decode(&item.value).expect("a stored shard record");
+                    let other = ShardRecord {
+                        namespace: super::OTHER_NAMESPACE,
+                        ..record
+                    };
+                    item.value = other.encode();
+                    item
+                }),
+                super::Stale::Record if versions.len() >= 2 => {
+                    Some(versions[versions.len() - 2].clone())
+                }
+                _ => None,
+            };
+            if let Some(item) = served {
+                drop(store);
+                let mut effects = self.effects.borrow_mut();
+                (effects.stale, effects.stale_served) = (None, true);
+                read = Ok(Some(item));
+            }
+        }
         let due = {
             let effects = self.effects.borrow();
             let follows = effects
@@ -1174,6 +1211,8 @@ impl Fleet<'_> {
             return;
         }
         for actor in &mut self.reconcilers {
+            let served = std::mem::take(&mut actor.effects.borrow_mut().stale_served);
+            self.recon.stale_reads += u32::from(served);
             if let Status::Down { until } = actor.status
                 && until <= round
             {
@@ -1337,6 +1376,13 @@ impl Fleet<'_> {
         (self.sealers).seal(r, &tick.part, now, &mut self.alarms);
         self.note_halt(zone, &tick.part);
         self.count_past_target(&tick.part);
+        // A tick after which the store client reads withdrawn ends the service's run (WATERMARK in the reconciler
+        // service's `run`), and its supervisor starts a new incarnation with a new client: the loop drops before
+        // its actuation.
+        if tick.part.store.alarm != crate::failover::report::status::StoreAlarm::Clear {
+            self.recon.withdrawn_loops += 1;
+            self.drop_loop(r);
+        }
         let mut survey = tick.survey;
         self.plant_listings(zone);
         self.plant_survey(&mut survey);

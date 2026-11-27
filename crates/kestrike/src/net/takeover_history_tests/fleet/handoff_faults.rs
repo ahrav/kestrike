@@ -433,7 +433,8 @@ impl<'c> Fleet<'c> {
         self.reread_hosts(at);
         let member = self.cells[at].holder;
         if self.record_now(at).owner == self.topology.members[member].host {
-            self.reruns.insert(at, (member, tenure, self.round));
+            let displaced = self.reruns.insert(at, (member, tenure, self.round));
+            self.log.rerun_displaced += u32::from(displaced.is_some());
         }
     }
 }

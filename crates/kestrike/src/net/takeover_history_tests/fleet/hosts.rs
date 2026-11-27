@@ -86,6 +86,28 @@ pub(crate) enum Scenario {
     /// status rows that starts while H4 is down, and H5's first recovery of s2, the takeover's, whose session became
     /// active after H4's return.
     QuorumLoss,
+    /// H3 crashes once H0's tenures acknowledge and returns two rounds later, and its restart's bump of s3 times out
+    /// with no commit: the restart ends `Exit::Held` with the bump's unknown store outcome, which H3's reports carry
+    /// on s3's `Held` entry (`unknown-recovery-write`). H3's host then reads unhealthy, and s3's named standby, H0,
+    /// takes s3 over. No reconciler runs.
+    UnknownBump,
+    /// With the reconciler running and no other fault, the first report H2 seals once every shard booted reaches the
+    /// zone loop with its tag altered ([`Action::ForgeReport`]): the loop refuses it and counts the refused tag
+    /// (`report-forged`), and H2's next report reaches it intact.
+    Forged,
+    /// With the reconciler running, the zone double lists s0's volume attached to one more instance, which no host
+    /// runs ([`Action::AttachForeign`]): s0's owner reads the listing foreign (`enumeration-foreign`), withdraws with
+    /// a flip request and parks, and s0 carries `RetirementRequested`.
+    ForeignAttach,
+    /// With the reconciler running and no other fault, the loop's next read of s0's shard record once every shard
+    /// booted returns the record as another store instance holds it, under another namespace
+    /// ([`Action::ReconcilerRead`]).
+    ReconcilerNamespace,
+    /// As [`Scenario::ReconcilerNamespace`], with the read returning the record's version before its last. In both the
+    /// loop's store client withdraws (`store-instance-change-reconciler`, `store-regression-reconciler`), the tick's
+    /// status names the alarm, and the loop's incarnation ends as the reconciler service ends its run; the next
+    /// incarnation opens a new client.
+    ReconcilerRegressed,
     /// H0 and H1 crash, as in [`Scenario::PartitionLoss`], with the reconciler running. The reconciler designates new
     /// standbys after the takeovers.
     PartitionRepair,
@@ -147,6 +169,11 @@ pub(crate) enum Scenario {
     /// H0's loss of [`Scenario::HostLoss`]; once s4's boot tenure acknowledged its INVALIDATE, its next record view
     /// reads the shard record's version before the last.
     RecordRegressed,
+    /// H0's loss of [`Scenario::HostLoss`], with the record view of s4's acknowledged boot tenure reading its shard
+    /// record as another store instance holds it: the current version under another namespace. The duties' store
+    /// client withdraws for the store-instance change, which s4's entry reports (`store-instance-change`); the
+    /// tenure ends `Rerun(Withdrawn)`, and the same host's next incarnation recovers s4 at the next attempt.
+    RecordNamespace,
     /// s0's volume stalls for [`STALL_ROUNDS`] rounds while the control plane reports it healthy. H0 owns s0, s1 and
     /// s2, so the stall sits on a host that owns other shards: H0's restart of s0 holds, its health bit falls for
     /// every shard it serves, and the standbys of s1 and s2 take them over while s0 moves once and holds.
@@ -367,6 +394,7 @@ impl Scenario {
             Self::StoreUnknown(_) => 31,
             Self::PageRegressed => 32,
             Self::RecordRegressed => 33,
+            Self::RecordNamespace => 96,
             Self::SharedStall => 60,
             Self::Wave { .. } => 61,
             Self::WaveCase(_) => 62,
@@ -377,6 +405,11 @@ impl Scenario {
             Self::HandoffEnded => 35,
             Self::PastTarget => 36,
             Self::QuorumLoss => 37,
+            Self::UnknownBump => 38,
+            Self::Forged => 39,
+            Self::ForeignAttach => 95,
+            Self::ReconcilerNamespace => 97,
+            Self::ReconcilerRegressed => 98,
             Self::PlaneOutage => 40,
             Self::StoreOutage => 41,
             Self::StoreLatency => 42,
@@ -411,9 +444,11 @@ impl Scenario {
             self,
             Self::Restarts
                 | Self::HostLoss
+                | Self::UnknownBump
                 | Self::StoreUnknown(_)
                 | Self::PageRegressed
                 | Self::RecordRegressed
+                | Self::RecordNamespace
                 | Self::PartitionLoss
                 | Self::PartitionLossAt
                 | Self::FalseSuspicion
@@ -549,7 +584,10 @@ impl Scenario {
     pub(crate) fn duty_faulted(self) -> bool {
         matches!(
             self,
-            Self::StoreUnknown(_) | Self::PageRegressed | Self::RecordRegressed
+            Self::StoreUnknown(_)
+                | Self::PageRegressed
+                | Self::RecordRegressed
+                | Self::RecordNamespace
         )
     }
 
@@ -599,9 +637,11 @@ impl Scenario {
             Self::Restarts => true,
             Self::FalseSuspicion => !matches!(verdict, "volume kept" | "settle or blocker"),
             Self::HostLoss
+            | Self::UnknownBump
             | Self::StoreUnknown(_)
             | Self::PageRegressed
             | Self::RecordRegressed
+            | Self::RecordNamespace
             | Self::PartitionLoss
             | Self::PartitionLossAt
             | Self::OwnerPause
@@ -609,9 +649,13 @@ impl Scenario {
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
-            Self::Settle | Self::PastTarget | Self::Handoff | Self::HandoffEnded => {
-                verdict != "volume kept" && verdict != "untouched shards"
-            }
+            Self::Settle
+            | Self::Forged
+            | Self::ReconcilerNamespace
+            | Self::ReconcilerRegressed
+            | Self::PastTarget
+            | Self::Handoff
+            | Self::HandoffEnded => verdict != "volume kept" && verdict != "untouched shards",
             Self::ServingOutage | Self::ServingLatency | Self::ServingUnknown => !matches!(
                 verdict,
                 "settle or blocker" | "untouched shards" | "volume kept"
@@ -679,6 +723,12 @@ impl Scenario {
                 action: Action::Stall(SHARED),
                 heal: Some(STALL_ROUNDS),
             }],
+            Self::Forged => vec![Episode {
+                trigger: Trigger::When(booted),
+                scope: vec![FORGED_MEMBER],
+                action: Action::ForgeReport,
+                heal: None,
+            }],
             Self::PlaneOutage => vec![
                 crash(vec![5], Trigger::When(booted)),
                 Episode {
@@ -739,8 +789,23 @@ impl Scenario {
             Self::HostLoss
             | Self::StoreUnknown(_)
             | Self::PageRegressed
-            | Self::RecordRegressed => {
+            | Self::RecordRegressed
+            | Self::RecordNamespace => {
                 vec![crash(vec![0], Trigger::When(acknowledged_on_h0))]
+            }
+            Self::UnknownBump => {
+                let returns = Episode {
+                    heal: Some(2),
+                    ..crash(vec![3], Trigger::When(acknowledged_on_h0))
+                };
+                let bump = Episode {
+                    action: Action::StoreWrite(crate::storage::store::sim::Arm::Timeout {
+                        commit: false,
+                    }),
+                    heal: None,
+                    ..returns.clone()
+                };
+                vec![returns, bump]
             }
             Self::Reenroll | Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
             Self::StandbyLoss => vec![crash(vec![5], Trigger::When(booted))],
@@ -773,6 +838,21 @@ impl Scenario {
                 trigger: Trigger::When(booted),
                 scope: Vec::new(),
                 action: Action::Register(0),
+                heal: None,
+            }],
+            Self::ForeignAttach => vec![Episode {
+                trigger: Trigger::When(booted),
+                scope: Vec::new(),
+                action: Action::AttachForeign(0),
+                heal: None,
+            }],
+            Self::ReconcilerNamespace | Self::ReconcilerRegressed => vec![Episode {
+                trigger: Trigger::When(booted),
+                scope: Vec::new(),
+                action: Action::ReconcilerRead {
+                    at: 0,
+                    namespace: self == Self::ReconcilerNamespace,
+                },
                 heal: None,
             }],
             Self::Racing => vec![crash(vec![0], Trigger::When(booted))],
@@ -1080,11 +1160,18 @@ pub(crate) struct HostLog {
     pub(crate) overlapped: u32,
     /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation.
     pub(crate) unslotted: u32,
-    /// The reruns that ran no incarnation when their turn came: a serving tenure's rerun whose shard record named
-    /// another owner or another tenure of its host, whose cell served a tenure, or whose host was down, and the
+    /// The reruns that ran no incarnation: a serving tenure's rerun whose host crashed while it was queued, one whose
+    /// shard record named another owner or another tenure of its host when its turn came, whose cell served a
+    /// tenure, or whose host was down, and the
     /// rerun of an ended restart, takeover, standby wait or park whose host had stopped, already served the cell or
     /// had the cell's restart queued as its return. A paused host's rerun stays queued until the host resumes.
     pub(crate) rerun_dropped: u32,
+    /// The reruns still queued when the run ended: each a paused host's, whose processes run nothing until it
+    /// resumes.
+    pub(crate) rerun_pending: u32,
+    /// The queued reruns that a later ended tenure of the same cell replaced before their turn; any fails the run
+    /// ([`RERUN_DISPLACED`]).
+    pub(crate) rerun_displaced: u32,
     /// The next incarnations the host loop ran for a restart, takeover, held process, standby wait or park whose
     /// incarnation ended with an exit naming a rerun (`host::Exit::Rerun`, or a failed role read), each a role read
     /// and `host::recover`.
@@ -1124,6 +1211,8 @@ pub(crate) struct HostLog {
     /// Standby periods whose role read named the host standby and that published no status at that read's target
     /// (STANDBY-PUBLISHES in `host::stand_by`).
     pub(crate) unpublished_waits: u32,
+    /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]).
+    pub(crate) forged: u32,
     /// GETs of an object an acknowledged INVALIDATE covered that a later tenure served its bytes.
     pub(crate) stale_hits: u32,
     /// Each change of a host's accepted sealed report in a volume entry's store watermark and counted unknown store
@@ -1217,10 +1306,15 @@ pub(crate) const DUTY_ACKNOWLEDGED: &str = "witness duty-acknowledged missing";
 pub(crate) const UNKNOWN_REPORTED: &str = "witness unknown-store-result-reported missing";
 pub(crate) const REGRESSION_WITHDRAWN: &str = "witness regression-withdrawn missing";
 pub(crate) const REGRESSION_REPORTED: &str = "witness regression-alarm-reported missing";
+pub(crate) const NAMESPACE_REPORTED: &str = "witness namespace-alarm-reported missing";
+pub(crate) const NAMESPACE_RERAN: &str = "witness namespace-rerun missing";
 pub(crate) const REGRESSION_RERAN: &str = "witness regression-rerun missing";
+pub(crate) const WAIT_UNMODELED: &str =
+    "a standby period ended at an exit the fleet does not model";
 pub(crate) const TORN_KEPT: &str =
     "a torn-down owner kept its custody past the teardown's patience";
 pub(crate) const UNSLOTTED: &str = "a rerun found no free tenure slot on its host";
+pub(crate) const RERUN_DISPLACED: &str = "a queued rerun was replaced before its turn";
 /// The standby-publication rule: each view period whose role read names the host standby publishes that read's
 /// status.
 pub(crate) const WAIT_UNPUBLISHED: &str = "a standby period whose role read named its host standby published no status at that read's target";
@@ -1228,6 +1322,18 @@ pub(crate) const TAKEOVER_HOSTS: &str = "witness takeover-hosts missing";
 pub(crate) const TWO_LOADS: &str = "witness two-loads-on-one-host missing";
 pub(crate) const BESIDE_SERVICE: &str = "witness load-while-serving-own-shard missing";
 pub(crate) const HOST_LOSSES: &str = "witness host-losses missing";
+pub(crate) const HELD_UNKNOWN: &str = "witness held-at-unknown-bump missing";
+pub(crate) const FORGED: &str = "witness forged-report missing";
+pub(crate) const RECONCILER_READ: &str = "witness reconciler-aimed-read missing";
+pub(crate) const LOOP_WITHDRAWN: &str = "witness loop-withdrawn-and-restarted missing";
+/// The instance the zone double lists attached in [`Scenario::ForeignAttach`], which no fleet host runs.
+pub(crate) const FOREIGN_INSTANCE: &str = "i-0f0f0f0f0f0f0f0f0";
+/// The member whose report [`Scenario::Forged`] alters on its way to the zone loop: H2.
+pub(crate) const FORGED_MEMBER: usize = 2;
+/// The host of H3, whose restart of s3 holds at its unknown bump in [`Scenario::UnknownBump`].
+pub(crate) const UNKNOWN_HOST: u64 = 1004;
+/// The host of H0, s3's named standby, which takes the held s3 over in [`Scenario::UnknownBump`].
+pub(crate) const UNKNOWN_STANDBY: u64 = 1001;
 pub(crate) const PARTITION_LOST: &str = "witness partition-lost missing";
 pub(crate) const REPAIR_DEMAND: &str = "witness repair-demand missing";
 pub(crate) const VETO: &str = "witness veto missing";
@@ -1438,10 +1544,12 @@ pub(crate) const TAKEOVER_STANDBY: &str = "witness standby-wait-after-lost-cas m
 pub(crate) const FIRST_TAKEOVER_REQUEST: &str = "witness first-takeover-request missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
-/// deposition's exit (`Deposed`, or `Rerun(RecordedHolder)` from the successor's reservation) of a tenure a later
-/// tenure of its shard superseded is scripted; so are
-/// `Rerun(Withdrawn)` of a regression scenario's faulted boot tenure of [`DUTY_CELL`] and the `Retire` of s0's
-/// tenure when the foreign registrant's Report triggers its retirement, and `Stopped` of the outgoing tenure whose
+/// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
+/// `Deposed` whose shard record then named a later tenure, and a `Rerun(RecordedHolder)` whose shard reservation
+/// another pair then held, the successor's preempt, while the record at the tenure's close names a later tenure. So
+/// are
+/// `Rerun(Withdrawn)` of a regression or store-instance scenario's faulted boot tenure of [`DUTY_CELL`], the `Retire` of s0's
+/// tenure when the foreign registrant's Report or the foreign attachment's listing triggers its retirement, and `Stopped` of the outgoing tenure whose
 /// planned handoff committed and whose `serve::ended` named `Stopped`. In a scenario whose duties take planned
 /// requests, `Rerun(Planned)` is scripted for the tenure that took a request the sink handed for it, and `Stopped`
 /// for the tenure an admitted transfer stopped. Any other exit of a shard's last tenure fails, whatever the
@@ -1449,50 +1557,56 @@ pub(crate) const FIRST_TAKEOVER_REQUEST: &str = "witness first-takeover-request 
 pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> {
     let regressed = matches!(
         report.config.scenario,
-        Scenario::PageRegressed | Scenario::RecordRegressed
+        Scenario::PageRegressed | Scenario::RecordRegressed | Scenario::RecordNamespace
     );
     let faulted = report.duties.faulted.as_ref().map(|faulted| faulted.tenure);
     let withdrawn = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
     let shard = DUTY_SHARD;
-    let (at, tenure, exit, _) = report
-        .duties
-        .exits
-        .iter()
-        .find(|(at, tenure, exit, named)| {
-            let regression =
-                regressed && *at == shard && Some(*tenure) == faulted && *exit == withdrawn;
-            let foreign = report.config.scenario == Scenario::Foreign
-                && *at == 1
-                && matches!(exit, crate::host::Exit::Retire(_));
-            let transferred = *exit == crate::host::Exit::Stopped
-                && (report.waves.transfers.iter()).any(|transfer| {
-                    transfer.shard == *at
-                        && transfer
-                            .stopped
-                            .is_some_and(|(_, stopped)| stopped == *tenure)
-                });
-            let requested = *exit == crate::host::Exit::Rerun(crate::host::Rerun::Planned)
-                && (report.waves.handed.iter())
-                    .any(|handed| handed.taken && (handed.shard, handed.tenure) == (*at, *tenure));
-            let planned = report.config.scenario.plans() && (requested || transferred);
-            let handed = *exit == crate::host::Exit::Stopped
-                && (report.hosts.handoffs.iter()).any(|handed| {
-                    handed.shard == *at
-                        && handed.tenure == *tenure
-                        && handed.committed
-                        && handed.exit == Some(crate::host::Exit::Stopped)
-                });
-            let scripted = regression || foreign || planned || handed;
-            let deposition = matches!(
-                exit,
-                crate::host::Exit::Deposed
-                    | crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder)
-            );
-            // A deposition is the scenario's when the record already named a later tenure as this one closed; a later
-            // write, such as the same host's rerun after the exit, excuses nothing.
-            let superseded = deposition && (tenure.g, tenure.a) < *named;
-            !superseded && !scripted
-        })?;
+    let (at, tenure, exit, _) =
+        report
+            .duties
+            .exits
+            .iter()
+            .find(|(at, tenure, exit, records)| {
+                let regression =
+                    regressed && *at == shard && Some(*tenure) == faulted && *exit == withdrawn;
+                let foreign = matches!(
+                    report.config.scenario,
+                    Scenario::Foreign | Scenario::ForeignAttach
+                ) && *at == 1
+                    && matches!(exit, crate::host::Exit::Retire(_));
+                let transferred = *exit == crate::host::Exit::Stopped
+                    && (report.waves.transfers.iter()).any(|transfer| {
+                        transfer.shard == *at
+                            && transfer
+                                .stopped
+                                .is_some_and(|(_, stopped)| stopped == *tenure)
+                    });
+                let requested = *exit == crate::host::Exit::Rerun(crate::host::Rerun::Planned)
+                    && (report.waves.handed.iter()).any(|handed| {
+                        handed.taken && (handed.shard, handed.tenure) == (*at, *tenure)
+                    });
+                let planned = report.config.scenario.plans() && (requested || transferred);
+                let handed = *exit == crate::host::Exit::Stopped
+                    && (report.hosts.handoffs.iter()).any(|handed| {
+                        handed.shard == *at
+                            && handed.tenure == *tenure
+                            && handed.committed
+                            && handed.exit == Some(crate::host::Exit::Stopped)
+                    });
+                let scripted = regression || foreign || planned || handed;
+                // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
+                // excuses nothing: the successor stands in the records the duties met.
+                let own = (tenure.g, tenure.a);
+                let superseded = match exit {
+                    crate::host::Exit::Deposed => records.named.is_some_and(|named| own < named),
+                    crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder) => {
+                        records.named.is_some() && records.held_by_other && own < records.closed
+                    }
+                    _ => false,
+                };
+                !superseded && !scripted
+            })?;
     let at = format!("shard {at} tenure {tenure:?} exit {exit:?}");
     Some(super::Verdict::Fail(DUTY_EXIT, at))
 }
@@ -1724,11 +1838,23 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
     }) {
         return Verdict::Fail(WAIT_DEVICE, format!("shard {}", shard + 1));
     }
+    if let Some(shard) = (report.shards.iter()).find(|shard| !shard.unmodeled_waits.is_empty()) {
+        let at = format!(
+            "shard {} {:?}",
+            shard.placement.shard.get(),
+            shard.unmodeled_waits
+        );
+        return Verdict::Fail(WAIT_UNMODELED, at);
+    }
     if let Some((shard, tenure, _)) = report.duties.torn.iter().find(|(.., shut)| !shut) {
         return Verdict::Fail(TORN_KEPT, format!("shard {shard} tenure {tenure:?}"));
     }
     if log.unslotted > 0 {
         return Verdict::Fail(UNSLOTTED, format!("{} reruns", log.unslotted));
+    }
+    if log.rerun_displaced > 0 {
+        let at = format!("{} reruns", log.rerun_displaced);
+        return Verdict::Fail(RERUN_DISPLACED, at);
     }
     if log.lapsed_acted > 0 {
         return Verdict::Fail(LAPSED_ACTED, format!("{} periods", log.lapsed_acted));
@@ -1828,6 +1954,13 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
         .collect();
     let witnesses: Vec<(bool, &'static str)> = match scenario {
         Scenario::Restarts => Vec::new(),
+        Scenario::Forged => vec![(log.forged >= 1, FORGED)],
+        Scenario::ReconcilerNamespace | Scenario::ReconcilerRegressed => {
+            vec![
+                (recon.stale_reads == 1, RECONCILER_READ),
+                (recon.withdrawn_loops == 1, LOOP_WITHDRAWN),
+            ]
+        }
         Scenario::Settle => vec![
             (census == report.shards.len(), FULL_CENSUS),
             (
@@ -1923,7 +2056,9 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             });
             vec![(reclaimed, ATTACH_CLOSED)]
         }
-        Scenario::Foreign => vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)],
+        Scenario::Foreign | Scenario::ForeignAttach => {
+            vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)]
+        }
         Scenario::Racing => vec![
             (recon.condition >= 1, CONDITION),
             (recon.stale() >= 1, STALE_DESIGNATION),
@@ -2015,7 +2150,10 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             (taken.len() >= 3, TAKEOVERS),
             (log.withdrawals.len() >= 3, WITHDRAWN),
         ],
-        Scenario::StoreUnknown(_) | Scenario::PageRegressed | Scenario::RecordRegressed => {
+        Scenario::StoreUnknown(_)
+        | Scenario::PageRegressed
+        | Scenario::RecordRegressed
+        | Scenario::RecordNamespace => {
             let faulted = report.duties.faulted.as_ref();
             let shard = DUTY_SHARD;
             let host = DUTY_HOST;
@@ -2035,7 +2173,7 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             };
             let stale = matches!(
                 scenario,
-                Scenario::PageRegressed | Scenario::RecordRegressed
+                Scenario::PageRegressed | Scenario::RecordRegressed | Scenario::RecordNamespace
             );
             let fault = faulted.is_some_and(|f| {
                 f.taken && f.timed_out == faulted_write && (f.stale_served || !stale)
@@ -2063,6 +2201,12 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
                 Scenario::PageRegressed => {
                     witnesses.push((regressed, REGRESSION_WITHDRAWN));
                     witnesses.push((reran, REGRESSION_RERAN));
+                }
+                Scenario::RecordNamespace => {
+                    let alarmed =
+                        reported(&|store| store.watermark == report::Watermark::Namespace);
+                    witnesses.push((alarmed, NAMESPACE_REPORTED));
+                    witnesses.push((reran, NAMESPACE_RERAN));
                 }
                 Scenario::RecordRegressed => {
                     witnesses.push((regressed, REGRESSION_WITHDRAWN));
@@ -2100,6 +2244,16 @@ pub(crate) fn expected(report: &super::Report) -> super::Verdict {
             (taken.len() >= 3, TAKEOVERS),
         ],
         Scenario::FalseSuspicion => vec![(log.vetoes >= 1 && log.contested >= 1, VETO)],
+        Scenario::UnknownBump => {
+            // H3's report carries s3's entry in phase `Held`, and s3's named standby, H0, takes it over.
+            let held =
+                (log.held.iter()).any(|&(_, host, shard)| (host, shard) == (UNKNOWN_HOST, 4));
+            vec![
+                (log.host_losses >= 1, HOST_LOSSES),
+                (held, HELD_UNKNOWN),
+                (taken == [(4, UNKNOWN_STANDBY)], TAKEOVERS),
+            ]
+        }
         Scenario::Handoff | Scenario::HandoffEnded => handed_off(report),
         Scenario::PlaneOutage => super::oracles::plane_witnesses(report),
         Scenario::StoreOutage => super::oracles::store_outage_witnesses(report),
@@ -2642,9 +2796,28 @@ impl<'c> Fleet<'c> {
                 }
                 Err(_) => self.log.refused += 1,
             }
-            if let Some(zone) = self.double(zone) {
-                zone.reports.insert(own, bytes);
+            // A forged report reaches the zone loop with its tag's last byte flipped; under `ForgeUndelivered` it does
+            // not reach the loop, which keeps the host's earlier report.
+            let forged = (self.forging.iter()).position(|&of| of == member);
+            let mut bytes = bytes;
+            let mut delivered = true;
+            if let Some(index) = forged {
+                self.forging.swap_remove(index);
+                let undelivered = self.config.planted_at(Plant::ForgeUndelivered, member);
+                self.planted |= undelivered;
+                delivered = !undelivered;
+                if let Some(last) = bytes.last_mut() {
+                    *last ^= 1;
+                }
             }
+            let reached = match self.double(zone).filter(|_| delivered) {
+                Some(zone) => {
+                    zone.reports.insert(own, bytes);
+                    true
+                }
+                None => false,
+            };
+            self.log.forged += u32::from(reached && forged.is_some());
         }
         (heartbeats, probes)
     }
@@ -2853,6 +3026,7 @@ impl<'c> Fleet<'c> {
             self.planted |= flat;
         }
         let mut hidden = Vec::new();
+        let mut unrecorded_holds = false;
         for (at, held, planted) in self.holds(live, member) {
             let placement = &self.cells[at].placement;
             let (shard, volume) = (placement.shard, placement.volume);
@@ -2865,10 +3039,16 @@ impl<'c> Fleet<'c> {
                 ));
                 continue;
             }
+            let unrecorded = self.config.planted_at(Plant::HeldNoRecovery, at);
+            unrecorded_holds |= unrecorded;
+            let recovery = match unrecorded {
+                true => report::RecoveryStatus::NO_ATTEMPT.recovery(t),
+                false => held.status().recovery(t),
+            };
             let entry = report::VolumeEntry {
                 shard,
                 phase: Some(report::Phase::Held),
-                recovery: held.status().recovery(t),
+                recovery,
                 ..report::tests::bare(volume.as_str(), report::RecordedRole::Owner)
             };
             statuses.push(LinkStatus {
@@ -2877,6 +3057,7 @@ impl<'c> Fleet<'c> {
                 ..LinkStatus::idle(shard, volume, pid(at), OwnerPhase::Held)
             });
         }
+        self.planted |= unrecorded_holds;
         // A retired serving tenure's parked process publishes its last status as parked, with its entry and flip flag.
         for parked in self.parks.iter().filter(|parked| parked.member == member) {
             let Some(last) = parked.last.filter(|_| !self.park_unpublished) else {
@@ -3096,6 +3277,32 @@ impl<'c> Fleet<'c> {
                 Effect::Plane(zone, on) => self.plane(zone, on),
                 Effect::Rerun(at) => self.rerun_held(at),
                 Effect::KeepCommand(at) => self.cells[at].keeps.set(true),
+                Effect::ForgeReport(member) => self.forging.push(member),
+                Effect::ReconcilerRead(at, namespace) => {
+                    let stale = match namespace {
+                        true => super::Stale::Namespace,
+                        false => super::Stale::Record,
+                    };
+                    let shard = self.cells[at].placement.shard;
+                    let unaimed = self.config.planted_at(Plant::ReconcilerReadUnaimed, at);
+                    self.planted |= unaimed;
+                    if let Some(actor) = self.reconcilers.first().filter(|_| !unaimed) {
+                        actor.effects.borrow_mut().stale = Some((shard, stale));
+                    }
+                }
+                Effect::AttachForeign(at) => {
+                    let volume = self.cells[at].placement.volume;
+                    let zone = self.zone_of(at);
+                    let listed = self.config.planted_at(Plant::ForeignUnlisted, at);
+                    self.planted |= listed;
+                    if let Some(double) = self.double(zone).filter(|_| !listed) {
+                        let volumes = double.volumes.iter_mut();
+                        let mut found = volumes.filter(|of| of.volume == volume);
+                        if let Some(of) = found.next() {
+                            of.attachments.push(FOREIGN_INSTANCE.to_owned());
+                        }
+                    }
+                }
                 Effect::Handoff(at, ended) => self.hand_off(live, at, ended)?,
                 Effect::Crash(member) if self.hosts[member].up == Up::Down => {}
                 Effect::Crash(member) => {
@@ -3161,7 +3368,9 @@ impl<'c> Fleet<'c> {
             if up == Up::Down
                 && let Some(serving) = serving.take()
             {
-                cell.close(&serving, !rising.contains(&at));
+                // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
+                let counted = !rising.contains(&at) && !super::awaits_teardown(&serving);
+                cell.close(&serving, counted);
             }
             cell.lost_at = Some(self.round);
             lost.push(at);
@@ -3201,6 +3410,12 @@ impl<'c> Fleet<'c> {
             while let Some(index) = self.parks.iter().position(|parked| parked.member == member) {
                 self.leave_park(index, None);
             }
+            // The crash ends every process of the host, so the next incarnation queued for an ended tenure of one
+            // runs nowhere: the return restarts each shard the host held at its stop (`held_at_stop`).
+            let queued = self.reruns.len();
+            self.reruns.retain(|_, (of, ..)| *of != member);
+            let dropped = u32::try_from(queued - self.reruns.len()).unwrap_or(u32::MAX);
+            self.log.rerun_dropped = self.log.rerun_dropped.saturating_add(dropped);
         }
         // A stopped or paused host's standby processes publish nothing until a later wait reads their role again.
         for cell in &mut self.cells {
@@ -3869,6 +4084,9 @@ impl<'c> Fleet<'c> {
         };
         // Whether the next incarnation after `Rerun::Takeover` restarted through its lineage arm.
         let mut lineage = false;
+        if let super::owners::Stood::Ended(exit, _) = &stood {
+            self.cells[at].note_wait_exit(super::owners::Wait::Nominated, exit);
+        }
         let (tenure, control, now) = match stood {
             super::owners::Stood::Tenure(tenure, control, now) => {
                 // The standby that acquired the tenure waits no more.

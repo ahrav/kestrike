@@ -1090,7 +1090,11 @@
             "alarms-owner-isolation root 1",
             "alarms-page-regressed root 1",
             "alarms-record-regressed root 1",
+            "alarms-record-namespace root 1",
             "alarms-settle root 1",
+            "alarms-forged root 1",
+            "alarms-reconciler-namespace root 1",
+            "alarms-reconciler-regressed root 1",
             "alarms-tiny-settle root 1",
             "alarms-az-settle root 1",
             "alarms-reenroll root 1",
@@ -1098,6 +1102,7 @@
             "alarms-standby-silent root 1",
             "alarms-double-loss root 1",
             "alarms-quorum-loss root 1",
+            "alarms-unknown-bump root 1",
             "alarms-partition-repair root 1",
             "alarms-partition-repair-at root 1",
             "alarms-census-full root 1",
@@ -1105,6 +1110,7 @@
             "alarms-attach-survivor root 1",
             "alarms-attach-closed root 1",
             "alarms-foreign root 1",
+            "alarms-foreign-attach root 1",
             "alarms-racing root 1",
             "alarms-slot-moved root 1",
             "alarms-handoff root 1",
@@ -1207,7 +1213,7 @@
             "^fleet: scheduled zone: 37 checks passed$",
             "^fleet: scheduled repair-and-host: 76 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 115 sets passed, 1 not run, 17 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 121 sets passed, 1 not run, 17 not judged, 4 controls failed by the rule$"
           ]
         }
       ]
