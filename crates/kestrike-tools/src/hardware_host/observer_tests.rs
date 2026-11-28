@@ -264,6 +264,96 @@ fn created_files_take_mode_0644() {
     assert_eq!(mode("fis.lock"), 0o644);
 }
 
+/// [`a_failed_partial_append_leaves_a_torn_line`] runs `torn_line_probe` as the child's only test,
+/// with `SIGXFSZ` ignored and a soft file size limit of 512 bytes. The probe returns immediately when
+/// `KESTRIKE_TOOLS_TORN_LINE_PROBE` is unset.
+#[test]
+fn torn_line_probe() {
+    let Some(directory) = std::env::var_os("KESTRIKE_TOOLS_TORN_LINE_PROBE") else {
+        return;
+    };
+    let log = Path::new(&directory).join("e.jsonl");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut clocks = Scripted::constant(READING);
+    let observer = observer(&directory, "e");
+    observer
+        .append(&mut clocks, &mut record, "ready", Object::new())
+        .expect("the first append fits under the limit");
+    let before = fs::read(&log).expect("reads");
+    let mut fields = Object::new();
+    fields.insert("pad", Value::String(Text::from("p".repeat(4000).as_str())));
+    let mut expected = Object::new();
+    for (key, value) in [
+        ("episode", Value::String(Text::from("e"))),
+        ("ordinal", Value::Integer(Integer::from(2u64))),
+        ("profile", Value::String(Text::from("prof"))),
+        ("role", Value::String(Text::from("fis"))),
+        ("kind", Value::String(Text::from("x"))),
+        ("monotonic_ns", Value::Integer(Integer::from(READING))),
+        ("wall_diagnostic", Value::Float(1_700_000_000.25)),
+        ("host", Value::String(Text::from(node().as_str()))),
+    ] {
+        expected.insert(key, value);
+    }
+    for (key, value) in fields.iter() {
+        expected.insert(key.clone(), value.clone());
+    }
+    let line = json::line_sorted(&Value::Object(expected)) + "\n";
+    match observer.append(&mut clocks, &mut record, "x", fields) {
+        Err(ObserverError::Write(error)) => assert_eq!(error.raw_os_error(), Some(libc::EFBIG)),
+        other => panic!("the write fails with EFBIG: {other:?}"),
+    }
+    let after = fs::read(&log).expect("reads");
+    let tail = after.strip_prefix(before.as_slice()).expect("the earlier event stands");
+    assert!(!tail.is_empty() && tail.len() < line.len(), "{}", tail.len());
+    assert_eq!(tail, &line.as_bytes()[..tail.len()]);
+    assert!(matches!(
+        observer.events(&mut clocks, &mut record),
+        Err(ObserverError::Malformed { .. })
+    ));
+    assert!(matches!(
+        observer.ready(
+            &mut clocks,
+            &mut record,
+            &Text::from("fis"),
+            &Value::Integer(Integer::from(0u64))
+        ),
+        Err(ObserverError::Malformed { .. })
+    ));
+    assert!(matches!(
+        observer.append(&mut clocks, &mut record, "y", Object::new()),
+        Err(ObserverError::Line { .. })
+    ));
+    assert_eq!(fs::read(&log).expect("reads"), after);
+}
+
+/// When the soft file size limit cuts the second append's line short, `Observer::append` returns
+/// [`ObserverError::Write`] with `EFBIG`, and the log holds the first event and a strict prefix of
+/// the second line. Both `events` and `ready` return [`ObserverError::Malformed`] on that log, and a
+/// third append returns [`ObserverError::Line`] and leaves the bytes as they stand. The child ignores
+/// `SIGXFSZ`, so the write past the limit returns `EFBIG`.
+#[test]
+fn a_failed_partial_append_leaves_a_torn_line() {
+    let scratch = Scratch::new("observer-torn");
+    let status = Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("the test executable"))
+        .args([
+            "--exact",
+            "hardware_host::observer::tests::torn_line_probe",
+            "--test-threads=1",
+            "-q",
+        ])
+        .env("KESTRIKE_TOOLS_TORN_LINE_PROBE", &scratch.0)
+        .stdout(Stdio::null())
+        .status()
+        .expect("the child starts");
+    assert!(status.success());
+    let log = fs::read(scratch.0.join("e.jsonl")).expect("the child made the log");
+    assert_eq!(log.len(), 512);
+}
+
 /// The ordinal counts the lines another writer left that are not blank between `\n`, a U+2028 inside a
 /// string included, while a read splits at every one of Python's line boundaries, so a log whose one
 /// line holds a raw U+2028 inside a string refuses the read.
