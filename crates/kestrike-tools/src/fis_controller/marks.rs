@@ -18,6 +18,7 @@ use super::failure::{Failure, SystemError, observer_failure};
 use super::section::Section;
 use super::whole::{episode_file, write_file};
 use crate::hardware_host::{Clocks, EventError, Observer, ObserverError, past};
+use crate::hardware_lane;
 use crate::host_stop::{Files, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths;
@@ -26,9 +27,6 @@ use crate::text::Text;
 /// The role under which the controller appends to the observer log.
 pub const ROLE: &str = "fis";
 
-/// The limit of each wait for the observer log's lock, in seconds: the lane's own limit.
-pub const OBSERVER_SECONDS: f64 = 5.0;
-
 /// The kind of the event that marks the fault's start.
 pub const FAULT_START: &str = "fault-start";
 
@@ -36,14 +34,14 @@ pub const FAULT_START: &str = "fault-start";
 pub const FAULT_END: &str = "fault-end";
 
 /// The controller's observer log of `episode` under the lane's `profile`: [`ROLE`] as its role and
-/// [`OBSERVER_SECONDS`] as its lock's limit.
+/// [`hardware_lane::OBSERVER_SECONDS`] as its lock's limit.
 pub fn observer(directory: &OsStr, episode: &OsStr, profile: Text) -> Observer {
     Observer::new(
         directory,
         episode,
         profile,
         Text::from(ROLE),
-        Duration::from_secs_f64(OBSERVER_SECONDS),
+        Duration::from_secs_f64(hardware_lane::OBSERVER_SECONDS),
     )
 }
 

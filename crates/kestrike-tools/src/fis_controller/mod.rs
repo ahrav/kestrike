@@ -75,7 +75,7 @@ pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
 pub use lane_role::close_seconds;
 pub use marker::{Marker, Moment, Progress, Unremoved};
-pub use marks::{FAULT_END, FAULT_START, Marks, OBSERVER_SECONDS, ROLE, event, observer};
+pub use marks::{FAULT_END, FAULT_START, Marks, ROLE, event, observer};
 pub use operator::{Operator, check_operator, strings};
 pub use profiles::{Manifest, check_attachments, check_episode, check_manifest};
 pub use seam::{Case, Launch, Seam};
