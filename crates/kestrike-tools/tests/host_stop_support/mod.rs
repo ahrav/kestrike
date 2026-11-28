@@ -7,7 +7,7 @@
 mod lock;
 pub(crate) mod step_one;
 
-pub(crate) use lock::free_lock;
+pub(crate) use lock::{free_lock, lock_within};
 
 use std::fs::{self, DirBuilder};
 use std::io;

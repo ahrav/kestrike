@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use kestrike_tools::gameday::FILE_LIMIT;
-use kestrike_tools::host_stop::{Delivered, Disk, Record};
+use kestrike_tools::host_stop::{Delivered, Record};
 use kestrike_tools::host_stop_controller::{Command, Context, entry};
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use super::plane::{Action, Plane, STATUS, State, string};
+use super::steps::{Steps, TakenLock};
 use super::stop_run::time;
 use super::{Case, Output, listing, steps};
 use crate::host_stop_support::{TARGET, json, tree};
@@ -157,12 +158,16 @@ pub(crate) fn digest(path: &Path) -> String {
 }
 
 /// `restore_alone` takes paths alone, so a case can run it on another thread or inside a call of
-/// the case's plane. Each invocation creates a fresh `State` and uses `Disk` for file steps.
+/// the case's plane. Each invocation creates a fresh `State` and file steps with no plant. With
+/// [`TakenLock::Refused`], the caller holds the lock on purpose and a taken lock is refused at the
+/// first attempt; with [`TakenLock::Retried`], a taken lock is taken again for up to
+/// [`steps::LOCK_WAIT`].
 pub(crate) fn restore_alone(
     operator: &Path,
     catalog: &Path,
     evidence: &Path,
     reviewed: Option<&Path>,
+    taken: TakenLock,
 ) -> (u8, String, Vec<String>) {
     let state = State::new(
         0.0,
@@ -180,9 +185,16 @@ pub(crate) fn restore_alone(
     let (mut out, mut err) = (output.clone(), output.clone());
     let env = vec![(OsString::from("PATH"), OsString::from("/nonexistent"))];
     let top = tree();
+    let files = Steps {
+        state: Rc::clone(&shared),
+        plants: Rc::default(),
+        cap: Rc::default(),
+        stall: Rc::default(),
+        contended: Rc::new(Cell::new(taken == TakenLock::Refused)),
+    };
     let mut cx = Context {
         seam: &mut seam,
-        files: &Disk,
+        files: &files,
         record: &mut record,
         env: &env,
         out: &mut out,
