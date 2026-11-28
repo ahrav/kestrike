@@ -580,6 +580,50 @@ fn a_stored_signal_ends_a_call_before_the_seam_is_asked() {
     }
 }
 
+/// A signal stored during the limit's clock read takes precedence over both a request to the seam
+/// and deadline expiry.
+#[test]
+fn a_signal_stored_during_the_limit_s_reading_ends_the_call_unasked() {
+    for signalled in [true, false] {
+        for (deadline, asked) in [(110.0, 1), (90.0, 0)] {
+            let store = crate::fis_support::delivered();
+            let clock = Clock::at(100.0);
+            clock.step(Duration::from_secs(1));
+            if signalled {
+                clock.signal_at(100.5, Signal::Interrupt, store);
+            }
+            assert_eq!(store.stored(), None, "the store is empty at the start");
+            let mut record = Record::new(store);
+            record.arm();
+            let mut seam = Unread {
+                clock,
+                asked: 0,
+                started: 0,
+            };
+            let got = call(
+                &mut seam,
+                &rules(2.0, 60.0, None),
+                &mut record,
+                &words(),
+                Some(deadline),
+            );
+            let case = format!("signalled {signalled}, deadline {deadline}");
+            if signalled {
+                assert_eq!(
+                    got,
+                    Err(Failure::Interrupted(Interrupted(Signal::Interrupt))),
+                    "{case}"
+                );
+                assert_eq!(seam.asked, 0, "{case}: the seam is asked nothing");
+            } else {
+                assert_eq!(got, Ok(None), "{case}");
+                assert_eq!(seam.asked, asked, "{case}: the control");
+            }
+            assert_eq!(seam.clock.readings(), 1, "{case}: one cut, one reading");
+        }
+    }
+}
+
 /// A call whose limit passes 2,147,483,647 ms, the range of the call's timeout, is refused with no
 /// call. Control: a limit of exactly that range is asked.
 #[test]
