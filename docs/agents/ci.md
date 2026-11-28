@@ -301,7 +301,9 @@ when the step's test selection or the nightly pin changes.
   280 cases before that withdrawal took 12,613 case-seconds on that host
   under those builds, the 49 free-scheduler cases at seven workers two at a
   time and the rest at three workers five at a time, 489 of them in the 20
-  cases the arm adds, and 132 of whose 134 cases from `reclaimInit` took 2,409
+  arm cases then registered and measured, before the arm's later merges
+  and review registered more, and 132 of whose 134 cases from
+  `reclaimInit` took 2,409
   case-seconds after #263's review fixes at three workers four at a time
   on that host under those builds with Node.js v24.22.3,
   the 384 tenure cases with the handoff schedule, whose 365 cases before

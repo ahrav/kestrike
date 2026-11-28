@@ -646,8 +646,8 @@ UNREGISTERED_ARM = (r_takeover("h2", 2) + ['nameStandby("h3")'] + r_cas("h3", 3)
                        "decideAny", "timeout(5)", 'observe(2, "laterTenure")', 'restartRecords("h2")',
                        "restartReady(6)", "restartReport1(6)", "restartBump(6)", "decideAny", "reply(6)",
                        "restartRegister(6)", "restartReread(6)", "takeoverPreempt(3)", "restartLineagePreempt(6)"])
-# h2's arm reads h1 as holder at Report #1 and at its reread. Its preempt of h1's key lands after h3's takeover
-# and after h1's pair was dropped.
+# h2's arm reads h1 as holder at Report #1, and its reread reads the record naming the tenure its bump activated with
+# its own attach live. Its preempt of h1's key lands after h3's takeover and after h1's pair was dropped.
 PAIR_DROPPED_ARM = (['takeoverStart("h2")', "decideAny", "timeout(2)", 'restartRecords("h2")', "restartReady(3)",
                      "restartReport1(3)", "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)",
                      "restartReread(3)", 'nameStandby("h3")'] + r_takeover("h3", 4) + r_end(1)
