@@ -726,15 +726,17 @@ impl Hook {
     }
 }
 
+/// The hook holds the arm it was given until the request it is for forwards it, and that request's inner store takes
+/// it at once, so a withdrawal drops only the arm the hook still holds and leaves every arm on the inner store,
+/// among them those its step scheduled, to the requests after it.
 impl Armed for Hook {
     fn arm_next(&mut self, arm: Arm) -> usize {
         self.armed = Some(arm);
         self.inner.0.borrow().arms.len()
     }
 
-    fn disarm(&mut self, before: usize) {
+    fn disarm(&mut self, _before: usize) {
         self.armed = None;
-        self.inner.disarm(before);
     }
 }
 

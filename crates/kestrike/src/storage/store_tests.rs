@@ -4047,6 +4047,54 @@ fn a_hooked_store_keeps_an_actors_arm_from_the_requests_its_hook_makes() {
     assert_eq!(faults.borrow().queued(1), 0);
 }
 
+/// A hook's step that schedules an arm on the shared store while a faulted actor's request runs leaves that arm
+/// queued: the actor's request takes its own arm, and the next request on the store takes the step's arm, at each
+/// hook point.
+#[test]
+fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
+    use super::store::sim::{ActorFaults, Faulted};
+    let key = Key::Shard(shard());
+    for point in [Point::AfterRead, Point::BeforeWrite, Point::AfterWrite] {
+        let store = seeded();
+        let faults = std::rc::Rc::new(std::cell::RefCell::new(ActorFaults::default()));
+        let other = store.clone();
+        let mut a = Faulted {
+            inner: hooked(&store, key, point, move || other.schedule(Arm::Unavailable)),
+            actor: 1,
+            faults: faults.clone(),
+        };
+        faults.borrow_mut().arm(1, Arm::Unavailable);
+        if point == Point::AfterRead {
+            assert_eq!(
+                a.read(&key),
+                Err(Unavailable),
+                "{point:?}: A's read takes its arm"
+            );
+        } else {
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            let write = Write::Exact {
+                expect: item.version,
+                value: item.value,
+            };
+            assert_eq!(
+                a.write(&key, &write),
+                Outcome::Unknown,
+                "{point:?}: A's write takes its arm"
+            );
+        }
+        assert_eq!(faults.borrow().queued(1), 0);
+        assert_eq!(
+            store.clone().read(&key),
+            Err(Unavailable),
+            "{point:?}: the next request takes the step's arm"
+        );
+        assert!(
+            store.clone().read(&key).is_ok(),
+            "{point:?}: the step scheduled one arm"
+        );
+    }
+}
+
 /// Each actor's arms reach only that actor's requests, and an outage window stops the actor's requests before the
 /// store counts them. `Faulted` withdraws the scheduled arm when `AsReconciler` denies the write before it reaches
 /// the store.

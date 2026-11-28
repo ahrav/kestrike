@@ -43,6 +43,7 @@ thread_local! {
     static FIRED: Cell<bool> = const { Cell::new(false) };
     static FRESH_LATCH: Cell<bool> = const { Cell::new(false) };
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
+    static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -62,6 +63,12 @@ pub(super) fn unordered(older: bool) -> bool {
 /// The plant under which a latched held restart seals only while its status is fresh.
 pub(super) fn fresh_latch() -> bool {
     FRESH_LATCH.with(Cell::get)
+}
+
+/// The plant under which a heartbeat takes the fresh statuses in the agent's kept order, a listed role's and an
+/// unlisted role's alike.
+pub(super) fn kept_order() -> bool {
+    KEPT_ORDER.with(Cell::get)
 }
 
 pub(super) fn unbound() -> bool {
@@ -103,6 +110,7 @@ pub(crate) fn armed() -> bool {
         &ANY_HOLD,
         &FRESH_LATCH,
         &UNORDERED,
+        &KEPT_ORDER,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -127,6 +135,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "any-hold" => &ANY_HOLD,
         "fresh-latch" => &FRESH_LATCH,
         "unordered" => &UNORDERED,
+        "kept-order" => &KEPT_ORDER,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -1492,8 +1501,11 @@ fn reporting_status(shard: u32) -> Status {
     }
 }
 
-#[test]
-fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
+/// The outputs of two turns of an agent that holds [`MAX_ENTRIES`] + 1 shards: the first syncs only shard
+/// [`MAX_ENTRIES`] + 1 and the second, one report period later, syncs shards 1 to [`MAX_ENTRIES`] while the dropped
+/// role's process keeps publishing. Each turn receives the dropped role's status first, so its row stays fresh and
+/// leads the agent's table.
+fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
     let mut wide = bounds();
     wide.shards = MAX_ENTRIES + 1;
     let mut agent = Agent::new(
@@ -1510,7 +1522,6 @@ fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
         let records: Vec<_> = (shards.clone())
             .map(|shard| record(shard, OWN, Some(11)))
             .collect();
-        // The process of the role the second sync drops keeps publishing, so its row stays fresh and comes first.
         let statuses: Vec<_> = std::iter::once(unlisted)
             .chain(shards.filter(|shard| *shard != unlisted))
             .map(reporting_status)
@@ -1529,10 +1540,18 @@ fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
         );
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         assert_eq!(out.seal_refused, None);
-        out.report
+        out
     };
-    let first = turn(&mut agent, 0, unlisted..=unlisted).expect("the first turn seals");
-    let full = turn(&mut agent, REPORT_US, 1..=MAX_ENTRIES as u32).expect("one period later");
+    let first = turn(&mut agent, 0, unlisted..=unlisted);
+    let full = turn(&mut agent, REPORT_US, 1..=MAX_ENTRIES as u32);
+    (first, full)
+}
+
+#[test]
+fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
+    let (first, full) = listed_then_unlisted_turns();
+    let first = first.report.expect("the first turn seals");
+    let full = full.report.expect("one period later");
     let mut reader = Reader::default();
     assert_eq!(reader.accept(&first, reader_key).unwrap().entries.len(), 1);
     let report = reader.accept(&full, reader_key).unwrap();
@@ -1549,6 +1568,53 @@ fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
             limit: MAX_ENTRIES as u64
         }
     );
+}
+
+/// The rule of a full heartbeat over the listed shards 1 to [`MAX_ENTRIES`]: it holds an entry of a shard outside
+/// them only when it holds every listed shard's entry.
+fn listed_roles_first(beat: &[u32]) -> Result<(), &'static str> {
+    let listed = 1..=MAX_ENTRIES as u32;
+    let unlisted = beat.iter().any(|shard| !listed.contains(shard));
+    let complete = listed.clone().all(|shard| beat.contains(&shard));
+    if unlisted && !complete {
+        return Err("an unlisted role's entry displaced a listed role's");
+    }
+    Ok(())
+}
+
+/// The shards of the heartbeat `out` sends to host 11.
+fn beat_shards(out: &Outputs) -> Vec<u32> {
+    let (_, entries) = beat_to(out, 11);
+    entries.iter().map(|entry| entry.shard.get()).collect()
+}
+
+#[test]
+fn a_full_heartbeat_holds_every_listed_role_before_an_unlisted_one() {
+    const { assert!(beat::MAX_ENTRIES == MAX_ENTRIES) };
+    let (first, full) = listed_then_unlisted_turns();
+    assert_eq!(beat_shards(&first), [MAX_ENTRIES as u32 + 1]);
+    let full = beat_shards(&full);
+    assert_eq!(listed_roles_first(&full), Ok(()));
+    assert_eq!(full, (1..=MAX_ENTRIES as u32).collect::<Vec<_>>());
+}
+
+/// Control of [`a_full_heartbeat_holds_every_listed_role_before_an_unlisted_one`]: under the `kept-order` plant
+/// `Agent::beat` takes the fresh statuses in the agent's kept order, so the full turn's heartbeat holds the dropped
+/// role's entry, which the agent keeps first, in the place of the last listed role's and fails
+/// [`listed_roles_first`].
+#[test]
+fn control_a_heartbeat_in_kept_order_fails_the_listed_first_rule() {
+    let (first, full) = planted("kept-order", listed_then_unlisted_turns);
+    assert_eq!(beat_shards(&first), [MAX_ENTRIES as u32 + 1]);
+    let full = beat_shards(&full);
+    assert_eq!(
+        listed_roles_first(&full),
+        Err("an unlisted role's entry displaced a listed role's")
+    );
+    let kept: Vec<u32> = std::iter::once(MAX_ENTRIES as u32 + 1)
+        .chain(1..MAX_ENTRIES as u32)
+        .collect();
+    assert_eq!(full, kept);
 }
 
 pub(crate) fn reader_key(h: Host) -> Option<ReportKey> {

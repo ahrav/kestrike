@@ -62,7 +62,9 @@
 //!   own volume, shard and tenure, and one entry per latched held restart (HELD-RESTART-LATCH), so a host whose
 //!   processes send no such entry seals an empty report. The
 //!   entries of the last sync's roles come first and a report holds [`MAX_ENTRIES`], so the entry of a role the
-//!   sync no longer lists takes a place only when every listed role's entry has one.
+//!   sync no longer lists takes a place only when every listed role's entry has one. A heartbeat holds one entry per
+//!   fresh status with an activated tenure, up to [`beat::MAX_ENTRIES`], under the same order: the entry of a role
+//!   the sync no longer lists takes a place only when every listed role's entry has one.
 //!   Parking ends the tenure. The agent seals a parked status's entry when the entry names the status's volume and
 //!   shard. A waiting process's `Standby` status carries no tenure, and the agent seals its entry when the status
 //!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
@@ -1108,11 +1110,21 @@ impl Agent {
     }
 
     fn beat(&mut self, now: u64, healthy: bool, out: &mut Outputs) {
-        let mut entries: Vec<_> = (self.statuses.iter())
-            .filter(|received| received.fresh_at(now))
+        // The roles of the last sync come first, as in the report, so a status the sync kept for an unlisted role
+        // takes a place only after every listed one has its own.
+        #[cfg(test)]
+        let planted = tests::kept_order();
+        #[cfg(not(test))]
+        let planted = false;
+        let listed = |received: &&Received| {
+            planted || (self.roles).contains(&(received.status.shard, received.status.volume))
+        };
+        let fresh = || (self.statuses.iter()).filter(|received| received.fresh_at(now));
+        let entries: Vec<_> = (fresh().filter(listed))
+            .chain(fresh().filter(|received| !listed(received)))
             .filter_map(|received| self.entry(received, now))
+            .take(beat::MAX_ENTRIES)
             .collect();
-        entries.truncate(beat::MAX_ENTRIES);
         let pending =
             (self.fresh(now)).fold(0_u64, |sum, status| sum.saturating_add(status.pending));
         let (io, completions) = self.progress;
