@@ -4,8 +4,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, symlink};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, symlink};
 use std::path::Path;
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{RevisionError, git_revision, mappings_facts};
 use crate::environ::Environ;
@@ -192,7 +195,7 @@ fn a_path_that_is_no_regular_file_gives_none() {
     );
     assert_eq!(mappings_facts(scratch.0.as_os_str()), None);
     let fifo = scratch.0.join("fifo");
-    let made = std::process::Command::new("/usr/bin/mkfifo")
+    let made = Command::new("/usr/bin/mkfifo")
         .arg(&fifo)
         .status()
         .expect("mkfifo starts");
@@ -208,4 +211,88 @@ fn a_path_that_is_no_regular_file_gives_none() {
         mappings_facts(probe.as_os_str()).is_none()
     });
     assert!(none);
+}
+
+/// A FIFO at the path is not opened: a writer blocked in its open of the FIFO stays blocked after
+/// [`mappings_facts`] gives none, and the control, a nonblocking reader's open, releases it.
+#[test]
+fn a_fifo_at_the_path_is_not_opened() {
+    let scratch = Scratch::new("launch-fifo-open");
+    let fifo = scratch.0.join("fifo");
+    let made = Command::new("/usr/bin/mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+    let opened = scratch.0.join("opened");
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "exec 3>\"$0\"; : > \"$1\""])
+        .arg(&fifo)
+        .arg(&opened)
+        .spawn()
+        .expect("the writer starts");
+    let wchan = format!("/proc/{}/wchan", writer.id());
+    let end = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&wchan).ok().as_deref() != Some("wait_for_partner") {
+        assert!(Instant::now() < end, "the writer waits in the FIFO's open");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let probe = fifo.clone();
+    assert!(within("the FIFO's facts", move || {
+        mappings_facts(probe.as_os_str()).is_none()
+    }));
+    thread::sleep(Duration::from_millis(300));
+    let still = !opened.exists();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .expect("the control's reader opens");
+    let status = writer.wait().expect("the writer is reaped");
+    drop(reader);
+    assert!(status.success());
+    assert!(opened.exists(), "the control's open releases the writer");
+    assert!(still, "the FIFO was opened");
+}
+
+/// The facts come from the bytes handed in alone: no file stands at the recorded path.
+#[test]
+fn the_facts_are_those_of_the_bytes_handed_in() {
+    let scratch = Scratch::new("launch-bytes-alone");
+    let path = scratch.0.join("absent");
+    let facts = super::facts(path.as_os_str(), b"format=2\nnvme.bdf=b\nnvme.volume=v\n");
+    assert_eq!(
+        json::text(&Value::Object(facts)),
+        format!(
+            r#"{{"path":"{}","sha256":"{}","format":"2","functions":["b"],"volume":"v","address":null}}"#,
+            path.display(),
+            crate::python::hexdigest(b"format=2\nnvme.bdf=b\nnvme.volume=v\n")
+        )
+    );
+    assert!(!path.exists());
+}
+
+/// A name of the environment with `=` after its first byte refuses the revision with `InvalidInput`
+/// before git starts, while the same stand-in under a valid name runs and logs its call.
+#[test]
+fn a_name_with_an_equals_sign_starts_no_git() {
+    let scratch = Scratch::new("launch-equals");
+    let calls = scratch.0.join("calls");
+    let body = format!("printf 'ran\\n' >> '{}'; printf 'abc\\n'", calls.display());
+    let mut environ = stand_in(&scratch, "ok", &body);
+    environ.push((OsString::from("MODE=debug"), OsString::from("1")));
+    match git_revision(Path::new("/top"), &environ) {
+        Err(RevisionError::Start(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        }
+        other => panic!("the name is refused: {other:?}"),
+    }
+    assert!(!calls.exists());
+    environ.pop();
+    environ.push((OsString::from("MODE"), OsString::from("a=b")));
+    assert_eq!(
+        git_revision(Path::new("/top"), &environ).expect("a revision"),
+        "abc"
+    );
+    assert_eq!(fs::read_to_string(&calls).expect("logged"), "ran\n");
 }

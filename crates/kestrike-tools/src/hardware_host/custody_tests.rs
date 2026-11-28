@@ -1,9 +1,11 @@
 //! Each case builds its own process table and boot identity in a scratch directory and names both to the
 //! read, so no case reads the host's `/proc`.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use super::{boot_id, held_custody};
 use crate::paths::tests::Scratch;
@@ -452,11 +454,21 @@ impl One {
     }
 
     fn judged(&self) -> Result<Vec<Text>, super::CustodyError> {
+        self.judged_through(&self.proc())
+    }
+
+    /// The judgment with the process table named by `proc`.
+    fn judged_through(&self, proc: &Path) -> Result<Vec<Text>, super::CustodyError> {
         held_custody(
             &self.scratch.0.join("custody"),
-            &self.proc(),
+            proc,
             &self.scratch.0.join("boot"),
         )
+    }
+
+    /// The text of the marker's path.
+    fn marker(&self) -> String {
+        self.scratch.0.join("custody/m.json").display().to_string()
     }
 
     fn stands(&self) -> bool {
@@ -497,6 +509,27 @@ fn a_stat_record_that_fails_to_read_counts_as_no_process() {
         let judged = one.judged().expect("judged");
         assert_eq!(judged.len(), usize::from(readable), "readable {readable}");
         assert_eq!(one.stands(), readable, "readable {readable}");
+    }
+}
+
+/// The read of the recorded members goes on past a record that fails to read: with members 800 and
+/// 801, a directory at 800's `stat` and a live 801 of its start time that left for group 900, the
+/// marker holds through 801; without 801's record it is removed.
+#[test]
+fn a_failed_member_record_is_passed_over() {
+    for later in [true, false] {
+        let one = One::new("custody-member-error", &group(800, r#""800": 1, "801": 2"#));
+        fs::create_dir_all(one.proc().join("800/stat")).expect("made");
+        if later {
+            stat(&one.proc(), 801, "moved", "S", 900, 2);
+        }
+        let expected: &[Text] = if later {
+            &[Text::from("process group 800 of p/r (episode e): c")]
+        } else {
+            &[]
+        };
+        assert_eq!(one.judged().expect("judged"), expected, "801 lives {later}");
+        assert_eq!(one.stands(), later, "801 lives {later}");
     }
 }
 
@@ -563,10 +596,11 @@ fn an_undecodable_marker_holds_and_an_overlong_member_key_ends_the_read() {
     assert!(one.stands());
 }
 
-/// A removal that fails is passed over: in a custody directory that refuses a removal, the markers of
-/// states 4 and 9 stay and the read gives none; in the same directory open to writing both go. A
-/// process with the capability to write any directory removes them anyway, so the case holds for
-/// other processes alone.
+/// A removal that fails is passed over and the read goes on: in a custody directory that refuses a
+/// removal, the markers of states 4 and 9 stay and add no text, and the durable marker `z.json` that
+/// sorts after both still gives its text; in the same directory open to writing both go and `z.json`
+/// alone stays. A process with the capability to write any directory removes them anyway, so the case
+/// holds for other processes alone.
 #[test]
 fn a_failed_removal_is_passed_over() {
     let one = One::new("custody-removal", &group(300, ""));
@@ -576,18 +610,33 @@ fn a_failed_removal_is_passed_over() {
         format!(r#"{{"pgid": 1, "boot": "{OTHER}"}}"#),
     )
     .expect("written");
+    fs::write(
+        custody.join("z.json"),
+        format!(r#"{{{WHERE}, "pgid": 100, "durable": 1}}"#),
+    )
+    .expect("written");
+    let probe = one.scratch.0.join("custody/probe");
+    fs::write(&probe, "").expect("written");
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o500)).expect("mode");
-    if fs::write(custody.join("probe"), "").is_ok() {
-        fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
-        eprintln!("skipped: this process writes a directory of mode 0500, so no removal fails");
-        return;
+    match fs::remove_file(&probe) {
+        Ok(()) => {
+            fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
+            eprintln!("skipped: this process removes from a directory of mode 0500");
+            return;
+        }
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
     }
     let refused = one.judged();
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
-    assert!(refused.expect("judged").is_empty());
-    assert_eq!(left(&custody), ["m.json", "o.json"]);
-    assert!(one.judged().expect("judged").is_empty());
-    assert!(left(&custody).is_empty());
+    fs::remove_file(&probe).expect("the probe is removed");
+    let durable = Text::from(format!(
+        "p/r (episode e): c; remove {}/custody/z.json once the hazard is confirmed over",
+        one.scratch.0.display()
+    ));
+    assert_eq!(refused.expect("judged"), std::slice::from_ref(&durable));
+    assert_eq!(left(&custody), ["m.json", "o.json", "z.json"]);
+    assert_eq!(one.judged().expect("judged"), [durable]);
+    assert_eq!(left(&custody), ["z.json"]);
 }
 
 /// A `pgid` string holding U+0378, a code point unassigned in Unicode, holds the marker with the code
@@ -607,4 +656,273 @@ fn an_unassigned_code_point_stands_in_the_text() {
         ))]
     );
     assert!(one.stands());
+}
+
+/// Once no recorded member lives, the process whose pid is the group's number decides: a live one the
+/// marker does not record reused the number and the marker is removed, though the absent recorded
+/// member 701 has its start time, while the same process as a zombie beside a live member 702 leaves
+/// the group leaderless and holds the marker. A recorded leader found by the scan alone, at the entry
+/// `00100` with no entry `100`, holds the marker at its recorded start time and is removed at another.
+#[test]
+fn the_process_of_the_group_number_decides_once_the_recorded_members_are_gone() {
+    let held = Text::from("process group 700 of p/r (episode e): c");
+    for (state, expected) in [("S", vec![]), ("Z", vec![held])] {
+        let one = One::new("custody-unrecorded", &group(700, r#""701": 5"#));
+        stat(&one.proc(), 700, "lead", state, 700, 5);
+        stat(&one.proc(), 702, "later", "S", 700, 6);
+        let stands = !expected.is_empty();
+        assert_eq!(one.judged().expect("judged"), expected, "{state}");
+        assert_eq!(one.stands(), stands, "{state}");
+    }
+    let held = Text::from("process group 100 of p/r (episode e): c");
+    for (start, expected) in [(5000, vec![held]), (5001, vec![])] {
+        let one = One::new("custody-scanned-leader", &group(100, r#""100": 5000"#));
+        threaded(&one.proc(), "00100", "lead", "S", 100, start, 0);
+        let stands = !expected.is_empty();
+        assert_eq!(one.judged().expect("judged"), expected, "{start}");
+        assert_eq!(one.stands(), stands, "{start}");
+    }
+}
+
+/// An entry named U+0661 is the process 1: as the only entry of the table, with no entry `1`, it is
+/// the leader of group 1 that the marker records, so the marker holds at the recorded start time 7 and
+/// is removed at the start time 8.
+#[test]
+fn an_older_digit_names_the_process_its_value_gives() {
+    let held = Text::from("process group 1 of p/r (episode e): c");
+    for (start, expected) in [(7, vec![held]), (8, vec![])] {
+        let one = One::new("custody-digit-leader", &group(1, r#""1": 7"#));
+        threaded(&one.proc(), "\u{661}", "x", "S", 1, start, 0);
+        let stands = !expected.is_empty();
+        assert_eq!(one.judged().expect("judged"), expected, "start {start}");
+        assert_eq!(one.stands(), stands, "start {start}");
+    }
+}
+
+/// Writes `<proc>/<name>/stat` with the state, the group and the start time text at fields 3, 5 and
+/// 22, cut to its first `count` fields after the command.
+fn counted(proc: &Path, name: &str, state: &str, pgid: u32, start: &str, count: usize) {
+    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
+    fields.extend(std::iter::repeat_n("0".to_owned(), 16));
+    fields.extend([start.to_owned(), "0".to_owned(), "0".to_owned()]);
+    fields.truncate(count);
+    fs::create_dir_all(proc.join(name)).expect("made");
+    fs::write(
+        proc.join(name).join("stat"),
+        format!("{name} (x) {}\n", fields.join(" ")),
+    )
+    .expect("written");
+}
+
+/// A start time that reads as no integer ends the read in both reads of the process table, the read
+/// of a recorded member 800 that left for group 801 and the scan of group 800 with no member recorded,
+/// and leaves the marker. An entry named U+00B2, a digit that is no decimal, ends the read inside the
+/// group, with the start time named first where that too reads as no integer, and is passed over
+/// outside it, where the marker is removed.
+#[test]
+fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
+    for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
+        let one = One::new("custody-start", &group(800, members));
+        counted(&one.proc(), "800", "S", pgid, "x", 22);
+        assert!(
+            matches!(one.judged(), Err(super::CustodyError::Number(field)) if field == "x"),
+            "members {members}"
+        );
+        assert!(one.stands(), "members {members}");
+    }
+    for (pgid, start, refused) in [
+        (800, "7", Some("\u{b2}")),
+        (800, "x", Some("x")),
+        (801, "7", None),
+    ] {
+        let one = One::new("custody-name", &group(800, ""));
+        counted(&one.proc(), "\u{b2}", "S", pgid, start, 22);
+        match refused {
+            Some(named) => {
+                assert!(
+                    matches!(one.judged(), Err(super::CustodyError::Number(field)) if field == named),
+                    "group {pgid} start {start}"
+                );
+                assert!(one.stands());
+            }
+            None => {
+                assert!(one.judged().expect("judged").is_empty());
+                assert!(!one.stands());
+            }
+        }
+    }
+}
+
+/// A `stat` record holds a live process from 20 fields after the command on, the start time at the
+/// 20th: one of 20 fields in state `S` holds the marker and one of 19 fields leaves it removed, as one
+/// of 20 fields in state `X`, a dead task, does. Each row runs through the read of a recorded member 800
+/// that left for group 801 and through the scan of group 800 with no member recorded.
+#[test]
+fn a_record_counts_from_twenty_fields_in_a_live_state() {
+    for (count, state, held) in [(20, "S", true), (19, "S", false), (20, "X", false)] {
+        for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
+            let one = One::new("custody-fields", &group(800, members));
+            counted(&one.proc(), "800", state, pgid, "7", count);
+            let mut expected = Vec::new();
+            if held {
+                let mut line = "process group 800 of p/r (episode e): c".to_owned();
+                if members.is_empty() {
+                    line.push_str(&format!(
+                        "; {} records no member, so identify the group before containing it",
+                        one.marker()
+                    ));
+                }
+                expected.push(Text::from(line));
+            }
+            let row = format!("{count} fields in {state}, members {members}");
+            assert_eq!(one.judged().expect("judged"), expected, "{row}");
+            assert_eq!(one.stands(), held, "{row}");
+        }
+    }
+}
+
+/// The process table is opened in its pure form: a spelling padded with `/.` to 4,090 bytes lists, while
+/// its raw `<pid>/stat` child passes the kernel's limit of 4,096 bytes and is refused, and through that
+/// spelling a live member holds the marker, both as a recorded member 800 that left for group 801 and in
+/// the scan of group 800 with no member recorded.
+#[test]
+fn a_padded_process_table_reads_as_its_pure_form() {
+    for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
+        let one = One::new("custody-padded", &group(800, members));
+        stat(&one.proc(), 800, "x", "S", pgid, 7);
+        let mut raw = one.proc().into_os_string().into_string().expect("UTF-8");
+        assert!(raw.len() < 4000, "the scratch path leaves room to pad");
+        let pad = (4090 - raw.len()) / 2;
+        raw.push_str(&"/.".repeat(pad));
+        while raw.len() < 4090 {
+            raw.push('/');
+        }
+        let raw = PathBuf::from(raw);
+        fs::read_dir(&raw).expect("the padded spelling lists");
+        let refused = File::open(raw.join("800/stat")).expect_err("the raw child passes the limit");
+        assert_eq!(refused.raw_os_error(), Some(libc::ENAMETOOLONG));
+        let mut line = "process group 800 of p/r (episode e): c".to_owned();
+        if members.is_empty() {
+            line.push_str(&format!(
+                "; {} records no member, so identify the group before containing it",
+                one.marker()
+            ));
+        }
+        assert_eq!(
+            one.judged_through(&raw).expect("judged"),
+            [Text::from(line)],
+            "members {members}"
+        );
+        assert!(one.stands(), "members {members}");
+    }
+}
+
+/// An entry name of one code point names a process exactly where Python 3.9's `str.isdigit()` holds,
+/// the Unicode 13.0 digits: every code point is swept and the ranges it admits equal those that
+/// `/usr/bin/python3` 3.9.25 gives for `[c for c in range(0x110000) if chr(c).isdigit()]`, 778 code
+/// points in 80 ranges.
+#[test]
+fn an_entry_name_digit_is_one_python_3_9_isdigit_takes() {
+    #[rustfmt::skip]
+    let python: &[(u32, u32)] = &[
+        (0x30, 0x39), (0xb2, 0xb3), (0xb9, 0xb9), (0x660, 0x669), (0x6f0, 0x6f9), (0x7c0, 0x7c9),
+        (0x966, 0x96f), (0x9e6, 0x9ef), (0xa66, 0xa6f), (0xae6, 0xaef), (0xb66, 0xb6f),
+        (0xbe6, 0xbef), (0xc66, 0xc6f), (0xce6, 0xcef), (0xd66, 0xd6f), (0xde6, 0xdef),
+        (0xe50, 0xe59), (0xed0, 0xed9), (0xf20, 0xf29), (0x1040, 0x1049), (0x1090, 0x1099),
+        (0x1369, 0x1371), (0x17e0, 0x17e9), (0x1810, 0x1819), (0x1946, 0x194f), (0x19d0, 0x19da),
+        (0x1a80, 0x1a89), (0x1a90, 0x1a99), (0x1b50, 0x1b59), (0x1bb0, 0x1bb9), (0x1c40, 0x1c49),
+        (0x1c50, 0x1c59), (0x2070, 0x2070), (0x2074, 0x2079), (0x2080, 0x2089), (0x2460, 0x2468),
+        (0x2474, 0x247c), (0x2488, 0x2490), (0x24ea, 0x24ea), (0x24f5, 0x24fd), (0x24ff, 0x24ff),
+        (0x2776, 0x277e), (0x2780, 0x2788), (0x278a, 0x2792), (0xa620, 0xa629), (0xa8d0, 0xa8d9),
+        (0xa900, 0xa909), (0xa9d0, 0xa9d9), (0xa9f0, 0xa9f9), (0xaa50, 0xaa59), (0xabf0, 0xabf9),
+        (0xff10, 0xff19), (0x104a0, 0x104a9), (0x10a40, 0x10a43), (0x10d30, 0x10d39),
+        (0x10e60, 0x10e68), (0x11052, 0x1105a), (0x11066, 0x1106f), (0x110f0, 0x110f9),
+        (0x11136, 0x1113f), (0x111d0, 0x111d9), (0x112f0, 0x112f9), (0x11450, 0x11459),
+        (0x114d0, 0x114d9), (0x11650, 0x11659), (0x116c0, 0x116c9), (0x11730, 0x11739),
+        (0x118e0, 0x118e9), (0x11950, 0x11959), (0x11c50, 0x11c59), (0x11d50, 0x11d59),
+        (0x11da0, 0x11da9), (0x16a60, 0x16a69), (0x16b50, 0x16b59), (0x1d7ce, 0x1d7ff),
+        (0x1e140, 0x1e149), (0x1e2f0, 0x1e2f9), (0x1e950, 0x1e959), (0x1f100, 0x1f10a),
+        (0x1fbf0, 0x1fbf9),
+    ];
+    let mut found: Vec<(u32, u32)> = Vec::new();
+    for code in (0..=0x10_ffff_u32).filter(|&code| {
+        char::from_u32(code).is_some_and(|c| super::is_pid_name(&Text::from(c.to_string())))
+    }) {
+        match found.last_mut() {
+            Some((_, high)) if *high + 1 == code => *high = code,
+            _ => found.push((code, code)),
+        }
+    }
+    assert_eq!(found, python);
+}
+
+/// Runs in a child of [`the_read_needs_one_free_descriptor`] alone and returns at once in any other
+/// run: it fills the descriptor table with `/dev/null` until an open fails with `EMFILE`, frees the
+/// count of descriptors it is given, judges the tree it is given, frees the rest and writes the
+/// outcome to `<tree>/outcome`.
+#[test]
+fn descriptor_probe() {
+    let Some(tree) = std::env::var_os("KESTRIKE_TOOLS_CUSTODY_PROBE") else {
+        return;
+    };
+    let tree = PathBuf::from(tree);
+    let free: usize = std::env::var("KESTRIKE_TOOLS_CUSTODY_FREE")
+        .expect("a count of free descriptors")
+        .parse()
+        .expect("a count");
+    let mut held = Vec::new();
+    let full = loop {
+        match File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(full.raw_os_error(), Some(libc::EMFILE));
+    held.truncate(held.len() - free);
+    let judged = held_custody(
+        &tree.join("custody"),
+        &tree.join("proc"),
+        &tree.join("boot"),
+    );
+    drop(held);
+    let outcome = match judged {
+        Ok(held) => format!("held {}", held.len()),
+        Err(super::CustodyError::Listing(error)) => format!("listing {:?}", error.raw_os_error()),
+        Err(other) => format!("other {other}"),
+    };
+    File::create_new(tree.join("outcome"))
+        .and_then(|mut file| io::Write::write_all(&mut file, outcome.as_bytes()))
+        .expect("the outcome is written");
+}
+
+/// With one descriptor free the read holds a marker whose group 800 lives and records no member: the
+/// listing of the process table is closed before the member's record is opened. Two free descriptors
+/// hold it too, and none free ends the read at the listing of the custody directory with `EMFILE`,
+/// which shows the table was filled to its last descriptor. The marker stands after each. Each judgment
+/// runs in a child under a limit of 64 descriptors.
+#[test]
+fn the_read_needs_one_free_descriptor() {
+    let listing = format!("listing {:?}", Some(libc::EMFILE));
+    for (free, expected) in [(0, listing.as_str()), (1, "held 1"), (2, "held 1")] {
+        let one = One::new("custody-descriptors", &group(800, ""));
+        stat(&one.proc(), 800, "x", "S", 800, 7);
+        let status = Command::new("/bin/sh")
+            .args(["-c", "ulimit -n 64; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().expect("the test executable"))
+            .args([
+                "--exact",
+                "hardware_host::custody::tests::descriptor_probe",
+                "--test-threads=1",
+                "-q",
+            ])
+            .env("KESTRIKE_TOOLS_CUSTODY_PROBE", &one.scratch.0)
+            .env("KESTRIKE_TOOLS_CUSTODY_FREE", free.to_string())
+            .stdout(Stdio::null())
+            .status()
+            .expect("the child starts");
+        assert!(status.success(), "{free} free");
+        let outcome = fs::read_to_string(one.scratch.0.join("outcome")).expect("the child ran");
+        assert_eq!(outcome, expected, "{free} free");
+        assert!(one.stands(), "{free} free");
+    }
 }

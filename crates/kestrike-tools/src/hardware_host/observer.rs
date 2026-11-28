@@ -1,6 +1,3 @@
-//! The observer log of an episode: one JSON object per line, appended under an exclusive `flock`, read
-//! under a shared one, each lock's wait cut off at a deadline on the monotonic clock.
-
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fmt;
@@ -62,7 +59,7 @@ pub enum ObserverError {
     Interrupted(Interrupted),
     /// Reading the monotonic clock failed.
     Clock(io::Error),
-    /// Reading the opened log failed.
+    /// Reading the opened log, or closing it after a read, failed.
     Read(io::Error),
     /// The log's bytes are no UTF-8.
     Undecodable { log: Text },
@@ -89,9 +86,13 @@ pub enum EventError {
     NotObject(Value),
     /// The event lacks this member.
     Missing(&'static str),
-    /// The event's `ordinal`, or the frontier it is compared with, is no integer, boolean or float, so
-    /// it has no order beside a number.
-    Unordered(Value),
+    /// [`Observer::ready`] orders an event's `ordinal` against the frontier when both are strings or
+    /// both are numbers. For every other operand pair, it returns this error, whose fields name each
+    /// operand's JSON type.
+    Unordered {
+        ordinal: &'static str,
+        frontier: &'static str,
+    },
 }
 
 impl fmt::Display for ObserverError {
@@ -123,7 +124,7 @@ impl fmt::Display for ObserverError {
             Self::Write(error) => write!(f, "the observer log cannot be written: {error}"),
             Self::Depth { key } => write!(
                 f,
-                "the observer event's field {} nests past {} levels",
+                "the observer event's field {} would nest the event's line past {} levels",
                 key.repr(),
                 json::MAX_DEPTH
             ),
@@ -141,10 +142,10 @@ impl fmt::Display for EventError {
                 write!(f, "an observer event is no object: {}", python::repr(event))
             }
             Self::Missing(member) => write!(f, "an observer event has no member {member:?}"),
-            Self::Unordered(ordinal) => write!(
+            Self::Unordered { ordinal, frontier } => write!(
                 f,
-                "an observer event's ordinal or its frontier {} has no order beside a number",
-                python::repr(ordinal)
+                "an observer event's ordinal, of type {ordinal}, has no order beside its frontier, of \
+                 type {frontier}"
             ),
         }
     }
@@ -189,11 +190,15 @@ impl Observer {
 
     /// Every event of the log, in order, from one read under the shared lock: the nonempty lines, split
     /// at Python's line boundaries once `\r\n` and `\r` read as `\n`. No log and an absent file give none.
+    /// This function closes the log once even if reading fails, and parses lines only after a
+    /// successful close; a close error takes precedence over a read error.
     ///
     /// # Errors
     ///
-    /// A failed open, the lock's errors, a failed read, bytes that are no
-    /// UTF-8, and [`ObserverError::Malformed`] for the first line that is no JSON value.
+    /// [`ObserverError::Open`], the shared lock's [`ObserverError::Lock`], [`ObserverError::Held`],
+    /// [`ObserverError::Interrupted`] and [`ObserverError::Clock`], [`ObserverError::Read`] for a failed
+    /// read or close, [`ObserverError::Undecodable`] for invalid UTF-8, and
+    /// [`ObserverError::Malformed`] for the first nonempty line that fails to parse as JSON.
     pub fn events(
         &self,
         clocks: &mut impl Clocks,
@@ -208,8 +213,9 @@ impl Observer {
             Err(error) => return Err(ObserverError::Open(error)),
         };
         self.lock(&file, Share::Shared, log, clocks, record)?;
-        let text = read_text(&mut file, log)?;
-        drop(file);
+        let read = read_text(&mut file, log);
+        close(file).map_err(ObserverError::Read)?;
+        let text = read?;
         let mut events = Vec::new();
         for line in Text::from(text).splitlines() {
             let Some(line) = line.to_str().filter(|line| !line.is_empty()) else {
@@ -227,7 +233,8 @@ impl Observer {
     /// would pass [`json::MAX_DEPTH`] in the event's line refuses the append before anything is made.
     /// The directory is made with its parents; the log is opened for reading and appending, made with
     /// mode 0644 when absent, refused when it cannot seek, and locked exclusively. The event's
-    /// `ordinal` is one past the count of nonblank lines between `\n`, each of which must decode;
+    /// `ordinal` is one past the count of nonblank lines after `\r\n` and a lone `\r` are normalized to
+    /// `\n`;
     /// `monotonic_ns`, `wall_diagnostic` and `host` are read under the lock. The event holds `episode`,
     /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then each member of `fields`,
     /// which takes the place of a member of the same key, `ordinal` included. The line is the event as
@@ -239,6 +246,9 @@ impl Observer {
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
     /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
     /// JSON value, the clock, [`NODE`]'s read, and the write or the close.
+    ///
+    /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
+    /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
     pub fn append(
         &self,
         clocks: &mut impl Clocks,
@@ -303,18 +313,19 @@ impl Observer {
         Ok(Some(event))
     }
 
-    /// The first event of one read of the log whose `profile` is the observer's, whose `role` is
-    /// `role`, whose `kind` is `"ready"` and whose `ordinal` is past `after`. The frontier `after` is
-    /// the value a caller took from the log, such as its highest ordinal. An ordinal or a frontier that
-    /// is a boolean counts as 0 or 1, an integer and a float compare by their exact values, and a NaN is
-    /// past nothing and nothing is past it.
+    /// `ready` returns, in log order, the earliest event that matches the observer's `profile`, the
+    /// given `role` and the `kind` `"ready"`, and whose `ordinal` is greater than `after`, or none when
+    /// no event matches.
+    ///
+    /// To wait for a new case, the caller takes the frontier `after` from the log before it starts the
+    /// case and passes that same value at every poll; a frontier read later can already include the
+    /// ready event being awaited.
+    ///
+    /// The ordinal and the frontier compare as two strings or as two numbers.
     ///
     /// # Errors
     ///
-    /// The errors of [`Observer::events`], and [`ObserverError::Event`]: any event that is no object, an
-    /// event of the profile without `role`, an event of the role, up to the one found, without `kind`,
-    /// and a ready event of the role, up to the one found, without `ordinal`, or whose `ordinal` or the
-    /// frontier is no integer, boolean or float.
+    /// `ready` propagates errors from [`Observer::events`].
     pub fn ready(
         &self,
         clocks: &mut impl Clocks,
@@ -348,9 +359,10 @@ impl Observer {
     /// the limit, summed without overflow. Each attempt refused by another holder is followed by one
     /// reading: a reading at or past the deadline ends the wait, and one below it sleeps [`POLL`] and
     /// tries again. The deadline is read after refusals alone, so a sleep that starts just below it
-    /// runs whole and the attempt after it can take the lock up to one [`POLL`], and the sleep's own
-    /// lateness, past the deadline. A `flock` that a signal interrupts runs again at once. Closing
-    /// `file` frees the lock.
+    /// runs whole and the attempt after it can take the lock past the deadline. On signal
+    /// interruption, the loop retries `flock` directly. The lock ends when the last descriptor of
+    /// `file`'s open file description closes, or at an unlock through any of them; a child that another
+    /// thread forks can hold a copy until its exec.
     fn lock(
         &self,
         file: &File,
@@ -445,13 +457,31 @@ fn member<'a>(event: &'a Object, name: &'static str) -> Result<&'a Value, Observ
         .ok_or(ObserverError::Event(EventError::Missing(name)))
 }
 
-/// Whether `ordinal` is greater than `after` by value; a NaN on either side is greater than nothing
-/// and nothing is greater than it.
+/// `past` holds when `ordinal` is greater than `after`, comparing two strings by code point and two
+/// numbers by value; it returns `Ok(false)` when either numeric operand is a NaN.
 fn past(ordinal: &Value, after: &Value) -> Result<bool, ObserverError> {
-    let unordered = |value: &Value| ObserverError::Event(EventError::Unordered(value.clone()));
-    let ordinal_number = number(ordinal).ok_or_else(|| unordered(ordinal))?;
-    let after_number = number(after).ok_or_else(|| unordered(after))?;
-    Ok(compare(&ordinal_number, &after_number) == Some(Ordering::Greater))
+    if let (Value::String(ordinal), Value::String(after)) = (ordinal, after) {
+        return Ok(ordinal > after);
+    }
+    match (number(ordinal), number(after)) {
+        (Some(ordinal), Some(after)) => Ok(compare(&ordinal, &after) == Some(Ordering::Greater)),
+        _ => Err(ObserverError::Event(EventError::Unordered {
+            ordinal: kind(ordinal),
+            frontier: kind(after),
+        })),
+    }
+}
+
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Object(_) => "object",
+        Value::Array(_) => "array",
+        Value::String(_) => "string",
+        Value::Integer(_) => "integer",
+        Value::Float(_) => "float",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+    }
 }
 
 /// A JSON number, a boolean read as the integer 0 or 1.
@@ -494,7 +524,7 @@ fn integer_float(integer: &Integer, float: f64) -> Option<Ordering> {
             Ordering::Greater
         });
     }
-    let whole = python::int(&Value::Float(float)).ok()?;
+    let whole = python::int(&Value::Float(float)).expect("a finite float has a whole part");
     match integer.cmp(&whole) {
         Ordering::Equal => 0.0_f64.partial_cmp(&(float - float.trunc())),
         unequal => Some(unequal),

@@ -192,3 +192,91 @@ fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
         .expect("the append succeeds once the holder ends")
         .expect("a log stands");
 }
+
+/// Runs in a child of [`a_reservation_on_a_standard_descriptor_moves_above_it`] alone, and returns at
+/// once in any other run: with descriptor 0 closed, a plain open lands on 0, and the reservation that
+/// opens next keeps its lock at 3 or above, where a child whose standard input is redirected to a file
+/// opened before the close holds it.
+#[test]
+fn low_descriptor_probe() {
+    let Some(directory) = std::env::var_os("KESTRIKE_TOOLS_LOW_FD_PROBE") else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    let null = fs::File::open("/dev/null").expect("the null device opens");
+    // SAFETY: this probe runs in a child test executable of its own, started with `--exact` on one test
+    // thread, and nothing in it reads standard input or owns descriptor 0, so closing 0 leaves no value
+    // of the process with a closed or reused descriptor.
+    assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+    let control = fs::File::open(directory.join("control")).expect("the control opens");
+    assert_eq!(control.as_raw_fd(), libc::STDIN_FILENO);
+    drop(control);
+    let reservation = reserve_host(&directory)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    let fd = reservation.file.as_raw_fd();
+    assert!(fd > libc::STDERR_FILENO, "the reservation stands at {fd}");
+    assert!(cloexec("self", fd));
+    let mut command = sleeper();
+    command.stdin(Stdio::from(null));
+    let child = Reaped(
+        reservation
+            .spawn_holding(command)
+            .expect("the child starts"),
+    );
+    let pid = child.0.id();
+    let target = |n: i32| {
+        fs::read_link(format!("/proc/{pid}/fd/{n}"))
+            .unwrap_or_else(|error| panic!("the child holds descriptor {n}: {error}"))
+    };
+    assert_eq!(target(libc::STDIN_FILENO), Path::new("/dev/null"));
+    assert_eq!(target(fd), directory.join("fis.lock"));
+    drop(reservation);
+    assert!(refused(&directory));
+    drop(child);
+    assert!(taken_soon(&directory).is_some());
+    fs::write(directory.join("ran"), "").expect("the probe records its run");
+}
+
+/// A reservation whose open lands on a standard descriptor moves to a duplicate above 2, so the child's
+/// standard-stream setup leaves it in place and the child holds the host: a child test executable
+/// closes descriptor 0, shows a plain open takes it, and reserves and hands the reservation on.
+#[test]
+fn a_reservation_on_a_standard_descriptor_moves_above_it() {
+    let scratch = Scratch::new("reserve-low-fd");
+    fs::write(scratch.0.join("control"), "").expect("the control is made");
+    let status = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([
+            "--exact",
+            "hardware_host::reservation::tests::low_descriptor_probe",
+            "--test-threads=1",
+            "-q",
+        ])
+        .env("KESTRIKE_TOOLS_LOW_FD_PROBE", &scratch.0)
+        .stdout(Stdio::null())
+        .status()
+        .expect("the child starts");
+    assert!(status.success());
+    assert!(scratch.0.join("ran").exists());
+}
+
+/// `fis.lock` opens by its pure spelling: a directory spelled with enough `/.` components that the raw
+/// path passes `PATH_MAX` reserves the host, which a second holder through the plain spelling is
+/// refused, while the raw spelling itself is too long to open.
+#[test]
+fn the_lock_opens_by_its_pure_spelling() {
+    let scratch = Scratch::new("reserve-pure");
+    let mut padded = scratch.0.clone().into_os_string();
+    for _ in 0..2100 {
+        padded.push("/.");
+    }
+    let padded = PathBuf::from(padded);
+    let raw = fs::File::open(padded.join("fis.lock")).expect_err("the raw path is too long");
+    assert_eq!(raw.raw_os_error(), Some(libc::ENAMETOOLONG));
+    let reservation = reserve_host(&padded)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    assert!(refused(&scratch.0));
+    drop(reservation);
+    assert!(taken_soon(&scratch.0).is_some());
+}
