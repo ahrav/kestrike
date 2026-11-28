@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::refusal::{
-    Error, Refusal, listed, lookup, member, openable, read_error, string, strings, texts,
+    Error, Refusal, listed, lookup, member, openable, read_error, string, strings, text, texts,
 };
 use crate::classes::{WORD, compiled, is_word};
 use crate::genmc::{bodies, normalized, read_source};
@@ -85,6 +85,50 @@ fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
     }
 }
 
+/// The first of two disjoint private-use ranges, each as long as the surrogate range, that stand for
+/// the surrogates in [`normalized_text`].
+const STAND_INS: [u32; 2] = [0xe000, 0xe800];
+
+/// The [`normalized`] form of a declared text, whose code points may include lone surrogates. A
+/// surrogate is neither white space nor a word character and opens no comment or literal, and a comment
+/// or a literal that holds one is replaced whole; a surrogate outside them stays in the result, which
+/// then equals no text of a source file.
+///
+/// The text is normalized twice, with each surrogate read as the private-use code point at its offset
+/// in one of the [`STAND_INS`] ranges; the rules read those code points as they read a surrogate. The
+/// two results differ exactly where a surrogate stays, and there the result takes the surrogate.
+fn normalized_text(text: &Text) -> Text {
+    if let Some(plain) = text.to_str() {
+        return Text::from(normalized(plain));
+    }
+    let through = |base: u32| {
+        let read: String = text
+            .code_points()
+            .filter_map(|code| {
+                char::from_u32(code).or_else(|| char::from_u32(base + code - 0xd800))
+            })
+            .collect();
+        normalized(&read)
+    };
+    let [one, other] = STAND_INS.map(through);
+    let restored = one.chars().zip(other.chars()).map(|(one, other)| {
+        if one == other {
+            u32::from(one)
+        } else {
+            u32::from(one) - STAND_INS[0] + 0xd800
+        }
+    });
+    Text::from_code_points(restored).expect("scalar values and surrogates are code points")
+}
+
+/// The bodies [`bodies`] finds in `text` for the normalized `header`; a header that holds a lone
+/// surrogate stands in no source text and has none.
+fn bodies_of(text: &str, header: &Text) -> Vec<String> {
+    header
+        .to_str()
+        .map_or_else(Vec::new, |header| bodies(text, header))
+}
+
 fn arguments(text: &str, start: usize) -> Option<Vec<String>> {
     let bytes = text.as_bytes();
     let mut depth = 0_usize;
@@ -144,8 +188,8 @@ fn strengths(
         let path = package_path(package, string(file, "a strength's file")?);
         let source = sources.normalized(&path)?;
         let implementation = member(strength, "impl")?;
-        let header = normalized(string(implementation, "a strength's impl")?);
-        let blocks = bodies(&source, &header);
+        let header = normalized_text(text(implementation, "a strength's impl")?);
+        let blocks = bodies_of(&source, &header);
         if blocks.len() != 1 {
             drift.push(format!(
                 "{} declares {} {} times",
@@ -220,18 +264,18 @@ fn locate(
     let id = str_of(member(entry, "id")?);
     let scope_value = member(site, "scope")?;
     let headers = texts(scope_value, "a site's scope")?;
-    let joined_headers = headers.join(" > ");
+    let joined_headers = Text::join(" > ", &headers);
     let where_ = if joined_headers.is_empty() {
-        "the file"
+        Text::from("the file")
     } else {
-        joined_headers.as_str()
+        joined_headers
     };
     let mut scopes = vec![sources.normalized(string(file, "a site's file")?)?];
     for header in &headers {
-        let header = normalized(header);
+        let header = normalized_text(header);
         scopes = scopes
             .iter()
-            .flat_map(|scope| bodies(scope, &header))
+            .flat_map(|scope| bodies_of(scope, &header))
             .collect();
     }
     if scopes.len() != 1 {
@@ -249,9 +293,9 @@ fn locate(
         Some(operands) if truthy(operands) => operands,
         _ => member(entry, "operands")?,
     };
-    let bound: Vec<String> = texts(operands, "a binding's operands")?
+    let bound: Vec<Text> = texts(operands, "a binding's operands")?
         .iter()
-        .map(|text| normalized(text))
+        .map(normalized_text)
         .collect();
     let found = calls(&scope, &call);
     if !count_is(found.len(), lookup(site, "among")?) {
@@ -284,7 +328,14 @@ fn locate(
         candidates.push((operands, orderings, constants, offset));
     }
     let matching: Vec<usize> = (0..candidates.len())
-        .filter(|&index| candidates[index].0 == bound)
+        .filter(|&index| {
+            let operands = &candidates[index].0;
+            operands.len() == bound.len()
+                && operands
+                    .iter()
+                    .zip(&bound)
+                    .all(|(operand, bound)| *bound == operand.as_str())
+        })
         .collect();
     if !count_is(matching.len(), lookup(site, "matching")?) {
         let found_operands = Value::Array(
@@ -296,7 +347,9 @@ fn locate(
         return Ok(Err(format!(
             "{id}: the {side} {call_text} operands are {}, bound {}",
             repr(&found_operands),
-            repr(&strings(&bound))
+            repr(&Value::Array(
+                bound.into_iter().map(Value::String).collect()
+            ))
         )));
     }
     let Some(&first) = matching.first() else {
@@ -361,12 +414,14 @@ fn anchor_drift(
                 }
                 vec![other.offset]
             } else {
-                let text = normalized(string(anchor, "an anchor")?);
-                found
-                    .scope
-                    .match_indices(text.as_str())
-                    .map(|(start, _)| start)
-                    .collect()
+                let text = normalized_text(text(anchor, "an anchor")?);
+                text.to_str().map_or_else(Vec::new, |text| {
+                    found
+                        .scope
+                        .match_indices(text)
+                        .map(|(start, _)| start)
+                        .collect()
+                })
             };
             if places.len() != 1 {
                 drift.push(format!(

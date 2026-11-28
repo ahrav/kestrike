@@ -442,3 +442,123 @@ fn the_repository_s_declaration_resolves_with_its_counts_as_written() {
         Vec::<String>::new()
     );
 }
+
+/// A lone surrogate in a scope header, an operand, a text anchor or a strength's `impl`, written in the
+/// declaration as the escape `\ud800`, is read as a code point of the text. One inside a comment of
+/// the field is removed with the comment and the binding resolves; one in a string literal is emptied
+/// with the literal; one that stays in the normalized text equals no text of a source, so the scope,
+/// the operand, the anchor or the `impl` is found 0 times and the binding drifts. A drift line writes a
+/// surrogate of a scope or an `impl` as `\ud800`, and Python's repr of an operand or an anchor writes
+/// the same six characters. U+FFFD and a private-use code point in a header are themselves and drift
+/// the same way.
+#[test]
+fn a_lone_surrogate_in_a_declared_text_is_a_code_point_that_no_source_holds() {
+    let scratch = planted();
+    let weakened = |scope: &str| {
+        let site = format!(r#""scope": [{scope}], "call": "cell.load""#);
+        production("weakened", "load", "[]", r#"["SeqCst"]"#, &site)
+    };
+    let store = |operands: &str, rest: &str| {
+        let site = format!(r#""scope": ["fn own_anchor"], "call": "cell.store"{rest}"#);
+        production("own-anchor", "store", operands, r#"["Release"]"#, &site)
+    };
+    let appears = |where_: &str| {
+        vec![format!(
+            "weakened: the production scope {where_} in src/p.rs/ appears 0 times"
+        )]
+    };
+    let none = Vec::<String>::new;
+    #[rustfmt::skip]
+    let rows: Vec<(&str, String, Vec<String>)> = vec![
+        ("a scope header", weakened(r#""fn weakened""#), none()),
+        ("a scope header, in a block comment", weakened(r#""fn weakened /*\ud800*/""#), none()),
+        ("a scope header, in a line comment", weakened(r#""fn weakened //\ud800""#), none()),
+        ("a scope header, in a string literal", weakened(r#""fn weakened", "\"\ud800\"""#),
+         appears(r#"fn weakened > "\ud800""#)),
+        ("a scope header, bare", weakened(r#""fn weakened\ud800""#), appears(r"fn weakened\ud800")),
+        ("a scope header, bare between spaces", weakened(r#""fn weakened \ud800 ""#), appears(r"fn weakened \ud800 ")),
+        ("a scope header, a low surrogate at its start", weakened(r#""\udfff fn weakened""#), appears(r"\udfff fn weakened")),
+        ("a second scope header that is the surrogate", weakened(r#""fn weakened", "\ud800""#), appears(r"fn weakened > \ud800")),
+        ("a scope header, U+FFFD", weakened(r#""fn weakened\ufffd""#), appears("fn weakened\u{fffd}")),
+        ("a scope header, U+E000", weakened(r#""fn weakened\ue000""#), appears("fn weakened\u{e000}")),
+        ("an operand", store(r#"["v"]"#, ""), none()),
+        ("an operand, in a comment", store(r#"["v /*\ud800*/"]"#, ""), none()),
+        ("an operand, bare", store(r#"["v\ud800"]"#, ""),
+         vec![r"own-anchor: the production cell.store operands are [['v']], bound ['v\ud800']".to_owned()]),
+        ("the site's own operand, bare before a space", store(r#"["v"]"#, r#", "operands": ["\ud800 v"]"#),
+         vec![r"own-anchor: the production cell.store operands are [['v']], bound ['\ud800v']".to_owned()]),
+        ("a second operand that is a comment", store(r#"["v", "/*\ud800*/"]"#, ""),
+         vec!["own-anchor: the production cell.store operands are [['v']], bound ['v', '']".to_owned()]),
+        ("a text anchor", store(r#"["v"]"#, r#", "before": ["Ordering::Release"]"#), none()),
+        ("a text anchor, in a comment", store(r#"["v"]"#, r#", "before": ["Ordering::Release /*\ud800*/"]"#), none()),
+        ("a text anchor, bare", store(r#"["v"]"#, r#", "before": ["Ordering::Release\ud800"]"#),
+         vec![r"own-anchor: the production anchor 'Ordering::Release\ud800' appears 0 times in its scope".to_owned()]),
+        ("an after anchor that is the surrogate", store(r#"["v"]"#, r#", "after": ["\ud800"]"#),
+         vec![r"own-anchor: the production anchor '\ud800' appears 0 times in its scope".to_owned()]),
+        ("a text anchor that is a comment", store(r#"["v"]"#, r#", "before": ["/*\ud800*/"]"#),
+         vec![r"own-anchor: the production anchor '/*\ud800*/' appears 35 times in its scope".to_owned()]),
+    ];
+    for (row, binding, wanted) in rows {
+        assert_eq!(drift_of(&scratch.0, &binding, false), wanted, "{row}");
+    }
+    let kernel = r#"{"id": "strength", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+        "kernel": {"file": "src/k.rs", "scope": ["fn read"], "call": "CELL.load"}}"#;
+    let strength = |implementation: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": [], "bindings": [{kernel}],
+                "strengths": [{{"file": "src/k.rs", "impl": {implementation}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the sources read")
+    };
+    assert_eq!(strength(r#""impl ModelStrength for Sequential""#), none());
+    assert_eq!(
+        strength(r#""impl ModelStrength /*\ud800*/ for Sequential""#),
+        none()
+    );
+    assert_eq!(
+        strength(r#""impl ModelStrength for Sequential\ud800""#),
+        [
+            r"src/k.rs declares impl ModelStrength for Sequential\ud800 0 times",
+            "strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines"
+        ]
+    );
+    for binding in [
+        weakened("7"),
+        store("[7]", ""),
+        store(r#"["v"]"#, r#", "before": [7]"#),
+    ] {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/p.rs/"], "strengths": [], "bindings": [{binding}]}}"#
+        ))
+        .expect("JSON");
+        let found = transcription_drift(&declared, &scratch.0);
+        assert!(matches!(found, Err(Error::Type(_))), "{binding}: {found:?}");
+    }
+}
+
+/// The normalized form of a text with lone surrogates keeps each surrogate that stands outside a
+/// comment and a literal as itself, beside a private-use code point of either range that stands in for
+/// surrogates, and removes the white space around it as around any code point that is no word
+/// character.
+#[test]
+fn a_text_normalizes_with_its_surrogates_as_code_points() {
+    use crate::json::Text;
+    let text = |codes: &[u32]| Text::from_code_points(codes.iter().copied()).expect("code points");
+    let spelled = |text: &str| -> Vec<u32> { text.chars().map(u32::from).collect() };
+    let normalized = |codes: Vec<u32>| -> Vec<u32> {
+        super::normalized_text(&text(&codes))
+            .code_points()
+            .collect()
+    };
+    assert_eq!(normalized(spelled("fn  f ( x )")), spelled("fn f(x)"));
+    let mut mixed = spelled("a ");
+    mixed.extend([0xd800, 0xe000, 0xe800, 0xdfff]);
+    mixed.extend(spelled(" b /* "));
+    mixed.push(0xdc00);
+    mixed.extend(spelled(" */ c"));
+    let mut wanted = spelled("a");
+    wanted.extend([0xd800, 0xe000, 0xe800, 0xdfff]);
+    wanted.extend(spelled("b c"));
+    assert_eq!(normalized(mixed), wanted);
+}

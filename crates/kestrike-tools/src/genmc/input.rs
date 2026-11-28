@@ -91,6 +91,18 @@ pub fn string<'v>(value: &'v Value, what: &str) -> Result<&'v str, Error> {
     }
 }
 
+/// The text of the string `value`, with every lone surrogate it holds; `what` names it in an error.
+///
+/// # Errors
+///
+/// `text` returns [`Error::Type`] for non-string values.
+pub(crate) fn text<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> {
+    match value {
+        Value::String(text) => Ok(text),
+        _ => Err(Error::Type(format!("{what} is no string"))),
+    }
+}
+
 /// A path that holds a NUL byte names no file, and a read of one is [`Error::Value`] with the text
 /// `embedded null byte`.
 ///
@@ -115,17 +127,16 @@ pub(crate) fn listed<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]
     crate::python::iterated(value).ok_or_else(|| Error::Type(format!("{what} is not iterable")))
 }
 
-/// The strings of the members [`listed`] gives for `value`, which `what` names in an error: an array's
-/// elements, an object's keys or a text's code points.
+/// The texts of the members [`listed`] gives for `value`, which `what` names in an error: an array's
+/// elements, an object's keys or a text's code points, each with every lone surrogate it holds.
 ///
 /// # Errors
 ///
-/// `texts` returns [`Error::Type`] for a number, a boolean or null, and for a member that is no string
-/// or holds a lone surrogate.
-pub(crate) fn texts(value: &Value, what: &str) -> Result<Vec<String>, Error> {
+/// `texts` returns [`Error::Type`] for a number, a boolean or null, and for a member that is no string.
+pub(crate) fn texts(value: &Value, what: &str) -> Result<Vec<Text>, Error> {
     listed(value, what)?
         .iter()
-        .map(|item| string(item, what).map(str::to_owned))
+        .map(|item| text(item, what).cloned())
         .collect()
 }
 
