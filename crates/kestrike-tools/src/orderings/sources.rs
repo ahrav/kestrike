@@ -464,7 +464,7 @@ pub fn diagnostics(text: &str) -> Vec<String> {
 /// 0 for `panic!`, `unreachable!` and `expect` (Rust standard library, the macros' and
 /// `Option::expect`'s documentation).
 fn message_commas(name: &str) -> usize {
-    match name.trim_end_matches(|c: char| c == '!' || c.is_whitespace()) {
+    match name.trim_end_matches(|c: char| c == '!' || is_space(u32::from(c))) {
         "assert" | "debug_assert" => 1,
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
         _ => 0,

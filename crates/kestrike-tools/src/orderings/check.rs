@@ -732,8 +732,11 @@ fn check_references(
         let (call, scope) = (field("call"), field("scope"));
         let bound = matches!(field("file"), Some(Value::String(file)) if file == row.path);
         let headers = all_strings(scope);
-        let called = matches!(call, Some(Value::String(call))
-            if normal_forms(call).iter().all(|form| !form.is_empty()));
+        let forms = match call {
+            Some(Value::String(call)) => Some((call, normal_forms(call)))
+                .filter(|(_, forms)| forms.iter().all(|form| !form.is_empty())),
+            _ => None,
+        };
         if !bound {
             refusals.refuse(
                 "reference",
@@ -745,20 +748,10 @@ fn check_references(
                     row.path
                 ),
             );
-        } else if !(called && headers) {
-            refusals.refuse(
-                "reference",
-                text!(
-                    name,
-                    ": binding ",
-                    binding.repr(),
-                    " holds no call or scope"
-                ),
-            );
-        } else if let Some(Value::String(call)) = call {
+        } else if let Some((call, forms)) = forms.filter(|_| headers) {
             let held = normal_forms(row.find)
                 .iter()
-                .zip(normal_forms(call))
+                .zip(forms)
                 .all(|(find, call)| find.contains(&call));
             if !held {
                 refusals.refuse(
@@ -773,6 +766,16 @@ fn check_references(
                     ),
                 );
             }
+        } else {
+            refusals.refuse(
+                "reference",
+                text!(
+                    name,
+                    ": binding ",
+                    binding.repr(),
+                    " holds no call or scope"
+                ),
+            );
         }
     }
     let entries: Option<Vec<&Object>> = match row.object.get("twin") {
@@ -1114,11 +1117,10 @@ fn kernel_walk(
             included.insert(resolve(&directory.join(no_nul(target)?))?);
         }
     }
-    for path in included {
-        if !listed.contains(&path) {
-            listed.push(path);
-        }
+    for path in &listed {
+        included.remove(path);
     }
+    listed.extend(included);
     Ok(listed)
 }
 
@@ -1151,10 +1153,14 @@ pub fn check(
         match status(path) {
             Ok(Some(found)) if found.is_dir() => {}
             Ok(_) => {
-                return failed(
+                let mut report = Object::new();
+                let error = text!(
                     "unreadable kernel package: ",
-                    &format!("{declared} names no directory"),
+                    declared,
+                    " names no directory"
                 );
+                report.insert("error", Value::String(error));
+                return (Value::Object(report), 2);
             }
             Err(error) => return failed("unreadable kernel package: ", &error.to_string()),
         }

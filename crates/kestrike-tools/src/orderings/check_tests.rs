@@ -4173,21 +4173,41 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             vec![planted_row(&fields)],
         )
     };
-    refused(
+    let report = refused(
         planted(""),
         "step",
         "planted: its replace is not its find after one fence step",
     );
+    assert_eq!(
+        messages_of(&report, "step"),
+        ["planted: its replace is not its find after one fence step"]
+    );
     accepted(planted("return "));
     let fence = "::std::sync::atomic::fence(Ordering::SeqCst);";
+    let keywords = "as break const continue else enum extern false fn for if impl in let loop match \
+                    mod move mut pub ref return static struct trait true type unsafe use where while \
+                    async await dyn abstract become box do final macro override priv typeof unsized \
+                    virtual yield try gen";
+    assert_eq!(keywords.split(' ').count(), 48);
+    for word in keywords.split(' ').chain(["#return"]) {
+        let text = format!("fn extra() {{\n    {word} {fence}\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (vec![(2, fence.to_owned(), "fence")], Vec::new()),
+            "{word}"
+        );
+    }
+    let far = " ".repeat(173);
     for (word, site) in [
-        ("gen ", fence.to_owned()),
         ("crate ", format!("crate {fence}")),
         ("self ", format!("self {fence}")),
         ("super ", format!("super {fence}")),
         ("Self ", format!("Self {fence}")),
         ("union ", format!("union {fence}")),
         ("r#return ", format!("return {fence}")),
+        (&format!("r#return{far}"), format!("return{far}{fence}")),
+        (&format!("xreturn{far}"), format!("return{far}{fence}")),
+        (&format!("return{far}"), fence.to_owned()),
     ] {
         let text = format!("fn extra() {{\n    {word}{fence}\n}}\n");
         assert_eq!(
@@ -4196,8 +4216,8 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             "{word}"
         );
     }
-    for (gap, line) in [("", 2), ("\n", 3)] {
-        let text = format!("fn extra() {{\n    return{gap}{fence}\n}}\n");
+    for (gap, line) in [("return", 2), ("return\n", 3), ("$return ", 2)] {
+        let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
         let (sites, defects) = read_sites(FILL, &text);
         assert_eq!(
             (sites.iter().map(|site| site.2).collect::<Vec<_>>(), defects),
@@ -4227,13 +4247,25 @@ fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
             vec![planted_row(&fields)],
         )
     };
-    refused(
+    let report = refused(
         planted("std::sync::atomic::r#"),
         "step",
         "planted: its replace is not its find after one fence step",
     );
+    assert_eq!(
+        messages_of(&report, "step"),
+        ["planted: its replace is not its find after one fence step"]
+    );
     accepted(planted(""));
     for (call, site) in [
+        (
+            "std::sync::atomic::\u{200e}r#fence(Ordering::SeqCst);",
+            "std::sync::atomic::\u{200e}r#fence(Ordering::SeqCst);",
+        ),
+        (
+            "std::sync::atomic::\u{200f} r#fence(Ordering::SeqCst);",
+            "std::sync::atomic::\u{200f} r#fence(Ordering::SeqCst);",
+        ),
         (
             "std::sync::atomic:: r#fence(Ordering::SeqCst);",
             "std::sync::atomic:: r#fence(Ordering::SeqCst);",
@@ -4324,6 +4356,9 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "Ordering::Release,\n    ",
         "Ordering::Release, /* v */ ",
         "Ordering::Release,\u{85}",
+        "Ordering::Release.keep::<u8, u16>()",
+        "Ordering::Release.keep::<Vec<u8>, fn(u8) -> u8>(),",
+        "Ordering::Release, #[cfg(test)] \"probe\"",
     ] {
         let text = format!("fn f(x: &A, v: u64) {{\n    x.store(v, {last});\n}}\n");
         assert_eq!(
@@ -4335,20 +4370,31 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             "{last:?}"
         );
     }
-    for later in ["(v)", "()", "\"\"", "r#\"a\"#", "b'a'", "v,"] {
-        let text =
-            format!("fn f(x: &A, v: u64) {{\n    x.store(Ordering::Release, {later});\n}}\n");
-        assert_eq!(
-            read_sites(FILL, &text),
-            (
-                Vec::new(),
-                vec![format!(
-                    "{FILL}:2: Ordering::Release before the last argument of store hides its site \
-                     from the matcher"
-                )]
-            ),
-            "{later}"
-        );
+    for later in [
+        "(v)",
+        "()",
+        "\"\"",
+        "r#\"a\"#",
+        "b'a'",
+        "'a'",
+        "v,",
+        "\u{a0}",
+        "\"probe\"",
+    ] {
+        for first in ["Ordering::Release", "Ordering::Release.keep::<u8, u16>()"] {
+            let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, {later});\n}}\n");
+            assert_eq!(
+                read_sites(FILL, &text),
+                (
+                    Vec::new(),
+                    vec![format!(
+                        "{FILL}:2: Ordering::Release before the last argument of store hides its \
+                         site from the matcher"
+                    )]
+                ),
+                "{first}, {later}"
+            );
+        }
     }
     let swapped = "fn f(x: &A) {\n    x.swap(Ordering::AcqRel as u64, Ordering::Relaxed);\n}\n";
     assert_eq!(
@@ -4369,6 +4415,12 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
     for (call, op) in [
         ("record.fetch_add(S::RELOAD, 1);", "unread"),
         ("record.fetch_add(1, S::RELOAD);", "rmw"),
+        ("record.fetch_add(1, S::RELOAD.keep::<u8, u16>());", "rmw"),
+        (
+            "record.fetch_add(1, S::RELOAD, #[cfg(test)] \"probe\");",
+            "rmw",
+        ),
+        ("record.fetch_add(1, S::RELOAD, \"probe\");", "unread"),
     ] {
         let expected = vec![(2, "Ordering::SeqCst".to_owned(), op)];
         assert_eq!(
@@ -4411,7 +4463,7 @@ fn a_survivor_whose_passed_entry_holds_a_failure_is_refused() {
     let message = format!(
         "{id}: its survives disposition lacks a field, holds an empty one or has the wrong shape"
     );
-    for failure in ["7", "null"] {
+    for failure in ["7", "null", "\"planted\""] {
         let report = refused(planted(Some(failure)), "disposition", &message);
         assert_eq!(
             messages_of(&report, "disposition"),
@@ -4440,10 +4492,14 @@ fn a_binding_whose_call_is_a_comment_is_refused() {
         });
         vec![(super::GENMC, text(declared))]
     };
-    refused(
+    let report = refused(
         planted(|_| "/* */".to_owned()),
         "reference",
         "row-detach: binding 'join-detach-release' holds no call or scope",
+    );
+    assert_eq!(
+        messages_of(&report, "reference"),
+        ["row-detach: binding 'join-detach-release' holds no call or scope"]
     );
     accepted(planted(|committed| format!("{committed} /* */")));
 }
@@ -4505,6 +4561,15 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
         ["planted-inner: fn extra resolves to 1 bodies, or its body lacks the find"]
     );
     accepted(scoped("fn other"));
+    let header = "(record: &W) {\n    probe::note(Primitive::Store);\n    record.store(INACTIVE, ";
+    let reaching = with_catalog(|catalog| {
+        let planted = row(catalog, "grace-unpin");
+        planted.insert("find", string(&format!("{header}Ordering::Release);")));
+        planted.insert("replace", string(&format!("{header}Ordering::Relaxed);")));
+    });
+    let lacking = "grace-unpin: fn unpin resolves to 1 bodies, or its body lacks the find";
+    let report = refused(reaching, "enclosing item", lacking);
+    assert_eq!(messages_of(&report, "enclosing item"), [lacking]);
 }
 
 /// A package whose path names no directory, whether missing, a file or a dangling link, stops the check
@@ -4521,19 +4586,25 @@ fn a_package_that_names_no_directory_is_unreadable() {
     std::os::unix::fs::symlink("empty", root.join("linked")).expect("the link is made");
     let planted = |package: &str| {
         let mut declared = value(&committed(super::GENMC));
-        object(&mut declared).insert("package", string(package));
+        object(&mut declared).insert("package", value(&format!("\"{package}\"")));
         vec![
             (CATALOG, text(r#"{"files": [], "rows": []}"#.to_owned())),
             (super::GENMC, text(json::dump(&declared))),
         ]
     };
-    for package in ["missing", "file", "dangling"] {
+    for package in [
+        "missing",
+        "file",
+        "dangling",
+        "missing\\udcff",
+        "missing\\\\udcff",
+    ] {
         let (report, code) = checked_at(&root, planted(package), EXTERNAL);
         let mut expected = Object::new();
         expected.insert(
             "error",
-            string(&format!(
-                "unreadable kernel package: {package} names no directory"
+            value(&format!(
+                "\"unreadable kernel package: {package} names no directory\""
             )),
         );
         assert_eq!((code, report), (2, Value::Object(expected)), "{package}");
@@ -4586,15 +4657,23 @@ fn an_assertion_operand_is_no_message_literal() {
         (plants, line)
     };
     let failure = "planted operand";
-    refused(
+    let operand = "fill-observe: the failure 'planted operand' is no message literal of a model \
+                   source of its tests";
+    for assertion in [
+        "assert!(state == \"planted operand\", \"planted message\");",
+        "assert!\u{1f}(state == \"planted operand\", \"planted message\");",
+        "assert!((state.len() | 1) == \"planted operand\".len());",
+        "assert!((state.len() < 1) == \"planted operand\".is_empty());",
+    ] {
+        let report = refused(planted(assertion, failure).0, "reference", operand);
+        assert_eq!(messages_of(&report, "reference"), [operand], "{assertion}");
+    }
+    accepted(
         planted(
-            "assert!(state == \"planted operand\", \"planted message\");",
+            "assert!\u{1f}(state == \"planted message\", \"planted operand\");",
             failure,
         )
         .0,
-        "reference",
-        "fill-observe: the failure 'planted operand' is no message literal of a model source of its \
-         tests",
     );
     accepted(
         planted(
@@ -4639,17 +4718,31 @@ fn an_empty_scope_header_resolves_to_no_body() {
             row(catalog, "grace-unpin").insert("scope", scope);
         })
     };
-    refused(
-        planted(r#"["fn unpin", "", ""]"#),
-        "enclosing item",
-        "grace-unpin: fn unpin >  >  resolves to 0 bodies, or its body lacks the find",
-    );
-    refused(
-        planted(r#"["fn unpin", " /* */"]"#),
-        "enclosing item",
-        "grace-unpin: fn unpin >  /* */ resolves to 0 bodies, or its body lacks the find",
-    );
+    for (scope, message) in [
+        (
+            r#"["fn unpin", "", ""]"#,
+            "grace-unpin: fn unpin >  >  resolves to 0 bodies, or its body lacks the find",
+        ),
+        (
+            r#"["fn unpin", " /* */"]"#,
+            "grace-unpin: fn unpin >  /* */ resolves to 0 bodies, or its body lacks the find",
+        ),
+    ] {
+        let report = refused(planted(scope), "enclosing item", message);
+        assert_eq!(messages_of(&report, "enclosing item"), [message], "{scope}");
+    }
     accepted(planted(r#"["fn unpin"]"#));
+    let bound = |scope: &'static str| {
+        let declared = detach_production(move |entry| match entry.get_mut("production") {
+            Some(Value::Object(production)) => {
+                production.insert("scope", value(scope));
+            }
+            _ => panic!("the binding has a production entry"),
+        });
+        vec![(super::GENMC, text(declared))]
+    };
+    accepted(bound("[]"));
+    refused(bound(r#"["/* */"]"#), "enclosing item", "row-detach: ");
     sentence(
         planted(r#"["", "fn unpin"]"#),
         "enclosing item",
@@ -4663,17 +4756,18 @@ fn an_empty_scope_header_resolves_to_no_body() {
 #[test]
 fn a_production_file_a_source_named_dot_rs_includes_and_files_lacks_is_refused() {
     let up = "../".repeat(Path::new(PACKAGE).join("src").iter().count());
-    let planted = |included: &str| {
-        let scratch = planted_package(&[], Some(""));
-        let include = format!("#[path = \"{up}{included}\"]\nmod s;\n");
-        fs::write(package_of(&scratch).join("src/.rs"), include).expect("the source is written");
-        scratch
-    };
-    let scratch = planted(SLOT);
-    let report = refused_at(&root_of(&scratch), vec![], "scope file", &lacks(SLOT));
+    let scratch = planted_package(&[], Some(""));
+    let include = format!("#[path = \"{up}{SLOT}\"]\nmod s;\n");
+    fs::write(package_of(&scratch).join("src/.rs"), include).expect("the source is written");
+    let slot = || (SLOT, text(String::new()));
+    let report = refused_at(&root_of(&scratch), vec![slot()], "scope file", &lacks(SLOT));
     assert_eq!(messages_of(&report, "scope file"), [lacks(SLOT)]);
-    let scratch = planted(FILL);
-    let (report, code) = checked_at(&root_of(&scratch), vec![], EXTERNAL);
+    let listed = catalog_with(|catalog| match object(catalog).get_mut("files") {
+        Some(Value::Array(files)) => files.push(string(SLOT)),
+        _ => panic!("the catalog lists files"),
+    });
+    let plants = vec![slot(), (CATALOG, text(listed))];
+    let (report, code) = checked_at(&root_of(&scratch), plants, EXTERNAL);
     assert_eq!(
         (code, member(&report, "refusals")),
         (0, &Value::Array(Vec::new())),

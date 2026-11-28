@@ -27,6 +27,7 @@ type DefectRow = (
 fn sites(scanned: &str) -> Vec<Site> {
     let view = View {
         source: scanned,
+        production: scanned,
         scanned,
     };
     ordered_sites(view, &fence_calls(view).found, "", &[]).0

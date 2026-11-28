@@ -1961,6 +1961,8 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     );
     for (source, message) in [
         ("debug_assert!(s == \"x\", \"m\");\n", "m"),
+        ("assert!\u{1f}(s == \"x\", \"m\");\n", "m"),
+        ("debug_assert_ne!(\"w\", \"x\", \"m\");\n", "m"),
         ("assert_ne!(s, \"x\", \"m\");\n", "m"),
         ("debug_assert_eq!(\"x\", s, \"m\", \"y\");\n", "m"),
         ("panic!(\"m\", \"x\");\n", "m"),

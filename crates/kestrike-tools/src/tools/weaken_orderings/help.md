@@ -95,7 +95,9 @@ named through its return type. A header that is empty once comments
 and white space are normalized names no item. The site must lie in
 the body at its own place, so a matching statement elsewhere in the
 text does not stand for it. A bound row's enclosing item is its
-binding's production scope, and its `find` holds the binding's call. The
+binding's production scope, and its `find` holds the binding's call. A
+bound row whose binding has an empty production scope list, or none,
+passes the enclosing-item check; its file and call are still checked. The
 binding guard of the GenMC judge holds that call to its scope.
 
 A loom test's model source is the module file its path reaches from

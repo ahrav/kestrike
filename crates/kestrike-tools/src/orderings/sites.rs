@@ -212,8 +212,9 @@ static FENCE_PATH: LazyLock<Regex> = LazyLock::new(|| {
 /// The first segment of a path and the `::` after it.
 static LEADING: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A({WORD}+){SPACE}*::")));
 
-/// `r#` before a fence name, with `::` before it.
-static RAW_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"::{SPACE}*r#\z")));
+/// `r#` before a fence name, with `::` before it and white space, as Rust's lexer reads it, between.
+static RAW_NAME: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"::(?:{SPACE}|[\x{{200e}}\x{{200f}}])*r#\z")));
 
 /// The strict and reserved keywords of the 2024 edition that are no path segment: all of them but
 /// `crate`, `self`, `super` and `Self` (Rust Reference, Keywords and Paths).
@@ -273,10 +274,12 @@ static CALL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*\(
 static PASSED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*\){SPACE}*;")));
 static ARM_TAIL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{SPACE}*;?{SPACE}*\z")));
 
-/// The scanned text of a file and the source whose code points measure its windows.
+/// The scanned text of a file, the source whose code points measure its windows, and the production
+/// text, which keeps each literal outside a test-only element. The three share byte offsets.
 #[derive(Clone, Copy)]
 struct View<'t> {
     source: &'t str,
+    production: &'t str,
     scanned: &'t str,
 }
 
@@ -375,59 +378,77 @@ fn single_ordering(name: &str) -> bool {
         || (name.starts_with("fetch_") && name != "fetch_update")
 }
 
-/// Whether `c` is white space as Rust's lexer reads it.
+/// Whether `c` is white space as Rust's lexer reads it (Rust Reference, Whitespace).
 fn is_rust_space(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\u{200e}' | '\u{200f}')
+    matches!(
+        c,
+        '\t' | '\n'
+            | '\u{b}'
+            | '\u{c}'
+            | '\r'
+            | ' '
+            | '\u{85}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
-/// Whether the argument at `offset` of a call's brackets is its last: no comma of the brackets' depth
-/// stands after it, unless white space and comments alone stand between that comma and the closing
-/// bracket. A string or char literal after the comma, which the scanned text blanks, is an argument.
+/// Whether the argument at `offset` of a call's brackets is its last: every comma of the brackets'
+/// depth after it is a trailing one, with white space and comments alone between it and the closing
+/// bracket. Commas inside a turbofish, `::<..>`, separate generic arguments. A string or char literal
+/// of the production text after the comma, which the scanned text blanks, is an argument.
 fn last_argument(view: View<'_>, offset: usize) -> bool {
-    let (mut depth, mut comma) = (0_usize, None);
-    let mut end = view.scanned.len();
-    for (index, c) in view.scanned[offset..].char_indices() {
+    let scanned = view.scanned;
+    let turbofish = |at: usize| {
+        scanned[..at]
+            .trim_end_matches(is_rust_space)
+            .ends_with("::")
+    };
+    let (mut depth, mut generic, mut comma) = (0_usize, 0_usize, None);
+    let mut end = scanned.len();
+    for (index, c) in scanned[offset..].char_indices() {
+        let at = offset + index;
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' if depth == 0 => {
-                end = offset + index;
+                end = at;
                 break;
             }
             ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 && comma.is_none() => comma = Some(offset + index + 1),
+            '<' if depth == 0 && (generic > 0 || turbofish(at)) => generic += 1,
+            '>' if depth == 0 && generic > 0 && !scanned[..at].ends_with('-') => generic -= 1,
+            ',' if depth == 0 && generic == 0 && comma.is_none() => comma = Some(at + 1),
             _ => {}
         }
     }
     let Some(after) = comma else {
         return true;
     };
-    view.scanned[after..end].chars().all(is_rust_space)
-        && !lexemes(&view.source[after..end])
+    scanned[after..end].chars().all(is_rust_space)
+        && !lexemes(&view.production[after..end])
             .iter()
             .any(|(kind, ..)| matches!(kind, Lexeme::String | Lexeme::Char))
 }
 
-/// The method of the call at whose argument `offset` an ordering is misplaced: the brackets of a call of
-/// a [`single_ordering`] method hold `offset` directly, before the last argument.
-fn misplaced(view: View<'_>, offset: usize) -> Option<&str> {
-    called(view, offset)
-        .map(|(_, name)| name)
-        .filter(|name| single_ordering(name) && !last_argument(view, offset))
-}
-
 /// The op of the call argument at `offset`, read from the atomic method whose argument it is. The one
-/// ordering of a [`single_ordering`] method is its last argument; an earlier argument is unread.
-fn call_op(view: View<'_>, offset: usize) -> Op {
+/// ordering of a [`single_ordering`] method is its last argument.
+///
+/// # Errors
+///
+/// `call_op` returns the method's name for an argument before the last of a [`single_ordering`] method.
+fn call_op<'t>(view: View<'t>, offset: usize) -> Result<Op, &'t str> {
     let scanned = view.scanned;
     let Some((index, name)) = called(view, offset) else {
-        return Op::Unread;
+        return Ok(Op::Unread);
     };
     if single_ordering(name) {
         return match name {
-            _ if !last_argument(view, offset) => Op::Unread,
-            "load" => Op::Load,
-            "store" => Op::Store,
-            _ => Op::Rmw,
+            _ if !last_argument(view, offset) => Err(name),
+            "load" => Ok(Op::Load),
+            "store" => Ok(Op::Store),
+            _ => Ok(Op::Rmw),
         };
     }
     let (mut depth, mut commas, mut generic) = (0_isize, 0_usize, false);
@@ -442,12 +463,12 @@ fn call_op(view: View<'_>, offset: usize) -> Op {
             _ => {}
         }
     }
-    match (name, generic, commas) {
+    Ok(match (name, generic, commas) {
         (_, true, _) => Op::Unread,
         ("compare_exchange" | "compare_exchange_weak", _, 2) | ("fetch_update", _, 0) => Op::Rmw,
         ("compare_exchange" | "compare_exchange_weak", _, 3) | ("fetch_update", _, 1) => Op::Load,
         _ => Op::Unread,
-    }
+    })
 }
 
 /// The hooks of [`HOOKS`] that `scanned` defines with at least one body, each body empty.
@@ -469,15 +490,17 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The span of the fence path at the end of `before`, as Python's `search` finds it with a `$` that
+/// The span of the fence path at the end of `scanned[window..end]`, as Python's `search` finds it with a `$` that
 /// matches at the end and before a final newline: the leftmost start, and at one start the match that
 /// runs to the end. White space alone, a line break included, may separate a leading word from a rooted
-/// path such as `::std::...`; where that word is one of [`KEYWORDS`], written without `r#`, the path
+/// path such as `::std::...`; where that word is one of [`KEYWORDS`], the path
 /// starts at the `::` after it: `return ::std::sync::atomic::fence(..)` gives a site that starts at
 /// `::std`. A path that ends before a final newline is counted back from the fence name by its length: a
 /// callee `<W>::x` on the line above `fence(` gives a site that starts at `W>` and a prefix that ends
-/// with `<`.
-fn fence_path(before: &str) -> (usize, usize) {
+/// with `<`. A word with `r#` or `$` directly before it in `scanned` is a raw identifier or a macro
+/// variable and stays a segment, as does the tail of a longer word that the window opens inside.
+fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
+    let before = &scanned[window..end];
     let span = |found: regex::Match<'_>| (found.start(), found.end());
     let full = FENCE_PATH
         .find(before)
@@ -491,8 +514,11 @@ fn fence_path(before: &str) -> (usize, usize) {
         _ => full,
     };
     let keyword = LEADING.captures(&before[start..end]).filter(|found| {
+        let prior = &scanned[..window + start];
         KEYWORDS.contains(&found.get(1).expect("LEADING has group 1").as_str())
-            && !before[..start].ends_with('#')
+            && !prior.ends_with("r#")
+            && !prior.ends_with('$')
+            && !prior.chars().next_back().is_some_and(is_word)
     });
     match keyword {
         Some(found) => (start + found.get_match().end() - "::".len(), end),
@@ -520,7 +546,9 @@ struct Fences {
 }
 
 fn fence_calls(view: View<'_>) -> Fences {
-    let View { source, scanned } = view;
+    let View {
+        source, scanned, ..
+    } = view;
     let mut fences = Fences {
         found: Vec::new(),
         stray: Vec::new(),
@@ -554,16 +582,14 @@ fn fence_calls(view: View<'_>) -> Fences {
             }
             continue;
         };
-        let name_start = if RAW_NAME.is_match(before) {
-            start - "r#".len()
-        } else {
-            start
-        };
-        let (path_start, path_end) = fence_path(&scanned[window..name_start]);
-        let path_points = source[window + path_start..window + path_end]
+        let path_end = RAW_NAME
+            .find(before)
+            .map_or(start, |raw| window + raw.start() + "::".len());
+        let (path_start, path_stop) = fence_path(scanned, window, path_end);
+        let path_points = source[window + path_start..window + path_stop]
             .chars()
             .count();
-        let site_start = back(source, name_start, path_points);
+        let site_start = back(source, path_end, path_points);
         let prefix = &scanned[window..site_start];
         if METHOD_DOT.is_match(prefix) {
             fences.stray.push((start, "a fence called as a method"));
@@ -710,7 +736,7 @@ fn named<'h>(
 type Misplaced<'t> = (usize, Strength, &'t str);
 
 /// Each site of the view in order of start, given its fence calls and the pins of the file at `path`,
-/// and each ordering outside a constant's initializer that is [`misplaced`], which is no site.
+/// with each ordering outside a constant's initializer for which [`call_op`] returns a method.
 fn ordered_sites<'t>(
     view: View<'t>,
     fences: &[Site],
@@ -740,7 +766,7 @@ fn ordered_sites<'t>(
                 let name = constant.get(1).expect("CONSTANT has group 1").as_str();
                 let ops: BTreeSet<Op> = named(&MENTION, scanned, name, |group| group.start())
                     .into_iter()
-                    .map(|mention| call_op(view, mention.start()))
+                    .map(|mention| call_op(view, mention.start()).unwrap_or(Op::Unread))
                     .collect();
                 match ops.len() {
                     0 => pins
@@ -751,13 +777,13 @@ fn ordered_sites<'t>(
                     _ => Op::Unread,
                 }
             }
-            None => {
-                if let Some(method) = misplaced(view, start) {
+            None => match call_op(view, start) {
+                Ok(op) => op,
+                Err(method) => {
                     hidden.push((start, strength, method));
                     continue;
                 }
-                call_op(view, start)
-            }
+            },
         };
         found.push(Site {
             start,
@@ -776,6 +802,7 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
     let analysis = analyzed(text);
     let view = View {
         source: text,
+        production: analysis.production(),
         scanned: analysis.scanned(),
     };
     let scanned = view.scanned;
