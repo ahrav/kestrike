@@ -93,7 +93,12 @@ A loom test's model source is the module file its path reaches from
 its parent's declaration, a `#[path]` one or a bare `mod name;`, read as
 the scope rule below reads declarations, and the last file reached
 declares the remaining module inline. A module that its parent declares
-more than once, inline or by two files, has no model source. A GenMC
+more than once, inline, by two files or by path attributes that reach two
+places, has no model source. A path attribute's target is followed from
+its module file's directory as the compiler opens it, each link before
+the `..` after it, and the module's children load beside that path. The
+model source is named as the compiler records it and a panic prints it:
+the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
 `<family>_kernel.rs`, the family being the leading lowercase letters of the
 case name; `check` and `run` find it by the same rule.
@@ -106,7 +111,8 @@ from the directory its module file's declarations load from: the crate's
 source directory for a root, `D` for `D/mod.rs`, `D` for the sibling
 `D.rs` that a bare `mod D;` loads, and its own directory for a file a path
 attribute loads. A `#[path = "..."]` on a `mod` item loads that path from
-the module file's own directory. Inside inline `mod` blocks both load from
+the module file's own directory, each link followed before the `..` after
+it. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
@@ -208,10 +214,12 @@ absolute, holds a `..` component or is a link out of the checkout; where
 an entry of that package, `crates/kestrike/src` or a directory above it, a
 source under it, a module file or a listed file is a link that leads
 outside the checkout, or stands too deep for its links to be inspected;
-and where a `#[path]` attribute names a target that is absolute or leaves
-the checkout, by its text or through a link before a `..`, and loads a
+and where a `#[path]` attribute names a target that is absolute, or
+whose path, each link followed before the `..` after it, leaves the
+checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
-test of a `kill` or an `unrun` entry. Build state under a `target`
+test of a `kill` or an `unrun` entry; each such attribute of a module
+declared more than once is held. Build state under a `target`
 component of the kernel package is set aside: it is neither read nor held
 to the checkout. The catalog and the three declarations are read where a
 link at their paths leads. A case name, under the declaration's `cases`

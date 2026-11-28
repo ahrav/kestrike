@@ -302,9 +302,10 @@ impl<'l> Runner<'l> {
         read_source(&self.copy, path)
     }
 
-    /// `model` is the repository path and the text of loom test `test`'s model source, as its first lookup
-    /// in this run found them, `None` where that lookup found none or `test` holds a lone surrogate. Each
-    /// module file is read where the lookup finds it under the copy.
+    /// `model` is the name and the text of loom test `test`'s model source, as its first lookup in this
+    /// run found them, `None` where that lookup found none or `test` holds a lone surrogate. The name is
+    /// the path the compiler records for the file, which a panic in it reports. Each module file is read
+    /// where the lookup finds it under the copy.
     ///
     /// # Errors
     ///
