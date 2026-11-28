@@ -70,8 +70,9 @@ pub(super) fn take(path: &Path, note: impl FnOnce() -> Result<(), u8>) -> Result
     Ok(Held { _file: file })
 }
 
-/// `O_NOFOLLOW` fails the open of a link, and `O_NONBLOCK` returns from the open of a FIFO at once, so
-/// `fstat` on the open descriptor decides whether the entry is a regular file.
+/// `O_NOFOLLOW` fails the open of a link, and `O_NONBLOCK` returns from the open of a FIFO at once.
+/// After a successful open, `fstat` on the descriptor decides the entry's kind, owner and mode.
+/// After a failed open, `open` returns [`Unheld::Refused`] if `lstat` identifies a nonregular entry; otherwise, it reports the original open error as [`Unheld::Fault`].
 fn open(path: &Path) -> Result<File, Unheld> {
     let fault = |error: &io::Error| Unheld::Fault(format!("{}: {error}", shown(path)));
     let opened = OpenOptions::new()
