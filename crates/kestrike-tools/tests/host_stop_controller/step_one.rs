@@ -4,15 +4,17 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
 
-use super::{COPY, Case, listing};
+use super::{COPY, Case, expect_child, listing, started_again};
 use crate::host_stop_support::step_one::{Change, Evidence, ROWS, Reader};
-use crate::host_stop_support::{gd2_mut, json, met, package, past_limit};
+use crate::host_stop_support::{Scratch, gd2_mut, json, met, package, past_limit};
 
 const CASE: &str =
     "host_stop_controller::step_one::each_refusal_of_step_1_sends_no_call_and_writes_nothing";
 /// The variable that names the parent case's scratch directory, where a re-started test executable
-/// writes its `passed` marker.
+/// finds the parent's token and writes its `passed` marker.
 const FROM: &str = "HOST_STOP_CONTROLLER_FROM";
+/// The start of the line the case prints once it has run its rows, ahead of their count.
+const RAN: &str = "the rows of step 1 that ran: ";
 
 /// Applies the row's change to `case`.
 fn plant(case: &mut Case, change: Change) {
@@ -63,14 +65,17 @@ fn from_inside(place: &std::path::Path) {
 /// sentence; every other row prints the part of its line the table names. An existing `injection`
 /// stays as it is, and a missing evidence directory stays missing. The row that names the evidence
 /// directory by an empty path runs in a process of its own, whose working directory is that
-/// directory.
+/// directory. That process is the one that finds the parent's token in the directory [`FROM`]
+/// names; a process in which the variable stands without the token runs every row. The case
+/// counts the rows it runs and prints the count.
 #[test]
 fn each_refusal_of_step_1_sends_no_call_and_writes_nothing() {
-    if let Some(place) = std::env::var_os(FROM) {
-        from_inside(std::path::Path::new(&place));
+    if let Some(place) = started_again(FROM) {
+        from_inside(&place);
         return;
     }
     assert_eq!(ROWS.len(), 48, "the self-test's rows");
+    let mut ran = 0;
     for row in ROWS {
         let mut case = Case::new("step-one");
         match row.change {
@@ -96,6 +101,7 @@ fn each_refusal_of_step_1_sends_no_call_and_writes_nothing() {
             }
             Change::Evidence(Evidence::EmptyPath) => {
                 let place = case.scratch.0.clone();
+                expect_child(&place);
                 let output = Command::new(std::env::current_exe().expect("the test executable"))
                     .args(["--exact", CASE, "--nocapture", "--test-threads", "1"])
                     .env_clear()
@@ -111,6 +117,7 @@ fn each_refusal_of_step_1_sends_no_call_and_writes_nothing() {
                 );
                 assert!(output.status.success(), "{shown}");
                 assert!(place.join("passed").exists(), "{shown}");
+                assert!(!shown.contains(RAN), "{shown}");
             }
             change => {
                 plant(&mut case, change);
@@ -135,5 +142,33 @@ fn each_refusal_of_step_1_sends_no_call_and_writes_nothing() {
                 }
             }
         }
+        ran += 1;
     }
+    assert_eq!(ran, 48, "each row ran");
+    println!("{RAN}{ran}");
+}
+
+/// Started with [`FROM`] naming an empty directory, which holds no token of a parent, the case
+/// above runs its 48 rows and writes nothing into that directory. The process the case itself
+/// starts for its one row finds the token, prints no count and leaves the `passed` marker.
+#[test]
+fn the_variable_without_the_parents_token_runs_every_row() {
+    let scratch = Scratch::new("step-one-variable");
+    let output = Command::new(std::env::current_exe().expect("the test executable"))
+        .args(["--exact", CASE, "--nocapture", "--test-threads", "1"])
+        .env_clear()
+        .env(FROM, &scratch.0)
+        .env("TMPDIR", std::env::temp_dir())
+        .output()
+        .expect("the test executable starts again");
+    let shown = format!(
+        "{}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    assert!(shown.contains(&format!("{RAN}48\n")), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
+    assert_eq!(listing(&scratch.0), Vec::<String>::new(), "{shown}");
 }

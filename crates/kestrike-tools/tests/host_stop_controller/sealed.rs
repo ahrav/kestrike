@@ -3,9 +3,12 @@
 //! exit, the judge's load of the copy or its refusal, and the fact the judge's verdict rests on:
 //! whether the restoration ends observation, or which marks stand.
 
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{Disk, Interrupted, LockError, Record, Signal, lock};
 use kestrike_tools::host_stop_controller::Halt;
@@ -21,8 +24,8 @@ use super::sealing::{
 };
 use super::steps::{Step, errno, links};
 use super::stop_run::time;
-use super::{CHILD, Case, child, killed_run, member, set};
-use crate::host_stop_support::{Scratch, TARGET, free_lock, remove, value};
+use super::{CHILD, Case, child, killed_run, member, set, started_again};
+use crate::host_stop_support::{Scratch, TARGET, free_lock, lock_within, remove, value};
 
 const SKEW: f64 = 5.0;
 
@@ -341,7 +344,7 @@ fn a_seal_before_the_window_ends_or_off_its_collections_is_refused() {
     case.plane.borrow_mut().t = end - 1.0;
     let start = case.plants.borrow().len();
     case.plant(Box::new(|state, step| {
-        if matches!(step, Step::TryLock | Step::Fsync(_)) {
+        if matches!(step, Step::TryLock(_) | Step::Fsync(_)) {
             state.t += 5.0;
         }
         None
@@ -778,7 +781,7 @@ fn a_seal_held_by_a_restore_is_refused_and_one_unwritten_or_left_standing_ends_w
     let root = case.restored_copy();
     case.advance_to(window_end().0 + 30.0);
     let injection = root.join("injection");
-    let held = lock(&Disk, &injection).expect("the lock is taken");
+    let held = free_lock(&injection);
     case.contended.set(true);
     case.assert_seal_refused(
         &root,
@@ -982,7 +985,7 @@ const EMPTY: &str =
 /// changes the working directory, so it runs in a process of its own.
 #[test]
 fn an_empty_evidence_path_seals_and_restores_nothing_in_the_working_directory() {
-    if std::env::var_os(CHILD).is_none() {
+    if started_again(CHILD).is_none() {
         let place = Scratch::new("seal-empty-child");
         let (status, shown) = child(EMPTY, &place.0, &[]);
         assert!(status.success(), "{shown}");
@@ -1250,7 +1253,7 @@ fn a_seal_refuses_an_injection_that_takes_no_unnamed_file_or_a_records_file() {
     let root = case.restored_copy();
     case.advance_to(window_end().0 + 30.0);
     let start = case.plants.borrow().len();
-    let held = lock(&Disk, &root.join("injection")).expect("the lock is taken");
+    let held = free_lock(&root.join("injection"));
     case.contended.set(true);
     case.fail_once(libc::EACCES, |step| matches!(step, Step::OpenUnnamed(_)));
     case.assert_seal_refused(
@@ -1553,30 +1556,66 @@ fn a_failed_lookup_of_the_seal_is_refused_before_any_read() {
 }
 
 /// A seal called on its own that refuses a standing seal leaves the record it was given unarmed
-/// and unheld, the lock free and the standing seal's bytes as they were.
+/// and unheld, the lock free and the standing seal's bytes as they were. In the arm `kept`, a
+/// duplicate of the descriptor the seal locks holds the seal's lock past the seal's return: the
+/// wait for the lock is refused as taken once its limit has passed, and the lock is free once the
+/// duplicate closes.
 #[test]
 fn a_seal_refused_on_its_own_leaves_its_record_unarmed_and_the_lock_free() {
     let mut case = Case::new("seal-direct-refused");
     let root = case.restored_copy();
     case.advance_to(window_end().0 + 30.0);
     assert_eq!(case.seal_at(&root), 0, "{}", case.output());
-    let seal = root.join("injection/collected.json");
+    let (injection, seal) = (
+        root.join("injection"),
+        root.join("injection/collected.json"),
+    );
     let first = fs::read(&seal).expect("the seal reads");
-    let mut record = Record::new(case.delivered);
-    let sealed = case.owned_on(&mut record, Vec::new(), |mut controller| {
-        controller.seal(root.as_os_str())
-    });
-    match sealed {
-        Err(Halt::Refused { sentence, .. }) => assert_eq!(
-            sentence.to_string(),
-            "injection/collected.json exists: the seal is written once"
-        ),
-        other => panic!("{other:?}"),
+    for arm in ["kept", "freed"] {
+        let duplicate = Rc::new(RefCell::new(None));
+        let start = case.plants.borrow().len();
+        if arm == "kept" {
+            let kept = Rc::clone(&duplicate);
+            case.plant(Box::new(move |_, step| {
+                if let Step::TryLock(directory) = step {
+                    let copy = directory.try_clone().expect("the descriptor is duplicated");
+                    *kept.borrow_mut() = Some(copy);
+                }
+                None
+            }));
+        }
+        let mut record = Record::new(case.delivered);
+        let sealed = case.owned_on(&mut record, Vec::new(), |mut controller| {
+            controller.seal(root.as_os_str())
+        });
+        match sealed {
+            Err(Halt::Refused { sentence, .. }) => assert_eq!(
+                sentence.to_string(),
+                "injection/collected.json exists: the seal is written once",
+                "{arm}"
+            ),
+            other => panic!("{arm}: {other:?}"),
+        }
+        assert!(!record.is_armed() && !record.is_held(), "{arm}");
+        assert_eq!(record.pending(), None, "{arm}");
+        if arm == "kept" {
+            let (limit, waited) = (Duration::from_millis(50), Instant::now());
+            let refused = lock_within(&Disk, &injection, limit);
+            assert!(waited.elapsed() >= limit, "{:?}", waited.elapsed());
+            match refused {
+                Err(LockError::Taken(error)) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK));
+                }
+                other => panic!("{other:?}"),
+            }
+            let copy = duplicate.borrow_mut().take();
+            assert!(copy.is_some(), "the seal reached its lock");
+            drop(copy);
+            case.plants.borrow_mut().truncate(start);
+        }
+        drop(free_lock(&injection));
+        assert_eq!(fs::read(&seal).expect("the seal reads"), first, "{arm}");
     }
-    assert!(!record.is_armed() && !record.is_held());
-    assert_eq!(record.pending(), None);
-    assert!(!taken_now(&root.join("injection")));
-    assert_eq!(fs::read(&seal).expect("the seal reads"), first);
 }
 
 /// A `package.json` past a lowered file limit is refused by its size before any other file is

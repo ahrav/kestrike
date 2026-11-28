@@ -28,6 +28,7 @@ mod started;
 mod step_one;
 mod steps;
 mod stop_run;
+mod token;
 mod window;
 
 use std::cell::{Cell, RefCell};
@@ -49,6 +50,7 @@ use crate::host_stop_support::{
 };
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
 use steps::{Plant, Plants, Step, Steps};
+pub(crate) use token::{expect_child, started_again};
 
 /// The name under which the evidence directory holds the operator's copy of the package.
 const COPY: &str = "package.json";
@@ -668,12 +670,12 @@ impl Case {
 pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::process::ExitStatusExt;
-    if let Some(place) = std::env::var_os(CHILD) {
+    if let Some(place) = started_again(CHILD) {
         let mut case = Case::new(label);
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(Path::new(&place).join("evidence"))
+            .open(place.join("evidence"))
             .and_then(|mut named| named.write_all(case.evidence.as_os_str().as_bytes()))
             .expect("the child names its evidence directory");
         case.faulted(
@@ -700,17 +702,19 @@ pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
     (place, evidence)
 }
 
-/// The variable that tells a test executable started again by [`child`] to run its case's body.
+/// The variable that names to a test executable started again by [`child`] the directory that
+/// holds its token, by which [`started_again`] recognizes it.
 pub(crate) const CHILD: &str = "HOST_STOP_CONTROLLER_CHILD";
 
 /// Runs the case `name` of this module again in a process of its own, with an environment that
 /// holds [`CHILD`] set to `place`, `TMPDIR` and `extra` alone, and returns its exit status and its
-/// output.
+/// output. It creates in `place` the token by which the started process recognizes itself.
 pub(crate) fn child(
     name: &str,
     place: &Path,
     extra: &[(&str, &str)],
 ) -> (std::process::ExitStatus, String) {
+    expect_child(place);
     let case = format!("host_stop_controller::{name}");
     let output = std::process::Command::new(std::env::current_exe().expect("the test executable"))
         .args(["--exact", &case, "--nocapture", "--test-threads", "1"])

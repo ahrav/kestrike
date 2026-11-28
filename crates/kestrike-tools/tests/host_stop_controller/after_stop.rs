@@ -14,7 +14,9 @@ use kestrike_tools::json::Value;
 use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, State};
 use super::steps::{Step, errno, links};
 use super::stop_run::{int, operator_seconds, time};
-use super::{CHILD, COPY, Case, child, guardrails, killed_run, listing, set, tail, text_of};
+use super::{
+    CHILD, COPY, Case, child, guardrails, killed_run, listing, set, started_again, tail, text_of,
+};
 use crate::host_stop_support::{START, Scratch, TARGET, free_lock};
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
@@ -427,7 +429,7 @@ const IGNORED: &str = "after_stop::an_ignored_hangup_stays_ignored";
 /// process of its own, since it sets that process's dispositions.
 #[test]
 fn an_ignored_hangup_stays_ignored() {
-    if std::env::var_os(CHILD).is_some() {
+    if started_again(CHILD).is_some() {
         let mut case = Case::new("ignored");
         ignore_hangup_and_install(&case);
         case.faulted(
@@ -466,7 +468,7 @@ fn signalled_before(case: &mut Case, signal: Signal) -> u8 {
 #[test]
 fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_the_run_the_same_way()
  {
-    if std::env::var_os(CHILD).is_some() {
+    if started_again(CHILD).is_some() {
         let mut case = Case::new("read-ignored");
         ignore_hangup_and_install(&case);
         hang_up();

@@ -31,7 +31,8 @@ pub(crate) enum Step<'p> {
     Read(PathBuf),
     Link(&'p OsStr),
     Unlink(&'p OsStr),
-    TryLock,
+    /// The `flock` of the directory open on this file, before the lock is attempted.
+    TryLock(&'p File),
     Lstat(&'p Path),
     Exists(&'p Path),
     Mkdir(&'p Path),
@@ -120,7 +121,7 @@ impl Files for Steps {
     /// between its fork and its exec is taken again for up to [`LOCK_WAIT`], unless the case
     /// holds the lock on purpose.
     fn try_lock(&self, directory: &File) -> io::Result<()> {
-        self.enter(&Step::TryLock)?;
+        self.enter(&Step::TryLock(directory))?;
         let until = Instant::now() + LOCK_WAIT;
         loop {
             match Disk.try_lock(directory) {
