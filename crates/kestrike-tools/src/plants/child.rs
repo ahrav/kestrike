@@ -34,7 +34,9 @@ use crate::text::{Text, newlines, text};
 /// The program the run starts for the head's helper and for the question to it.
 pub(crate) const PYTHON: &str = "python3";
 
-/// The question to the staged helper. Its arguments are the helper's path, the descriptor of the helper's
+/// The question to the staged helper. Before its first import of a module from a file it drops the
+/// empty first entry of `sys.path`, which names the invoking directory, so every module it and the
+/// helper import comes from the interpreter's own path. Its arguments are the helper's path, the descriptor of the helper's
 /// source, the selector's path, the descriptor of the selector's source and, for a rerun, the exit;
 /// standard input holds a rerun's last line. Each source is the bytes read once at the proof's setup.
 /// The question serves every load of either path through `SourceFileLoader` from those bytes and reads
@@ -43,7 +45,10 @@ pub(crate) const PYTHON: &str = "python3";
 /// callable, and prints as JSON the texts of the verdicts of exits 0 and 1, or whether `reported` counts
 /// the exit beside the line. The helper's writes to descriptor 1 and its prints go to standard error in
 /// the order it makes them, leaving standard output for the JSON answer alone.
-const QUESTION: &str = "import importlib.machinery, importlib.util, json, os, sys
+const QUESTION: &str = "import sys
+if sys.path[:1] == ['']:
+    del sys.path[0]
+import importlib.machinery, importlib.util, json, os
 answer_out = os.dup(1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr

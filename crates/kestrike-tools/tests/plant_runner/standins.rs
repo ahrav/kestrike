@@ -890,6 +890,8 @@ pub const HOLDS_PLANTED: &str = "# the question of a rerun that exited 1 holds\n
 /// A helper line that makes every question set the length of its error output to 4 TiB, or to 32 MiB
 /// where the file system refuses that, and fail.
 pub const EXTENDS: &str = "# the question extends its error output\n";
+/// The first lines of a question whose imports take no module from the invoking directory.
+const UNSHADOWED: &str = "import sys\nif sys.path[:1] == ['']:\n    del sys.path[0]\nimport ";
 /// A helper line that reads the module's loader at its load.
 pub const READS_LOADER: &str = "HERE = __loader__.get_filename(__name__)\n";
 /// A selector line that fails every question that loads it, as a selector that raises at its load does.
@@ -933,7 +935,9 @@ fn python(args: &[String], out: &mut File) -> i32 {
 /// `question` answers the question `asked`, whose arguments are the helper's path, the descriptor of
 /// its source, the selector's path, the descriptor of its source and, for a rerun, the exit; standard
 /// input holds the rerun's last line. A steering line acts from either source. A helper that holds
-/// [`READS_LOADER`] loads only where the text of `asked` builds the module from its file's location.
+/// [`READS_LOADER`] loads only where the text of `asked` builds the module from its file's location, and
+/// a `json.py` in the stand-in's directory shadows the question's `json` unless `asked` starts with
+/// [`UNSHADOWED`].
 fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
     let held = |at: usize| {
         let descriptor: i32 = args[at].parse().expect("a source's descriptor is a number");
@@ -982,6 +986,11 @@ fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
         assert!(extended, "the error output takes a longer length");
         eprintln!("Traceback (most recent call last):");
         eprintln!("MemoryError: the helper ran out");
+        return 1;
+    }
+    if Path::new("json.py").exists() && !asked.starts_with(UNSHADOWED) {
+        eprintln!("Traceback (most recent call last):");
+        eprintln!("AttributeError: module 'json' has no attribute 'dumps'");
         return 1;
     }
     if steered(READS_LOADER) && !asked.contains("spec_from_file_location(") {

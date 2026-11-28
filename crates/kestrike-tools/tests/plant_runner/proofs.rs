@@ -1485,3 +1485,21 @@ fn a_helper_as_long_as_the_file_size_limit_is_asked_its_questions() {
 fn a_helper_and_a_rerun_s_line_that_each_fit_the_file_size_limit_are_judged() {
     judged_under_a_file_size_limit(13);
 }
+
+/// A file of the invoking directory named like a module the question imports shadows none: the
+/// question drops that directory from its module path before its first import. The `python3` stand-in
+/// reads the question's text for that.
+#[test]
+fn a_file_of_the_invoking_directory_named_like_a_module_shadows_none() {
+    let mut fx = Fixture::new();
+    std::fs::write(fx.repo.join("json.py"), "").expect("written");
+    let done = fx.run(&["p-miss"], &[]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert!(
+        done.stderr
+            .contains("p-miss: proof {'head': 0, 'plant': 1}\n"),
+        "{}",
+        done.stderr
+    );
+    fx.verdict("p-miss", "missed", "each expected profile reached");
+}
