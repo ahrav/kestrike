@@ -317,13 +317,15 @@ impl<'a> Run<'a> {
     }
 
     /// `release_proof` removes the proof's worktree and target directory once the last proof has rerun,
-    /// keeping its logs, and returns each of the two that remains. The two removals run whole; the read
-    /// of the signal record after them ends that region, and the listing reads the record again before
-    /// Git starts.
+    /// keeping its logs, and returns each of the two that remains: a path whose status reads through a
+    /// link, a link that stands itself, or a worktree the listing names. The two removals run whole;
+    /// the read of the signal record after them ends that region, and the listing reads the record
+    /// again before Git starts.
     ///
     /// # Errors
     ///
-    /// A recorded signal, a listing that cannot run, or a status read that fails.
+    /// A recorded signal, a listing that cannot run, or a status read, through a link first and then
+    /// of the entry, that fails for a cause other than absence.
     pub(super) fn release_proof(&self) -> Result<Vec<PathBuf>, Halt> {
         let place = self.work().join("proof");
         let (tree, target) = (place.join("tree"), place.join("target"));
@@ -335,7 +337,7 @@ impl<'a> Run<'a> {
         let (listing, _) = self.listing(false)?;
         let mut remained = Vec::new();
         for path in [tree, target] {
-            if stands(&path, false)? || listed(&listing, &path) {
+            if stands(&path, true)? || stands(&path, false)? || listed(&listing, &path) {
                 remained.push(path);
             }
         }

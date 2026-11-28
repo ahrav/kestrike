@@ -1124,7 +1124,8 @@ fn helper(args: &[String], out: &mut File) -> i32 {
         target.as_deref().filter(|target| !target.is_empty()),
     ) {
         fs::remove_dir_all(target).expect("the target is removed");
-        std::os::unix::fs::symlink("nowhere", target).expect("the link is made");
+        let to = var("STANDIN_LINK_TARGET_TO").unwrap_or_else(|| "nowhere".to_owned());
+        std::os::unix::fs::symlink(to, target).expect("the link is made");
     }
     if let (true, Some(target)) = (
         mode == "pintarget",
