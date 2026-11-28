@@ -37,7 +37,7 @@ fn a_signal_recorded_by_the_end_of_a_capture_takes_precedence_over_a_failed_git_
 }
 
 #[test]
-fn a_whole_step_reads_both_pipes_past_their_buffers_in_the_calling_thread() {
+fn a_whole_step_returns_both_pipes_past_their_buffers_and_the_exit_code() {
     let script = "head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2; exit 3";
     let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
