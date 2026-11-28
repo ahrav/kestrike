@@ -158,11 +158,7 @@ pub(crate) fn split(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
 /// `normalize` removes empty and `.` components and each `..` with the component before it, keeps a
 /// leading `//` and folds three or more leading slashes into one.
 pub(crate) fn normalize(path: &[u8]) -> Vec<u8> {
-    let slashes = if path.starts_with(b"//") && !path.starts_with(b"///") {
-        2
-    } else {
-        usize::from(path.starts_with(b"/"))
-    };
+    let slashes = root(path).len();
     let mut names: Vec<&[u8]> = Vec::new();
     for name in path.split(|&byte| byte == b'/') {
         if name.is_empty() || name == b"." {
@@ -184,10 +180,10 @@ pub(crate) fn normalize(path: &[u8]) -> Vec<u8> {
 }
 
 /// The root of `path`: `//` when exactly two slashes lead it, `/` for one or three or more, else none.
-pub(crate) fn root(path: &str) -> &'static str {
-    if path.starts_with("//") && !path.starts_with("///") {
+pub(crate) fn root(path: &[u8]) -> &'static str {
+    if path.starts_with(b"//") && !path.starts_with(b"///") {
         "//"
-    } else if path.starts_with('/') {
+    } else if path.starts_with(b"/") {
         "/"
     } else {
         ""
@@ -197,7 +193,7 @@ pub(crate) fn root(path: &str) -> &'static str {
 /// The root of a repository path's text and its other components, with empty and `.` components
 /// dropped.
 pub(crate) fn parts(path: &str) -> (&str, Vec<&str>) {
-    let root = root(path);
+    let root = root(path.as_bytes());
     let names = path
         .split('/')
         .filter(|name| !name.is_empty() && *name != ".")
@@ -223,13 +219,7 @@ pub(crate) fn pure(path: &str) -> String {
 /// byte for byte: exactly two leading slashes stay as `//`, one or three or more stand as `/`, and a
 /// relative path with no component left is `.`.
 pub(crate) fn pure_bytes(path: &[u8]) -> Vec<u8> {
-    let root: &[u8] = if path.starts_with(b"//") && !path.starts_with(b"///") {
-        b"//"
-    } else if path.starts_with(b"/") {
-        b"/"
-    } else {
-        b""
-    };
+    let root = root(path).as_bytes();
     let names: Vec<&[u8]> = path
         .split(|&byte| byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
