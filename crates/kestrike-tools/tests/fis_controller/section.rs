@@ -14,57 +14,25 @@ use crate::fis_support::Scratch;
 /// Each row: the verdict before, whether an `effect_window` stands, the diagnostic before (`None` for
 /// none), the rule, then the verdict, `first_failure`, `diagnostic` and `status` after. The rule
 /// `fail` is `fail(INCONCLUSIVE, "new")`, `fail-status` is `fail(INVALID, "new", HALTED)`, and
-/// `contaminate` and `disprove` take `"new"`. The rows of a `HELD` or `INVALID` verdict with a
-/// diagnostic before stand in the table and are passed over: no sequence of the rules reaches them.
+/// `contaminate` and `disprove` take `"new"`. Each row starts from a state the rules reach; a `HELD`
+/// or `INVALID` verdict with a diagnostic is no such state.
 const ROWS: &str = "\
 HELD|-|None|fail|INCONCLUSIVE|'new'|'<absent>'|NOT_STARTED
 HELD|-|None|fail-status|INVALID|'new'|'<absent>'|HALTED
 HELD|-|None|contaminate|INCONCLUSIVE|'new'|'<absent>'|NOT_STARTED
 HELD|-|None|disprove|DISPROVEN|'new'|'<absent>'|NOT_STARTED
-HELD|-|''|fail|INCONCLUSIVE|'new'|''|NOT_STARTED
-HELD|-|''|fail-status|INVALID|'new'|''|HALTED
-HELD|-|''|contaminate|INCONCLUSIVE|'new'|''|NOT_STARTED
-HELD|-|''|disprove|DISPROVEN|'new'|''|NOT_STARTED
-HELD|-|'older'|fail|INCONCLUSIVE|'new'|'older'|NOT_STARTED
-HELD|-|'older'|fail-status|INVALID|'new'|'older'|HALTED
-HELD|-|'older'|contaminate|INCONCLUSIVE|'new'|'older'|NOT_STARTED
-HELD|-|'older'|disprove|DISPROVEN|'new'|'older'|NOT_STARTED
 HELD|window|None|fail|INCONCLUSIVE|'new'|'<absent>'|NOT_STARTED
 HELD|window|None|fail-status|INVALID|'new'|'<absent>'|HALTED
 HELD|window|None|contaminate|INCONCLUSIVE|'new'|'<absent>'|NOT_STARTED
 HELD|window|None|disprove|DISPROVEN|'new'|'<absent>'|NOT_STARTED
-HELD|window|''|fail|INCONCLUSIVE|'new'|''|NOT_STARTED
-HELD|window|''|fail-status|INVALID|'new'|''|HALTED
-HELD|window|''|contaminate|INCONCLUSIVE|'new'|''|NOT_STARTED
-HELD|window|''|disprove|DISPROVEN|'new'|''|NOT_STARTED
-HELD|window|'older'|fail|INCONCLUSIVE|'new'|'older'|NOT_STARTED
-HELD|window|'older'|fail-status|INVALID|'new'|'older'|HALTED
-HELD|window|'older'|contaminate|INCONCLUSIVE|'new'|'older'|NOT_STARTED
-HELD|window|'older'|disprove|DISPROVEN|'new'|'older'|NOT_STARTED
 INVALID|-|None|fail|INVALID|'earlier'|'<absent>'|NOT_STARTED
 INVALID|-|None|fail-status|INVALID|'earlier'|'<absent>'|NOT_STARTED
 INVALID|-|None|contaminate|INVALID|'earlier'|'<absent>'|NOT_STARTED
 INVALID|-|None|disprove|INVALID|'earlier'|'<absent>'|NOT_STARTED
-INVALID|-|''|fail|INVALID|'earlier'|''|NOT_STARTED
-INVALID|-|''|fail-status|INVALID|'earlier'|''|NOT_STARTED
-INVALID|-|''|contaminate|INVALID|'earlier'|''|NOT_STARTED
-INVALID|-|''|disprove|INVALID|'earlier'|''|NOT_STARTED
-INVALID|-|'older'|fail|INVALID|'earlier'|'older'|NOT_STARTED
-INVALID|-|'older'|fail-status|INVALID|'earlier'|'older'|NOT_STARTED
-INVALID|-|'older'|contaminate|INVALID|'earlier'|'older'|NOT_STARTED
-INVALID|-|'older'|disprove|INVALID|'earlier'|'older'|NOT_STARTED
 INVALID|window|None|fail|INVALID|'earlier'|'<absent>'|NOT_STARTED
 INVALID|window|None|fail-status|INVALID|'earlier'|'<absent>'|NOT_STARTED
 INVALID|window|None|contaminate|INVALID|'earlier'|'<absent>'|NOT_STARTED
 INVALID|window|None|disprove|INVALID|'earlier'|'<absent>'|NOT_STARTED
-INVALID|window|''|fail|INVALID|'earlier'|''|NOT_STARTED
-INVALID|window|''|fail-status|INVALID|'earlier'|''|NOT_STARTED
-INVALID|window|''|contaminate|INVALID|'earlier'|''|NOT_STARTED
-INVALID|window|''|disprove|INVALID|'earlier'|''|NOT_STARTED
-INVALID|window|'older'|fail|INVALID|'earlier'|'older'|NOT_STARTED
-INVALID|window|'older'|fail-status|INVALID|'earlier'|'older'|NOT_STARTED
-INVALID|window|'older'|contaminate|INVALID|'earlier'|'older'|NOT_STARTED
-INVALID|window|'older'|disprove|INVALID|'earlier'|'older'|NOT_STARTED
 INCONCLUSIVE|-|None|fail|INCONCLUSIVE|'earlier'|'<absent>'|NOT_STARTED
 INCONCLUSIVE|-|None|fail-status|INCONCLUSIVE|'earlier'|'<absent>'|NOT_STARTED
 INCONCLUSIVE|-|None|contaminate|INCONCLUSIVE|'earlier'|'<absent>'|NOT_STARTED
@@ -192,7 +160,7 @@ fn each_verdict_under_each_rule_records_the_rule_s_outcome() {
             quoted => Some(quoted.trim_matches('\'')),
         };
         let Some(mut section) = reached(verdict, *window == "window", diagnostic) else {
-            continue;
+            panic!("{row} starts from a state the rules reach");
         };
         match *rule {
             "fail" => section.fail(Verdict::Inconclusive, text("new"), None),
@@ -218,7 +186,7 @@ fn each_verdict_under_each_rule_records_the_rule_s_outcome() {
         assert_eq!(got.as_slice(), after, "{row}");
         checked += 1;
     }
-    assert_eq!(checked, 64, "every reachable row is checked");
+    assert_eq!(checked, 64, "every row is checked");
 }
 
 /// The receipt before any phase holds the opening members and the three timeouts, written with sorted
@@ -293,4 +261,67 @@ fn a_caller_cannot_set_what_the_rules_own() {
         section.get("status"),
         Some(&Value::String(text("CONTROLLER_LOST")))
     );
+}
+
+/// Each row: the verdict before, the rule, then the verdict, `first_failure` and `status` after, each
+/// from a section whose status is `HALTED` with a window standing. `fail-status` is
+/// `fail(INVALID, "new", COMPLETED)`.
+const HALTED: &str = "\
+HELD|fail|INCONCLUSIVE|'new'|HALTED
+HELD|fail-status|INVALID|'new'|COMPLETED
+HELD|contaminate|INCONCLUSIVE|'new'|HALTED
+HELD|disprove|DISPROVEN|'new'|HALTED
+INCONCLUSIVE|fail|INCONCLUSIVE|'earlier'|HALTED
+INCONCLUSIVE|fail-status|INCONCLUSIVE|'earlier'|HALTED
+INCONCLUSIVE|contaminate|INCONCLUSIVE|'earlier'|HALTED
+INCONCLUSIVE|disprove|DISPROVEN|'new'|HALTED
+DISPROVEN|fail|DISPROVEN|'earlier'|HALTED
+DISPROVEN|fail-status|DISPROVEN|'earlier'|HALTED
+DISPROVEN|contaminate|INCONCLUSIVE|'new'|HALTED
+DISPROVEN|disprove|DISPROVEN|'earlier'|HALTED";
+
+/// A status the run recorded stands through every rule but `fail` with a status while no failure
+/// stands, which replaces it.
+#[test]
+fn a_recorded_status_stands_through_the_rules_that_name_none() {
+    for row in HALTED.lines() {
+        let cells: Vec<&str> = row.split('|').collect();
+        let [verdict, rule, after @ ..] = cells.as_slice() else {
+            panic!("{row} has five cells");
+        };
+        let mut section = reached(verdict, true, None).expect("the state is reached");
+        section.set_status(Status::Halted);
+        match *rule {
+            "fail" => section.fail(Verdict::Inconclusive, text("new"), None),
+            "fail-status" => section.fail(Verdict::Invalid, text("new"), Some(Status::Completed)),
+            "contaminate" => section.contaminate(text("new")),
+            "disprove" => section.disprove(text("new")),
+            other => panic!("{other} is a rule"),
+        }
+        let got = [
+            shown(&section, "verdict").trim_matches('\'').to_owned(),
+            shown(&section, "first_failure"),
+            shown(&section, "status").trim_matches('\'').to_owned(),
+        ];
+        assert_eq!(got.as_slice(), after, "{row}");
+    }
+}
+
+/// Each status reads as its text in the section.
+#[test]
+fn each_status_is_its_text() {
+    let mut section = Section::new(opening(None));
+    for (status, text) in [
+        (Status::NotStarted, "NOT_STARTED"),
+        (Status::Completed, "COMPLETED"),
+        (Status::Halted, "HALTED"),
+        (Status::FailedToInject, "FAILED_TO_INJECT"),
+        (Status::ControllerLost, "CONTROLLER_LOST"),
+    ] {
+        section.set_status(status);
+        assert_eq!(
+            section.get("status"),
+            Some(&Value::String(Text::from(text)))
+        );
+    }
 }

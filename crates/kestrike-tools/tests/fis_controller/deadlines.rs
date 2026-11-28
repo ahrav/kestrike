@@ -76,8 +76,8 @@ fn a_poll_sleeps_to_the_earliest_deadline_with_one_reading_for_each() {
     }
 }
 
-/// The operation of the calls of these rows.
-const GET: &str = "fis get-experiment";
+/// The call of these rows, before the region and output a phase appends.
+const GET: &[&str] = &["fis", "get-experiment", "--id", "EXP1"];
 
 /// The words of a call after the AWS command.
 fn words() -> Vec<OsString> {
@@ -113,16 +113,11 @@ fn a_call_is_cut_at_the_earliest_deadline_and_none_is_made_at_or_past_it() {
         (60.0, None, Some(100.0), None, 1),
         (60.0, Some(90.0), None, None, 1),
         (0.0, None, None, None, 0),
-        (-1.0, None, None, None, 0),
     ] {
         let clock = Clock::at(100.0);
         let mut plane = Plane::new(
             clock.clone(),
-            vec![Reply {
-                operation: GET,
-                value: Some(ok.clone()),
-                takes: Duration::ZERO,
-            }],
+            vec![Reply::to(GET, Some(ok.clone()), Duration::ZERO)],
         );
         let mut record = Record::new(&delivered);
         let deadlines = rules(2.0, call_seconds, run);
@@ -202,14 +197,7 @@ fn a_failed_reading_ends_the_step_before_it_sleeps_or_calls() {
         if failing {
             clock.fail();
         }
-        let mut plane = Plane::new(
-            clock.clone(),
-            vec![Reply {
-                operation: GET,
-                value: None,
-                takes: Duration::ZERO,
-            }],
-        );
+        let mut plane = Plane::new(clock.clone(), vec![Reply::to(GET, None, Duration::ZERO)]);
         let called = call(
             &mut plane,
             &rules(20.0, 60.0, None),
@@ -243,11 +231,7 @@ fn a_retry_keeps_its_window_and_a_signal_ends_an_armed_call() {
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let clock = Clock::at(100.0);
-    let reply = |takes| Reply {
-        operation: GET,
-        value: None,
-        takes,
-    };
+    let reply = |takes| Reply::to(GET, None, takes);
     let mut plane = Plane::new(
         clock.clone(),
         vec![reply(Duration::from_secs(3)), reply(Duration::ZERO)],
@@ -297,7 +281,7 @@ fn readings_and_lengths_convert_with_the_interpreter_s_rounding() {
 }
 
 /// The rules refuse a poll that is not finite and above zero and a call's seconds that are not
-/// finite; a poll above zero and a call of zero or less are admitted.
+/// finite and at least zero; a poll above zero and a call of zero are admitted.
 #[test]
 fn the_rules_refuse_a_poll_or_a_call_that_has_no_finite_length() {
     for (poll, call_seconds, admitted) in [
@@ -308,7 +292,8 @@ fn the_rules_refuse_a_poll_or_a_call_that_has_no_finite_length() {
         (2.0, f64::NAN, false),
         (2.0, f64::NEG_INFINITY, false),
         (1e-9, 0.0, true),
-        (2.0, -5.0, true),
+        (2.0, -5.0, false),
+        (2.0, 0.0, true),
     ] {
         let made = Deadlines::new(poll, call_seconds);
         assert_eq!(made.is_ok(), admitted, "{poll} {call_seconds}");
@@ -372,11 +357,7 @@ fn a_loop_of_polls_ends_at_its_deadline_once_readings_move_the_clock() {
 #[test]
 fn a_reply_longer_than_its_limit_is_no_reply() {
     let delivered = Delivered::new();
-    let reply = |takes| Reply {
-        operation: GET,
-        value: Some(Value::Bool(true)),
-        takes,
-    };
+    let reply = |takes| Reply::to(GET, Some(Value::Bool(true)), takes);
     let clock = Clock::at(100.0);
     let mut plane = Plane::new(
         clock.clone(),
@@ -397,4 +378,116 @@ fn a_reply_longer_than_its_limit_is_no_reply() {
         Ok(None)
     );
     assert_eq!(clock.now(), nanoseconds(113.0));
+}
+
+/// Each cut reads the clock in its order, the phase's deadline first: on a clock each reading moves
+/// by 1 s, a phase deadline at 103 s and a run deadline at 101 s leave a sleep of zero and no call,
+/// the run's reading coming second. Control: the same deadlines on a clock that stands leave a
+/// sleep of 1 s and a call of 1 s.
+#[test]
+fn the_cuts_read_the_clock_phase_first() {
+    let delivered = Delivered::new();
+    for step in [Duration::from_secs(1), Duration::ZERO] {
+        let mut clock = Clock::at(100.0);
+        clock.step(step);
+        let mut record = Record::new(&delivered);
+        rules(20.0, 60.0, Some(101.0))
+            .nap(&mut clock, &mut record, &[Some(103.0)])
+            .expect("the poll sleeps");
+        let clock = Clock::at(100.0);
+        clock.step(step);
+        let mut plane = Plane::new(clock.clone(), vec![Reply::to(GET, None, Duration::ZERO)]);
+        call(
+            &mut plane,
+            &rules(20.0, 60.0, Some(101.0)),
+            &mut record,
+            &words(),
+            Some(103.0),
+        )
+        .expect("the call ends");
+        let limits: Vec<Duration> = plane.calls.log.iter().map(|called| called.limit).collect();
+        if step.is_zero() {
+            assert_eq!(
+                limits,
+                [Duration::from_secs(1)],
+                "the control calls for 1 s"
+            );
+        } else {
+            assert!(
+                limits.is_empty(),
+                "the run's cut, read second, leaves no call: {limits:?}"
+            );
+            assert_eq!(clock.readings(), 2);
+        }
+    }
+}
+
+/// A poll whose sleep passes the interpreter's range of 2^63 - 1 nanoseconds is refused with no
+/// sleep. Control: the same poll cut by a deadline sleeps to it.
+#[test]
+fn a_sleep_past_the_clock_s_range_is_refused() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for deadline in [None, Some(110.0)] {
+        let mut clock = Clock::at(100.0);
+        let napped = rules(1e10, 60.0, None).nap(&mut clock, &mut record, &[deadline]);
+        match deadline {
+            None => {
+                assert!(matches!(napped, Err(Failure::Refused(_))), "{napped:?}");
+                assert!(clock.sleeps().is_empty(), "no sleep is made");
+            }
+            Some(_) => {
+                assert_eq!(napped, Ok(()));
+                assert_eq!(clock.sleeps(), [Duration::from_secs(10)]);
+            }
+        }
+    }
+}
+
+/// A reply of JSON `null` is no reply, as the script's `None`; a reply of `false` is a reply.
+#[test]
+fn a_null_reply_is_no_reply() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for (reply, read) in [
+        (Value::Null, None),
+        (Value::Bool(false), Some(Value::Bool(false))),
+    ] {
+        let mut plane = Plane::new(
+            Clock::at(100.0),
+            vec![Reply::to(GET, Some(reply), Duration::ZERO)],
+        );
+        let got = call(
+            &mut plane,
+            &rules(2.0, 60.0, None),
+            &mut record,
+            &words(),
+            None,
+        );
+        assert_eq!(got, Ok(read));
+    }
+}
+
+/// A signal stored under an armed record ends a call before the seam is asked, on any seam.
+/// Control: with no signal the call is made.
+#[test]
+fn a_stored_signal_ends_a_call_before_the_seam_is_asked() {
+    for signalled in [true, false] {
+        let store = crate::fis_support::delivered();
+        if signalled {
+            store.deliver(Signal::Interrupt);
+        }
+        let mut record = Record::new(store);
+        record.arm();
+        let mut plane = Plane::new(Clock::at(100.0), vec![Reply::to(GET, None, Duration::ZERO)]);
+        let got = call(
+            &mut plane,
+            &rules(2.0, 60.0, None),
+            &mut record,
+            &words(),
+            None,
+        );
+        assert_eq!(got.is_err(), signalled);
+        assert_eq!(plane.calls.log.len(), usize::from(!signalled));
+    }
 }

@@ -5,8 +5,8 @@
 //! [`write_file`]. Its record holds a null `pgid`, the boot identity or null as `boot`, the episode,
 //! the lane's profile and role, the doubts joined by `; ` as `custody`, and `durable` true while the
 //! fault is in doubt: the section records `fault_end_unconfirmed` truthy, or records no
-//! `custody_unknown`. A durable marker holds across boots; a marker for a case in doubt alone holds
-//! for this boot.
+//! `custody_unknown`. A durable marker holds across boots where the custody directory stands on
+//! storage that survives a reboot; a marker for a case in doubt alone holds for this boot.
 //!
 //! [`Marker::write`] records the marker's path as the section's `quarantine` once the write stands.
 //! [`Marker::remove`] unlinks the name, a link at it included, syncs the directory and drops
@@ -45,11 +45,13 @@ pub struct Progress {
     pub experiment_id: Option<Text>,
     /// Whether that experiment was observed in a terminal state.
     pub terminal: bool,
-    /// The `request` tag of the template's creation request, once it was sent.
+    /// The `request` tag of the template's creation request, set once the arming marker stands and
+    /// before the creation is attempted, so a creation that may have reached FIS is named.
     pub lost_creation: Option<Text>,
     /// Whether the template is confirmed gone.
     pub template_gone: bool,
-    /// Whether a start request was sent.
+    /// Whether a start may have been sent: set before the first start's attempt, and cleared only
+    /// where the case ended before any attempt.
     pub requested: bool,
     /// The volumes' restoration: confirmed, refused, or not polled.
     pub restoration: Option<bool>,
@@ -124,12 +126,14 @@ impl Marker {
     }
 
     /// Writes the marker's line with the boot identity read as the write starts, then records the
-    /// marker's path as the section's `quarantine`.
+    /// marker's path as the section's `quarantine`. `note` says when the marker is written and
+    /// `request` is the creation request's tag where the caller has one to name.
     ///
     /// # Errors
     ///
-    /// The errors of [`Marker::text`], and the system error of [`write_file`], with the section
-    /// unchanged.
+    /// [`Failure::Unreadable`] where `unconfirmed_experiments` is a truthy number, boolean or null, or
+    /// an experiment to name is no text, before anything is written; the system error of
+    /// [`write_file`]. The section is unchanged in each case.
     pub fn write(
         &self,
         files: &impl Files,
@@ -155,7 +159,10 @@ impl Marker {
     }
 
     /// Where an entry stands at the marker's name, followed or not, unlinks it, syncs the directory and
-    /// drops the section's `quarantine`. With no entry at the name, nothing changes.
+    /// drops the section's `quarantine`. With no entry at the name, nothing changes. A caller removes
+    /// the marker only once the section records no truthy `fault_end_unconfirmed` and no
+    /// `custody_unknown`, and writes the final marker with [`Marker::write`] otherwise; the removal
+    /// itself reads neither.
     ///
     /// # Errors
     ///
@@ -203,6 +210,36 @@ fn fault_in_doubt(section: &Section) -> bool {
     section.get("fault_end_unconfirmed").is_some_and(truthy) || !section.contains("custody_unknown")
 }
 
+/// The section's member `key` where it is truthy.
+fn held<'a>(section: &'a Section, key: &str) -> Option<&'a Value> {
+    section.get(key).filter(|value| truthy(value))
+}
+
+/// The creation's tag as the doubts name it: `request` where it is nonempty, else a truthy
+/// `template_unconfirmed`, else the progress's `lost_creation`, `None` where there is none.
+fn tag(section: &Section, progress: &Progress, request: Option<&Text>) -> Text {
+    match request.filter(|request| !request.is_empty()) {
+        Some(request) => request.clone(),
+        None => held(section, "template_unconfirmed").map_or_else(
+            || {
+                progress
+                    .lost_creation
+                    .clone()
+                    .unwrap_or_else(|| Text::from("None"))
+            },
+            str_of,
+        ),
+    }
+}
+
+/// The template as the doubts name it: a truthy `template_id`, else a truthy `template_retained`,
+/// else `tagged request=<tag>`.
+fn template(section: &Section, tag: &Text) -> Text {
+    held(section, "template_id")
+        .or_else(|| held(section, "template_retained"))
+        .map_or_else(|| text!("tagged request=", tag), str_of)
+}
+
 /// The doubts the marker names, in order.
 fn doubts(
     section: &Section,
@@ -214,27 +251,8 @@ fn doubts(
 ) -> Result<Vec<Text>, Failure> {
     let named = experiments(section, progress)?;
     let start_token = shown(section, "start_token");
-    let tag = request
-        .filter(|request| !request.is_empty())
-        .cloned()
-        .map(Value::String)
-        .or_else(|| {
-            section
-                .get("template_unconfirmed")
-                .filter(|value| truthy(value))
-                .cloned()
-        })
-        .unwrap_or_else(|| {
-            progress
-                .lost_creation
-                .clone()
-                .map_or(Value::Null, Value::String)
-        });
-    let tag = str_of(&tag);
-    let template = ["template_id", "template_retained"]
-        .iter()
-        .find_map(|key| section.get(key).filter(|value| truthy(value)))
-        .map_or_else(|| text!("tagged request=", &tag), str_of);
+    let tag = tag(section, progress, request);
+    let template = template(section, &tag);
     let fault = text!(
         "the FIS fault's end is unconfirmed (",
         note,
@@ -251,8 +269,7 @@ fn doubts(
             .lost_creation
             .as_ref()
             .is_some_and(|lost| !lost.is_empty());
-        if section.get("template_retained").is_some_and(truthy) || (lost && !progress.template_gone)
-        {
+        if held(section, "template_retained").is_some() || (lost && !progress.template_gone) {
             doubts.push(text!(
                 "the FIS template ",
                 &template,
@@ -263,10 +280,7 @@ fn doubts(
                 " lists none"
             ));
         }
-        if let Some(listed) = section
-            .get("template_experiments_unconfirmed")
-            .filter(|value| truthy(value))
-        {
+        if let Some(listed) = held(section, "template_experiments_unconfirmed") {
             doubts.push(text!(
                 "the experiments of the deleted FIS template ",
                 &template,
@@ -279,11 +293,10 @@ fn doubts(
             ));
         }
         let unrestored = progress.requested && progress.restoration != Some(true);
-        if ["unconfirmed_experiments", "start_unconfirmed"]
-            .iter()
-            .any(|key| section.get(key).is_some_and(truthy))
+        if held(section, "unconfirmed_experiments").is_some()
+            || held(section, "start_unconfirmed").is_some()
             || section.contains("unbound_targets")
-            || section.get("binding_unconfirmed").is_some_and(truthy)
+            || held(section, "binding_unconfirmed").is_some()
             || unrestored
             || doubts.is_empty()
         {

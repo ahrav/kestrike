@@ -55,8 +55,8 @@ fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
     );
 }
 
-/// A poll wider than a window never carries a loop past that window's deadline or the run's: each
-/// sleep is cut at the earliest of them, and a deadline already past means no sleep.
+/// A poll wider than a window asks for no more sleep than the window's deadline or the run's leaves:
+/// each sleep is cut at the earliest of them, and a deadline already past means no sleep.
 #[test]
 fn a_polling_sleep_is_cut_at_the_deadline_it_polls_toward() {
     let delivered = Delivered::new();

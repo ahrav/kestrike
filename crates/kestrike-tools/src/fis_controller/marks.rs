@@ -4,19 +4,21 @@
 //!
 //! A mark of the fault's start or end takes three steps in order: it appends one event to the observer
 //! log, records the event's ordinal in the section's `effect_window`, then writes the ordinal's digits
-//! to the mark's file through [`write_file`]. A failed append changes nothing; a failed write leaves
-//! the ordinal recorded. The start's mark is the one step that makes `effect_window`. The abandon mark
+//! to the mark's file through [`write_file`]. A failed append leaves the section and the mark's file
+//! as they were, while the log may hold what the append made of it: its directory, an empty log, or
+//! part or all of the event's line. A failed write leaves the ordinal recorded. The start's mark is the one step that makes `effect_window`. The abandon mark
 //! holds the text `abandoned`.
 
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::failure::{Failure, SystemError, observed};
+use super::failure::{Failure, SystemError, observer_failure};
 use super::section::Section;
 use super::whole::{episode_file, write_file};
-use crate::hardware_host::{Clocks, Observer};
+use crate::hardware_host::{Clocks, EventError, Observer};
 use crate::host_stop::{Files, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths;
@@ -165,7 +167,7 @@ fn append(
     fields.insert("experiment", Value::String(experiment.clone()));
     let appended = observer
         .append(clocks, record, kind, fields)
-        .map_err(|error| observed(error, observer))?;
+        .map_err(|error| observer_failure(error, observer))?;
     let Some(event) = appended else {
         return Err(Failure::Unreadable(Text::from(
             "the episode has no observer log, so a mark has no ordinal",
@@ -180,42 +182,41 @@ fn append(
 }
 
 /// The first event of one read of the log whose `name` is `name`, whose `ordinal` is past `after`, and
-/// whose `profile` and `role` are the lane's. The members are compared in that order, and the read
-/// ends at the first event that matches. An `ordinal` that is a boolean counts as 0 or 1, a float
-/// compares by its exact value, and a NaN is past nothing.
+/// whose `profile` and `role` are the lane's. The read decodes the whole log first, so a line that is
+/// no JSON anywhere in it fails the read; the members of each event are then compared in that order,
+/// and the search ends at the first event that matches. `after` is a frontier a caller took from the
+/// log: its own mark's ordinal or a found event's. The ordinal and the frontier compare by their
+/// exact values, a boolean counting as 0 or 1, and a NaN on either side is past nothing.
 ///
 /// # Errors
 ///
 /// The read's failure, and [`Failure::Unreadable`] for an event up to the one found that is no object,
-/// and for one whose name matches with no `ordinal` or with one that is no number.
+/// and for one whose name matches with no `ordinal`, or with an ordinal or a frontier that is no
+/// number.
 pub fn event(
     observer: &Observer,
     clocks: &mut impl Clocks,
     record: &mut Record<'_>,
     name: &str,
-    after: &Integer,
+    after: &Value,
     profile: &Text,
     role: &Text,
 ) -> Result<Option<Object>, Failure> {
+    let refused = |error: EventError| Failure::Unreadable(Text::from(error.to_string()));
     let events = observer
         .events(clocks, record)
-        .map_err(|error| observed(error, observer))?;
+        .map_err(|error| observer_failure(error, observer))?;
     for event in events {
         let Value::Object(event) = event else {
-            return Err(Failure::Unreadable(Text::from(format!(
-                "an observer event is no object: {}",
-                python::repr(&event)
-            ))));
+            return Err(refused(EventError::NotObject(event)));
         };
         if !matches!(event.get("name"), Some(Value::String(found)) if *found == name) {
             continue;
         }
         let Some(ordinal) = event.get("ordinal") else {
-            return Err(Failure::Unreadable(Text::from(
-                "an observer event has no member \"ordinal\"",
-            )));
+            return Err(refused(EventError::Missing("ordinal")));
         };
-        if !past(ordinal, after)? {
+        if !past(ordinal, after).map_err(refused)? {
             continue;
         }
         let ours = |key: &str, want: &Text| matches!(event.get(key), Some(Value::String(found)) if found == want);
@@ -226,25 +227,51 @@ pub fn event(
     Ok(None)
 }
 
-/// Whether `ordinal` is greater than `after` by value.
-fn past(ordinal: &Value, after: &Integer) -> Result<bool, Failure> {
-    match ordinal {
-        Value::Integer(ordinal) => Ok(ordinal > after),
-        Value::Bool(flag) => Ok(Integer::from(u64::from(*flag)) > *after),
-        Value::Float(value) if value.is_nan() => Ok(false),
-        Value::Float(value) if value.is_infinite() => Ok(*value > 0.0),
-        Value::Float(value) => {
-            let whole =
-                python::int(ordinal).map_err(|reason| Failure::Unreadable(Text::from(reason)))?;
-            Ok(match whole.cmp(after) {
-                std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Less => false,
-                std::cmp::Ordering::Equal => *value > value.trunc(),
-            })
-        }
-        other => Err(Failure::Unreadable(Text::from(format!(
-            "an observer event's ordinal {} has no order beside an integer",
-            python::repr(other)
-        )))),
+/// A number of the log: an integer, a boolean as 0 or 1, or a float.
+enum Number {
+    Whole(Integer),
+    Float(f64),
+}
+
+fn number(value: &Value) -> Result<Number, EventError> {
+    match value {
+        Value::Integer(whole) => Ok(Number::Whole(whole.clone())),
+        Value::Bool(flag) => Ok(Number::Whole(Integer::from(u64::from(*flag)))),
+        Value::Float(float) => Ok(Number::Float(*float)),
+        other => Err(EventError::Unordered(other.clone())),
     }
+}
+
+/// Whether `ordinal` is greater than `after` by exact value.
+fn past(ordinal: &Value, after: &Value) -> Result<bool, EventError> {
+    Ok(match (number(ordinal)?, number(after)?) {
+        (Number::Whole(ordinal), Number::Whole(after)) => ordinal > after,
+        (Number::Float(ordinal), Number::Float(after)) => ordinal > after,
+        (Number::Float(ordinal), Number::Whole(after)) => {
+            against(ordinal, &after) == Some(Ordering::Greater)
+        }
+        (Number::Whole(ordinal), Number::Float(after)) => {
+            against(after, &ordinal) == Some(Ordering::Less)
+        }
+    })
+}
+
+/// The order of `float` beside `whole` by exact value, or none for a NaN.
+fn against(float: f64, whole: &Integer) -> Option<Ordering> {
+    if float.is_nan() {
+        return None;
+    }
+    if float.is_infinite() {
+        return Some(if float > 0.0 {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        });
+    }
+    let truncated = python::int(&Value::Float(float)).ok()?;
+    Some(
+        truncated
+            .cmp(whole)
+            .then(float.partial_cmp(&float.trunc())?),
+    )
 }

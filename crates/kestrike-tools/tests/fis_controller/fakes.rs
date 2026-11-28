@@ -3,12 +3,13 @@
 //! that runs, and a start hands out the cases held in order.
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{self, Case as _, Failure, Launch, Seam};
-use kestrike_tools::hardware_host::{Clocks, System};
+use kestrike_tools::hardware_host::{Clocks, System, reserve_host};
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
+use kestrike_tools::json::Value;
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::case::Case;
@@ -95,36 +96,157 @@ fn a_signal_in_a_wait_ends_it_while_armed() {
 /// Each start hands out the next case held and logs its words; with none held the start fails.
 #[test]
 fn a_start_hands_out_the_cases_held_in_order() {
+    let scratch = crate::fis_support::Scratch::new("fakes-starts");
     let clock = Clock::at(100.0);
     let mut plane = Plane::new(clock.clone(), Vec::new());
     let (first, one) = Case::new(clock.clone());
+    let (second, two) = Case::new(clock.clone());
     plane.hold(first);
-    let log = File::open("/dev/null").expect("the log opens");
+    plane.hold(second);
+    assert_eq!(plane.starts.left(), 2);
+    let log_path = scratch.path().join("case.log");
+    let log = File::create(&log_path).expect("the log opens");
     let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
-    let launch = Launch {
+    let environment = [(OsString::from("KESTRIKE_FIS_STARTED"), OsString::from("/m"))];
+    let reservation = reserve_host(scratch.path())
+        .expect("the lock opens")
+        .expect("the host is free");
+    let reserved = Launch {
+        words: &words,
+        environment: &environment,
+        log: &log,
+        reservation: Some(&reservation),
+    };
+    let plain = Launch {
         words: &words,
         environment: &[],
         log: &log,
         reservation: None,
     };
-    let mut started = plane.start(&launch).expect("a case is held");
+    let mut started = plane.start(&reserved).expect("a case is held");
+    let mut next = plane.start(&plain).expect("a second case is held");
     one.end(4);
-    assert_eq!(started.ended().expect("the check runs"), Some(4));
-    assert!(plane.start(&launch).is_err(), "no case is left");
-    let words: Vec<Vec<String>> = plane
+    two.end(5);
+    assert_eq!(
+        started.ended().expect("the check runs"),
+        Some(4),
+        "the first held is first"
+    );
+    assert_eq!(next.ended().expect("the check runs"), Some(5));
+    one.output(b"receipt line\n")
+        .expect("the case writes its log");
+    assert_eq!(
+        fs::read_to_string(&log_path).expect("reads"),
+        "receipt line\n"
+    );
+    assert!(plane.start(&plain).is_err(), "no case is left");
+    assert_eq!(plane.starts.left(), 0);
+    let log: Vec<(bool, usize)> = plane
         .starts
         .log
         .iter()
-        .map(|started| started.words.clone())
+        .map(|started| (started.reserved, started.environment.len()))
         .collect();
-    assert_eq!(words, [vec!["lane", "run"], vec!["lane", "run"]]);
-    assert!(
-        plane
-            .starts
-            .log
-            .iter()
-            .all(|started| !started.reserved && started.environment.is_empty())
+    assert_eq!(log, [(true, 1), (false, 0), (false, 0)]);
+    assert_eq!(plane.starts.log[0].environment[0].0, "KESTRIKE_FIS_STARTED");
+}
+
+/// A start whose words or environment hold a NUL byte fails with `InvalidInput` and hands out no
+/// case; a call whose words hold one gives no reply and takes none. Control: the same start and
+/// call without the byte succeed.
+#[test]
+fn a_nul_byte_in_a_start_or_a_call_starts_nothing() {
+    for nul in [true, false] {
+        let clock = Clock::at(100.0);
+        let get = ["fis", "get-experiment", "--id", "EXP1"];
+        let mut plane = Plane::new(
+            clock.clone(),
+            vec![Reply::to(&get, Some(Value::Bool(true)), Duration::ZERO)],
+        );
+        plane.hold(Case::new(clock).0);
+        let log = File::open("/dev/null").expect("the log opens");
+        let word = if nul { "la\0ne" } else { "lane" };
+        let words = [OsString::from(word)];
+        let launch = Launch {
+            words: &words,
+            environment: &[],
+            log: &log,
+            reservation: None,
+        };
+        let started = plane.start(&launch);
+        assert_eq!(started.is_err(), nul);
+        let id = if nul { "EX\0P1" } else { "EXP1" };
+        let words: Vec<OsString> = [
+            "fis",
+            "get-experiment",
+            "--id",
+            id,
+            "--region",
+            "r-1",
+            "--output",
+            "json",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let reply = plane.call(&mut record, &words, Duration::from_secs(1));
+        assert_eq!(reply, Ok((!nul).then_some(Value::Bool(true))));
+        assert_eq!(
+            plane.calls.left(),
+            usize::from(nul),
+            "a NUL call takes no reply"
+        );
+    }
+}
+
+/// A handle's setter leaves a case that ended as it is: an end the clock reached settles first.
+#[test]
+fn a_handle_never_rewrites_an_end_that_came() {
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.end_at(101.0, 0);
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    clock
+        .pass(&mut record, Duration::from_secs(2))
+        .expect("time passes");
+    handle.end(3);
+    handle.end_at(110.0, 4);
+    assert_eq!(
+        case.ended().expect("the check runs"),
+        Some(0),
+        "the end that came stands"
     );
+}
+
+/// A kill whose case dies a delay after SIGKILL waits for that end; a signal raised in that wait
+/// leaves the case running until the clock reaches it.
+#[test]
+fn an_interrupted_kill_leaves_a_slow_case_running_until_it_dies() {
+    let store = crate::fis_support::delivered();
+    let clock = Clock::at(100.0);
+    clock.signal_at(100.5, Signal::Terminate, store);
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.die_after_sigkill(1.0);
+    let mut record = Record::new(store);
+    record.arm();
+    assert_eq!(
+        case.kill(&mut record),
+        Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+    );
+    assert_eq!(
+        case.ended().expect("the check runs"),
+        None,
+        "the case runs on"
+    );
+    let mut unarmed = Record::new(store);
+    assert_eq!(
+        case.wait(&mut unarmed, Duration::from_secs(5)),
+        Ok(Some(-9))
+    );
+    assert_eq!(clock.now(), nanoseconds(101.0));
 }
 
 /// A kill ends the case with `-9` at once: a later end never replaces it, and a signal raised
@@ -186,51 +308,44 @@ fn sigterm_closes_a_case_set_to_close_and_an_ended_case_gets_no_signal() {
     );
 }
 
-/// A call under an armed record with a signal stored raises before it is logged or takes a reply;
-/// the control with no signal logs the call and takes its reply.
+/// A call under an armed record with a signal stored, or set for a time the clock already passed,
+/// raises before it is logged or takes a reply; the control with no signal logs the call and takes
+/// its reply.
 #[test]
 fn a_call_under_a_stored_signal_raises_before_it_is_made() {
-    for signalled in [true, false] {
+    for arm in ["stored", "due", "none"] {
         let store = delivered();
-        if signalled {
-            store.deliver(Signal::Interrupt);
-        }
         let clock = Clock::at(100.0);
-        let reply = Reply {
-            operation: "fis get-experiment",
-            value: None,
-            takes: Duration::ZERO,
-        };
-        let mut plane = Plane::new(clock, vec![reply]);
+        match arm {
+            "stored" => store.deliver(Signal::Interrupt),
+            "due" => clock.signal_at(99.0, Signal::Interrupt, store),
+            _ => {}
+        }
+        let get = ["fis", "get-experiment", "--id", "EXP1"];
+        let mut plane = Plane::new(clock, vec![Reply::to(&get, None, Duration::ZERO)]);
         let mut record = Record::new(store);
         record.arm();
-        let words: Vec<OsString> = [
-            "fis",
-            "get-experiment",
-            "--region",
-            "r-1",
-            "--output",
-            "json",
-        ]
-        .iter()
-        .map(OsString::from)
-        .collect();
+        let words: Vec<OsString> = get
+            .iter()
+            .chain(&["--region", "r-1", "--output", "json"])
+            .map(OsString::from)
+            .collect();
         let called = plane.call(&mut record, &words, Duration::from_secs(1));
-        assert_eq!(called.is_err(), signalled);
-        assert_eq!(
-            plane.calls.log.len(),
-            usize::from(!signalled),
-            "signalled {signalled}"
-        );
+        let signalled = arm != "none";
+        assert_eq!(called.is_err(), signalled, "{arm}");
+        assert_eq!(plane.calls.log.len(), usize::from(!signalled), "{arm}");
+        assert_eq!(plane.calls.left(), usize::from(signalled), "{arm}");
     }
 }
 
 /// What a clock of a phase does, run over the fake clock and the system's: readings never go back,
-/// an unarmed sleep runs at least its length and leaves a stored signal stored, and an armed record
-/// with a signal stored ends the sleep with it and disarms.
-fn clocks_contract(clocks: &mut impl Clocks) {
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
+/// an unarmed sleep runs at least its length and leaves a stored signal stored, an armed record with
+/// a signal stored ends the sleep with it and disarms, and a signal delivered 20 ms into an armed
+/// sleep of 10 s ends it no earlier than the delivery and well before its length. `deliver` arranges
+/// that delivery for the clock it is given.
+fn clocks_contract<C: Clocks>(clocks: &mut C, deliver: impl FnOnce(&mut C, &'static Delivered)) {
+    let delivered = crate::fis_support::delivered();
+    let mut record = Record::new(delivered);
     let length = Duration::from_millis(20);
     let before = clocks.monotonic_ns().expect("the clock reads");
     delivered.deliver(Signal::Hangup);
@@ -250,32 +365,61 @@ fn clocks_contract(clocks: &mut impl Clocks) {
         Err(Interrupted(Signal::Hangup))
     );
     assert!(!record.is_armed(), "the raise disarms the record");
-    assert!(clocks.monotonic_ns().expect("the clock reads") >= after);
+    let start = clocks.monotonic_ns().expect("the clock reads");
+    assert!(start >= after);
+    deliver(clocks, delivered);
+    record.arm();
+    assert_eq!(
+        clocks.sleep(&mut record, Duration::from_secs(10)),
+        Err(Interrupted(Signal::Terminate))
+    );
+    let ended = clocks.monotonic_ns().expect("the clock reads");
+    assert!(
+        ended >= start + 20_000_000,
+        "the sleep ends no earlier than the signal"
+    );
+    assert!(
+        ended < start + 5_000_000_000,
+        "the sleep ends well before its length"
+    );
 }
 
 #[test]
 fn the_fake_clock_keeps_the_contract_the_system_s_clock_keeps() {
-    clocks_contract(&mut System);
-    clocks_contract(&mut Clock::at(100.0));
+    clocks_contract(&mut System, |_, delivered| {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            delivered.deliver(Signal::Terminate);
+        });
+    });
+    clocks_contract(&mut Clock::at(100.0), |clock, delivered| {
+        let at = clock.now() as f64 / 1e9 + 0.02;
+        clock.signal_at(at, Signal::Terminate, delivered);
+    });
 }
 
-/// What a case of a phase does, here run over the fake case alone: a running case is not ended,
-/// SIGTERM leaves it running, a wait within a bound it outlives returns none, and a kill ends it
-/// with `-9` that a check then reads; a case that ended keeps its own code through a kill. `ended`
-/// makes a second case end with 0 before the contract reads it.
-fn case_contract<C: fis_controller::Case>(mut case: C, mut ended: C, end: impl FnOnce(&mut C)) {
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
+/// What a case of a phase does, here run over the fake case alone: a running case is not ended, a
+/// wait within a bound it outlives returns none, and a kill ends it with `-9` that a check then
+/// reads; a case set to exit 7 on SIGTERM does so; a case that ended keeps its own code through a
+/// kill, and a wait reads the record first even for a case that ended. Each `C` comes with its
+/// arrangement: `closing` exits 7 on SIGTERM, and `end` makes `ended` end with 0.
+fn case_contract<C: fis_controller::Case>(
+    mut case: C,
+    mut closing: C,
+    mut ended: C,
+    end: impl FnOnce(&mut C),
+) {
+    let delivered = crate::fis_support::delivered();
+    let mut record = Record::new(delivered);
     assert_eq!(case.ended().expect("the check runs"), None);
-    case.terminate().expect("the signal is sent");
-    assert_eq!(
-        case.ended().expect("the check runs"),
-        None,
-        "SIGTERM alone ends nothing"
-    );
     assert_eq!(case.wait(&mut record, Duration::from_millis(20)), Ok(None));
     assert_eq!(case.kill(&mut record), Ok(-9));
     assert_eq!(case.ended().expect("the check runs"), Some(-9));
+    closing.terminate().expect("the signal is sent");
+    assert_eq!(
+        closing.wait(&mut record, Duration::from_secs(5)),
+        Ok(Some(7))
+    );
     end(&mut ended);
     assert_eq!(ended.wait(&mut record, Duration::from_secs(5)), Ok(Some(0)));
     assert_eq!(
@@ -283,13 +427,22 @@ fn case_contract<C: fis_controller::Case>(mut case: C, mut ended: C, end: impl F
         Ok(0),
         "a kill keeps an ended case's code"
     );
+    delivered.deliver(Signal::Interrupt);
+    record.arm();
+    assert_eq!(
+        ended.wait(&mut record, Duration::from_secs(5)),
+        Err(Failure::Interrupted(Interrupted(Signal::Interrupt))),
+        "the record is read before an ended case's code"
+    );
 }
 
 #[test]
 fn the_fake_case_keeps_the_case_contract() {
     let clock = Clock::at(100.0);
+    let (closing, close) = Case::new(clock.clone());
+    close.close_on_sigterm(0.0, 7);
     let (ended, handle) = Case::new(clock.clone());
-    case_contract(Case::new(clock).0, ended, |_| handle.end(0));
+    case_contract(Case::new(clock).0, closing, ended, |_| handle.end(0));
 }
 
 /// SIGTERM never puts off an end the case was set to reach first: a case set to end at 101 s and to

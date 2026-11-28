@@ -5,8 +5,8 @@
 //! deadline stays at that deadline, so a loop that leaves only on a reading past its deadline needs a
 //! step to end. A sleep, a call and a wait each move the clock through [`Clock::pass`], which reads
 //! the signal record before and after the time passes. A signal the case set for a time is delivered
-//! once the clock reaches that time, by a reading's step or inside a pass, where the record is read
-//! at that time.
+//! once the clock reaches that time, by a reading's step, inside a pass, where the record is read
+//! at that time, or at once where the clock stands past it when the signal is set.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -27,6 +27,7 @@ struct State {
     failing: Cell<bool>,
     sleeps: RefCell<Vec<Duration>>,
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
+    still: Cell<(u64, u32)>,
 }
 
 /// A shared clock: each clone reads and moves the same time.
@@ -63,6 +64,7 @@ impl Clock {
         self.0
             .signal
             .set(Some((nanoseconds(seconds), signal, delivered)));
+        self.deliver_due();
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -135,7 +137,21 @@ impl Clocks for Clock {
         WALL
     }
 
+    /// # Panics
+    ///
+    /// At the 10,000th sleep of zero in a row at one time: a loop that polls toward a deadline the
+    /// clock stands at needs [`Clock::step`] to end.
     fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        let still = if length.is_zero() && self.0.still.get().0 == self.now() {
+            self.0.still.get().1 + 1
+        } else {
+            u32::from(length.is_zero())
+        };
+        self.0.still.set((self.now(), still));
+        assert!(
+            still < 10_000,
+            "10,000 sleeps of zero at one time: set Clock::step so readings move the clock"
+        );
         self.0.sleeps.borrow_mut().push(length);
         self.pass(record, length)
     }

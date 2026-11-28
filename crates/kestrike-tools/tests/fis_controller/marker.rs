@@ -34,8 +34,36 @@ const LINES: &[(&str, &str)] = &[
         r#"{"boot": null, "custody": "the FIS fault's end is unconfirmed (armed before the template's creation): experiment the unlisted start tagged start-T, template tagged request=template-R, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
     ),
     (
+        "beside-nothing",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
+        "beside-requested",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none; the FIS fault's end is unconfirmed (after the episode): experiment the unlisted start tagged start-T, template tmpl-1, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
+        "beside-start-unconfirmed",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none; the FIS fault's end is unconfirmed (after the episode): experiment the unlisted start tagged start-T, template tmpl-1, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
+        "beside-unbound",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none; the FIS fault's end is unconfirmed (after the episode): experiment the unlisted start tagged start-T, template tmpl-1, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
+        "beside-unconfirmed",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none; the FIS fault's end is unconfirmed (after the episode): experiment EXP3, template tmpl-1, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
         "during-custody-alone",
         r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the case's custody is unknown (armed): killed", "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
+        "experiments-object",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none; the FIS fault's end is unconfirmed (after the episode): experiment EXPA, EXPB, template tmpl-1, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
+    ),
+    (
+        "experiments-text",
+        r#"{"boot": "0123abcd-0123-4567-89ab-0123456789ab", "custody": "the FIS template tmpl-1 may remain and admits starts (after the episode); delete it or confirm the tag request=None lists none; the FIS fault's end is unconfirmed (after the episode): experiment A, B, template tmpl-1, start token start-T", "durable": true, "episode": "e1", "pgid": null, "profile": "p", "role": "r"}"#,
     ),
     (
         "final-binding",
@@ -307,6 +335,50 @@ fn row(name: &str) -> Row {
         "final-custody-and-fault" => last(
             Progress::default(),
             &[fault, ("custody_unknown", string("killed")), own],
+        ),
+        "beside-unconfirmed" => last(
+            Progress {
+                terminal: true,
+                ..started
+            },
+            &[
+                fault,
+                retained,
+                ("unconfirmed_experiments", list(&["EXP3"])),
+            ],
+        ),
+        "beside-start-unconfirmed" => last(
+            Progress::default(),
+            &[fault, retained, ("start_unconfirmed", string("lost"))],
+        ),
+        "beside-unbound" => last(
+            Progress::default(),
+            &[fault, retained, ("unbound_targets", list(&[]))],
+        ),
+        "beside-requested" => last(
+            Progress {
+                requested: true,
+                ..Progress::default()
+            },
+            &[fault, retained],
+        ),
+        "beside-nothing" => last(Progress::default(), &[fault, retained]),
+        "experiments-object" => {
+            let mut experiments = kestrike_tools::json::Object::new();
+            experiments.insert("EXPA", Value::Integer(Integer::from(1u64)));
+            experiments.insert("EXPB", Value::Integer(Integer::from(2u64)));
+            last(
+                Progress::default(),
+                &[
+                    fault,
+                    retained,
+                    ("unconfirmed_experiments", Value::Object(experiments)),
+                ],
+            )
+        }
+        "experiments-text" => last(
+            Progress::default(),
+            &[fault, retained, ("unconfirmed_experiments", string("AB"))],
         ),
         "final-start-token-missing" => {
             last(Progress::default(), &[fault, ("start_token", Value::Null)])
@@ -731,4 +803,61 @@ fn a_link_into_an_unsearchable_directory_fails_the_check() {
             );
         }
     }
+}
+
+/// A final marker whose directory's sync fails after the rename returns the sync's error with the
+/// section unchanged, while the new line stands whole at the name. Control: the same write with the
+/// sync passing records `quarantine`.
+#[test]
+fn a_final_marker_whose_sync_fails_stands_unrecorded() {
+    let scratch = Scratch::new("marker-sync");
+    for failing in [true, false] {
+        let custody = scratch.path().join(format!("custody-{failing}"));
+        fs::create_dir(&custody).expect("the directory is made");
+        let marker = marker(&custody, boot(&scratch, true));
+        fs::write(marker.path(), format!("{}\n", line("armed"))).expect("the armed marker stands");
+        let Row {
+            note,
+            moment,
+            episode: progress,
+            mut section,
+            ..
+        } = row("final-fault");
+        let before = section.clone();
+        let files = Steps {
+            directory_sync: failing.then(|| custody.clone()),
+            ..Steps::default()
+        };
+        let written = marker.write(&files, &mut section, &progress, note, None, moment);
+        assert_eq!(
+            fs::read_to_string(marker.path()).expect("reads"),
+            format!("{}\n", line("final-fault")),
+            "the final line stands"
+        );
+        if failing {
+            let Err(Failure::System(error)) = written else {
+                panic!("{written:?} is a system error");
+            };
+            assert_eq!(error.to_string(), "[Errno 5] Input/output error");
+            assert_eq!(section, before, "the section is unchanged");
+        } else {
+            assert_eq!(written, Ok(()));
+            assert!(section.contains("quarantine"), "the control records it");
+        }
+    }
+}
+
+/// The marker's path is the pure form of `<custody>/fis-<episode>.json`: `./custody//` gives
+/// `custody/fis-e1.json`.
+#[test]
+fn the_marker_s_path_is_pure() {
+    let marker = Marker::new(
+        OsStr::new("./custody//"),
+        OsStr::new("e1"),
+        text("p"),
+        text("r"),
+        PathBuf::from("boot_id"),
+    );
+    assert_eq!(marker.shown(), &text("custody/fis-e1.json"));
+    assert_eq!(marker.path(), Path::new("custody/fis-e1.json"));
 }

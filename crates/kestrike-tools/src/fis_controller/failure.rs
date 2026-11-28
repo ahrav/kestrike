@@ -99,7 +99,7 @@ impl From<Interrupted> for Failure {
 /// observer's error names the wait; a failed open of the log is the system error naming the log's
 /// path, and a log that cannot seek is the error naming none; every other failure is the system
 /// error it carries, which names no file.
-pub fn observed(error: ObserverError, observer: &Observer) -> Failure {
+pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
     let named = |cause: &io::Error| cause.raw_os_error() != Some(libc::ESPIPE);
     match (error, observer.path()) {
         (ObserverError::Open(cause), Some(path)) if named(&cause) => {

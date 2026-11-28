@@ -6,8 +6,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use kestrike_tools::fis_controller::{Failure, Marks, Opening, Section, event, observer};
-use kestrike_tools::hardware_host::Observer;
+use kestrike_tools::fis_controller::{
+    Failure, Marks, Opening, Section, event, observer, observer_failure,
+};
+use kestrike_tools::hardware_host::{Observer, ObserverError};
 use kestrike_tools::host_stop::{Delivered, Disk, Record};
 use kestrike_tools::json::{self, Integer, Object, Text, Value};
 use kestrike_tools::python::repr;
@@ -57,6 +59,7 @@ struct Arranged {
 /// each event of the log with a `kind` as `kind ordinal experiment role profile`.
 #[derive(Debug, PartialEq)]
 struct Marked {
+    ordinal: Option<u64>,
     error: Option<String>,
     window: Option<String>,
     mark: Option<String>,
@@ -117,7 +120,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
                 &mut section,
                 &experiment,
             )
-            .map(drop),
+            .map(Some),
         Which::Ended => marks
             .end(
                 &Disk,
@@ -127,9 +130,14 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
                 &mut section,
                 &experiment,
             )
-            .map(drop),
-        Which::Abandoned => marks.abandon(&Disk).map_err(Failure::System),
+            .map(Some),
+        Which::Abandoned => marks.abandon(&Disk).map(|()| None).map_err(Failure::System),
     };
+    let ordinal = result
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|ordinal| ordinal.to_string().parse().expect("an ordinal is digits"));
     let error = result.err().map(|error| match error {
         Failure::System(error) => format!("system: {}", scratch.norm(&error.to_string())),
         Failure::Unreadable(_) => "unreadable".to_owned(),
@@ -137,12 +145,13 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
     });
     if !arranged.logged {
         assert!(
-            !log.exists(),
-            "{name}: with no log the append makes nothing"
+            crate::fis_support::listing(&directory).is_empty(),
+            "{name}: with no log the mark makes nothing"
         );
     }
     let events = read_events(&log.join("e1.jsonl"));
     let marked = Marked {
+        ordinal,
         error,
         window: section.get("effect_window").map(json::line_sorted),
         mark: mark
@@ -180,10 +189,19 @@ fn expected(
     events: &[&str],
 ) -> Marked {
     Marked {
+        ordinal: None,
         error: error.map(str::to_owned),
         window: window.map(str::to_owned),
         mark: mark.map(str::to_owned),
         events: events.iter().map(|event| (*event).to_owned()).collect(),
+    }
+}
+
+impl Marked {
+    /// The row's outcome with the ordinal the mark returns.
+    fn returning(mut self, ordinal: u64) -> Self {
+        self.ordinal = Some(ordinal);
+        self
     }
 }
 
@@ -218,7 +236,8 @@ fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
                 Some(r#"{"start_ordinal": 1}"#),
                 Some("1"),
                 &[&started(1)],
-            ),
+            )
+            .returning(1),
             2,
         ),
         (
@@ -229,7 +248,8 @@ fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
                 Some(r#"{"start_ordinal": 3}"#),
                 Some("3"),
                 &[&started(3)],
-            ),
+            )
+            .returning(3),
             2,
         ),
         (
@@ -244,7 +264,8 @@ fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
                 Some(r#"{"start_ordinal": 5}"#),
                 Some("5"),
                 &[&started(5)],
-            ),
+            )
+            .returning(5),
             2,
         ),
         (
@@ -259,7 +280,8 @@ fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
                 Some(r#"{"end_ordinal": 4, "start_ordinal": 2, "start_time": null}"#),
                 Some("4"),
                 &[&ended(4)],
-            ),
+            )
+            .returning(4),
             2,
         ),
         (
@@ -373,6 +395,25 @@ fn found(
     lines: &[&str],
     queries: &[(&str, i64, &str)],
 ) -> (Vec<String>, usize) {
+    let frontiers: Vec<String> = queries
+        .iter()
+        .map(|(_, after, _)| after.to_string())
+        .collect();
+    let queries: Vec<(&str, &str, &str)> = queries
+        .iter()
+        .zip(&frontiers)
+        .map(|((query, _, role), after)| (*query, after.as_str(), *role))
+        .collect();
+    found_json(scratch, name, lines, &queries)
+}
+
+/// [`found`] with each frontier given as JSON text.
+fn found_json(
+    scratch: &Scratch,
+    name: &str,
+    lines: &[&str],
+    queries: &[(&str, &str, &str)],
+) -> (Vec<String>, usize) {
     let directory = scratch.path().join(format!("event-{name}"));
     fs::create_dir_all(directory.join("obs")).expect("the directory is made");
     let log: String = lines.iter().map(|line| format!("{line}\n")).collect();
@@ -387,8 +428,7 @@ fn found(
     let mut record = Record::new(&delivered);
     let mut got = Vec::new();
     for (query, after, role) in queries {
-        let after =
-            Integer::from_digits(*after < 0, &after.unsigned_abs().to_string()).expect("digits");
+        let after = json::parse(after).expect("the frontier is JSON");
         let read = event(
             &observer,
             &mut clock,
@@ -605,5 +645,132 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
     assert!(
         !real.join("elsewhere").exists(),
         "the link's target is not made"
+    );
+}
+
+/// A frontier a caller took from the log compares by exact value as an ordinal does: an infinite
+/// ordinal is past every whole frontier, a float equal to the frontier is not past it, a boolean or
+/// a float frontier compares by its value, nothing is past a NaN or an infinite frontier, and a
+/// frontier that is no number is refused at the first comparison.
+#[test]
+fn a_frontier_of_any_number_compares_by_its_exact_value() {
+    let scratch = Scratch::new("event-numbers");
+    let lines = [
+        r#"{"name": "t", "ordinal": NaN, "profile": "p", "role": "r"}"#,
+        r#"{"name": "t", "ordinal": Infinity, "profile": "p", "role": "r"}"#,
+        r#"{"name": "u", "ordinal": -Infinity, "profile": "p", "role": "r"}"#,
+        r#"{"name": "u", "ordinal": 2.0, "profile": "p", "role": "r"}"#,
+        r#"{"name": "u", "ordinal": 3, "profile": "p", "role": "r"}"#,
+    ];
+    let queries = [
+        ("t", "0", "r"),
+        ("t", "1000000000000000000000000000000", "r"),
+        ("u", "2", "r"),
+        ("u", "1.5", "r"),
+        ("u", "2.0", "r"),
+        ("u", "true", "r"),
+        ("u", "NaN", "r"),
+        ("u", "Infinity", "r"),
+        ("u", "-Infinity", "r"),
+        ("u", r#""x""#, "r"),
+    ];
+    let (got, _) = found_json(&scratch, "numbers", &lines, &queries);
+    assert_eq!(
+        got,
+        [
+            "inf", "inf", "3", "2.0", "3", "2.0", "None", "None", "2.0", "error"
+        ]
+    );
+}
+
+/// A lock another holder keeps past the lane's 5 s is the refused attempt's system error, worded as
+/// the wait, with the clock read until the limit passed; a log line that is no JSON is refused as
+/// unreadable by a mark's append and by an event's read alike; and a log that cannot seek is the
+/// system error naming no file. Each leaves the section without a window.
+#[test]
+fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
+    let scratch = Scratch::new("marks-observer");
+    let directory = scratch.path().join("held");
+    fs::create_dir_all(directory.join("obs")).expect("the directory is made");
+    let holder = fs::File::create(directory.join("obs/e1.jsonl")).expect("the log is made");
+    holder.lock().expect("the lock is held");
+    let log = observer(
+        directory.join("obs").as_os_str(),
+        OsStr::new("e1"),
+        text("p"),
+    );
+    let marks = Marks::new(&directory.join("art"), OsStr::new("e1")).expect("resolves");
+    let mut clock = Clock::at(100.0);
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut section = section();
+    let marked = marks.start(
+        &Disk,
+        &log,
+        &mut clock,
+        &mut record,
+        &mut section,
+        &text("EXP1"),
+    );
+    let Err(Failure::System(error)) = marked else {
+        panic!("{marked:?} is a system error");
+    };
+    assert_eq!(error.errno(), Some(libc::EWOULDBLOCK));
+    assert_eq!(
+        scratch.norm(&error.to_string()),
+        "[Errno 11] the observer log <d>/held/obs/e1.jsonl stayed locked for 5.0 s"
+    );
+    assert!(
+        clock.now() >= crate::fis_support::clock::nanoseconds(105.0),
+        "the wait ran its 5 s"
+    );
+    assert!(!section.contains("effect_window"));
+    drop(holder);
+
+    let directory = scratch.path().join("malformed");
+    fs::create_dir_all(directory.join("obs")).expect("the directory is made");
+    fs::write(
+        directory.join("obs/e1.jsonl"),
+        "{\"name\": \"t\", \"ordinal\": 1}\nnot json\n",
+    )
+    .expect("the log is written");
+    let log = observer(
+        directory.join("obs").as_os_str(),
+        OsStr::new("e1"),
+        text("p"),
+    );
+    let marks = Marks::new(&directory.join("art"), OsStr::new("e1")).expect("resolves");
+    let marked = marks.start(
+        &Disk,
+        &log,
+        &mut clock,
+        &mut record,
+        &mut section,
+        &text("EXP1"),
+    );
+    assert!(matches!(marked, Err(Failure::Unreadable(_))), "{marked:?}");
+    let read = event(
+        &log,
+        &mut clock,
+        &mut record,
+        "t",
+        &Value::Integer(Integer::from(0u64)),
+        &text("p"),
+        &text("r"),
+    );
+    assert!(
+        matches!(read, Err(Failure::Unreadable(_))),
+        "a line past the match fails the read: {read:?}"
+    );
+    assert!(!section.contains("effect_window"));
+
+    let seek = ObserverError::Open(std::io::Error::from_raw_os_error(libc::ESPIPE));
+    let open = ObserverError::Open(std::io::Error::from_raw_os_error(libc::EACCES));
+    let unseekable = observer_failure(seek, &log);
+    let refused = observer_failure(open, &log);
+    assert_eq!(unseekable.to_string(), "[Errno 29] Illegal seek");
+    assert_eq!(
+        scratch.norm(&refused.to_string()),
+        "[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'"
     );
 }

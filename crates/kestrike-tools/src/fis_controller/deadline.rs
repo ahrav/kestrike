@@ -11,9 +11,11 @@
 //!   at the phase's deadline and then the run's, with no floor; a limit of zero or less makes no call,
 //!   which reads as no reply.
 //!
-//! A deadline is an absolute reading, so a retry within a window keeps the window's end. A reading is
-//! [`seconds`] of the clock's nanoseconds, and a sleep's or a call's length is [`duration`] of its
-//! seconds.
+//! A deadline is an absolute reading, so a retry within a window keeps the window's end. Each cut is
+//! the time left at its own reading, so a sleep or a call asks for the budget the readings left and
+//! ends when the clock or the child gives it back. A reading is [`seconds`] of the clock's
+//! nanoseconds, and a sleep's or a call's length is [`duration`] of its seconds, rounded up to a whole
+//! nanosecond.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -26,7 +28,7 @@ use crate::json::Value;
 use crate::text::Text;
 
 /// The poll's and the call's seconds, and the run's deadline while the run's phases are under way.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Deadlines {
     poll: f64,
     call: f64,
@@ -39,16 +41,16 @@ impl Deadlines {
     /// # Errors
     ///
     /// [`Failure::Refused`] for a `poll` that is not finite and above zero, or a `call` that is not
-    /// finite.
+    /// finite and at least zero.
     pub fn new(poll: f64, call: f64) -> Result<Self, Failure> {
         if !(poll.is_finite() && poll > 0.0) {
             return Err(Failure::Refused(Text::from(format!(
                 "the poll of {poll} s is no finite duration above zero"
             ))));
         }
-        if !call.is_finite() {
+        if !(call.is_finite() && call >= 0.0) {
             return Err(Failure::Refused(Text::from(format!(
-                "the call's {call} s is no finite duration"
+                "the call's {call} s is no finite duration of zero or more seconds"
             ))));
         }
         Ok(Self {
@@ -89,7 +91,9 @@ impl Deadlines {
     ///
     /// # Errors
     ///
-    /// A reading's system error, before any sleep; the signal an armed record raised in the sleep.
+    /// A reading's system error, before any sleep; [`Failure::Refused`] for a sleep past 2^63 - 1
+    /// nanoseconds, the range of the interpreter's sleep, with no sleep; the signal an armed record
+    /// raised in the sleep.
     pub fn nap(
         &self,
         clocks: &mut impl Clocks,
@@ -104,7 +108,13 @@ impl Deadlines {
                 limit = left;
             }
         }
-        clocks.sleep(record, duration(limit))?;
+        let length = duration(limit);
+        if length > Duration::from_nanos(i64::MAX.unsigned_abs()) {
+            return Err(Failure::Refused(Text::from(format!(
+                "a sleep of {limit} s passes the range of the clock's sleep"
+            ))));
+        }
+        clocks.sleep(record, length)?;
         Ok(())
     }
 
@@ -131,11 +141,13 @@ impl Deadlines {
 }
 
 /// Makes one call of `words` through `seam` under [`Deadlines::limit`] at `deadline`: none without a
-/// call where the limit is zero or less, else the seam's reply or none.
+/// call where the limit is zero or less, else the seam's reply, with a reply of JSON `null` read as
+/// none. The record is read before the call, so a stored signal under an armed record starts no
+/// child.
 ///
 /// # Errors
 ///
-/// A reading's system error, and the signal the record raised during the call.
+/// A reading's system error, and the signal the record raised before or during the call.
 pub fn call(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -146,7 +158,10 @@ pub fn call(
     let Some(limit) = deadlines.limit(seam.clocks(), deadline)? else {
         return Ok(None);
     };
-    Ok(seam.call(record, words, limit)?)
+    record.read()?;
+    Ok(seam
+        .call(record, words, limit)?
+        .filter(|reply| *reply != Value::Null))
 }
 
 /// One reading of the monotonic clock in seconds.

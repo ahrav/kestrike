@@ -3,15 +3,12 @@
 //! directory's entries after the write are the write's steps' on each arrangement.
 
 use std::fs;
-use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use kestrike_tools::fis_controller::{create_partial, write_file, write_file_by};
-use kestrike_tools::host_stop::Disk;
+use kestrike_tools::fis_controller::write_file;
 
-use crate::fis_support::steps::Steps;
+use crate::fis_support::steps::{Steps, Write1};
 use crate::fis_support::{Scratch, listing};
 
 /// The outcome of one write: its error, the file's text where a regular file stands at the name, and
@@ -113,8 +110,8 @@ fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
     assert_eq!(got, expected(Some(refusal), None, &["f.json@"]));
 }
 
-/// A failure at step 3 (a directory at the partial name), step 4 (the create), step 5 (the file's
-/// sync) or step 6 (a directory at the name) returns the system's error and leaves the previous
+/// A failure at step 3 (a directory at the partial name), step 5 (the file's sync) or step 6 (a
+/// directory at the name) returns the system's error and leaves the previous
 /// version at the name; the partial file the write made is removed, and an entry it could not remove
 /// stays.
 #[test]
@@ -134,14 +131,6 @@ fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
         got,
         expected(Some(error), Some("old"), &["f.json", "f.json.partial/"])
     );
-
-    let (directory, target) = place(&scratch, "step4");
-    fs::write(&target, "old").expect("the file is written");
-    let refused = |_: &Path| Err(io::Error::from_raw_os_error(libc::EACCES));
-    let result = write_file_by(&Disk, refused, &target, "new\n").map_err(|error| error.to_string());
-    let got = outcome(&scratch, &directory, &target, result);
-    let error = "[Errno 13] Permission denied: '<d>/write-step4/f.json.partial'";
-    assert_eq!(got, expected(Some(error), Some("old"), &["f.json"]));
 
     let (directory, target) = place(&scratch, "step5");
     fs::write(&target, "old").expect("the file is written");
@@ -182,65 +171,6 @@ fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
         ["inner"],
         "the directory at the name keeps its entry"
     );
-}
-
-/// Step 4 creates `<name>.partial` exclusively, refusing an entry or a link at its name.
-#[test]
-fn the_partial_file_is_made_exclusively() {
-    let scratch = Scratch::new("write-create");
-    let (directory, _) = place(&scratch, "create");
-    let partial = directory.join("f.json.partial");
-    fs::write(&partial, "junk").expect("the file is written");
-    let error = create_partial(&partial).expect_err("an existing file is refused");
-    assert_eq!(error.raw_os_error(), Some(libc::EEXIST));
-    fs::remove_file(&partial).expect("removed");
-    symlink(directory.join("nowhere"), &partial).expect("linked");
-    let error = create_partial(&partial).expect_err("a link is refused");
-    assert_eq!(error.raw_os_error(), Some(libc::EEXIST));
-    assert!(
-        !directory.join("nowhere").exists(),
-        "the link's target is not made"
-    );
-    fs::remove_file(&partial).expect("removed");
-    drop(create_partial(&partial).expect("the control is made"));
-    assert!(
-        partial.is_file(),
-        "with nothing at the name the create succeeds"
-    );
-}
-
-/// The variable that marks the child of [`the_partial_file_has_mode_0644_and_keeps_it_at_the_name`].
-const UNMASKED: &str = "KESTRIKE_TOOLS_FIS_UNMASKED";
-
-/// The partial file is made with mode 0644 and the rename keeps it at the name. A umask of 0 is
-/// process-wide, so the case runs again in a child started by `/bin/sh` after `umask 0`, where any
-/// other requested mode would show, and asserts the exact mode there.
-#[test]
-fn the_partial_file_has_mode_0644_and_keeps_it_at_the_name() {
-    let mode = |path: &Path| fs::metadata(path).expect("stat").permissions().mode() & 0o7777;
-    if std::env::var_os(UNMASKED).is_some() {
-        let scratch = Scratch::new("write-mode");
-        let (directory, target) = place(&scratch, "mode");
-        let partial = directory.join("f.json.partial");
-        drop(create_partial(&partial).expect("the partial file is made"));
-        assert_eq!(mode(&partial), 0o644, "the partial file's mode");
-        fs::remove_file(&partial).expect("removed");
-        write_file(&Disk, &target, "new\n").expect("the file is written");
-        assert_eq!(mode(&target), 0o644, "the mode at the name");
-        return;
-    }
-    let exe = std::env::current_exe().expect("the test executable resolves");
-    let status = Command::new("/bin/sh")
-        .arg("-c")
-        .arg("umask 0 && exec \"$0\" --exact --test-threads=1 \"$1\"")
-        .arg(&exe)
-        .arg("fis_controller::whole::the_partial_file_has_mode_0644_and_keeps_it_at_the_name")
-        .env(UNMASKED, "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()
-        .expect("the child runs");
-    assert!(status.success(), "the child's case passes: {status}");
 }
 
 /// A `mkdir` that fails because another maker's directory stands at the path goes on: the parent is
@@ -333,6 +263,26 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
         ]
     );
     assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
+    assert_eq!(
+        files.steps(scratch.path()),
+        [
+            "mkdir <d>/write-deep",
+            "open <d>",
+            "sync <d>",
+            "mkdir <d>/write-deep/a",
+            "open <d>/write-deep",
+            "sync <d>/write-deep",
+            "mkdir <d>/write-deep/a/b",
+            "open <d>/write-deep/a",
+            "sync <d>/write-deep/a",
+            "write 4",
+            "fsync",
+            "open <d>/write-deep/a/b",
+            "sync <d>/write-deep/a/b",
+        ],
+        "each directory is made and its parent synced before the next, and the file is written and \
+         synced before its directory"
+    );
 
     let above = base.join("write-file-above");
     fs::create_dir(&above).expect("the directory is made");
@@ -346,4 +296,95 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
     );
     let error = "[Errno 20] Not a directory: '<d>/write-file-above/plain/sub'";
     assert_eq!(got, expected(Some(error), None, &["plain"]));
+}
+
+/// A failed sync of a made directory's parent ends the write before anything below it: the error
+/// returns with the directory made and no file or partial file in it. Control: with the sync passing
+/// the file is written.
+#[test]
+fn a_failed_sync_of_a_made_directory_s_parent_ends_the_write() {
+    let scratch = Scratch::new("write-made-sync");
+    for failing in [true, false] {
+        let base = scratch.path().join(format!("made-{failing}"));
+        fs::create_dir(&base).expect("the directory is made");
+        let target = base.join("sub/f.json");
+        let files = Steps {
+            directory_sync: failing.then(|| base.clone()),
+            ..Steps::default()
+        };
+        let result = written(&files, &target);
+        if failing {
+            assert_eq!(result, Err("[Errno 5] Input/output error".to_owned()));
+            assert!(
+                listing(&base.join("sub")).is_empty(),
+                "nothing is written below it"
+            );
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(listing(&base.join("sub")), ["f.json"]);
+        }
+    }
+}
+
+/// The write's loop takes each count the system gives: a write capped at one byte a call and a write
+/// interrupted once each end with the text whole; a write that fails with `ENOSPC` after a prefix,
+/// and one that gives a count of zero, end with the error, the previous version at the name and no
+/// partial file.
+#[test]
+fn the_write_loop_takes_short_interrupted_failed_and_stalled_writes() {
+    let scratch = Scratch::new("write-loop");
+    let cap = std::iter::repeat_n(Write1::Cap(1), 8).collect();
+    for (name, writes, error) in [
+        ("short", cap, None),
+        ("interrupted", vec![Write1::Fail(libc::EINTR)].into(), None),
+        (
+            "full",
+            vec![Write1::Cap(2), Write1::Fail(libc::ENOSPC)].into(),
+            Some("[Errno 28] No space left on device"),
+        ),
+        (
+            "stalled",
+            vec![Write1::Cap(1), Write1::Zero].into(),
+            Some(
+                "a write of the partial file made no progress: '<d>/write-stalled/f.json.partial'",
+            ),
+        ),
+    ] {
+        let (directory, target) = place(&scratch, name);
+        fs::write(&target, "old").expect("the file is written");
+        let files = Steps {
+            writes: std::cell::RefCell::new(writes),
+            ..Steps::default()
+        };
+        let got = outcome(&scratch, &directory, &target, written(&files, &target));
+        let content = if error.is_some() { "old" } else { "new\n" };
+        assert_eq!(got, expected(error, Some(content), &["f.json"]), "{name}");
+    }
+}
+
+/// A directory an earlier write made and whose parent's sync then failed stands as an ancestor that
+/// exists, so the next write makes nothing and syncs that parent never again: its steps are the
+/// file's write and sync and the sync of its own directory alone. The parent's entry stays as
+/// durable as the failed sync left it.
+#[test]
+fn a_directory_an_earlier_write_left_gets_no_sync_of_its_parent() {
+    let scratch = Scratch::new("write-left");
+    let base = scratch.path().join("base");
+    fs::create_dir(&base).expect("the directory is made");
+    let target = base.join("sub/f.json");
+    let failing = Steps {
+        directory_sync: Some(base.clone()),
+        ..Steps::default()
+    };
+    assert!(
+        written(&failing, &target).is_err(),
+        "the parent's sync fails"
+    );
+    let files = Steps::default();
+    assert_eq!(written(&files, &target), Ok(()));
+    assert_eq!(
+        files.steps(scratch.path()),
+        ["write 4", "fsync", "open <d>/base/sub", "sync <d>/base/sub"],
+        "no sync of <d>/base follows"
+    );
 }

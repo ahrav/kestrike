@@ -1,14 +1,16 @@
 //! [`Calls`], the plane's AWS calls: each call takes its reply, in order, from the list a case gives,
-//! and is logged with its words and its limit. A call under an armed record with a signal stored
-//! raises before it is logged, as a call raises before its child starts; a reply given to a call of
-//! another operation, and a call whose words do not end with `--region <region> --output json`, stop
-//! the case.
+//! and is logged with its words and its limit. A reply names the whole request it answers, and a call
+//! whose words differ stops the case before the reply is taken. A call under an armed record with a
+//! signal stored raises before it is logged, as a call raises before its child starts. A call whose
+//! words hold a NUL byte starts no child and gives no reply, as a real start fails on such an
+//! argument.
 //!
 //! A reply takes the time the case sets for it on the plane's clock. A reply that takes longer than
-//! its call's limit is no reply, and the call takes its limit, as a call the limit cuts does.
+//! its call's limit is no reply, and the call takes its limit and no time to reap the child.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::time::Duration;
 
 use kestrike_tools::host_stop::{Interrupted, Record};
@@ -16,12 +18,26 @@ use kestrike_tools::json::Value;
 
 use super::clock::Clock;
 
-/// One reply: the service and operation of the call it answers, as `fis get-experiment`, its value,
-/// or none for a call that ended without one, and the time it takes.
+/// One reply: the words of the request it answers, its value, or none for a call that ended without
+/// one, and the time it takes.
 pub(crate) struct Reply {
-    pub(crate) operation: &'static str,
+    pub(crate) request: Vec<String>,
     pub(crate) value: Option<Value>,
     pub(crate) takes: Duration,
+}
+
+impl Reply {
+    /// A reply to the call of `words`, the region `r-1` and JSON output appended, as a phase ends
+    /// each call.
+    pub(crate) fn to(words: &[&str], value: Option<Value>, takes: Duration) -> Self {
+        let mut request: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        request.extend(["--region", "r-1", "--output", "json"].map(str::to_owned));
+        Self {
+            request,
+            value,
+            takes,
+        }
+    }
 }
 
 /// One call the plane received: its words and its limit.
@@ -46,11 +62,16 @@ impl Calls {
         }
     }
 
+    /// The count of replies no call took.
+    pub(crate) fn left(&self) -> usize {
+        self.replies.len()
+    }
+
     /// Answers one call of `words` within `limit` on `clock`.
     ///
     /// # Errors
     ///
-    /// The signal the record raised while the call's time passed.
+    /// The signal the record raised before the call or while its time passed.
     pub(crate) fn call(
         &mut self,
         clock: &Clock,
@@ -59,37 +80,22 @@ impl Calls {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         record.read()?;
-        let words: Vec<String> = words
+        let shown: Vec<String> = words
             .iter()
             .map(|word| word.to_string_lossy().into_owned())
             .collect();
         self.log.push(Called {
-            words: words.clone(),
+            words: shown.clone(),
             limit,
         });
+        if words.iter().any(|word| word.as_bytes().contains(&0)) {
+            return Ok(None);
+        }
         let reply = self
             .replies
             .pop_front()
-            .unwrap_or_else(|| panic!("the plane holds a reply for the call {words:?}"));
-        assert_eq!(
-            words
-                .get(..2)
-                .map(|operation| operation.join(" "))
-                .as_deref(),
-            Some(reply.operation),
-            "the reply answers the call's operation"
-        );
-        let tail: Vec<&str> = words
-            .iter()
-            .rev()
-            .take(4)
-            .rev()
-            .map(String::as_str)
-            .collect();
-        assert!(
-            matches!(tail.as_slice(), ["--region", _, "--output", "json"]),
-            "the phase ends the call's words with its region and output: {words:?}"
-        );
+            .unwrap_or_else(|| panic!("the plane holds a reply for the call {shown:?}"));
+        assert_eq!(shown, reply.request, "the reply answers the call's request");
         if reply.takes > limit {
             clock.pass(record, limit)?;
             return Ok(None);

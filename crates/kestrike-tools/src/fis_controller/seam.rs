@@ -23,7 +23,8 @@ pub trait Seam {
     /// reached. `words` are every argument after the command, the service and the operation first
     /// and `--region <region> --output json` last, as the phase composes them; the seam holds the
     /// command and sets `AWS_MAX_ATTEMPTS=1` in the environment of a call whose words begin
-    /// `fis start-experiment`.
+    /// `fis start-experiment`. A reply of JSON `null` reads as none at [`call`](super::call), which
+    /// also reads the record before the seam is asked, so a stored signal starts no child.
     ///
     /// # Errors
     ///
@@ -67,8 +68,8 @@ pub trait Case {
     /// The error of the check.
     fn ended(&mut self) -> io::Result<Option<i32>>;
 
-    /// Waits up to `bound` for the case's end and returns its exit code, or none when the bound
-    /// passed first.
+    /// Reads the record, then waits up to `bound` for the case's end and returns its exit code, or
+    /// none when the bound passed first; a case that ended returns its code at once after the read.
     ///
     /// # Errors
     ///
@@ -82,8 +83,9 @@ pub trait Case {
     /// The error of the signal.
     fn terminate(&mut self) -> io::Result<()>;
 
-    /// Sends SIGKILL to a case that has not been reaped, then waits for its end with no bound and
-    /// returns its exit code.
+    /// Sends SIGKILL to a case that has not been reaped, then, the record read first, waits for its
+    /// end with no bound and returns its exit code. A wait the record interrupts leaves the case
+    /// killed and unreaped, so a later check reads its end.
     ///
     /// # Errors
     ///

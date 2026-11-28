@@ -148,10 +148,6 @@ impl Section {
         self.members.get(key).is_some()
     }
 
-    pub fn members(&self) -> &Object {
-        &self.members
-    }
-
     /// Sets the member `key`, in the place it holds when it stands.
     ///
     /// # Errors
