@@ -50,12 +50,13 @@ stop_group() {
 }
 
 # Stops what remains of the process group a batch's leader led, once the leader has exited: TERM, up to 30
-# seconds for the group to empty, then KILL, so no CBMC process of one batch runs beside the next.
+# seconds for the group to empty, then KILL. The drain returns on the first probe that finds the group empty.
 drain_group() {
   local leader=$1 waited=0
   kill -0 -- "-$leader" 2>/dev/null || return 0
   kill -TERM -- "-$leader" 2>/dev/null || true
-  while kill -0 -- "-$leader" 2>/dev/null && [ "$waited" -lt 300 ]; do
+  while [ "$waited" -lt 300 ]; do
+    kill -0 -- "-$leader" 2>/dev/null || return 0
     sleep 0.1
     waited=$((waited + 1))
   done
@@ -80,9 +81,10 @@ on_signal() {
 }
 trap on_signal TERM INT
 
-# Runs a command as the leader of its own process group and stops the group when the limit passes. With --drain it
-# also stops what remains of the group after the leader exits, and the group stays registered for a stop of the
-# lane until that is done.
+# Runs a command as the leader of its own process group and stops the group with `stop_group` when the limit
+# passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
+# group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
+# `stop_group`.
 deadline() {
   local limit code=0 finished drain=
   [ "$1" != --drain ] || { drain=1; shift; }
@@ -94,15 +96,16 @@ deadline() {
   TIMER=$!
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then
+    TIMER=''
     echo "deadline: $1 passed $limit; stopping it" >&2
     stop_group "$CHILD"
     code=124
   else
     kill "$TIMER" 2>/dev/null || true
-  fi
-  if [ -n "$drain" ]; then
-    TIMER=''
-    drain_group "$CHILD"
+    if [ -n "$drain" ]; then
+      TIMER=''
+      drain_group "$CHILD"
+    fi
   fi
   CHILD='' TIMER=''
   return "$code"
@@ -117,6 +120,19 @@ fail() {
 
 on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
+}
+
+# Runs the judge command that follows its first argument in this shell and sets the array that argument names to the
+# command's output lines. A refusal fails the lane with the command's words and its own reason; the command's
+# messages of a run that passes go to stderr.
+judged() {
+  local -n lines=$1
+  local reason
+  shift
+  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "${*:2:3} refused: $reason"
+  [ -z "$reason" ] || printf '%s\n' "$reason" >&2
+  mapfile -t lines < "$EVIDENCE/judged.txt"
+  rm -f "$EVIDENCE/judged.txt"
 }
 
 summary() {
@@ -1013,12 +1029,17 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun listed=1
+  local index count stem remaining begun left listed=1
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock"
+  # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
+  # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
+  # fails the lane before Kani is provisioned.
+  judged batches python3 scripts/judge-kani.py batches --profile "$profile"
+  [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   if [ "$profile" = pr ]; then kani_setup 2; else kani_setup 3; fi
   # Measured with the declaration's CBMC arguments on an aarch64 host. The pr
   # profile's 42 harnesses at this lane's two workers and two arenas: 779
@@ -1052,20 +1073,19 @@ kani() {
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity python3 scripts/judge-kani.py identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
-  # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
-  # declared weights within the profile's `batch_budget`.
-  mapfile -t batches < <(python3 scripts/judge-kani.py batches --profile "$profile")
-  [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory.
+  # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
+  # file first, so the listing it judges is the one this step wrote.
+  rm -f crates/kestrike/kani-list.json
   step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
+  [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
   mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
   python3 scripts/judge-kani.py inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
-  mapfile -t cbmc < <(python3 scripts/judge-kani.py arguments)
+  judged cbmc python3 scripts/judge-kani.py arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   # Each batch is one `cargo kani` process, so kani-driver releases the parsed
   # CBMC output of a batch's harnesses when the batch exits. The batches run in
@@ -1084,7 +1104,8 @@ kani() {
   for ((index = 0; index < count; index++)); do
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
-    read -r remaining begun < <(python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE")
+    judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
       python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
@@ -1126,7 +1147,7 @@ kani_compare() {
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
-  mapfile -t cbmc < <(python3 scripts/judge-kani.py arguments)
+  judged cbmc python3 scripts/judge-kani.py arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
