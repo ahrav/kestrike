@@ -23,6 +23,8 @@ pub type Verdict = (Word, Vec<Text>, bool);
 
 type Tenure = (Text, Integer, Integer);
 
+type Activation = (Text, Integer, Integer);
+
 fn roles<'v>(observed: &'v Observed<'_>) -> &'v Value {
     observed
         .file("injection/roles.json")
@@ -34,8 +36,12 @@ fn role<'v>(roles: &'v Value, shard: &Text) -> &'v Value {
     checked_field(checked_field(roles, "shards"), shard)
 }
 
+fn records_rel(shard: &Text) -> Text {
+    said!("records/", shard, ".jsonl")
+}
+
 fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
-    let rel = said!("records/", shard, ".jsonl");
+    let rel = records_rel(shard);
     let rel = rel.to_str().expect("a shard's name is ASCII");
     checked_list(
         observed
@@ -51,20 +57,19 @@ fn count(value: &Value) -> &Integer {
     }
 }
 
-fn field<'v>(v: &'v Value, key: &str) -> &'v Value {
-    checked_field(v, key)
-}
-
 pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let roles = roles(observed);
     let mut wrong = Vec::new();
     for s in facts.owned() {
         let before = role(roles, s);
-        let pinned = (field(before, "generation"), field(before, "volume"));
+        let pinned = (
+            checked_field(before, "generation"),
+            checked_field(before, "volume"),
+        );
         let last = records(observed, s).last();
         let ends = last.is_some_and(|v| {
-            field(v, "owner") == field(before, "standby")
-                && (field(v, "generation"), field(v, "volume")) == pinned
+            checked_field(v, "owner") == checked_field(before, "standby")
+                && (checked_field(v, "generation"), checked_field(v, "volume")) == pinned
         });
         if !observed.restored() && !ends {
             wrong.push(said!(
@@ -72,7 +77,7 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> Verdict {
                 " ends the run window as ",
                 str_of(last.unwrap_or(&Value::Null)),
                 ", not owned by ",
-                str_of(field(before, "standby")),
+                str_of(checked_field(before, "standby")),
                 " at generation ",
                 str_of(pinned.0),
                 " and volume ",
@@ -83,15 +88,15 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> Verdict {
             .write(s)
             .expect("the facts hold each owned shard's write");
         for v in write {
-            if (field(v, "generation"), field(v, "volume")) != pinned {
+            if (checked_field(v, "generation"), checked_field(v, "volume")) != pinned {
                 wrong.push(said!(
                     s,
                     " names generation ",
-                    str_of(field(v, "generation")),
+                    str_of(checked_field(v, "generation")),
                     " and volume ",
-                    str_of(field(v, "volume")),
+                    str_of(checked_field(v, "volume")),
                     " at ",
-                    str_of(field(v, "time")),
+                    str_of(checked_field(v, "time")),
                     ", from its takeover write on, not ",
                     str_of(pinned.0),
                     " and ",
@@ -114,19 +119,19 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let mut changed = Vec::new();
     for (s, history) in facts.history() {
         let refs = history.refs();
-        if refs.iter().any(|r| *field(r, "owner") == target) {
+        if refs.iter().any(|r| *checked_field(r, "owner") == target) {
             continue;
         }
-        let roleless = refs.iter().all(|r| *field(r, "standby") != target);
-        let owner = field(refs.last().expect("a history holds a reference"), "owner");
+        let roleless = refs.iter().all(|r| *checked_field(r, "standby") != target);
+        let owner = checked_field(refs.last().expect("a history holds a reference"), "owner");
         for v in history.after() {
-            if field(v, "owner") != owner {
+            if checked_field(v, "owner") != owner {
                 let detail = said!(
                     s,
                     " names owner ",
-                    str_of(field(v, "owner")),
+                    str_of(checked_field(v, "owner")),
                     " at ",
-                    str_of(field(v, "time")),
+                    str_of(checked_field(v, "time")),
                     ", not ",
                     str_of(owner)
                 );
@@ -142,17 +147,17 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
 
 pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let (found, unsure) = placed(facts, |s, base, later| {
-        let generation = field(base, "generation");
+        let generation = checked_field(base, "generation");
         later
             .iter()
-            .filter(|v| field(v, "generation") != generation)
+            .filter(|v| checked_field(v, "generation") != generation)
             .map(|v| {
                 said!(
                     s,
                     " reads generation ",
-                    str_of(field(v, "generation")),
+                    str_of(checked_field(v, "generation")),
                     " at ",
-                    str_of(field(v, "time")),
+                    str_of(checked_field(v, "time")),
                     ", not ",
                     str_of(generation)
                 )
@@ -167,7 +172,7 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let (found, unsure) = placed(facts, |s, base, later| {
         let owners: Vec<&Value> = std::iter::once(base)
             .chain(later)
-            .map(|v| field(v, "owner"))
+            .map(|v| checked_field(v, "owner"))
             .collect();
         let changes = owners.windows(2).filter(|pair| pair[0] != pair[1]).count();
         if changes > 1 {
@@ -184,13 +189,17 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let p = observed.package();
     let roles = roles(observed);
     let end = checked_field(checked_member(p, "run"), "end");
-    let pinned_read = number(field(roles, "time")) < number(end);
+    let read_before_end = number(checked_field(roles, "time")) < number(end);
     let mut owners: BTreeMap<Tenure, BTreeSet<Text>> = BTreeMap::new();
     let mut scored: BTreeMap<Tenure, bool> = BTreeMap::new();
-    for (s, pinned) in checked_object(field(roles, "shards")).iter() {
+    for (s, pinned) in checked_object(checked_field(roles, "shards")).iter() {
         let tenure = |v: &Value| {
-            let generation = count(field(v, "generation")).clone();
-            (s.clone(), generation, count(field(v, "attempts")).clone())
+            let generation = count(checked_field(v, "generation")).clone();
+            (
+                s.clone(),
+                generation,
+                count(checked_field(v, "attempts")).clone(),
+            )
         };
         let history = facts
             .history_of(s)
@@ -201,15 +210,18 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
         for v in history.after() {
             scored.insert(tenure(v), true);
         }
-        let pinned = pinned_read.then_some(pinned);
+        let pinned = read_before_end.then_some(pinned);
         for v in pinned.into_iter().chain(records(observed, s)) {
-            let owner = checked_text(field(v, "owner")).clone();
+            let owner = checked_text(checked_field(v, "owner")).clone();
             owners.entry(tenure(v)).or_default().insert(owner);
         }
     }
     let (mut found, mut unsure) = (Vec::new(), Vec::new());
     for (tenure, names) in &owners {
-        let Some(&sure) = scored.get(tenure).filter(|_| names.len() > 1) else {
+        if names.len() < 2 {
+            continue;
+        }
+        let Some(&sure) = scored.get(tenure) else {
             continue;
         };
         let (s, g, a) = tenure;
@@ -227,27 +239,27 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let activations = observed
         .file("activations.jsonl")
         .expect("the layout requires the activations");
-    let mut made: BTreeMap<Tenure, Vec<(Text, Option<bool>)>> = BTreeMap::new();
+    let mut made: BTreeMap<Activation, Vec<(Text, Option<bool>)>> = BTreeMap::new();
     for row in checked_list(activations) {
-        let host = checked_text(field(row, "host"));
-        for a in checked_list(field(row, "activations")) {
+        let host = checked_text(checked_field(row, "host"));
+        for a in checked_list(checked_field(row, "activations")) {
             let (shard, generation) = (
-                checked_text(field(a, "shard")),
-                count(field(a, "generation")),
+                checked_text(checked_field(a, "shard")),
+                count(checked_field(a, "generation")),
             );
-            let epoch = count(field(a, "attempt"));
-            let now = facts.after_ref(field(a, "time"));
+            let epoch = count(checked_field(a, "attempt"));
+            let now = facts.after_ref(checked_field(a, "time"));
             let key = (shard.clone(), generation.clone(), epoch.clone());
             made.entry(key).or_default().push((host.clone(), now));
             if now == Some(false) {
                 continue;
             }
             let surely = now == Some(true);
-            let twice: u64 = epoch
+            let doubled: u64 = epoch
                 .to_string()
                 .parse()
                 .expect("the schema bounds an epoch");
-            if twice < 2 || twice % 2 == 1 {
+            if doubled < 2 || doubled % 2 == 1 {
                 let detail = said!(
                     host,
                     " activates ",
@@ -261,7 +273,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
                 if surely { &mut found } else { &mut unsure }.push(detail);
                 continue;
             }
-            let attempts = Integer::from(twice / 2);
+            let attempts = Integer::from(doubled / 2);
             let tenure = (shard.clone(), generation.clone(), attempts.clone());
             if owners
                 .get(&tenure)
@@ -269,9 +281,8 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
             {
                 continue;
             }
-            let rel = said!("records/", shard, ".jsonl");
-            let read = !observed.cut() && observed.short().get_text(&rel).is_none();
-            let before_end = number(field(a, "time")) < *observed.end();
+            let read = !observed.cut() && observed.short().get_text(&records_rel(shard)).is_none();
+            let before_end = number(checked_field(a, "time")) < *observed.end();
             let detail = said!(
                 host,
                 " activates ",
@@ -291,15 +302,15 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
             .push(detail);
         }
     }
-    let counted: BTreeMap<&Tenure, BTreeSet<&Text>> = made
+    let counted: BTreeMap<&Activation, BTreeSet<&Text>> = made
         .iter()
         .filter(|(_, m)| m.iter().any(|(_, now)| *now == Some(true)))
-        .map(|(tenure, m)| (tenure, m.iter().map(|(host, _)| host).collect()))
+        .map(|(key, m)| (key, m.iter().map(|(host, _)| host).collect()))
         .collect();
-    for (&tenure, hosts) in &counted {
-        let times = made[tenure].len();
+    for (&key, hosts) in &counted {
+        let times = made[key].len();
         if times > 1 {
-            let (s, g, a) = tenure;
+            let (s, g, epoch) = key;
             let hosts = sorted(hosts.iter().map(|host| (*host).clone()));
             found.push(said!(
                 s,
@@ -308,15 +319,15 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
                 " times at generation ",
                 g,
                 " epoch ",
-                a,
+                epoch,
                 ", by ",
                 hosts
             ));
         }
     }
-    for (tenure, m) in &made {
-        if m.len() > 1 && !counted.contains_key(tenure) && m.iter().any(|(_, now)| now.is_none()) {
-            let (s, g, a) = tenure;
+    for (key, m) in &made {
+        if m.len() > 1 && !counted.contains_key(key) && m.iter().any(|(_, now)| now.is_none()) {
+            let (s, g, epoch) = key;
             let times = m.len().to_string();
             unsure.push(said!(
                 s,
@@ -325,13 +336,13 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> Verdict {
                 " times at generation ",
                 g,
                 " epoch ",
-                a
+                epoch
             ));
         }
     }
     let lines: BTreeSet<&Text> = checked_list(activations)
         .iter()
-        .map(|row| checked_text(field(row, "host")))
+        .map(|row| checked_text(checked_field(row, "host")))
         .collect();
     let mut unknown: Vec<Text> = checked_list(checked_member(p, "hosts"))
         .iter()

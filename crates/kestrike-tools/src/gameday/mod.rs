@@ -49,6 +49,5 @@ pub use read::{ReadError, read_file};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
 pub use version_rules::{
-    Verdict, changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner,
-    takeover,
+    changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
 };
