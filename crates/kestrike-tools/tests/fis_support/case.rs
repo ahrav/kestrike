@@ -3,9 +3,10 @@
 //! record first, then moves the clock to the end where it comes within the bound, else by the whole
 //! bound. A signal is sent, and logged, only to a case that runs: SIGTERM ends it where the test set
 //! a close after SIGTERM, unless an earlier end stands, and SIGKILL ends it with `-9` after its
-//! delay, unless an earlier end stands, which no later end changes. A kill waits for that end with
-//! no bound; a wait the record interrupts leaves the end scheduled. A case may write to the log its
-//! start was given, as a child writes to its standard output.
+//! delay, unless an earlier end stands, which no later end changes. Once SIGKILL is sent, no setter
+//! and no SIGTERM changes the case's end. A kill waits for that end with no bound; a wait the record
+//! interrupts leaves the end scheduled. A case that runs may write to the log its start was given, as
+//! a child writes to its standard output; a case that ended writes nothing.
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -24,6 +25,7 @@ struct State {
     ends_at: Cell<Option<(u64, i32)>>,
     closes: Cell<Option<(u64, i32)>>,
     killed_after: Cell<u64>,
+    killed: Cell<bool>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
 }
@@ -40,6 +42,11 @@ impl State {
         self.code.get()
     }
 
+    /// Whether a setter may change the case's end: it has not ended and SIGKILL has not reached it.
+    fn open(&self) -> bool {
+        self.settled().is_none() && !self.killed.get()
+    }
+
     /// Sets the end to `code` at `at` on the clock, unless an earlier end stands.
     fn end_by(&self, at: u64, code: i32) {
         let earlier = self.ends_at.get().filter(|(end, _)| *end <= at);
@@ -53,7 +60,8 @@ pub(crate) struct Case {
 }
 
 /// The test's hold on a case: it sets the end, writes the case's output and reads the signals sent.
-/// Each setter first settles an end the clock has reached, and leaves a case that ended as it is.
+/// Each setter first settles an end the clock has reached, and leaves a case that ended, or that
+/// SIGKILL reached, as it is.
 #[derive(Clone)]
 pub(crate) struct Handle(Rc<State>);
 
@@ -65,6 +73,7 @@ impl Case {
             ends_at: Cell::new(None),
             closes: Cell::new(None),
             killed_after: Cell::new(0),
+            killed: Cell::new(false),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
         });
@@ -115,21 +124,21 @@ impl Case {
 impl Handle {
     /// Ends the case now with `code`.
     pub(crate) fn end(&self, code: i32) {
-        if self.0.settled().is_none() {
+        if self.0.open() {
             self.0.code.set(Some(code));
         }
     }
 
     /// Ends the case with `code` once the clock reaches `seconds`.
     pub(crate) fn end_at(&self, seconds: f64, code: i32) {
-        if self.0.settled().is_none() {
+        if self.0.open() {
             self.0.ends_at.set(Some((nanoseconds(seconds), code)));
         }
     }
 
     /// Ends the case with `code` `seconds` after a SIGTERM reaches it.
     pub(crate) fn close_on_sigterm(&self, seconds: f64, code: i32) {
-        if self.0.settled().is_none() {
+        if self.0.open() {
             self.0.closes.set(Some((nanoseconds(seconds), code)));
         }
     }
@@ -143,8 +152,11 @@ impl Handle {
     ///
     /// # Errors
     ///
-    /// The write's error, or `EBADF` for a case never started.
+    /// The write's error, or `EBADF` for a case never started or one that ended.
     pub(crate) fn output(&self, bytes: &[u8]) -> io::Result<()> {
+        if self.0.settled().is_some() {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
         match self.0.log.borrow_mut().as_mut() {
             Some(log) => log.write_all(bytes),
             None => Err(io::Error::from_raw_os_error(libc::EBADF)),
@@ -168,7 +180,9 @@ impl fis_controller::Case for Case {
     fn terminate(&mut self) -> io::Result<()> {
         if self.state.settled().is_none() {
             self.state.signals.borrow_mut().push("SIGTERM");
-            if let Some((delay, code)) = self.state.closes.take() {
+            if !self.state.killed.get()
+                && let Some((delay, code)) = self.state.closes.take()
+            {
                 let at = self.state.clock.now().saturating_add(delay);
                 self.state.end_by(at, code);
             }
@@ -179,6 +193,7 @@ impl fis_controller::Case for Case {
     fn kill(&mut self, record: &mut Record<'_>) -> Result<i32, Failure> {
         if self.state.settled().is_none() {
             self.state.signals.borrow_mut().push("SIGKILL");
+            self.state.killed.set(true);
             let at = self
                 .state
                 .clock
@@ -186,10 +201,7 @@ impl fis_controller::Case for Case {
                 .saturating_add(self.state.killed_after.get());
             self.state.end_by(at, -9);
         }
-        loop {
-            if let Some(code) = self.wait_for(record, None)? {
-                return Ok(code);
-            }
-        }
+        let code = self.wait_for(record, None)?;
+        Ok(code.expect("a wait with no bound ends at the case's end"))
     }
 }

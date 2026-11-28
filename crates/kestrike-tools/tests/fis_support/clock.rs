@@ -45,7 +45,9 @@ impl Clock {
     }
 
     /// The clock, whose sleeps from now on also pass on the system's clock, so a wait for a lock that
-    /// a child forked by another case holds for a moment gets the time the real wait gets.
+    /// a child forked by another case holds for a moment gets the time the real wait gets. A patient
+    /// sleep reads the record first, then sleeps on the system's clock for its length or the
+    /// observer's retry pause, whichever is shorter; the fake time passes by the whole length.
     pub(crate) fn patient(self) -> Self {
         self.0.patient.set(true);
         self
@@ -163,7 +165,8 @@ impl Clocks for Clock {
         );
         self.0.sleeps.borrow_mut().push(length);
         if self.0.patient.get() {
-            std::thread::sleep(length);
+            record.read()?;
+            std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
         }
         self.pass(record, length)
     }

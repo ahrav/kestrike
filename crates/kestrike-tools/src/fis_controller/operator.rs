@@ -59,6 +59,9 @@ pub fn strings(value: &Value) -> bool {
 
 /// The strings of an array whose every item is a string, and none for any other value.
 fn string_items(value: &Value) -> Option<Vec<Text>> {
+    if !strings(value) {
+        return None;
+    }
     let Value::Array(items) = value else {
         return None;
     };

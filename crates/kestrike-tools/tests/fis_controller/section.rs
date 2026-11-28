@@ -278,7 +278,11 @@ INCONCLUSIVE|disprove|DISPROVEN|'new'|HALTED
 DISPROVEN|fail|DISPROVEN|'earlier'|HALTED
 DISPROVEN|fail-status|DISPROVEN|'earlier'|HALTED
 DISPROVEN|contaminate|INCONCLUSIVE|'new'|HALTED
-DISPROVEN|disprove|DISPROVEN|'earlier'|HALTED";
+DISPROVEN|disprove|DISPROVEN|'earlier'|HALTED
+INVALID|fail|INVALID|'earlier'|HALTED
+INVALID|fail-status|INVALID|'earlier'|HALTED
+INVALID|contaminate|INVALID|'earlier'|HALTED
+INVALID|disprove|INVALID|'earlier'|HALTED";
 
 /// A status the run recorded stands through every rule but `fail` with a status while no failure
 /// stands, which replaces it.

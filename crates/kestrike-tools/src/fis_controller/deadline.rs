@@ -9,7 +9,8 @@
 //!   signal it raises; an unarmed one lets the sleep run its length.
 //! - [`Deadlines::limit`]: the limit of one call starts at the call's seconds and is cut the same way
 //!   at the phase's deadline and then the run's, with no floor; a limit of zero or less makes no call,
-//!   which reads as no reply.
+//!   which reads as no reply, and a limit past 2,147,483,647 ms, the range of the call's timeout, is
+//!   refused.
 //!
 //! A deadline is an absolute reading, so a retry within a window keeps the window's end. Each cut is
 //! the time left at its own reading, so a sleep or a call asks for the budget the readings left and
@@ -21,7 +22,7 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use super::failure::{Failure, SystemError};
-use super::seam::Seam;
+use super::seam::{Launch, Seam};
 use crate::hardware_host::Clocks;
 use crate::host_stop::Record;
 use crate::json::Value;
@@ -60,15 +61,6 @@ impl Deadlines {
         })
     }
 
-    pub fn call(&self) -> f64 {
-        self.call
-    }
-
-    /// The run's deadline, while one is set.
-    pub fn run(&self) -> Option<f64> {
-        self.run
-    }
-
     /// Sets or clears the run's deadline.
     pub fn set_run(&mut self, deadline: Option<f64>) {
         self.run = deadline;
@@ -91,8 +83,9 @@ impl Deadlines {
     ///
     /// # Errors
     ///
-    /// A reading's system error, before any sleep; [`Failure::Refused`] for a sleep past 2^63 - 1
-    /// nanoseconds, the range of the interpreter's sleep, with no sleep; the signal an armed record
+    /// A reading's system error, before any sleep; the signal a stored signal under an armed record
+    /// raises, read before the sleep's range is checked; [`Failure::Refused`] for a sleep past
+    /// 2^63 - 1 nanoseconds, the range of the clock's sleep, with no sleep; the signal an armed record
     /// raised in the sleep.
     pub fn nap(
         &self,
@@ -109,6 +102,7 @@ impl Deadlines {
             }
         }
         let length = duration(limit);
+        record.read()?;
         if length > Duration::from_nanos(i64::MAX.unsigned_abs()) {
             return Err(Failure::Refused(Text::from(format!(
                 "a sleep of {limit} s passes the range of the clock's sleep"
@@ -123,7 +117,8 @@ impl Deadlines {
     ///
     /// # Errors
     ///
-    /// A reading's system error.
+    /// A reading's system error; [`Failure::Refused`] for a limit whose [`duration`] passes
+    /// 2,147,483,647 ms, the range of the call's timeout.
     pub fn limit(
         &self,
         clocks: &impl Clocks,
@@ -136,18 +131,31 @@ impl Deadlines {
                 limit = left;
             }
         }
-        Ok((limit > 0.0).then(|| duration(limit)))
+        if limit <= 0.0 {
+            return Ok(None);
+        }
+        let length = duration(limit);
+        if length > Duration::from_millis(CALL_MILLISECONDS) {
+            return Err(Failure::Refused(Text::from(format!(
+                "a call of {limit} s passes the range of the call's timeout"
+            ))));
+        }
+        Ok(Some(length))
     }
 }
 
+/// The longest limit of a call, in milliseconds.
+const CALL_MILLISECONDS: u64 = 2_147_483_647;
+
 /// Makes one call of `words` through `seam` under [`Deadlines::limit`] at `deadline`: none without a
 /// call where the limit is zero or less, else the seam's reply, with a reply of JSON `null` read as
-/// none. The record is read before the call, so a stored signal under an armed record starts no
-/// child.
+/// none. The record is read first, so a stored signal under an armed record raises before the limit
+/// is taken, also where the limit makes no call, and starts no child.
 ///
 /// # Errors
 ///
-/// A reading's system error, and the signal the record raised before or during the call.
+/// The signal the record raised before or during the call, a reading's system error, and the
+/// refusal of [`Deadlines::limit`].
 pub fn call(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -155,13 +163,29 @@ pub fn call(
     words: &[OsString],
     deadline: Option<f64>,
 ) -> Result<Option<Value>, Failure> {
+    record.read()?;
     let Some(limit) = deadlines.limit(seam.clocks(), deadline)? else {
         return Ok(None);
     };
-    record.read()?;
     Ok(seam
         .call(record, words, limit)?
         .filter(|reply| *reply != Value::Null))
+}
+
+/// Starts the lane's case through `seam` as `launch` describes it, the record read first, so a stored
+/// signal under an armed record starts no case.
+///
+/// # Errors
+///
+/// The signal the record raised, and the start's system error.
+pub fn start<S: Seam>(
+    seam: &mut S,
+    record: &mut Record<'_>,
+    launch: &Launch<'_>,
+) -> Result<S::Case, Failure> {
+    record.read()?;
+    seam.start(launch)
+        .map_err(|error| Failure::System(SystemError::of(&error, &[])))
 }
 
 /// One reading of the monotonic clock in seconds.

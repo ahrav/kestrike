@@ -5,13 +5,18 @@
 //! [`write_file`]. Its record holds a null `pgid`, the boot identity or null as `boot`, the episode,
 //! the lane's profile and role, the doubts joined by `; ` as `custody`, and `durable` true while the
 //! fault is in doubt: the section records `fault_end_unconfirmed` truthy, or records no
-//! `custody_unknown`. A durable marker holds across boots where the custody directory stands on
-//! storage that survives a reboot; a marker for a case in doubt alone holds for this boot.
+//! `custody_unknown`. A durable marker holds across boots only where the custody directory stands on
+//! storage that survives a reboot. The sweep removes a marker for a case in doubt alone on a later
+//! boot only where the boot identity it records and the current one are both readable and differ;
+//! it holds the marker where either is unreadable, until an operator removes it.
 //!
 //! [`Marker::write`] records the marker's path as the section's `quarantine` once the write stands.
 //! [`Marker::remove`] unlinks the name, a link at it included, syncs the directory and drops
-//! `quarantine`; with nothing at the name it does nothing. A failed write or removal returns the
-//! system's error and leaves the section as it was.
+//! `quarantine`; with nothing at the name it does nothing. A caller removes the marker only at the
+//! episode's close-out, once cleanup has recorded in the section each doubt it could not resolve, and
+//! only where the section then records no doubt of the fault. A failed write or removal returns the
+//! system's error and leaves the section as it was; a write whose directory's sync fails after the
+//! rename returns with the new marker at the name.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -24,7 +29,7 @@ use super::whole::{episode_file, exists, is_symlink, parent, sync, write_file};
 use crate::hardware_host::boot_id;
 use crate::host_stop::Files;
 use crate::json::{self, Object, Value};
-use crate::python::{str_of, truthy};
+use crate::python::{iterated, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The marker of one episode under one lane profile and role.
@@ -69,7 +74,8 @@ pub enum Moment {
 impl Marker {
     /// The marker `<custody>/fis-<episode>.json` in Python's pure form, whose writes read the boot
     /// identity at `boot`. The episode is joined as a path, so a caller passes an episode of one file
-    /// name component.
+    /// name component. `custody` is taken as given: a durable marker holds across boots only where that
+    /// directory stands on storage that survives a reboot and honors file and directory syncs.
     pub fn new(custody: &OsStr, episode: &OsStr, profile: Text, role: Text, boot: PathBuf) -> Self {
         let path = episode_file(custody.as_bytes(), episode, ".json");
         Self {
@@ -97,8 +103,8 @@ impl Marker {
     ///
     /// # Errors
     ///
-    /// [`Failure::Unreadable`] where `unconfirmed_experiments` is a number, a boolean or null that is
-    /// truthy, or an experiment to name is no text.
+    /// [`Failure::Unreadable`] where `unconfirmed_experiments` is a nonzero number or `true`, or an
+    /// experiment to name is no text.
     fn text(
         &self,
         section: &Section,
@@ -127,13 +133,17 @@ impl Marker {
 
     /// Writes the marker's line with the boot identity read as the write starts, then records the
     /// marker's path as the section's `quarantine`. `note` says when the marker is written and
-    /// `request` is the creation request's tag where the caller has one to name.
+    /// `request` is the creation request's tag where the caller has one to name. `durable` comes from
+    /// the section as it stands, so cleanup records `fault_end_unconfirmed` before the final write.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
-    /// [`Failure::Unreadable`] where `unconfirmed_experiments` is a truthy number, boolean or null, or
-    /// an experiment to name is no text, before anything is written; the system error of
-    /// [`write_file`]. The section is unchanged in each case.
+    /// [`Failure::Unreadable`] where `unconfirmed_experiments` is a nonzero number or `true`, or an
+    /// experiment to name is no text, before anything is written; the system error of
+    /// [`write_file`], where a failed sync of the custody directory after the rename returns with the
+    /// new marker at the name. The section is unchanged in each case.
     pub fn write(
         &self,
         files: &impl Files,
@@ -160,9 +170,10 @@ impl Marker {
 
     /// Where an entry stands at the marker's name, followed or not, unlinks it, syncs the directory and
     /// drops the section's `quarantine`. With no entry at the name, nothing changes. A caller removes
-    /// the marker only once the section records no truthy `fault_end_unconfirmed` and no
-    /// `custody_unknown`, and writes the final marker with [`Marker::write`] otherwise; the removal
-    /// itself reads neither.
+    /// the marker only at the episode's close-out, once cleanup has recorded in the section each doubt
+    /// it could not resolve, and only where the section then records no truthy
+    /// `fault_end_unconfirmed` and no `custody_unknown`; it writes the final marker with
+    /// [`Marker::write`] otherwise. The removal itself reads neither.
     ///
     /// # Errors
     ///
@@ -207,7 +218,7 @@ impl std::error::Error for Unremoved {}
 
 /// Whether the fault is in doubt: `fault_end_unconfirmed` truthy, or no `custody_unknown`.
 fn fault_in_doubt(section: &Section) -> bool {
-    section.get("fault_end_unconfirmed").is_some_and(truthy) || !section.contains("custody_unknown")
+    held(section, "fault_end_unconfirmed").is_some() || !section.contains("custody_unknown")
 }
 
 /// The section's member `key` where it is truthy.
@@ -249,8 +260,8 @@ fn doubts(
     moment: Moment,
     in_doubt: bool,
 ) -> Result<Vec<Text>, Failure> {
-    let named = experiments(section, progress)?;
     let start_token = shown(section, "start_token");
+    let named = experiments(section, progress, &start_token)?;
     let tag = tag(section, progress, request);
     let template = template(section, &tag);
     let fault = text!(
@@ -320,10 +331,14 @@ fn doubts(
 /// first while it is not terminal and not among them, the unlisted start by its token where the
 /// section records no `experiment_id` and either records `start_unconfirmed` or no other is named,
 /// and the section's `experiment_id` where none is named.
-fn experiments(section: &Section, progress: &Progress) -> Result<Vec<Text>, Failure> {
-    let mut named = match section.get("unconfirmed_experiments") {
-        Some(value) if truthy(value) => items(value)?,
-        _ => Vec::new(),
+fn experiments(
+    section: &Section,
+    progress: &Progress,
+    start_token: &Text,
+) -> Result<Vec<Text>, Failure> {
+    let mut named = match held(section, "unconfirmed_experiments") {
+        Some(listed) => items(listed)?,
+        None => Vec::new(),
     };
     if let Some(own) = progress
         .experiment_id
@@ -335,12 +350,12 @@ fn experiments(section: &Section, progress: &Progress) -> Result<Vec<Text>, Fail
             named.insert(0, own);
         }
     }
-    let recorded = section.get("experiment_id").filter(|value| truthy(value));
-    if recorded.is_none()
-        && (section.get("start_unconfirmed").is_some_and(truthy) || named.is_empty())
-    {
-        let token = shown(section, "start_token");
-        named.push(Value::String(text!("the unlisted start tagged ", &token)));
+    let recorded = held(section, "experiment_id");
+    if recorded.is_none() && (held(section, "start_unconfirmed").is_some() || named.is_empty()) {
+        named.push(Value::String(text!(
+            "the unlisted start tagged ",
+            start_token
+        )));
     }
     if named.is_empty() {
         named.extend(recorded.cloned());
@@ -360,22 +375,14 @@ fn experiments(section: &Section, progress: &Progress) -> Result<Vec<Text>, Fail
 /// The items a list of a truthy value gives: an array's items, an object's keys and a string's code
 /// points, each a text of one.
 fn items(value: &Value) -> Result<Vec<Value>, Failure> {
-    match value {
-        Value::Array(items) => Ok(items.clone()),
-        Value::Object(members) => Ok(members
-            .iter()
-            .map(|(key, _)| Value::String(key.clone()))
-            .collect()),
-        Value::String(string) => Ok(string
-            .code_points()
-            .filter_map(|code| Text::from_code_points([code]))
-            .map(Value::String)
-            .collect()),
-        other => Err(Failure::Unreadable(Text::from(format!(
-            "the section's unconfirmed_experiments {} holds no experiments",
-            crate::python::repr(other)
-        )))),
-    }
+    iterated(value)
+        .map(std::borrow::Cow::into_owned)
+        .ok_or_else(|| {
+            Failure::Unreadable(Text::from(format!(
+                "the section's unconfirmed_experiments {} holds no experiments",
+                crate::python::repr(value)
+            )))
+        })
 }
 
 /// The section's member `key` as Python's `str` gives it, `None` where it is absent.

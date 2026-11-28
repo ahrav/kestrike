@@ -9,7 +9,6 @@
 //! part or all of the event's line. A failed write leaves the ordinal recorded. The start's mark is the one step that makes `effect_window`. The abandon mark
 //! holds the text `abandoned`.
 
-use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -18,18 +17,15 @@ use std::time::Duration;
 use super::failure::{Failure, SystemError, observer_failure};
 use super::section::Section;
 use super::whole::{episode_file, write_file};
-use crate::hardware_host::{Clocks, EventError, Observer};
+use crate::hardware_host::{Clocks, EventError, Observer, ObserverError, past};
+use crate::hardware_lane;
 use crate::host_stop::{Files, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths;
-use crate::python;
 use crate::text::Text;
 
 /// The role under which the controller appends to the observer log.
 pub const ROLE: &str = "fis";
-
-/// The limit of each wait for the observer log's lock, in seconds: the lane's own limit.
-pub const OBSERVER_SECONDS: f64 = 5.0;
 
 /// The kind of the event that marks the fault's start.
 pub const FAULT_START: &str = "fault-start";
@@ -38,14 +34,14 @@ pub const FAULT_START: &str = "fault-start";
 pub const FAULT_END: &str = "fault-end";
 
 /// The controller's observer log of `episode` under the lane's `profile`: [`ROLE`] as its role and
-/// [`OBSERVER_SECONDS`] as its lock's limit.
+/// [`hardware_lane::OBSERVER_SECONDS`] as its lock's limit.
 pub fn observer(directory: &OsStr, episode: &OsStr, profile: Text) -> Observer {
     Observer::new(
         directory,
         episode,
         profile,
         Text::from(ROLE),
-        Duration::from_secs_f64(OBSERVER_SECONDS),
+        Duration::from_secs_f64(hardware_lane::OBSERVER_SECONDS),
     )
 }
 
@@ -91,6 +87,8 @@ impl Marks {
     /// Marks the fault's start of `experiment`: appends a [`FAULT_START`] event with `experiment`,
     /// sets the section's `effect_window` to `{"start_ordinal": <ordinal>}` and writes the ordinal to
     /// the started mark. Returns the ordinal.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
@@ -118,6 +116,8 @@ impl Marks {
     /// Marks the fault's end of `experiment`: appends a [`FAULT_END`] event with `experiment`, sets
     /// `end_ordinal` in the section's `effect_window` and writes the ordinal to the ended mark.
     /// Returns the ordinal.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
@@ -145,6 +145,8 @@ impl Marks {
     }
 
     /// Writes the abandon mark, which holds `abandoned`.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
@@ -155,7 +157,7 @@ impl Marks {
 }
 
 /// Appends one event of `kind` with `experiment` and returns its `ordinal`, the integer the append
-/// assigns.
+/// assigns; the record is read first, so a stored signal under an armed record appends nothing.
 fn append(
     observer: &Observer,
     clocks: &mut impl Clocks,
@@ -163,6 +165,7 @@ fn append(
     kind: &str,
     experiment: &Text,
 ) -> Result<Integer, Failure> {
+    record.read()?;
     let mut fields = Object::new();
     fields.insert("experiment", Value::String(experiment.clone()));
     let appended = observer
@@ -185,9 +188,11 @@ fn append(
 /// whose `profile` and `role` are the lane's. The read decodes the whole log first, so a line that is
 /// no JSON anywhere in it fails the read; the members of each event are then compared in that order,
 /// and the search ends at the first event that matches. `after` is a frontier a caller took from the
-/// log: its own mark's ordinal or a found event's. The ordinal and the frontier compare by their
+/// log: its own mark's ordinal or a found event's. The record is read before the log, so a stored
+/// signal under an armed record raises before any read. The ordinal and the frontier compare by their
 /// exact values, a boolean counting as 0 or 1, and a NaN on either side is past nothing; two strings
-/// compare by code point.
+/// compare by code point. Any other pair is refused as unordered, two arrays among them, which
+/// Python would order as lists.
 ///
 /// # Errors
 ///
@@ -203,7 +208,8 @@ pub fn event(
     profile: &Text,
     role: &Text,
 ) -> Result<Option<Object>, Failure> {
-    let refused = |error: EventError| Failure::Unreadable(Text::from(error.to_string()));
+    let refused = |error: EventError| observer_failure(ObserverError::Event(error), observer);
+    record.read()?;
     let events = observer
         .events(clocks, record)
         .map_err(|error| observer_failure(error, observer))?;
@@ -217,7 +223,7 @@ pub fn event(
         let Some(ordinal) = event.get("ordinal") else {
             return Err(refused(EventError::Missing("ordinal")));
         };
-        if !past(ordinal, after).map_err(refused)? {
+        if !past(ordinal, after).map_err(|error| observer_failure(error, observer))? {
             continue;
         }
         let ours = |key: &str, want: &Text| matches!(event.get(key), Some(Value::String(found)) if found == want);
@@ -226,75 +232,4 @@ pub fn event(
         }
     }
     Ok(None)
-}
-
-/// A number of the log: an integer, a boolean as 0 or 1, or a float.
-enum Number {
-    Whole(Integer),
-    Float(f64),
-}
-
-fn number(value: &Value) -> Option<Number> {
-    match value {
-        Value::Integer(whole) => Some(Number::Whole(whole.clone())),
-        Value::Bool(flag) => Some(Number::Whole(Integer::from(u64::from(*flag)))),
-        Value::Float(float) => Some(Number::Float(*float)),
-        _ => None,
-    }
-}
-
-/// Whether `ordinal` is greater than `after`: two strings by code point, two numbers by exact value.
-fn past(ordinal: &Value, after: &Value) -> Result<bool, EventError> {
-    if let (Value::String(ordinal), Value::String(after)) = (ordinal, after) {
-        return Ok(ordinal > after);
-    }
-    let (Some(left), Some(right)) = (number(ordinal), number(after)) else {
-        return Err(EventError::Unordered {
-            ordinal: kind(ordinal),
-            frontier: kind(after),
-        });
-    };
-    Ok(match (left, right) {
-        (Number::Whole(ordinal), Number::Whole(after)) => ordinal > after,
-        (Number::Float(ordinal), Number::Float(after)) => ordinal > after,
-        (Number::Float(ordinal), Number::Whole(after)) => {
-            against(ordinal, &after) == Some(Ordering::Greater)
-        }
-        (Number::Whole(ordinal), Number::Float(after)) => {
-            against(after, &ordinal) == Some(Ordering::Less)
-        }
-    })
-}
-
-/// The JSON type of `value`, as a refusal names it.
-fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Object(_) => "object",
-        Value::Array(_) => "array",
-        Value::String(_) => "string",
-        Value::Integer(_) => "integer",
-        Value::Float(_) => "float",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
-    }
-}
-
-/// The order of `float` beside `whole` by exact value, or none for a NaN.
-fn against(float: f64, whole: &Integer) -> Option<Ordering> {
-    if float.is_nan() {
-        return None;
-    }
-    if float.is_infinite() {
-        return Some(if float > 0.0 {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        });
-    }
-    let truncated = python::int(&Value::Float(float)).ok()?;
-    Some(
-        truncated
-            .cmp(whole)
-            .then(float.partial_cmp(&float.trunc())?),
-    )
 }
