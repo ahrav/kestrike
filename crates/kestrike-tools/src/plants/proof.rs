@@ -47,11 +47,19 @@ fn os(text: &Text) -> OsString {
 /// The most bytes a copied helper may hold; the head's two helpers hold under 64 KiB each.
 const HELPER_BOUND: u64 = 16 << 20;
 
-/// `copy` opens `from` once, following links and waiting for no writer, refuses an opened file that is
-/// no regular file (a named pipe, a device, a socket or a directory), judged on the opened file, and
-/// reads through that descriptor at most one byte past [`HELPER_BOUND`] and past the soft file size
-/// limit, so a source longer than either is refused before it is read whole.
+/// `copy` is [`copy_within`] under the bound the soft file size limit gives when `copy` starts.
 fn copy(from: &Path, to: &Path) -> io::Result<Vec<u8>> {
+    copy_within(from, to, size_bound()?)
+}
+
+/// `copy_within` opens `from` once, following links and waiting for no writer, refuses an opened file
+/// that is no regular file (a named pipe, a device, a socket or a directory), judged on the opened
+/// file, and reads through that descriptor at most one byte past [`HELPER_BOUND`] and at most `bound`
+/// bytes, one byte past the soft file size limit. A read past [`HELPER_BOUND`] is refused first; a
+/// read that filled `bound` is refused with `EFBIG` by that same bound, whatever the limit reads
+/// later, so the bytes staged at `to` and returned are the whole source. A refused source leaves no
+/// file at `to`.
+fn copy_within(from: &Path, to: &Path, bound: u64) -> io::Result<Vec<u8>> {
     let source = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -71,19 +79,24 @@ fn copy(from: &Path, to: &Path) -> io::Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     source
-        .take(size_bound()?.min(HELPER_BOUND + 1))
+        .take(bound.min(HELPER_BOUND + 1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > HELPER_BOUND {
+    let read = bytes.len() as u64;
+    if read > HELPER_BOUND {
         return Err(io::Error::other(format!(
             "`{}` holds more than {HELPER_BOUND} bytes",
             from.display()
         )));
     }
+    if read >= bound {
+        return Err(io::Error::from_raw_os_error(libc::EFBIG));
+    }
     write_new(to, &bytes)?;
     Ok(bytes)
 }
 
-/// `size_bound` is one byte past the soft file size limit, or no bound when the limit is infinite.
+/// `size_bound` is one byte past the soft file size limit, or `u64::MAX`, which no read fills, when the
+/// limit is infinite.
 fn size_bound() -> io::Result<u64> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -387,3 +400,7 @@ impl Run<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "proof_tests.rs"]
+mod tests;
