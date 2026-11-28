@@ -47,6 +47,15 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 /// The longest run of the tool in a case.
 pub const RUN_LIMIT: Duration = Duration::from_secs(120);
 
+/// The fixture starts the tool through this shell line, so `STUB_TOOL` holds the tool's own process id.
+const TOOL: &str = r#"STUB_TOOL=$$ && export STUB_TOOL && exec "$@""#;
+
+pub fn signal_tool() -> &'static str {
+    r#"if [ "$PPID" = "${STUB_TOOL-}" ]; then kill -TERM "$PPID"; else printf 'the parent %s is not the tool %s\n' "$PPID" "${STUB_TOOL-}" >> "$STUB_LOG.unsent"; fi"#
+}
+
+const LOCK: &str = "# the checkout's lock\nversion = 4\n";
+
 const PYTHON: &str = r#"#!/bin/sh
 isolated=no
 if [ "$1" = -I ]; then isolated=yes; shift; fi
@@ -104,6 +113,19 @@ else lock=own; fi
 printf '%s %s %s\n' "${CARGO_BUILD_BUILD_DIR-unset}" "${CARGO_CACHE_RUSTC_INFO-unset}" "$lock" >> "$STUB_LOG.build"
 printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
+if [ -n "${STUB_BUILT-}" ]; then
+  own=$(git rev-parse HEAD)
+  printf '%s\n' "$own" > "$STUB_BUILT"
+  : > "$STUB_LOG.unit.$$"
+  n=0
+  while [ "$(ls "$STUB_LOG".unit.* 2>/dev/null | wc -l)" -lt 2 ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
+  printf '%s %s\n' "$own" "$(cat "$STUB_BUILT")" >> "$STUB_LOG.units"
+fi
+if [ -n "${STUB_HOLD-}" ]; then
+  printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
+  n=0
+  while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
+fi
 exit "${STUB_CARGO:-0}"
 "#;
 
@@ -164,15 +186,22 @@ pub struct Fixture {
     pub log: PathBuf,
     pub tmp: PathBuf,
     pub bin: PathBuf,
+    pub top: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub base: String,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.temp)
-            && !std::thread::panicking()
-        {
+        let unsent = fs::read_to_string(self.logged(".unsent")).ok();
+        let removed = fs::remove_dir_all(&self.temp);
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some(unsent) = unsent {
+            panic!("a stand-in sent its parent no signal: {unsent}");
+        }
+        if let Err(error) = removed {
             panic!("{}: {error}", self.temp.display());
         }
     }
@@ -194,7 +223,8 @@ impl Fixture {
         fs::create_dir_all(root).expect("the scratch root is made");
         let temp = fresh(root, "pre-push-tool-");
         let (repo, tmp, bin) = (temp.join("repo"), temp.join("tmp"), temp.join("bin"));
-        for dir in [&repo, &tmp, &bin] {
+        let top = temp.join("top");
+        for dir in [&repo, &tmp, &bin, &top] {
             DirBuilder::new()
                 .mode(0o700)
                 .create(dir)
@@ -202,6 +232,7 @@ impl Fixture {
         }
         executable(&bin.join("python3"), PYTHON);
         executable(&bin.join("cargo"), CARGO);
+        fs::write(top.join("Cargo.lock"), LOCK).expect("the checkout's lock is written");
         let log = temp.join("stub.log");
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .chain(
@@ -229,7 +260,7 @@ impl Fixture {
             ("GIT_COMMITTER_NAME", "t".into()),
             ("GIT_COMMITTER_EMAIL", "t@example.com".into()),
             ("STUB_LOG", log.clone().into_os_string()),
-            ("STUB_TOP", top().as_os_str().to_owned()),
+            ("STUB_TOP", top.clone().into_os_string()),
             ("PATH", searched),
             ("TMPDIR", tmp.clone().into_os_string()),
         ] {
@@ -241,6 +272,7 @@ impl Fixture {
             log,
             tmp,
             bin,
+            top,
             env,
             base: String::new(),
         };
@@ -256,6 +288,7 @@ impl Fixture {
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
             ("scripts/test-inventory.json", "{}"),
+            ("Cargo.toml", "[workspace]\n"),
         ]);
         let base = fixture.base.clone();
         fixture.git(&["update-ref", "refs/remotes/origin/main", &base]);
@@ -415,9 +448,10 @@ impl Fixture {
     /// `tool` prepares the built binary as `pre-push-checks origin url` in the repository, with the
     /// fixture's environment alone.
     pub fn tool(&self) -> Command {
-        let mut command = self.command(BINARY);
+        let mut command = self.command("/bin/sh");
         command
-            .arg(top())
+            .args(["-c", TOOL, "sh", BINARY])
+            .arg(&self.top)
             .args(["pre-push-checks", "origin", "url"]);
         command
     }
@@ -479,8 +513,9 @@ impl Fixture {
             &format!(
                 "#!/bin/sh\nadd=no\n\
                  if [ \"$1\" = worktree ] && [ \"$2\" = add ]; then add=yes; shift 2; set -- worktree add --lock \"$@\"; fi\n\
-                 \"{}\" \"$@\"\nstatus=$?\nif [ \"$add\" = yes ]; then kill -TERM \"$PPID\"; fi\nexit \"$status\"\n",
-                git.display()
+                 \"{}\" \"$@\"\nstatus=$?\nif [ \"$add\" = yes ]; then {}; fi\nexit \"$status\"\n",
+                git.display(),
+                signal_tool()
             ),
         );
     }
