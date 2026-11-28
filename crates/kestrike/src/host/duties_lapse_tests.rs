@@ -84,7 +84,7 @@ fn register(registry: &Control, pair: Pair) {
 /// instance, by a raw exact-version write of the record [`VolumeRecord::enroll`] returns: the reconciler's
 /// enrollment ahead of the host's Register (CAS-BEFORE-DEVICE). The pair's key is the attach's key
 /// (KEY-PER-ATTACH). Returns the enrolled pair.
-fn enroll(store: &Shared, host: Host, exhid: Exhid) -> Pair {
+pub(super) fn enroll(store: &Shared, host: Host, exhid: Exhid) -> Pair {
     let key = Key::Volume(volume_id());
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut record = VolumeRecord::decode(&item.value).unwrap();

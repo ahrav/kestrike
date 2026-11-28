@@ -1049,7 +1049,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     };
     drop(lane.end());
     // The drop removed B's ended pair alone: C's pair, which C's tenure judges as its own, and A's pair, which C
-    // superseded, stay recorded, and the fence keeps C's lineage.
+    // superseded, stay recorded, and the fence is unchanged.
     let after = dropped.value();
     assert_eq!(after.enrolled(c_host()), Some(c_pair()));
     assert_eq!(after.pinned(b_host(), at), None);
@@ -1059,7 +1059,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
             .any(|pair| *pair == crate::failover::restart::tests::own())
     );
     assert_eq!(after.events, ended.events, "the entries are unchanged");
-    assert!(after.fence >= ended.fence);
+    assert_eq!(after.fence, ended.fence);
     // The shard stays recoverable: after A and C are lost, a fresh host takes it over from C's tenure.
     let d_record = designate_fresh_host(&shared);
     let mut d_card = Card::new(d_record.pair(), &reservation);

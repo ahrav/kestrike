@@ -760,12 +760,13 @@ fn periods_refuse_a_listing_held_for_the_settle_floor() {
 fn periods_refuse_a_view_that_outlasts_the_serving_window() {
     let report_us = limits().report_timeout();
     let windowed = |window| bounds_with(limits(), window, 0);
-    let behind_a_listing = report_us + 2_500 + 1_000 + 2 * 500;
+    // A listing deadline of 1_000 above the two volume reads' 800: the listing is the job ahead of the view.
+    let behind_a_listing = report_us + 2_500 + 1_000 + 2 * 400;
     assert_eq!(
-        Periods::new(&windowed(behind_a_listing), 2_500, 60_000, (500, 1_000)),
+        Periods::new(&windowed(behind_a_listing), 2_500, 60_000, (400, 1_000)),
         Err(PeriodRefusal::Window)
     );
-    assert!(Periods::new(&windowed(behind_a_listing + 1), 2_500, 60_000, (500, 1_000)).is_ok());
+    assert!(Periods::new(&windowed(behind_a_listing + 1), 2_500, 60_000, (400, 1_000)).is_ok());
     let behind_a_write_and_a_drop = report_us + 2_500 + 2 * 700 + 2 * 700;
     assert_eq!(
         Periods::new(
