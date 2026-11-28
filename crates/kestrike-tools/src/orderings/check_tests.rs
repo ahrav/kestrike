@@ -10,7 +10,7 @@ use crate::orderings::sites::{EXTERNAL, Pin};
 use crate::orderings::sources::tests::{
     Plant, committed, package_of, planted as source, planted_package, reader, root_of, text, top,
 };
-use crate::orderings::sources::{c_literals, diagnostics, kernel_texts, module_source};
+use crate::orderings::sources::{c_literals, diagnostics, kernel_texts, loom_site, module_source};
 use crate::python::repr;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
@@ -301,6 +301,73 @@ fn the_committed_catalog_holds_29_unrun_rows_and_credits_nothing() {
         assert!(
             matches!(&reason, Some(Value::String(reason)) if !reason.strip().is_empty()),
             "{id}: {reason:?}"
+        );
+    }
+}
+
+/// Each test of each loom entry of the committed catalog, with the entry's failure, has one message
+/// literal in its model source that holds the failure, and `loom_site` returns that literal's line: the
+/// 34 pairs of a test and a failure the entries list are the 18 distinct pairs below.
+#[test]
+fn each_committed_loom_entry_names_the_line_of_one_message_literal() {
+    const GRACE_MODEL: &str = "crates/kestrike/src/storage/grace_model.rs";
+    const FILL_MODEL_FILE: &str = "crates/kestrike/src/storage/fill_model.rs";
+    const SCAN_MODEL: &str = "crates/kestrike/src/index/scan_model.rs";
+    let departed = "a departed record whose owner had not ended";
+    let follower = "a follower saw the departure without its terminal";
+    let expected: BTreeMap<(String, String), (&str, usize)> = [
+        ("storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot", "protection violated: anchor released under a pinned reader", GRACE_MODEL, 464),
+        ("storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot", "protection violated: a pinned reader's retain refused: slot reused or anchor gone", GRACE_MODEL, 468),
+        ("storage::grace_model::a_reused_record_with_a_delayed_announcement_stays_protected", "protection violated: anchor released under a delayed pinned reader", GRACE_MODEL, 700),
+        ("storage::grace_model::a_reused_record_with_a_delayed_announcement_stays_protected", "protection violated: a delayed reader's retain refused: slot reused or anchor gone", GRACE_MODEL, 704),
+        ("storage::fill_model::two_owners_on_one_key_and_a_servicer", departed, FILL_MODEL_FILE, 333),
+        ("storage::fill_model::three_participants_over_two_keys_reach_the_serial_maximum", departed, FILL_MODEL_FILE, 333),
+        ("storage::fill_model::two_owners_on_one_key_and_a_servicer_observing_the_run", departed, FILL_MODEL_FILE, 333),
+        ("storage::fill_model::three_participants_over_two_keys_observing_the_run", departed, FILL_MODEL_FILE, 333),
+        ("storage::fill_model::a_follower_sees_a_failed_producers_terminal_at_its_departure", follower, FILL_MODEL_FILE, 559),
+        ("storage::fill_model::a_follower_of_a_publication_keeps_its_record_until_it_detaches", follower, FILL_MODEL_FILE, 559),
+        ("index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_an_insert", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_a_removal", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_a_replacement", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_a_recycle", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_return_no_copy_or_a_copy_of_one_stable_state_across_two_recycling_brackets", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_never_copy_a_pending_pair_and_copy_its_activation_once", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_never_copy_a_pair_reserved_after_a_removal_freed_it", "torn copy of", SCAN_MODEL, 473),
+        ("index::scan_model::readers_never_copy_a_pair_a_next_holder_reserved_after_a_removal_freed_it", "torn copy of", SCAN_MODEL, 473),
+    ]
+    .into_iter()
+    .map(|(test, failure, path, line)| ((test.to_owned(), failure.to_owned()), (path, line)))
+    .collect();
+    let read = reader(vec![]);
+    let mut pairs = Vec::new();
+    for entry in items(get(&catalog(), "rows")) {
+        for need in items(get(get(entry, "unrun"), "needs")) {
+            if *get(need, "lane") != string("loom") {
+                continue;
+            }
+            let Value::String(failure) = get(need, "failure") else {
+                panic!("a loom failure is a string: {need:?}");
+            };
+            for test in items(get(need, "tests")) {
+                let Value::String(test) = test else {
+                    panic!("a loom test is a string: {test:?}");
+                };
+                pairs.push((test.to_string(), failure.to_string()));
+            }
+        }
+    }
+    assert_eq!(pairs.len(), 34);
+    let distinct: BTreeSet<&(String, String)> = pairs.iter().collect();
+    assert_eq!(
+        distinct.into_iter().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    for (test, failure) in &pairs {
+        let (path, line) = expected[&(test.clone(), failure.clone())];
+        assert_eq!(
+            loom_site(test, failure, &read),
+            Some((path.to_owned(), line)),
+            "{test}: {failure}"
         );
     }
 }
