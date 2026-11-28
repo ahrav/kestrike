@@ -663,8 +663,8 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
             "{intrinsics}"
         );
     }
-    // 81 numbers in an order no run covers, a third of them floats, with eleven values written as an
-    // integer and a float side by side: the sorted list is the members by ascending value, equal values
+    // 81 numbers in an order of many short runs, a third of them floats, with eleven values written as
+    // an integer and a float side by side: the sorted list is the members by ascending value, equal values
     // in their declared order. With the float of one such pair made `[49.0, "x"]` beside `[49, 10]`,
     // the pair has no order.
     let mut members: Vec<String> = Vec::new();
