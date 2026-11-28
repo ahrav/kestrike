@@ -13,6 +13,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ use super::verdict::NoVerdict;
 use crate::environ::{Environ, set};
 use crate::ownership::make_private;
 use crate::process::Interrupt;
+use crate::stream::{SLICE, writable};
 use crate::text::{Text, text};
 
 /// One run's checked inputs, its signal record, its worktrees, the proof's state and the base archive.
@@ -429,14 +431,45 @@ pub(crate) fn said(err: &mut impl Write, line: &Text) -> io::Result<()> {
     err.flush()
 }
 
-/// A failed progress write ends the run.
-fn progress(err: &mut impl Write, line: &Text) -> Result<(), Halt> {
-    said(err, line).map_err(|error| {
+/// A stream that takes the run's progress lines.
+pub trait Progress: Write {
+    /// `descriptor` is the open descriptor the stream writes to, which [`Run::run_store`] polls for
+    /// room before each slice of a line, or `None` for a stream that holds none, whose write reports
+    /// its error.
+    fn descriptor(&self) -> Option<BorrowedFd<'_>>;
+}
+
+impl Progress for io::Stderr {
+    fn descriptor(&self) -> Option<BorrowedFd<'_>> {
+        Some(self.as_fd())
+    }
+}
+
+/// `progress` writes `line` and a line feed to `err` in slices of at most [`SLICE`] bytes and flushes
+/// it. Before each slice it waits until `err` can take a write, reading `interrupt` every 20 ms while
+/// it waits, so a signal recorded while the stream is full ends the wait and the rest of the line is
+/// not written. A stream that another writer fills between the poll and the write can still hold a
+/// slice's write until its reader drains it.
+///
+/// # Errors
+///
+/// `Halt::Interrupted` for a signal recorded while the stream could not take a write; `Halt::Failed`
+/// for a write or a flush that fails.
+fn progress(err: &mut impl Progress, line: &Text, interrupt: &Interrupt) -> Result<(), Halt> {
+    let failed = |error: io::Error| {
         Halt::Failed(text!(
             "a progress line cannot be written: ",
             super::files::strerror(&error)
         ))
-    })
+    };
+    let text = format!("{line}\n");
+    for slice in text.as_bytes().chunks(SLICE) {
+        if let Some(descriptor) = err.descriptor() {
+            writable(descriptor, || interrupt.check())?;
+        }
+        err.write_all(slice).map_err(failed)?;
+    }
+    err.flush().map_err(failed)
 }
 
 /// `proof_line` is the line a plant prints once its proof reruns end: its result, or its exits.
@@ -459,12 +492,13 @@ impl Run<'_> {
     /// `run_store` runs the selected plants in the two phases and returns their entries in store order.
     /// In the first phase a plant writes `ID: RESULT` to `err` when its apply check settles it, and
     /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end; in the second
-    /// every plant writes `ID: RESULT`. The run reads the signal record after each step.
+    /// every plant writes `ID: RESULT`. The run reads the signal record after each step, and while a
+    /// line waits for room in `err`.
     ///
     /// # Errors
     ///
     /// A signal was recorded, the run failed outside a plant, or a progress line cannot be written.
-    pub fn run_store(&mut self, err: &mut impl Write) -> Result<Vec<Finished>, Halt> {
+    pub fn run_store(&mut self, err: &mut impl Progress) -> Result<Vec<Finished>, Halt> {
         let plants = self.inputs.plants();
         let mut entries = Vec::with_capacity(plants.len());
         for plant in plants {
@@ -479,7 +513,11 @@ impl Run<'_> {
             };
             self.interrupt.check()?;
             if let Some(verdict) = entry.verdict() {
-                progress(err, &text!(plant.id(), ": ", verdict.as_str()))?;
+                progress(
+                    err,
+                    &text!(plant.id(), ": ", verdict.as_str()),
+                    self.interrupt,
+                )?;
             }
             entries.push((plant, entry, tree));
         }
@@ -509,7 +547,7 @@ impl Run<'_> {
                 }
             };
             self.interrupt.check()?;
-            progress(err, &proof_line(plant, entry, exits))?;
+            progress(err, &proof_line(plant, entry, exits), self.interrupt)?;
         }
         let remained = self.release_proof()?;
         let held: Vec<Text> = remained
@@ -534,7 +572,11 @@ impl Run<'_> {
             let done = entry
                 .finish(self.work())
                 .expect("every plant has its result once the second phase ends");
-            progress(err, &text!(done.id(), ": ", done.verdict().as_str()))?;
+            progress(
+                err,
+                &text!(done.id(), ": ", done.verdict().as_str()),
+                self.interrupt,
+            )?;
             finished.push(done);
         }
         Ok(finished)

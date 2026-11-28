@@ -8,12 +8,12 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, RawFd};
 use std::path::Path;
 
 use crate::plants::{
-    Halt, Inputs, Outcome, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, publish, said,
-    score, umask,
+    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, publish,
+    said, score, umask,
 };
 use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
@@ -34,6 +34,12 @@ impl Stream {
         }
         // SAFETY: `copy` is a new open descriptor that this stream alone owns.
         Self(Ok(unsafe { File::from_raw_fd(copy) }))
+    }
+}
+
+impl Progress for Stream {
+    fn descriptor(&self) -> Option<BorrowedFd<'_>> {
+        self.0.as_ref().ok().map(AsFd::as_fd)
     }
 }
 
@@ -171,7 +177,7 @@ fn finished(
     mut run: Run<'_>,
     mask: u32,
     out: &mut impl Write,
-    err: &mut impl Write,
+    err: &mut impl Progress,
 ) -> u8 {
     let stored = run.run_store(err);
     let cleaned = cleanup(inputs, &run, err);

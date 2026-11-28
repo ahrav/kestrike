@@ -193,6 +193,8 @@ ignored stays ignored. A Git command that runs when the signal arrives gets
 SIGKILL and a wait of at most 10 s; a worktree add, a child's start, the
 question to the head's copy of `reproduce-test.py` for its verdict check,
 the removals of the proof's worktree and of an
-archive's target directory, and the cleanup each run whole first. The proof's worktree and its target directory go after
+archive's target directory, and the cleanup each run whole first. A progress
+line waits until standard error can take it, and a signal ends that wait
+with the line unwritten. The proof's worktree and its target directory go after
 the last proof rerun, or with the other worktrees when the run ends before
 that; the run prints each one that remains.

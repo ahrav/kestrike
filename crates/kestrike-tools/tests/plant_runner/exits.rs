@@ -889,6 +889,164 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
     assert!(!fx.score.exists());
 }
 
+/// `filled` writes `x` bytes to the FIFO at `path` through a descriptor of its own that waits for no
+/// room, first in pages and then byte by byte, until the pipe takes no further byte, and returns the
+/// count. The descriptor the tool writes through keeps its blocking mode.
+fn filled(path: &std::path::Path) -> usize {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("the FIFO opens for a writer that does not wait");
+    let mut count = 0;
+    for size in [4096, 1] {
+        loop {
+            match writer.write(&[b'x'; 4096][..size]) {
+                Ok(written) => count += written,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the pipe is filled: {error}"),
+            }
+        }
+    }
+    count
+}
+
+/// `childless` holds once the process `pid` has no child, read from the kernel's list of its main
+/// thread's children; on a host without that list it holds at once.
+fn childless(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .map_or(true, |children| children.trim().is_empty())
+}
+
+/// A progress line that finds standard error full waits for room and reads the signal record while
+/// it waits: SIGTERM ends the wait, the run removes its worktree and exits 143 within the bound, and
+/// the line is not written. Standard error is a FIFO the case holds open at both ends and never reads
+/// until the tool has exited. A `git` shim holds the apply check until the pipe is full to its last
+/// byte, and the signal goes once that check has ended and the tool has no child, when the tool's next
+/// step is the plant's progress line.
+#[test]
+fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup() {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    const BOUND: Duration = Duration::from_secs(20);
+    let mut fx = Fixture::new();
+    let (arrived, gate, checked) = (
+        fx.scratch.join("arrived"),
+        fx.scratch.join("gate"),
+        fx.scratch.join("checked"),
+    );
+    let (name, path) = fx.git_shim(
+        "--check",
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; \"$real\" \"$@\"; code=$?; \
+             : > '{}'; exit $code",
+            arrived.display(),
+            gate.display(),
+            checked.display()
+        ),
+    );
+    let pipe = fx.scratch.join("tool.err.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "the FIFO is made");
+    let mut held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("a FIFO opens for both ends at once");
+    let env = fx.environment(&[(name, path.as_str())]);
+    let args = fx.args(&["p-stale"], &[], None);
+    let repo = fx.repo.clone();
+    let mut child = fx
+        .command(&args, &env, &repo)
+        .stdout(std::process::Stdio::null())
+        .stderr(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&pipe)
+                .expect("the FIFO opens for the tool's writes"),
+        )
+        .spawn()
+        .expect("the tool starts");
+    let ended = |child: &mut std::process::Child, what: &str| {
+        let end = Instant::now() + BOUND;
+        loop {
+            if let Some(status) = child.try_wait().expect("the wait succeeds") {
+                return status;
+            }
+            if Instant::now() > end {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{what} within {BOUND:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let waited =
+        |child: &mut std::process::Child, path: &std::path::Path, ready: &dyn Fn() -> bool| {
+            let end = Instant::now() + BOUND;
+            while !(path.exists() && ready()) {
+                if let Some(status) = child.try_wait().expect("the wait succeeds") {
+                    panic!("the tool exited {status} before {}", path.display());
+                }
+                if Instant::now() > end {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("no {} within {BOUND:?}", path.display());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+    waited(&mut child, &arrived, &|| true);
+    let fill = filled(&pipe);
+    assert!(fill > 0, "the pipe took the fill");
+    std::fs::write(&gate, "").expect("the gate opens");
+    let pid = child.id();
+    waited(&mut child, &checked, &|| childless(pid));
+    let tree = fx.work.join("plants/p-stale/tree");
+    assert!(
+        tree.exists(),
+        "the plant's worktree stands while the line waits"
+    );
+    // SAFETY: `kill` takes two integers and touches no memory of the caller; the child is held
+    // unreaped, so its process id names it alone.
+    let sent = unsafe {
+        libc::kill(
+            libc::pid_t::try_from(pid).expect("a pid fits"),
+            libc::SIGTERM,
+        )
+    };
+    assert_eq!(sent, 0, "the signal is sent");
+    let status = ended(&mut child, "the tool ends after the signal");
+    assert_eq!(status.code(), Some(143), "{status:?}");
+    assert!(!tree.exists(), "the run removed its worktree");
+    let listed = fx.git(&["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains("p-stale"), "{listed}");
+    assert!(!fx.score.exists());
+    let mut written = Vec::new();
+    match held.read_to_end(&mut written) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("the pipe is read until it is empty: {other:?}"),
+    }
+    let work = format!("work: {}\n", fx.work.display());
+    assert_eq!(
+        String::from_utf8_lossy(&written[..work.len()]),
+        work,
+        "the work line stands first"
+    );
+    assert_eq!(
+        written[work.len()..],
+        vec![b'x'; fill][..],
+        "the pipe holds the fill alone after the work line: no progress line was written"
+    );
+}
+
 /// The help goes to standard output with exit 0 and nothing on standard error, for both flags; a
 /// standard output that refuses it exits 120.
 #[test]
