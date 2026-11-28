@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 
 use super::failure::Failure;
 use super::operator::Operator;
+use super::replies::object as fields;
 use super::seconds::Seconds;
 use super::section::Section;
 use crate::json::{self, Object, Value};
@@ -23,13 +24,6 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
         object.insert(key, value);
     }
     Value::Object(object)
-}
-
-fn fields(value: &Value) -> Option<&Object> {
-    match value {
-        Value::Object(fields) => Some(fields),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,13 +65,7 @@ impl<'a> Template<'a> {
     /// latency profile without `read`, `write` or `latency_ms`.
     pub fn document(&self, request: &Text, least: &Value) -> Result<Value, Failure> {
         let operator = self.operator;
-        let partition = operator
-            .role_arn()
-            .as_bytes()
-            .split(|&byte| byte == b':')
-            .nth(1)
-            .map(|field| Text::from(String::from_utf8_lossy(field).into_owned()))
-            .unwrap_or_default();
+        let partition = partition(operator.role_arn());
         let arns: Vec<Value> = operator
             .volumes()
             .iter()
@@ -157,6 +145,14 @@ impl<'a> Template<'a> {
         };
         matches(&expected, experiment).unwrap_or(false)
     }
+}
+
+fn partition(role_arn: &Text) -> Text {
+    let mut head = role_arn.clone();
+    for _ in 0..4 {
+        head = head.rpartition(b':').0;
+    }
+    head.rpartition(b':').1
 }
 
 fn get<'v>(value: &'v Value, key: &str) -> &'v Value {

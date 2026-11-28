@@ -63,21 +63,11 @@ impl Aws {
             return Ok(None);
         };
         let mut child = Command::new(program);
-        child
-            .args(argv)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        child.args(argv).stdin(Stdio::inherit());
         if words.len() >= 2 && words[0] == "fis" && words[1] == "start-experiment" {
             child.env("AWS_MAX_ATTEMPTS", "1");
         }
-        let named: Vec<String> = words
-            .iter()
-            .take(2)
-            .map(|word| word.to_string_lossy().into_owned())
-            .collect();
-        let named: Vec<&str> = named.iter().map(String::as_str).collect();
-        let ended = output(record, child, &named, limit);
+        let ended = output(record, child, &[], limit);
         record.read()?;
         match ended {
             Ok(stdout) => Ok(json::parse(&stdout).ok()),

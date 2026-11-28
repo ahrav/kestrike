@@ -160,7 +160,6 @@ fn run(
     output(record, command, call.argv, call.cut)
 }
 
-/// `command` must pipe its standard output and standard error; `argv` holds the words a failure names.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -173,6 +172,7 @@ pub fn output(
             &"SIGCHLD is ignored, so the child's exit cannot be read",
         ));
     }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| no_answer(&error))?;
     let started = Instant::now();
     // `command` owns the parent's copy of a pipe end given as the child's standard input. Dropping it

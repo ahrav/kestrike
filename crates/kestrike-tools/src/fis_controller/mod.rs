@@ -40,6 +40,8 @@
 //!
 //! The module trusts the directories its caller names: it writes and removes the marks, the marker
 //! and the files under them by name with the caller's authority and checks no owner.
+//!
+//! [`Aws::call`] starts the `--aws` command as a child process and stops it at the call's limit.
 
 mod arguments;
 mod aws;
@@ -87,6 +89,6 @@ pub use replies::{
 };
 pub use seam::{Case, Launch, Seam};
 pub use section::{NVME_IO_TIMEOUT, Opening, Owned, Section, Status, Verdict, kernel_timeout};
-pub use targets::{Checked, Target, Targets, check_targets, least_latency};
+pub use targets::{Target, Targets, check_targets, least_latency};
 pub use template::{Binding, Template};
 pub use whole::{make_directory, write_file};

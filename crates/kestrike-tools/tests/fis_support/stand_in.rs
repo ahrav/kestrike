@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::json::Text;
 
@@ -10,12 +12,14 @@ const SHELL: &str = "/bin/sh";
 const SLEEP: &str = "/usr/bin/sleep";
 
 const SCRIPT: &str = r#"state="${0%/*}"
+if [ "$2" = hang ]; then printf '%s\n' "$$" > "$state/pid"; fi
 printf '%s\n' "$1 $2" >> "$state/calls.log"
 for word in "$@"; do printf '%s\n' "$word" >> "$state/requests.log"; done
 printf '\n' >> "$state/requests.log"
 printf '%s\n' "${AWS_MAX_ATTEMPTS:--}" >> "$state/attempts.log"
+printf '%s\n' "$PATH" >> "$state/path.log"
 case "$2" in
-hang) printf '%s\n' "$$" > "$state/pid"; exec /usr/bin/sleep 30 ;;
+hang) exec /usr/bin/sleep 30 ;;
 slow) /usr/bin/sleep "$3"; printf '{"ok": 1}' ;;
 fail) printf '{"ok": 1}'; exit 3 ;;
 text) printf 'no json' ;;
@@ -45,6 +49,20 @@ impl StandIn {
 
     pub(crate) fn aws(&self) -> Text {
         Text::from(format!("{SHELL} '{}'", self.script.display()))
+    }
+
+    pub(crate) fn pid(&self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(pid) = self.logged("pid").first().filter(|pid| !pid.is_empty()) {
+                return pid.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in wrote no process ID within 20 s"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub(crate) fn logged(&self, name: &str) -> Vec<String> {

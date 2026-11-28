@@ -41,6 +41,7 @@ fn request(operator: &Operator) -> Vec<String> {
 
 struct Answer {
     got: Value,
+    least: Value,
     lines: Vec<String>,
 }
 
@@ -86,6 +87,7 @@ fn answer(row: &Object) -> Answer {
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let targets = Targets::new(&operator, &file, profile);
+    let mut least = least_latency(&profiles()).expect("the checked-in file holds the default");
     let checked = check_targets(
         &mut plane,
         &deadlines,
@@ -93,30 +95,20 @@ fn answer(row: &Object) -> Answer {
         &targets,
         mappings,
         deadline,
+        &mut least,
     );
-    let default = least_latency(&profiles()).expect("the checked-in file holds the default");
     let shown = scratch.path().join("mappings").display().to_string();
-    let (kind, verdict, sentence, least) = match &checked {
-        Ok(checked) => {
-            let least = checked.least().cloned().unwrap_or(default);
-            match checked.target() {
-                Target::Eligible => ("eligible", "HELD", Value::Null, least),
-                Target::Cut => ("cut", "HELD", Value::Null, least),
-                Target::Refused(verdict, sentence) => {
-                    let sentence = sentence
-                        .to_str()
-                        .expect("UTF-8")
-                        .replace(&shown, "<mappings>");
-                    (
-                        "refused",
-                        verdict.as_str(),
-                        Value::String(sentence.into()),
-                        least,
-                    )
-                }
-            }
+    let (kind, verdict, sentence) = match &checked {
+        Ok(Target::Eligible) => ("eligible", "HELD", Value::Null),
+        Ok(Target::Cut) => ("cut", "HELD", Value::Null),
+        Ok(Target::Refused(verdict, sentence)) => {
+            let sentence = sentence
+                .to_str()
+                .expect("UTF-8")
+                .replace(&shown, "<mappings>");
+            ("refused", verdict.as_str(), Value::String(sentence.into()))
         }
-        Err(Failure::Unreadable(_)) => (RAISES, "HELD", Value::Null, default),
+        Err(Failure::Unreadable(_)) => (RAISES, "HELD", Value::Null),
         Err(other) => panic!("the check ends with {other}"),
     };
     let calls: Vec<Value> = plane
@@ -145,10 +137,10 @@ fn answer(row: &Object) -> Answer {
     got.insert("answer", Value::String(kind.into()));
     got.insert("verdict", Value::String(verdict.into()));
     got.insert("sentence", sentence);
-    got.insert("least", least);
     got.insert("calls", Value::Array(calls));
     Answer {
         got: Value::Object(got),
+        least,
         lines,
     }
 }
@@ -157,9 +149,18 @@ fn held(case: &str) -> Vec<(usize, Value, Vec<String>)> {
     rows("validate", Some(case))
         .into_iter()
         .map(|(at, row)| {
-            let Answer { got, lines } = answer(&row);
-            let want = row.get("want").expect("the row holds its value");
-            assert!(equal(&got, want), "row {at}: {got:?} is not {want:?}");
+            let Answer { got, least, lines } = answer(&row);
+            let Some(Value::Object(want)) = row.get("want") else {
+                panic!("row {at} holds its value");
+            };
+            let mut want = want.clone();
+            assert_eq!(
+                want.remove("least"),
+                Some(least),
+                "row {at}: the least latency"
+            );
+            let want = Value::Object(want);
+            assert!(equal(&got, &want), "row {at}: {got:?} is not {want:?}");
             assert!(
                 lines.iter().all(|line| !line.starts_with("fis ")),
                 "row {at}: no FIS call follows the check: {lines:?}"
@@ -254,6 +255,25 @@ fn the_target_check_gives_one_answer_whatever_the_episode_has_done() {
 }
 
 #[test]
+fn the_takeover_check_fails_on_a_call_outside_fis_that_describes_nothing() {
+    assert!(takeover_free([]));
+    assert!(takeover_free([
+        "fis create-experiment-template",
+        "ec2 describe-volumes",
+        "ec2 describe-volume-status"
+    ]));
+    assert!(!takeover_free([
+        "ec2 describe-volumes",
+        "ec2 detach-volume"
+    ]));
+    assert!(!takeover_free(["ec2 attach-volume"]));
+    assert!(!takeover_free([
+        "fis-other stop",
+        "sts get-caller-identity"
+    ]));
+}
+
+#[test]
 fn the_target_check_reads_the_members_no_earlier_check_holds() {
     let held = held("checks");
     let answers = |kind: &str| {
@@ -297,6 +317,12 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
             Err("the mappings file is larger than 3276766 bytes".to_owned())
         );
     }
+    fs::write(&path, [b"\xff=1\n", &line[..]].concat()).expect("the file is written");
+    assert_eq!(
+        mapped(&path),
+        Ok(VOLUME.to_owned()),
+        "a byte that is no UTF-8"
+    );
     assert_eq!(
         mapped_volume(None).map_err(|rejected| rejected.sentence().clone()),
         Err("KESTRIKE_MAPPINGS names no mappings file".into())
@@ -332,6 +358,7 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
         let deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
+        let mut least = least_latency(&file).expect("the file holds the default");
         let checked = check_targets(
             &mut plane,
             &deadlines,
@@ -339,6 +366,7 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
             &Targets::new(&operator, &file, profile),
             Some(path.as_os_str()),
             None,
+            &mut least,
         )
         .expect("the check ends");
         if fifo {
@@ -347,7 +375,7 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
                 path.display()
             );
             assert_eq!(
-                *checked.target(),
+                checked,
                 Target::Refused(
                     kestrike_tools::fis_controller::Verdict::Invalid,
                     sentence.into()
@@ -358,7 +386,7 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
                 "nothing was described or injected"
             );
         } else {
-            assert_eq!(*checked.target(), Target::Eligible);
+            assert_eq!(checked, Target::Eligible);
             assert_eq!(
                 plane.calls.log.len(),
                 1,

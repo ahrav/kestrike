@@ -113,18 +113,17 @@ fn an_aws_call_never_outlives_the_run_deadline() {
     assert_eq!(reply, Ok(Some(ok())));
     assert!(begun.elapsed() >= Duration::from_millis(600));
     let now = fis_controller::now(&System).expect("the clock reads");
-    deadlines.set_run(Some(now + 0.2));
+    deadlines.set_run(Some(now + 2.0));
     let begun = Instant::now();
     let hang = call_words(&["ec2", "hang"]);
     let reply = fis_controller::call(&mut real, &deadlines, &mut record, &hang, None);
     assert_eq!(reply, Ok(None));
     assert!(
-        begun.elapsed() < Duration::from_secs(5),
+        begun.elapsed() < Duration::from_secs(8),
         "the call ends with the run"
     );
-    let pid = stand_in.logged("pid");
     assert!(
-        gone(&pid[0]),
+        gone(&stand_in.pid()),
         "the child was killed at its limit and reaped"
     );
 }
@@ -167,6 +166,12 @@ fn a_call_gives_the_stand_in_its_words_and_the_caller_s_environment() {
         .concat()
     );
     let inherited = std::env::var("AWS_MAX_ATTEMPTS").unwrap_or_else(|_| "-".to_owned());
+    assert_ne!(
+        inherited, "1",
+        "the run's own AWS_MAX_ATTEMPTS=1 hides which call sets it"
+    );
+    let path = std::env::var("PATH").expect("the run has a PATH");
+    assert_eq!(stand_in.logged("path.log"), vec![path; 3]);
     assert_eq!(
         stand_in.logged("attempts.log"),
         ["1".to_owned(), inherited.clone(), inherited]
@@ -219,14 +224,15 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
     let aws = Aws::new(&stand_in.aws()).expect("the command splits");
     let begun = Instant::now();
     assert_eq!(
-        aws.call(&mut record, &hang, Duration::from_millis(300)),
+        aws.call(&mut record, &hang, Duration::from_secs(2)),
         Ok(None)
     );
-    assert!(begun.elapsed() < Duration::from_secs(20));
+    let took = begun.elapsed();
     assert!(
-        gone(&stand_in.logged("pid")[0]),
-        "the child was killed and reaped"
+        took >= Duration::from_secs(2) && took < Duration::from_secs(8),
+        "the call ends at its limit: {took:?}"
     );
+    assert!(gone(&stand_in.pid()), "the child was killed and reaped");
 
     for (seconds, deadline, started) in [
         (0.0, None, false),
@@ -256,7 +262,33 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
 
     let stand_in = StandIn::new("aws-direct");
     let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let begun = Instant::now();
     assert_eq!(aws.call(&mut record, &hang, Duration::ZERO), Ok(None));
+    assert!(
+        begun.elapsed() < Duration::from_secs(8),
+        "a limit of zero ends the call at once, where the stand-in sleeps 30 s"
+    );
+}
+
+#[test]
+fn a_word_no_argument_can_carry_starts_no_child() {
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    for (word, started) in [(0xd800, false), (u32::from(b'x'), true)] {
+        let stand_in = StandIn::new("aws-surrogate");
+        let mut command = stand_in.aws();
+        command.push_str(" ");
+        command.push_code_point(word).expect("a code point");
+        let aws = Aws::new(&command).expect("the command splits");
+        let reply = aws.call(&mut record, &describe, Duration::from_secs(30));
+        assert_eq!(reply, Ok(started.then(ok)), "{word:#x}");
+        assert_eq!(
+            stand_in.logged("calls.log").len(),
+            usize::from(started),
+            "{word:#x}"
+        );
+    }
 }
 
 #[test]
@@ -276,27 +308,25 @@ fn an_unclosed_quotation_in_the_command_is_the_constructor_s_error() {
 }
 
 #[test]
-fn a_signal_ends_an_armed_call_and_a_stored_one_starts_no_child() {
+fn a_signal_ends_an_armed_call_and_a_stored_one_ends_it_before_the_stand_in_runs() {
     let stand_in = StandIn::new("aws-signal");
     let aws = Aws::new(&stand_in.aws()).expect("the command splits");
     let hang = call_words(&["ec2", "hang"]);
     let store = delivered();
     let mut record = Record::new(store);
     record.arm();
-    let sender = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        store.deliver(Signal::Terminate);
+    let ended = thread::scope(|scope| {
+        scope.spawn(|| {
+            stand_in.pid();
+            store.deliver(Signal::Terminate);
+        });
+        let begun = Instant::now();
+        let ended = aws.call(&mut record, &hang, Duration::from_secs(25));
+        assert!(begun.elapsed() < Duration::from_secs(22));
+        ended
     });
-    let begun = Instant::now();
-    let ended = aws.call(&mut record, &hang, Duration::from_secs(20));
-    sender.join().expect("the sender ends");
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
-    assert!(begun.elapsed() < Duration::from_secs(15));
-    assert!(
-        gone(&stand_in.logged("pid")[0]),
-        "the child was killed and reaped"
-    );
-    assert_eq!(stand_in.logged("calls.log").len(), 1);
+    assert!(gone(&stand_in.pid()), "the child was killed and reaped");
 
     for armed in [true, false] {
         let stand_in = StandIn::new("aws-stored");
@@ -313,7 +343,7 @@ fn a_signal_ends_an_armed_call_and_a_stored_one_starts_no_child() {
             assert_eq!(ended, Err(Interrupted(Signal::Interrupt)));
             assert!(
                 stand_in.logged("calls.log").is_empty(),
-                "no child was started"
+                "the stand-in ran no statement"
             );
         } else {
             assert_eq!(ended, Ok(Some(ok())));

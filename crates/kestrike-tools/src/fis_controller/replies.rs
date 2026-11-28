@@ -20,7 +20,7 @@ pub fn terminal(status: &Text) -> bool {
     TERMINAL.iter().any(|state| *status == *state)
 }
 
-fn object(value: &Value) -> Option<&Object> {
+pub(super) fn object(value: &Value) -> Option<&Object> {
     match value {
         Value::Object(members) => Some(members),
         _ => None,

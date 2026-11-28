@@ -20,6 +20,7 @@ use crate::json::{Object, Value};
 use crate::python::{iterated, repr, str_of};
 use crate::text::{Text, text};
 
+#[must_use]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Eligible,
@@ -27,23 +28,6 @@ pub enum Target {
     Refused(Verdict, Text),
     /// The phase's deadline cut the describe call; the caller records the window's end.
     Cut,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Checked {
-    target: Target,
-    least: Option<Value>,
-}
-
-impl Checked {
-    pub fn target(&self) -> &Target {
-        &self.target
-    }
-
-    /// The template uses the minimum latency for the last volume that reached the latency check.
-    pub fn least(&self) -> Option<&Value> {
-        self.least.as_ref()
-    }
 }
 
 /// `operator` supplies the admitted contract, `profiles` the decoded FIS profiles file, and `profile` the profile to check.
@@ -107,15 +91,13 @@ fn position(key: &Value, length: usize) -> Option<usize> {
     }
 }
 
-fn refused(reason: Text) -> Checked {
-    Checked {
-        target: Target::Refused(Verdict::Invalid, reason),
-        least: None,
-    }
+fn refused(reason: Text) -> Target {
+    Target::Refused(Verdict::Invalid, reason)
 }
 
 /// After the target list and mappings pass validation, [`check_targets`] describes all target volumes in one `ec2 describe-volumes` call under `deadline`.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
+/// [`least_latency`] supplies the initial value of `least` for the episode.
 ///
 /// # Errors
 ///
@@ -128,7 +110,8 @@ pub fn check_targets(
     targets: &Targets<'_>,
     mappings: Option<&OsStr>,
     deadline: Option<f64>,
-) -> Result<Checked, Failure> {
+    least: &mut Value,
+) -> Result<Target, Failure> {
     let volumes = targets.operator.volumes();
     if volumes.is_empty() {
         return Ok(refused(Text::from("empty target list")));
@@ -159,27 +142,20 @@ pub fn check_targets(
             None => true,
             Some(deadline) => now(seam.clocks())? < deadline,
         };
-        let target = if standing {
+        return Ok(if standing {
             Target::Refused(
                 Verdict::Inconclusive,
                 Text::from("the volumes could not be described"),
             )
         } else {
             Target::Cut
-        };
-        return Ok(Checked {
-            target,
-            least: None,
         });
     };
     if !readable(&described) {
-        return Ok(Checked {
-            target: Target::Refused(
-                Verdict::Inconclusive,
-                Text::from("the volumes were described in an unreadable shape"),
-            ),
-            least: None,
-        });
+        return Ok(Target::Refused(
+            Verdict::Inconclusive,
+            Text::from("the volumes were described in an unreadable shape"),
+        ));
     }
     let described = described_volumes(&described);
     let ids = sorted(described.iter().map(|volume| string(volume, "VolumeId")));
@@ -189,7 +165,7 @@ pub fn check_targets(
             list_repr(ids)
         )));
     }
-    Holding::new(targets)?.hold(&described)
+    Holding::new(targets)?.hold(&described, least)
 }
 
 fn described_volumes(described: &Value) -> Vec<&Object> {
@@ -255,23 +231,16 @@ impl<'a> Holding<'a> {
         })
     }
 
-    fn hold(&self, volumes: &[&Object]) -> Result<Checked, Failure> {
-        let mut least = None;
+    fn hold(&self, volumes: &[&Object], least: &mut Value) -> Result<Target, Failure> {
         for volume in volumes {
-            if let Some(reason) = self.volume(volume, &mut least)? {
-                return Ok(Checked {
-                    target: Target::Refused(Verdict::Invalid, reason),
-                    least,
-                });
+            if let Some(reason) = self.volume(volume, least)? {
+                return Ok(refused(reason));
             }
         }
-        Ok(Checked {
-            target: Target::Eligible,
-            least,
-        })
+        Ok(Target::Eligible)
     }
 
-    fn volume(&self, volume: &Object, least: &mut Option<Value>) -> Result<Option<Text>, Failure> {
+    fn volume(&self, volume: &Object, least: &mut Value) -> Result<Option<Text>, Failure> {
         let vid = string(volume, "VolumeId");
         let kind = string(volume, "VolumeType");
         let attachments: Vec<&Object> = items(volume, "Attachments").iter().map(fields).collect();
@@ -386,7 +355,7 @@ impl<'a> Holding<'a> {
         }
     }
 
-    fn latency(&self, kind: &Text, least: &mut Option<Value>) -> Result<Option<Text>, Failure> {
+    fn latency(&self, kind: &Text, least: &mut Value) -> Result<Option<Text>, Failure> {
         let Value::Object(profile) = self.targets.profile else {
             unreachable!("a profile that names an action is an object");
         };
@@ -403,7 +372,7 @@ impl<'a> Holding<'a> {
             Failure::Unreadable(Text::from("bounds.latency_min_ms holds no default"))
         })?;
         let floor = minimum.get_text(kind).unwrap_or(default);
-        *least = Some(floor.clone());
+        *least = floor.clone();
         let inside = at_most(floor, latency)? && {
             let most = member(bounds, "latency_max_ms", "bounds")?;
             at_most(latency, most)?

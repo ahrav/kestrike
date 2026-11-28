@@ -97,6 +97,16 @@ fn an_experiment_sample_is_read_only_in_the_documented_shape() {
 }
 
 #[test]
+fn a_describe_reply_is_readable_only_in_the_documented_shape() {
+    assert_eq!(hold("readable", Some("readable")), 36);
+    let eligible = r#"{"Volumes": [{"VolumeId": "vol-1", "VolumeType": "io2"}]}"#;
+    assert!(readable(&value(eligible)));
+    let flag =
+        r#"{"Volumes": [{"VolumeId": "vol-1", "VolumeType": "io2", "MultiAttachEnabled": 1}]}"#;
+    assert!(!readable(&value(flag)));
+}
+
+#[test]
 fn each_reader_gives_its_row_s_value() {
     for function in [
         "paged",
@@ -174,5 +184,32 @@ fn an_experiment_is_asked_for_three_times_with_a_poll_after_each_unread_reply() 
             "{replies:?}"
         );
         assert_eq!(plane.calls.left(), replies.len() - calls, "{replies:?}");
+    }
+    for (deadline, run, limits, sleeps) in [
+        (Some(100.2), None, vec![200], vec![200, 0, 0]),
+        (Some(99.0), None, vec![], vec![0; 3]),
+        (None, Some(100.2), vec![200], vec![200, 0, 0]),
+        (None, None, vec![10_000; 3], vec![500; 3]),
+    ] {
+        let clock = Clock::at(100.0);
+        let scripted = (0..3)
+            .map(|_| Reply::to(&get, None, Duration::ZERO))
+            .collect();
+        let mut plane = Plane::new(clock.clone(), scripted);
+        let mut deadlines = Deadlines::new(0.5, 10.0).expect("the seconds are admitted");
+        deadlines.set_run(run);
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let got = experiment(&mut plane, &deadlines, &mut record, &words(), deadline);
+        assert_eq!(got, Ok(None), "{deadline:?} {run:?}");
+        let logged: Vec<u128> = plane
+            .calls
+            .log
+            .iter()
+            .map(|call| call.limit.as_millis())
+            .collect();
+        assert_eq!(logged, limits, "{deadline:?} {run:?}: each call's limit");
+        let slept: Vec<u128> = clock.sleeps().iter().map(Duration::as_millis).collect();
+        assert_eq!(slept, sleeps, "{deadline:?} {run:?}: each poll's length");
     }
 }
