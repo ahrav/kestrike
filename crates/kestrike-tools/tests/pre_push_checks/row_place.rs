@@ -322,6 +322,30 @@ fn a_tip_without_a_manifest_at_its_top_fails_the_row_before_cargo_starts() {
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
 }
 
+/// From the worktree under `target/pre-push.d`, the link's target is the manifest of the checkout's top.
+#[test]
+fn a_tip_whose_manifest_is_a_link_fails_the_row_before_cargo_starts() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    fs::write(fx.top.join("Cargo.toml"), "[workspace]\n").expect("the checkout's manifest is made");
+    let linked = fx.link("Cargo.toml", "../../../Cargo.toml");
+    let run = fx.push(&[(&linked, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.ends_with(&format!(
+            "pre-push: failed: {HOST_STOP_RUN}: the tip's Cargo.toml is a link, and Cargo would \
+             read the file the link names in place of a manifest the tip holds\n"
+        )),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    assert_eq!(fx.worktrees(), 1);
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+}
+
 #[test]
 fn a_build_directory_linked_below_a_shared_directory_fails_the_row_by_its_physical_lineage() {
     let fx = Fixture::new();

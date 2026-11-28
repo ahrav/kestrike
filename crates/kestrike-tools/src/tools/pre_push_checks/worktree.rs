@@ -306,10 +306,12 @@ fn row_lock(parent: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
 /// build directory as a template.
 /// The ownership check starts at the resolved parent because ancestor directories can supply Cargo or rustup configuration for the worktree.
 /// A `tools_target` row requires a regular `Cargo.toml` at the worktree root to keep Cargo from selecting an ancestor's manifest.
+/// `lstat` decides the entry's kind, so a link there fails the row whatever file it names.
 ///
 /// # Errors
 ///
-/// The ownership check fails to read a path.
+/// The ownership check fails to read a path, or the `lstat` of the manifest fails with another error
+/// than an absent path's.
 fn refusal(tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
     let parent = tree.parent().unwrap_or(tree);
     let parent = crate::paths::resolve(parent)
@@ -327,9 +329,19 @@ fn refusal(tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
         )));
     }
     let manifest = tree.join("Cargo.toml");
-    let held = ownership::is_file(&manifest)
-        .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
-    if !held {
+    let found = match fs::symlink_metadata(&manifest) {
+        Ok(found) => Some(found),
+        Err(error) if ignored(&error) => None,
+        Err(error) => return Err(Ended::Fault(format!("{}: {error}", shown(&manifest)))),
+    };
+    if found.as_ref().is_some_and(fs::Metadata::is_symlink) {
+        return Ok(Some(
+            "the tip's Cargo.toml is a link, and Cargo would read the file the link names in \
+             place of a manifest the tip holds"
+                .to_owned(),
+        ));
+    }
+    if !found.is_some_and(|found| found.is_file()) {
         return Ok(Some(
             "the tip holds no Cargo.toml at its top, and Cargo would build the workspace of the \
              checkout above the worktree"

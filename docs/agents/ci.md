@@ -1451,8 +1451,8 @@ holds it gives its group and other users no write access. A directory above
 the scratch directory that another account owns is refused whatever the mode
 of the directory that holds it, since its owner can rename what stands below
 it between any two steps: `/tmp/build/tmp` is refused where another user made
-`/tmp/build`, and `/home/alice/tmp` is refused for every pusher but Alice and
-root. The remedy for a refused directory is a `TMPDIR` outside it.
+`/tmp/build`, and `/home/alice/tmp` is refused for every pusher but Alice,
+root included. The remedy for a refused directory is a `TMPDIR` outside it.
 The sentence names the scratch directory and the entry. It
 reads the statuses again before each worktree it adds. The default `/tmp` is
 sticky and root's, and passes. Inside a user namespace that maps the pushing
@@ -1614,7 +1614,9 @@ require:
   row until the group and other write bits of the named paths are cleared;
   the failure says so. The row also fails where the tip holds no `Cargo.toml`
   at its top, since Cargo would then build the workspace of the checkout above
-  the worktree. Under
+  the worktree, and where the tip's `Cargo.toml` is a link, to a file of the
+  tip included, since from the worktree a link can name the working copy's
+  manifest. Under
   the checkout the row's build reads what a `cargo test` in the working copy
   reads: the working copy's `.cargo/config.toml` beside the tip's (a key both
   files hold takes the tip's value; a key the tip lacks and every array take
