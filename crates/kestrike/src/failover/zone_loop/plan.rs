@@ -17,13 +17,18 @@
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
 //!   enrollment, no takeover and no other step, and orders no rerun; `device_hold` reads the entry as no device hold.
 //! - ATTACH-EVIDENCE: host evidence and the active volume's record determine standby need. `Zone::protected` requires
-//!   a live attach between the named standby and the active volume. A named standby whose attach of the active
-//!   volume is ended and not yet gone loses its census slot to another candidate regardless of its host evidence;
-//!   one whose entry is gone or absent keeps its slot and takes a new attach entry.
+//!   a live attach between the named standby and the active volume. A census entry's host with no live attach whose
+//!   own entries admit no new attach of the active volume (`standbys::own_entry_closed`: a retained ended attach, or
+//!   a latest detach or force-detach) loses its census slot to another candidate regardless of its host evidence,
+//!   while a census host whose entry is gone or absent keeps
+//!   its slot and takes a new attach entry. An entry at the record's target whose host holds no attach entry takes
+//!   an attach record only while `Zone::opens` admits the host, as `Zone::choose` requires of a new attach; with a
+//!   readable listing the shard otherwise reads `NoEligibleHost` and plans no step.
 //! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until that host reads `Lost`, the shard record names it
 //!   owner, or ATTACH-EVIDENCE moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`). `plan` emits
-//!   `Release` for a slot at a stale target whose host is the owner, reads `Lost`, or whose latest entry of the active
-//!   volume is an ended attach not yet gone, a detach or a force-detach; a gone entry keeps the slot, as no entry does.
+//!   `Release` for a slot at a stale target when the record names no standby and the slot's host is the record's
+//!   owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner host with no
+//!   retained `Ended`, `Detach` or `Force` entry keeps the slot.
 //! - DEVICE-HOLD: `Zone::choose` excludes a host whose report shows a device-failure hold on the shard's active
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
@@ -51,9 +56,10 @@
 //!   in-flight unit from the later starts of the tick; a counted start past them leaves all three to the later
 //!   starts. A tick that counts `n` such starts, finds `e` entries above the cap and plans `r` releases withholds the
 //!   reservation of up to `n + e - r` shards, by shard, whose `Need::Standby` start the tick reserves on an entry
-//!   that `Zone::releasing` drops: [`Census::releases`] under the survey's loss evidence, which holds when the record
-//!   names no standby, holds another target, and the entry's host is the owner, reads `Lost`, or holds as its latest
-//!   entry of the active volume an ended attach not yet gone, a detach or a force-detach. Each such shard keeps its `Enrolling` state, reads `CensusFull`, and
+//!   that `Zone::releasing` identifies for release. [`Census::releases`] matches a parsed entry for `record.shard` when
+//!   `record.standby` is `None`, `entry.target` differs from `Target::of(record)`, and the entry's host is the
+//!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume.
+//!   Each withheld shard keeps its state, takes `Blocker::CensusFull`, and
 //!   takes its release in place of its reservation; ordinary admission admits the fresh need on a later tick. A
 //!   `Need::Standby` start whose entry the tick releases reads `CensusFull` the same way when the start window
 //!   leaves it unadmitted after a charged start took a new start credit, or the in-flight limit does after a charged
@@ -390,12 +396,6 @@ pub(crate) fn need_of(records: &ShardRecords, lost: impl Fn(Host) -> bool) -> Op
     standbys::need_of(&records.record, &records.active, lost)
 }
 
-pub(super) fn unreleased(volume: &VolumeRecord, host: Host) -> bool {
-    volume
-        .latest(host)
-        .is_some_and(|(_, event)| event.kind == EventKind::Ended)
-}
-
 pub(super) fn displaced(
     records: &ShardRecords,
     slot: Option<standbys::Entry>,
@@ -646,7 +646,7 @@ impl<'a> Zone<'a> {
 
     fn slot_failed(&self, volume: &VolumeRecord, host: Host) -> bool {
         self.lost(host)
-            || unreleased(volume, host)
+            || standbys::own_entry_closed(volume, host)
             || (volume.live(host).is_none() && self.retiring(host))
     }
 
@@ -1023,6 +1023,11 @@ impl<'a> Zone<'a> {
             } else if self.listed(records, host).is_none() {
                 let blocker = Some(Blocker::ControlPlaneUnavailable);
                 (EnrollPhase::Reserved, blocker, None)
+            } else if !(self.hosts.get(&host))
+                .is_some_and(|view| self.opens(view, self.view.listing(record.active)))
+            {
+                // The host `choose` passes over for a new attach takes no attach record.
+                (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
             } else {
                 let step = Step::RecordAttach {
                     shard,
@@ -1040,9 +1045,12 @@ impl<'a> Zone<'a> {
                         .err()
                 })
                 .map(|(_, blocker, _)| blocker);
+            let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
+                .filter(|_| !unopened)
                 .or(held.then_some(Blocker::DeviceFailureHold))
-                .or(refused);
+                .or(refused)
+                .or(unopened.then_some(Blocker::NoEligibleHost));
             let step = step.filter(|_| !held && refused.is_none());
             let work = step.map_or(Work::Idle, |step| Work::InFlight(need, step));
             return (
@@ -1578,16 +1586,11 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether the plan releases the census entry of `records`' shard: [`Census::releases`] under the survey's loss
-    /// evidence and the latest entry of each host on the active volume. An ended attach not yet gone, a detach and a
-    /// force-detach release the entry; an attach and a gone entry keep it, as no entry does (ATTACH-EVIDENCE).
+    /// evidence and each host's entries of the active volume. A host that reads `Lost` or meets
+    /// [`standbys::own_entry_closed`] releases the entry; every other host keeps it.
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
-        let ended = |host| {
-            active.latest(host).is_some_and(|(_, event)| {
-                !matches!(event.kind, EventKind::Attach | EventKind::Gone)
-            })
-        };
-        let stays = |host| !self.lost(host) && !ended(host);
+        let stays = |host| !self.lost(host) && !standbys::own_entry_closed(active, host);
         self.census.releases(&records.record, stays)
     }
 

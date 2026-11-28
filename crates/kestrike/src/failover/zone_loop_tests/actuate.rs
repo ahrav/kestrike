@@ -2366,16 +2366,19 @@ fn an_entry_ended_after_the_survey_takes_no_attach_request() {
     assert!(cell.attach_calls().is_empty());
 }
 
+/// A survey whose listing shows the candidate's instance with no entry of it waits `Binding` at its attach record,
+/// and the next survey plans no attach record for that candidate.
 #[test]
 fn a_candidate_whose_instance_is_listed_without_an_entry_records_none() {
     let mut cell = Cell::new(6, 1);
-    let first = cell.planned(|step| matches!(step, Step::RecordAttach { .. }));
-    let candidate = candidate_of(&first);
-    cell.fixture
-        .world
-        .attach(volume(1), instance(candidate.get()));
-    let survey = cell.survey();
-    assert_eq!(candidate_of(&survey), candidate);
+    let mut survey = cell.planned(|step| matches!(step, Step::RecordAttach { .. }));
+    let candidate = candidate_of(&survey);
+    let id = instance(candidate.get());
+    cell.fixture.world.attach(volume(1), id);
+    let view = survey.observation.zone.as_mut().unwrap();
+    let volumes = view.volumes.as_mut().unwrap();
+    let listed = volumes.iter_mut().find(|listed| listed.volume == volume(1));
+    listed.unwrap().attachments.push(id.as_str().to_owned());
     let before = cell.volume(1);
     let outcomes = cell.actuate(&survey);
     let recorded = outcomes
@@ -2384,6 +2387,14 @@ fn a_candidate_whose_instance_is_listed_without_an_entry_records_none() {
     assert_eq!(recorded.unwrap().verdict, Verdict::Wait(Reason::Binding));
     assert_eq!(cell.volume(1), before);
     assert!(cell.attach_calls().is_empty());
+    let next = cell.survey();
+    let records =
+        |step: &Step| matches!(*step, Step::RecordAttach { host, .. } if host == candidate);
+    assert!(
+        !next.plan.steps.iter().any(records),
+        "{:?}",
+        next.plan.steps
+    );
 }
 
 #[test]
@@ -3209,4 +3220,92 @@ fn an_unknown_attach_reply_stops_the_shards_later_steps_for_the_tick() {
         .count();
     assert_eq!(listings, 1);
     assert_eq!(cell.attach_calls().len(), 1);
+}
+
+/// ATTACH-EVIDENCE: a census entry at the record's target whose host's latest event of the active volume is a
+/// detach, written by another writer after the host's attach entry, yields its slot. The record names no standby,
+/// so no release drops the entry; the reservation of another host over it commits on the loss evidence of
+/// `Closed::OwnEntry`, and that host is designated.
+#[test]
+fn a_slot_host_whose_latest_entry_is_a_detach_yields_its_slot_to_another_host() {
+    let mut cell = Cell::new(6, 1);
+    let survey = cell.planned(|step| matches!(step, Step::Attach { .. }));
+    let candidate = candidate_of(&survey);
+    let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+    assert_eq!(slot.host, candidate);
+    assert_eq!(slot.target, Target::of(&cell.shard(1)));
+    assert_eq!(cell.shard(1).standby, None);
+    let mut store = cell.store().clone();
+    let item = store
+        .0
+        .borrow()
+        .current(&Key::Volume(volume(1)))
+        .cloned()
+        .unwrap();
+    let mut detached: VolumeRecord = stored(&store, Key::Volume(volume(1)));
+    let era = detached
+        .event(detached.live(candidate).unwrap())
+        .unwrap()
+        .era;
+    detached.push(EventKind::Detach, candidate, era).unwrap();
+    assert!(detached.live(candidate).is_none());
+    let write = Write::Exact {
+        expect: item.version,
+        value: detached.encoded(&Key::Volume(volume(1))).unwrap(),
+    };
+    let written = store.write(&Key::Volume(volume(1)), &write);
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    cell.now_us += 10 * S;
+    cell.run_until(60, |cell| {
+        cell.shard(1)
+            .standby
+            .is_some_and(|standby| standby != candidate)
+    });
+    let moved = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+    assert_ne!(moved.host, candidate);
+    assert_eq!(cell.shard(1).standby, Some(moved.host));
+}
+
+#[test]
+fn a_reservation_over_a_slot_host_attached_again_since_the_survey_waits_taken() {
+    let mut cell = Cell::new(6, 1);
+    let survey = cell.planned(|step| matches!(step, Step::Attach { .. }));
+    let candidate = candidate_of(&survey);
+    let key = Key::Volume(volume(1));
+    let mut store = cell.store().clone();
+    let mut put = |record: &VolumeRecord| {
+        let item = store.0.borrow().current(&key).cloned().unwrap();
+        let write = Write::Exact {
+            expect: item.version,
+            value: record.encoded(&key).unwrap(),
+        };
+        let written = store.write(&key, &write);
+        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    };
+    let mut record: VolumeRecord = stored(cell.store(), key);
+    let era = record.event(record.live(candidate).unwrap()).unwrap().era;
+    record.push(EventKind::Detach, candidate, era).unwrap();
+    put(&record);
+    cell.now_us += 10 * S;
+    let stale = cell.survey();
+    let elsewhere = |step: &Step| matches!(step, Step::Reserve { host, .. } if *host != candidate);
+    assert!(
+        stale.plan.steps.iter().any(elsewhere),
+        "{:?}",
+        stale.plan.steps
+    );
+    record.push(EventKind::Attach, candidate, era).unwrap();
+    assert!(record.live(candidate).is_some());
+    put(&record);
+    let before = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
+    let outcomes = cell.actuate(&stale);
+    let reserved = outcomes.iter().find(|outcome| elsewhere(&outcome.step));
+    let taken = Verdict::Wait(Reason::Population(
+        crate::failover::standbys::Refusal::Taken,
+    ));
+    assert_eq!(reserved.unwrap().verdict, taken);
+    let after = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
+    assert_eq!(after, before);
+    let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
+    assert_eq!(slot.host, candidate);
 }

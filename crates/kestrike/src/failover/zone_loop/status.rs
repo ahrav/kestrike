@@ -31,6 +31,9 @@
 //!   tick admitted before it or at `attach_starts_per_window` in the start window, the shard reads `Enrolling` with
 //!   no blocker for that limit, and no status field names the limit: [`ZoneStatus::inflight`] counts the units in
 //!   flight before the plan.
+//!   An `Enrolling` shard in `EnrollPhase::Reserved` whose census slot host `Zone::opens` refuses carries
+//!   `NoEligibleHost`, after `ControlPlaneUnavailable`, that host's `DeviceFailureHold` and the `refused` blocker
+//!   `Zone::choose` returns for a displacing slot host.
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
 //!   shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live attach
@@ -154,7 +157,8 @@ pub enum Blocker {
     /// the plan releases the shard's entry and leaves its re-reservation out, because a fresh need charged for a
     /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
-    /// No active host of the zone other than the owner reads live.
+    /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
+    /// attach, including the census slot's own host.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.

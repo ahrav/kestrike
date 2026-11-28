@@ -74,7 +74,8 @@ runs on the host.
   - `OwnEntry` where the record holds no `Ended` entry of that host and the host's latest event is a format-2
     detach or force-detach (`Closed::of` in `failover/standbys.rs`): only an `Ended` entry turns gone, so no
     reclaim frees that host and stall 2 has no entry to read; no operator act frees it on this tree; escalate to
-    `{escalation_owner}` with the record.
+    `{escalation_owner}` with the record. The loop moves a census entry off such a host to another candidate, so a
+    shard reads this bound only while no other candidate takes a new attach.
   - `KeyTaken`, or `EntryCap` with no gone entry the record can shed: the volume record's entry space blocks the
     attach; no operator act frees it on this tree; escalate to `{escalation_owner}` with the record.
   - `LiveCap` with three live attaches, each the owner's or a named standby's: no stall; the volume is full by

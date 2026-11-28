@@ -86,7 +86,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending, unreleased};
+use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
@@ -352,14 +352,10 @@ pub(super) struct Tick<'a> {
 impl Tick<'_> {
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard).map(|held| &held.active);
-        let ended = held.is_some_and(|held| unreleased(held, host));
         let entry = self.view.directory.host(host);
         let retiring = entry.is_some_and(|entry| entry.state != DirectoryState::Active);
         let unattached = held.is_some_and(|held| held.live(host).is_none());
-        lost(self.view, host)
-            || ended
-            || (retiring && unattached)
-            || self.ended.contains(&(shard, host))
+        lost(self.view, host) || (retiring && unattached) || self.ended.contains(&(shard, host))
     }
 }
 

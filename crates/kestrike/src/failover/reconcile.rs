@@ -128,7 +128,7 @@ use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
 use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
-    standby_ended,
+    own_entry_closed, standby_ended,
 };
 use crate::net::ownership::Shard;
 use crate::storage::Session;
@@ -952,7 +952,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// exact-version write. A census that already lists the slot for this host takes no write, so a retry after an
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
     /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
-    /// [`Reconciler::record_standby`].
+    /// [`Reconciler::record_standby`]. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
+    /// when either [`standby_ended`] or [`own_entry_closed`] holds for `host`.
     ///
     /// # Errors
     ///
@@ -993,7 +994,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let attach = Attach::of(held_volume, candidate.writer.host, bounds);
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
-        let lost = |host| lost(host) || standby_ended(record.value(), held_volume, host);
+        let lost = |host| {
+            lost(host)
+                || standby_ended(record.value(), held_volume, host)
+                || own_entry_closed(held_volume, host)
+        };
         let admitted = population.admit(census, record.value(), candidate, attach, known, lost);
         let listed = match (admitted, held) {
             (Err(refusal), held) => {

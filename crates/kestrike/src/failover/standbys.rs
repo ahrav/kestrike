@@ -545,18 +545,11 @@ impl Closed {
                 None => key(seq),
             };
         }
-        let ended = volume
-            .events
-            .iter()
-            .any(|event| event.host == host && event.kind == EventKind::Ended);
-        let detached = volume
-            .latest(host)
-            .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
         let awaiting = volume
             .live_hosts()
             .filter(|&live| volume.enrolled(live).is_none())
             .count();
-        if ended || detached {
+        if own_entry_closed(volume, host) {
             Some(Self::OwnEntry)
         } else if volume.live_hosts().count() >= MAX_ATTACHED {
             Some(Self::LiveCap)
@@ -571,6 +564,19 @@ impl Closed {
             None
         }
     }
+}
+
+/// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
+/// attach, and it holds a retained `Ended` entry or its latest event is a format-2 detach or force-detach.
+pub(crate) fn own_entry_closed(volume: &VolumeRecord, host: Host) -> bool {
+    let ended = volume
+        .events
+        .iter()
+        .any(|event| event.host == host && event.kind == EventKind::Ended);
+    let detached = volume
+        .latest(host)
+        .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
+    volume.live(host).is_none() && (ended || detached)
 }
 
 /// The admission of one designation: the census zone, the shard, the `(g, owner, E)` its census slot is reserved

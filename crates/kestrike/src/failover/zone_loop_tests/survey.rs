@@ -973,6 +973,30 @@ fn a_slot_host_that_reports_the_device_hold_gets_no_enrollment_step() {
     let (plan, _) = slotted(true, false, false);
     assert!(plan.steps.is_empty(), "{:?}", plan.steps);
     assert_eq!(state_of(&plan, 1).1, Some(Blocker::ControlPlaneUnavailable));
+    let reserved = |held: bool| {
+        let mut scene = guard_scene(false, held);
+        scene.shards[0].active = volume_record();
+        scene.reports.get_mut(&12).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        scene.plan()
+    };
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host,
+    };
+    for (held, blocker) in [
+        (true, Blocker::DeviceFailureHold),
+        (false, Blocker::NoEligibleHost),
+    ] {
+        let plan = reserved(held);
+        assert!(plan.steps.is_empty(), "held {held}: {:?}", plan.steps);
+        assert_eq!(
+            state_of(&plan, 1),
+            (enrolling, Some(blocker)),
+            "held {held}"
+        );
+    }
 }
 
 #[test]
@@ -2742,10 +2766,8 @@ fn stale_slot(incumbent: HostEvidence, ended: bool) -> Scene {
 /// A hold or limit preserves the upper bound of one candidate per slot (`ONE-CANDIDATE-PER-SLOT` in
 /// `zone_loop::plan`). While `withhold` is in force, the plan keeps the stale slot's live incumbent in place, and the
 /// incumbent's attach reads open, so the hold or limit is what keeps it. During that hold or limit, the plan releases
-/// a slot whose incumbent is lost, or reserves it for another host, and releases a slot whose incumbent's latest event
-/// is a detach under any hold (FP-LOOP-07): that incumbent's own entry closes its attach (`OwnEntry`) when the
-/// incumbent reaches the attach check, and a limit that stops it first, such as the host roles limit, names its own
-/// blocker.
+/// a slot whose incumbent is lost or whose incumbent's latest event is a detach satisfying
+/// `standbys::own_entry_closed`, or reserves that slot for another host.
 fn assert_withheld_slot_stays(withhold: impl Fn(&mut Scene) -> Plan) {
     let mut held = stale_slot(HostEvidence::Live, false);
     let plan = withhold(&mut held);
@@ -2767,16 +2789,19 @@ fn assert_withheld_slot_stays(withhold: impl Fn(&mut Scene) -> Plan) {
     );
     let mut detached = stale_slot(HostEvidence::Live, true);
     let plan = withhold(&mut detached);
-    assert!(releases(&plan).contains(&1), "detached: {:?}", plan.steps);
-    assert!(reserves(&plan).iter().all(|&(at, _)| at != 1));
-    if state_of(&plan, 1).0 == ShardState::Closed {
-        assert_eq!(closed_of(&plan, 1), Some(Closed::OwnEntry));
-    }
+    let elsewhere = reserves(&plan).iter().any(|&(at, to)| at == 1 && to != 16);
+    assert!(
+        releases(&plan).contains(&1) || elsewhere,
+        "detached: {:?}",
+        plan.steps
+    );
+    assert_eq!(closed_of(&plan, 1), None, "detached: {:?}", plan.steps);
 }
 
-/// FP-LOOP-07: the release pass drops a stale slot whose host is the owner, reads `Lost`, or holds as its latest entry
-/// of the active volume an ended attach or a detach, under a hold too; a live host with no attach entry, and a host that reads
-/// unknown or in conflict, keep the slot.
+/// The release pass drops a stale slot if its host owns the shard, has verdict `Lost`, or meets the
+/// `Closed::OwnEntry` condition for the active volume. The release pass honors `Closed::OwnEntry` even when
+/// `zone_hold` is true. A live host with an empty attach history, and a host that reads unknown or in conflict, keep
+/// the slot.
 #[test]
 fn a_stale_slot_moves_only_for_the_owner_a_lost_host_or_an_ended_attach() {
     let end = |scene: &mut Scene| {
@@ -2793,6 +2818,19 @@ fn a_stale_slot_moves_only_for_the_owner_a_lost_host_or_an_ended_attach() {
         end(scene);
         scene.listing.zone_hold = true;
     };
+    let ended_gone_held = |scene: &mut Scene| {
+        end(scene);
+        let active = &mut scene.shards[0].active;
+        let seq = active.push(EventKind::Attach, host(16), ERA).unwrap();
+        let event = active.events.iter_mut().find(|event| event.seq == seq);
+        event.unwrap().kind = EventKind::Gone;
+        let bounds = bounds_with(|_| {});
+        assert_eq!(
+            Closed::of(active, host(16), bounds.bounds()),
+            Some(Closed::OwnEntry)
+        );
+        scene.listing.zone_hold = true;
+    };
     let unknown_ended = |scene: &mut Scene| {
         end(scene);
         scene.verdicts.insert(16, HostEvidence::Unknown);
@@ -2805,10 +2843,15 @@ fn a_stale_slot_moves_only_for_the_owner_a_lost_host_or_an_ended_attach() {
         scene.verdicts.insert(16, HostEvidence::Conflict);
     };
     type Row<'a> = (&'a str, &'a dyn Fn(&mut Scene), bool);
-    let rows: [Row<'_>; 7] = [
+    let rows: [Row<'_>; 8] = [
         ("owner", &owner, true),
         ("lost", &lost, true),
         ("ended under the operator hold", &ended_held, true),
+        (
+            "ended under a later gone entry, under the operator hold",
+            &ended_gone_held,
+            true,
+        ),
         ("ended, unknown", &unknown_ended, true),
         ("live with no attach entry", &live, false),
         ("unknown", &unknown, false),
@@ -2887,8 +2930,8 @@ fn live_open(scene: &Scene) -> bool {
 }
 
 /// The limits that withhold a reservation: the in-flight limit, the attach start window, the host roles limit
-/// (`PerHostCap`) and the incumbent's headroom (`Headroom`). A live incumbent whose latest event is a detach reads
-/// `AttachClosed` in place of `Headroom`, because `Attach::of` closes a host's attach after its detach.
+/// (`PerHostCap`) and the incumbent's headroom (`Headroom`). A live incumbent whose latest event is a detach yields
+/// its slot (ATTACH-EVIDENCE), because `Closed::of` closes a host's attach after its detach.
 #[test]
 fn a_limit_keeps_a_stale_slot_of_a_live_incumbent() {
     assert_withheld_slot_stays(|scene| {
@@ -2936,7 +2979,8 @@ fn a_limit_keeps_a_stale_slot_of_a_live_incumbent() {
         scene.volumes.push(listed(volume(2), &[]));
         scene.listing.host_roles_max = 1;
         let plan = scene.plan();
-        if scene.verdicts[&16] == HostEvidence::Live {
+        let detached = scene.shards[0].active.latest(host(16)).is_some();
+        if scene.verdicts[&16] == HostEvidence::Live && !detached {
             assert_eq!(
                 state_of(&plan, 1),
                 (ShardState::NoCandidate, Some(Blocker::PerHostCap))
@@ -2947,13 +2991,12 @@ fn a_limit_keeps_a_stale_slot_of_a_live_incumbent() {
     assert_withheld_slot_stays(|scene| {
         scene.reports.remove(&16);
         let plan = scene.plan();
-        if scene.verdicts[&16] == HostEvidence::Live {
-            let detached = scene.shards[0].active.latest(host(16)).is_some();
-            let expected = match detached {
-                true => (ShardState::Closed, Some(Blocker::AttachClosed)),
-                false => (ShardState::NoCandidate, Some(Blocker::Headroom)),
-            };
-            assert_eq!(state_of(&plan, 1), expected, "detached {detached}");
+        let detached = scene.shards[0].active.latest(host(16)).is_some();
+        if scene.verdicts[&16] == HostEvidence::Live && !detached {
+            assert_eq!(
+                state_of(&plan, 1),
+                (ShardState::NoCandidate, Some(Blocker::Headroom))
+            );
         }
         plan
     });
@@ -3146,8 +3189,8 @@ fn a_slot_or_volume_that_admits_no_reservation_reads_closed() {
         "a volume no census reservation accepts names no bound"
     );
     assert!(plan.steps.is_empty());
-    // The slot host 16 is not the lowest candidate: 12 stays open, so only the slot host's own bound closes the
-    // shard, and the same volume with no slot reserves 12.
+    // The slot host 16 is not the lowest candidate: 12 stays open, and the same volume reserves 12 with no slot and
+    // with a slot whose host's latest detach closes its attach (ATTACH-EVIDENCE).
     let mut detached = Scene::standby_needs(1);
     let volume = &mut detached.shards[0].active;
     volume.push(EventKind::Attach, host(16), ERA).unwrap();
@@ -3157,12 +3200,8 @@ fn a_slot_or_volume_that_admits_no_reservation_reads_closed() {
     assert_eq!(reserves(&unslotted), [(1, 12)]);
     detached.census = census_of(&[(detached.shards[0].record, 16)]);
     let plan = detached.plan();
-    assert_eq!(state_of(&plan, 1), shut);
-    assert_eq!(
-        closed_of(&plan, 1),
-        Some(Closed::OwnEntry),
-        "the slot host's latest detach closes its attach while it stays the host's latest event"
-    );
+    assert_eq!(closed_of(&plan, 1), None);
+    assert_eq!(reserves(&plan), [(1, 12)]);
 }
 
 /// With no census slot and every candidate closed, the plan names the bound of the lowest-numbered candidate that
@@ -4821,6 +4860,15 @@ fn a_bare_displaced_entry_that_choose_refuses_leaves_its_in_flight_unit_to_other
     attaching.reports.insert(12, full());
     let plan = attaching.plan_under(&one);
     assert_eq!(plan.inflight, 1);
+    let mut capped = Scene::new(vec![
+        records(1, OWNER, Some(13), volume_record()),
+        records(2, 12, None, volume_record()),
+    ]);
+    capped.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    capped.listing.host_roles_max = 1;
+    assert_eq!(state_of(&capped.plan(), 1).1, Some(Blocker::PerHostCap));
+    capped.reports.get_mut(&12).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
+    assert_eq!(state_of(&capped.plan(), 1).1, Some(Blocker::PerHostCap));
 }
 
 #[test]
@@ -6483,6 +6531,120 @@ fn a_withheld_shard_s_entry_is_no_place_a_fresh_start_can_count_on() {
     assert!(releases(&plan).is_empty());
     let reserved: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
     assert_eq!(reserved, [2], "{:?}", plan.steps);
+}
+
+/// Shard 1 of a live owner with its census entry naming host 16 at the record's target, or an earlier one with
+/// `stale`, and the record naming 16 its standby with `named`. Host 16 reads live and holds an attach of the active
+/// volume that `history` closes.
+fn closed_history(named: bool, stale: bool, history: impl Fn(&mut VolumeRecord, Host)) -> Scene {
+    let standby = named.then_some(16);
+    let mut scene = Scene::new(vec![records(1, OWNER, standby, volume_record())]);
+    scene.census = census_of(&[(scene.shards[0].record, 16)]);
+    if stale {
+        scene.shards[0].record.attempts = 2;
+    }
+    let active = &mut scene.shards[0].active;
+    if active.live(host(16)).is_none() {
+        active.push(EventKind::Attach, host(16), ERA).unwrap();
+    }
+    history(active, host(16));
+    assert!(active.live(host(16)).is_none());
+    assert_eq!(
+        Closed::of(active, host(16), bounds_with(|_| {}).bounds()),
+        Some(Closed::OwnEntry)
+    );
+    scene
+}
+
+/// ATTACH-EVIDENCE, ONE-CANDIDATE-PER-SLOT: a census entry whose host's own entries close any new attach of the
+/// active volume (`Closed::OwnEntry`: a latest detach or force-detach, or a retained ended attach) yields its slot.
+/// Named or not, at the record's target or an earlier one, the plan reserves the shard for another host or releases
+/// the entry, and never leaves the shard closed on host 16.
+#[test]
+fn an_entry_host_whose_own_history_closes_its_attach_yields_the_slot() {
+    let detach = |volume: &mut VolumeRecord, at: Host| {
+        volume.push(EventKind::Detach, at, ERA).unwrap();
+    };
+    let force = |volume: &mut VolumeRecord, at: Host| {
+        volume.push(EventKind::Force, at, ERA).unwrap();
+    };
+    let ended_then_detached = |volume: &mut VolumeRecord, at: Host| {
+        let seq = volume.live(at).unwrap();
+        let event = volume.events.iter_mut().find(|event| event.seq == seq);
+        event.unwrap().kind = EventKind::Ended;
+        volume.push(EventKind::Detach, at, ERA).unwrap();
+    };
+    type History<'a> = &'a dyn Fn(&mut VolumeRecord, Host);
+    let histories: [(&str, History); 3] = [
+        ("detach", &detach),
+        ("force", &force),
+        ("ended then detached", &ended_then_detached),
+    ];
+    for (name, history) in histories {
+        for named in [true, false] {
+            for stale in [false, true] {
+                let plan = closed_history(named, stale, history).plan();
+                let elsewhere = reserves(&plan).iter().any(|&(at, to)| at == 1 && to != 16);
+                let case = format!("{name}, named {named}, stale {stale}");
+                assert!(
+                    elsewhere || releases(&plan).contains(&1),
+                    "{case}: {:?} {:?}",
+                    state_of(&plan, 1),
+                    plan.steps
+                );
+                assert_ne!(
+                    state_of(&plan, 1),
+                    (ShardState::Closed, Some(Blocker::AttachClosed)),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// A census entry at the record's target names host 16, which holds no event of the active volume. Host 16's report
+/// shows a build era below `MIN_ERA`, or the active volume's listing already shows its instance: the attach record
+/// the actuator would refuse (`Alarm(Era)`, `Wait(Binding)`) is no step of the plan, as `Zone::choose` passes over such
+/// a host for a new attach, and the shard reads `NoEligibleHost`. Host 12, which neither check stops, gets its
+/// `RecordAttach`.
+#[test]
+fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
+    let scene = |slot: u64, change: &dyn Fn(&mut Scene)| {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+        scene.census = census_of(&[(scene.shards[0].record, slot)]);
+        change(&mut scene);
+        scene
+    };
+    let below = |scene: &mut Scene| {
+        scene.reports.get_mut(&16).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
+    };
+    let shown = |scene: &mut Scene| {
+        scene.volumes = vec![listed(volume(1), &[16])];
+    };
+    let records_attach = |plan: &Plan, at: u64| {
+        (plan.steps.iter())
+            .any(|step| matches!(step, Step::RecordAttach { host: h, .. } if *h == host(at)))
+    };
+    let open = scene(12, &|scene| {
+        below(scene);
+        shown(scene);
+    })
+    .plan();
+    assert!(records_attach(&open, 12), "{:?}", open.steps);
+    for (name, change) in [("era", &below as &dyn Fn(&mut Scene)), ("listed", &shown)] {
+        let plan = scene(16, change).plan();
+        assert!(!records_attach(&plan, 16), "{name}: {:?}", plan.steps);
+        let reserved = ShardState::Enrolling {
+            need: Need::Standby,
+            phase: EnrollPhase::Reserved,
+            host: host(16),
+        };
+        assert_eq!(
+            state_of(&plan, 1),
+            (reserved, Some(Blocker::NoEligibleHost)),
+            "{name}"
+        );
+    }
 }
 
 /// A named standby whose live attach of the active volume holds no enrolled pair cannot take over, since the takeover
