@@ -3,11 +3,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python::{self, isdigit};
@@ -45,9 +46,9 @@ impl std::error::Error for CustodyError {}
 
 /// The boot identity at `path`, opened in the form of [`paths::pure_bytes`]: its text, decoded with each
 /// undecodable byte replaced and stripped of Python's whitespace, when that text is a lower-case UUID as
-/// the kernel prints it; none for an unreadable file or another shape.
+/// the kernel prints it; none for a file that cannot be read or closed, or another shape.
 pub fn boot_id(path: &Path) -> Option<Text> {
-    let bytes = fs::read(pure(path)).ok()?;
+    let bytes = read_closed(&pure(path)).ok()?;
     let identity = Text::from(String::from_utf8_lossy(&bytes).into_owned()).strip();
     is_identity(&identity).then_some(identity)
 }
@@ -78,8 +79,17 @@ fn is_identity(text: &Text) -> bool {
 /// this read and holds it, itself or through a child, while the cases it admits run, and reads an empty
 /// result as a free host only once it has checked that the directory can be listed and written.
 /// Removal is by name, so a marker written under the same name between its read and its removal is
-/// removed on the earlier marker's judgment; the judgment holds while every writer of markers on the
-/// host holds the reservation.
+/// removed on the earlier marker's judgment. The reservation keeps out the writers of every other
+/// holder and not a child that shares the caller's reservation, so a caller reads the markers before
+/// it starts a child that writes them, and not again while such a child runs.
+///
+/// A start time is field 22 of a `stat` record, in clock ticks since boot as the reader's PID view of
+/// `proc` and its time namespace's boottime offset give it. The start times a marker records compare
+/// with the ones read here only where this read shares the marker writer's PID view and boottime
+/// offset; a matching boot identity alone does not make them comparable.
+///
+/// `proc`, each marker and the boot identity are opened in the form of [`paths::pure_bytes`], so an
+/// empty `proc` reads as `.`; the check that `directory` is a directory takes its spelling as given.
 ///
 /// [`reserve_host`]: super::reserve_host
 ///
@@ -90,8 +100,9 @@ fn is_identity(text: &Text) -> bool {
 pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Text>, CustodyError> {
     let mut held = Vec::new();
     let current = boot_id(boot);
-    for (marker, text) in markers(directory)? {
-        match judged(&marker, &text, current.as_ref(), proc, boot)? {
+    let proc = pure(proc);
+    for marker in markers(directory)? {
+        match judged(&marker, current.as_ref(), &proc, boot)? {
             Some(holding) => held.push(holding),
             None => {
                 let _ = fs::remove_file(&marker);
@@ -105,14 +116,14 @@ pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Te
 /// holds no memory, which is removed.
 fn judged(
     marker: &Path,
-    text: &Text,
     current: Option<&Text>,
     proc: &Path,
     boot: &Path,
 ) -> Result<Option<Text>, CustodyError> {
-    let read = fs::read(marker).ok().and_then(|bytes| {
-        let text = String::from_utf8(bytes).ok()?;
-        let Value::Object(record) = json::parse(&text).ok()? else {
+    let text = &Text::from_os(marker.as_os_str());
+    let read = read_closed(marker).ok().and_then(|bytes| {
+        let content = String::from_utf8(bytes).ok()?;
+        let Value::Object(record) = json::parse(&content).ok()? else {
             return None;
         };
         let pgid = record.get("pgid")?.clone();
@@ -202,9 +213,19 @@ fn pure(path: &Path) -> PathBuf {
     )))
 }
 
-/// Each entry of `directory` whose name ends in `.json`, in the order of the names, with its path in
-/// the form of [`paths::pure_bytes`] and that path's text.
-fn markers(directory: &Path) -> Result<Vec<(PathBuf, Text)>, CustodyError> {
+/// The whole file at `path`, read through one descriptor that is closed once before its bytes are
+/// given; a failed close fails the read.
+fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let closed = close(file);
+    read.and(closed).map(|()| bytes)
+}
+
+/// The path of each entry of `directory` whose name ends in `.json`, in the order of the names, in the
+/// form of [`paths::pure_bytes`].
+fn markers(directory: &Path) -> Result<Vec<PathBuf>, CustodyError> {
     if !directory.is_dir() {
         return Ok(Vec::new());
     }
@@ -222,12 +243,7 @@ fn markers(directory: &Path) -> Result<Vec<(PathBuf, Text)>, CustodyError> {
     names.sort_by_cached_key(|name| Text::from_os(name));
     Ok(names
         .into_iter()
-        .map(|name| {
-            let joined = paths::join(directory.as_os_str().as_bytes(), name.as_bytes());
-            let path = PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(&joined)));
-            let text = Text::from_os(path.as_os_str());
-            (path, text)
-        })
+        .map(|name| pure(&directory.join(name)))
         .collect())
 }
 
@@ -290,17 +306,17 @@ fn still_held(
             return Ok(true);
         }
     }
-    let Some(leader) = group_members(proc, pgid)? else {
-        return Ok(false);
+    let leader = match group_members(proc, pgid)? {
+        Group::Empty => return Ok(false),
+        _ if recorded.is_empty() => return Ok(true),
+        Group::Leaderless => return Ok(true),
+        Group::Led(started) => started,
     };
-    if recorded.is_empty() {
-        return Ok(true);
-    }
     let recorded_leader = recorded
         .iter()
         .find(|(pid, _)| pid == pgid)
         .map(|(_, started)| started);
-    Ok(leader.is_none() || leader.as_ref() == recorded_leader)
+    Ok(recorded_leader == Some(&leader))
 }
 
 /// The digits that Unicode assigned after 13.0, the version of Python 3.9's `str.isdigit()`, which the
@@ -328,15 +344,32 @@ fn is_pid_name(name: &Text) -> bool {
         })
 }
 
-/// Over the processes of the group `pgid` that are no zombie, none when there is none, and else the
-/// start time of the process `pgid` among them, field 22 of its `stat` record, which names one process
-/// for the life of the host; a later entry of the same pid takes the place of an earlier one. A process
-/// that ends between the listing and its read is no member.
-fn group_members(proc: &Path, pgid: &Integer) -> Result<Option<Option<Integer>>, CustodyError> {
+/// What one listing of the process table shows of the processes of a group that are no zombie.
+enum Group {
+    /// No process of the group lives.
+    Empty,
+    /// Processes of the group live, and the process whose pid is the group's number is not among them.
+    Leaderless,
+    /// The process whose pid is the group's number lives, with this start time.
+    Led(Integer),
+}
+
+/// What the processes of the group `pgid` that are no zombie show: none, some without the process
+/// `pgid`, or the process `pgid` with its start time, field 22 of its `stat` record, which names one
+/// process for as long as this reader's PID view and boottime offset stand; a later entry of the same
+/// pid takes the place of an earlier one. A process that ends between the listing and its read is no
+/// member. The listing is read whole and its descriptor closed before the first record is opened.
+fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
+    let names: Vec<OsString> = fs::read_dir(proc)
+        .and_then(|listing| {
+            listing
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect()
+        })
+        .map_err(CustodyError::Processes)?;
     let mut live = false;
     let mut leader = None;
-    for entry in fs::read_dir(proc).map_err(CustodyError::Processes)? {
-        let name = entry.map_err(CustodyError::Processes)?.file_name();
+    for name in names {
         let text = Text::from_os(&name);
         if !is_pid_name(&text) {
             continue;
@@ -356,17 +389,22 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Option<Option<Integer>>,
             }
         }
     }
-    Ok(live.then_some(leader))
+    Ok(match (live, leader) {
+        (false, _) => Group::Empty,
+        (true, None) => Group::Leaderless,
+        (true, Some(started)) => Group::Led(started),
+    })
 }
 
 /// The fields after the command of a `stat` record, split at Python's whitespace, or none when the
-/// record cannot be read for any reason, an absent process and an error of another kind alike.
+/// record cannot be read or closed for any reason, an absent process and an error of another kind
+/// alike.
 ///
 /// # Errors
 ///
 /// A record that is no UTF-8.
 fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(bytes) = read_closed(path) else {
         return Ok(None);
     };
     let text = String::from_utf8(bytes).map_err(|_| CustodyError::Undecodable(path.to_owned()))?;
