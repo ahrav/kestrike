@@ -23,6 +23,9 @@ mod schema;
 mod seal;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod version_controls;
+mod version_rules;
 
 pub use crate::decimal::Decimal;
 pub use catalog::gd2_entry;
@@ -45,3 +48,7 @@ pub(crate) use read::read_file_with;
 pub use read::{ReadError, read_file};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
+pub use version_rules::{
+    Verdict, changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner,
+    takeover,
+};
