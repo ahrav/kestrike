@@ -243,9 +243,19 @@ fn a_preempt_that_succeeds_with_no_effect_keeps_the_pair_and_is_issued_again() {
     no_effect(false);
 }
 
+/// Turns the authority's planted defect off on the calling thread when it drops, an unwind included.
+struct Unplant;
+
+impl Drop for Unplant {
+    fn drop(&mut self) {
+        super::authority::reclaim_plant::arm(false);
+    }
+}
+
 #[test]
 #[should_panic(expected = "the pair stays while a Report lists its key")]
 fn negative_control_dropping_on_the_preempts_success_status_drops_a_listed_pair() {
+    let _unplant = Unplant;
     no_effect(true);
 }
 
@@ -253,6 +263,7 @@ fn negative_control_dropping_on_the_preempts_success_status_drops_a_listed_pair(
 /// thread.
 #[test]
 fn a_planted_history_starts_with_no_receipt_of_an_earlier_one() {
+    let _unplant = Unplant;
     for _ in 0..2 {
         let planted = std::panic::catch_unwind(|| no_effect(true)).unwrap_err();
         let said = planted.downcast_ref::<String>().expect("an assertion");
@@ -260,6 +271,20 @@ fn a_planted_history_starts_with_no_receipt_of_an_earlier_one() {
             said.contains("the pair stays while a Report lists its key"),
             "{said}"
         );
+    }
+}
+
+/// After each planted test returns or unwinds on the calling thread, a later history that never arms the defect
+/// drops no pair before a Report submitted after the poll that saw its end.
+#[test]
+fn a_planted_test_leaves_no_receipt_to_a_later_history_on_its_thread() {
+    let planted = [
+        negative_control_dropping_on_the_preempts_success_status_drops_a_listed_pair as fn(),
+        a_planted_history_starts_with_no_receipt_of_an_earlier_one,
+    ];
+    for test in planted {
+        let _ = std::panic::catch_unwind(test);
+        a_report_submitted_before_the_owner_saw_the_end_drops_nothing();
     }
 }
 
