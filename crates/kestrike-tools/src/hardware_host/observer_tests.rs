@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{EventError, Observer, ObserverError};
@@ -682,7 +683,9 @@ fn an_absent_log_and_no_log_give_nothing() {
     assert!(scratch.0.join("none.jsonl").exists());
 }
 
-/// Holds an exclusive lock of `path` through a file description of its own until it drops.
+/// Holds an exclusive lock of `path` through an open file description of its own. The lock lasts while
+/// a descriptor of that description stays open, or until an unlock through any of them. A child forked
+/// by another test can keep the lock alive until `exec`.
 fn holder(path: &Path) -> File {
     let file = opened(path);
     file.lock().expect("the holder locks");
@@ -697,6 +700,36 @@ fn opened(path: &Path) -> File {
         .truncate(false)
         .open(path)
         .expect("the holder opens")
+}
+
+/// A lock holder shared by a probe and the test thread; the probe takes it at a scripted sleep. When
+/// the case ends, including on a [`within`] timeout, `Shared::drop` attempts to unlock any remaining
+/// `File`, then drops it.
+struct Shared(Arc<Mutex<Option<File>>>);
+
+impl Shared {
+    fn new(file: File) -> Self {
+        Self(Arc::new(Mutex::new(Some(file))))
+    }
+
+    fn handle(&self) -> Arc<Mutex<Option<File>>> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if let Some(file) = take(&self.0) {
+            let _ = file.unlock();
+        }
+    }
+}
+
+fn take(shared: &Mutex<Option<File>>) -> Option<File> {
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
 }
 
 /// A shared holder lets a read pass at its first attempt and holds an append off until the deadline,
@@ -777,17 +810,17 @@ fn writers_at_once_give_each_ordinal_once() {
 #[test]
 fn a_lock_freed_before_the_limit_is_taken() {
     let scratch = Scratch::new("observer-freed");
-    let held = holder(&scratch.0.join("e.jsonl"));
+    let held = Shared::new(holder(&scratch.0.join("e.jsonl")));
+    let handle = held.handle();
     let directory = scratch.0.clone();
     let (event, seen, sleeps) = within("the wait for a freed lock", move || {
-        let mut held = Some(held);
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         let mut clocks = Scripted::new(&[1_000, 2_000, 3_000]);
         *clocks.beyond.borrow_mut() = Some(4_000);
         clocks.on_sleep = Box::new(move |sleeps| {
             if sleeps == 2
-                && let Some(mut file) = held.take()
+                && let Some(mut file) = take(&handle)
             {
                 file.write_all(b"{\"a\": 1}\n").expect("the holder writes");
             }
@@ -864,22 +897,154 @@ fn a_lock_held_past_the_limit_ends_at_the_deadline() {
     }
 }
 
+/// When the clock reads one nanosecond before the deadline after a refused attempt, the observer
+/// sleeps once; the holder unlocks during that sleep, and the next attempt takes the lock past the
+/// deadline with no further reading.
+#[test]
+fn a_lock_freed_during_the_sleep_that_crosses_the_deadline_is_taken() {
+    let scratch = Scratch::new("observer-late");
+    let held = Shared::new(holder(&scratch.0.join("e.jsonl")));
+    let handle = held.handle();
+    let directory = scratch.0.clone();
+    let limit = u64::try_from(LIMIT.as_nanos()).expect("the limit fits");
+    let (read, sleeps, seen) = within("a take past the deadline", move || {
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let mut clocks = Scripted::new(&[READING, READING + limit - 1]);
+        clocks.on_sleep = Box::new(move |_| {
+            if let Some(file) = take(&handle) {
+                file.unlock().expect("the holder unlocks");
+            }
+        });
+        let read = observer(directory.as_os_str(), "e")
+            .events(&mut clocks, &mut record)
+            .map_err(|error| error.to_string());
+        let seen = clocks.seen.borrow().len();
+        (read, clocks.sleeps, seen)
+    });
+    assert_eq!(read.expect("the lock is taken"), []);
+    assert_eq!(sleeps, 1);
+    assert_eq!(seen, 2);
+}
+
+/// An exclusive holder writes part of a line before `events` starts, then finishes the line and
+/// unlocks during the sleep after the refused attempt; `events` copies the completed line after
+/// acquiring the lock and returns exactly that event.
+#[test]
+fn a_read_copies_the_log_under_its_lock() {
+    let scratch = Scratch::new("observer-read-locked");
+    let mut writer = holder(&scratch.0.join("e.jsonl"));
+    writer.write_all(b"{\"a\":").expect("the holder writes a prefix");
+    let held = Shared::new(writer);
+    let handle = held.handle();
+    let directory = scratch.0.clone();
+    let (read, sleeps) = within("a read beside a writer", move || {
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let mut clocks = Scripted::new(&[1_000, 2_000]);
+        clocks.on_sleep = Box::new(move |_| {
+            if let Some(mut file) = take(&handle) {
+                file.write_all(b" 1}\n").expect("the holder finishes the line");
+                file.unlock().expect("the holder unlocks");
+            }
+        });
+        let read = observer(directory.as_os_str(), "e")
+            .events(&mut clocks, &mut record)
+            .map_err(|error| error.to_string());
+        (read, clocks.sleeps)
+    });
+    assert_eq!(
+        read.expect("the read succeeds"),
+        [json::parse(r#"{"a": 1}"#).expect("JSON")]
+    );
+    assert_eq!(sleeps, 1);
+}
+
+/// Under a zero limit, `events` reads a free log after one clock reading and no sleep, and returns
+/// `Held` immediately if the first lock attempt fails.
+#[test]
+fn a_zero_limit_makes_one_attempt() {
+    let scratch = Scratch::new("observer-zero");
+    let log = scratch.0.join("e.jsonl");
+    fs::write(&log, "{\"a\": 1}\n").expect("written");
+    let directory = scratch.0.clone();
+    let (read, sleeps) = within("a read under a zero limit", move || {
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let mut clocks = Scripted::new(&[READING]);
+        let read = limited(directory.as_os_str(), "e", Duration::ZERO)
+            .events(&mut clocks, &mut record)
+            .map(|events| events.len())
+            .map_err(|error| error.to_string());
+        (read, clocks.sleeps)
+    });
+    assert_eq!(read.expect("the free log reads"), 1);
+    assert_eq!(sleeps, 0);
+    let _held = holder(&log);
+    let (held, sentence, sleeps, left) =
+        held_wait(scratch.0.clone(), Duration::ZERO, vec![READING, READING]);
+    assert!(held, "{sentence}");
+    assert_eq!((sleeps, left), (0, 0));
+}
+
+/// The observer immediately returns [`ObserverError::Clock`] if any of three clock readings fails:
+/// the one before the first attempt, the one after a refused attempt, and an append's reading under
+/// its lock. That append leaves the log's bytes unchanged and its lock free.
+#[test]
+fn a_failed_clock_reading_is_a_clock_error() {
+    let scratch = Scratch::new("observer-clock");
+    let log = scratch.0.join("e.jsonl");
+    fs::write(&log, "{\"a\": 1}\n").expect("written");
+    let clock_error = |directory: PathBuf, fail_at: usize, readings: Vec<u64>, append: bool| {
+        within("a wait whose clock fails", move || {
+            let delivered = Delivered::new();
+            let mut record = Record::new(&delivered);
+            let mut clocks = Scripted::new(&readings);
+            clocks.fail_at = Some(fail_at);
+            let observer = observer(directory.as_os_str(), "e");
+            let result = if append {
+                observer
+                    .append(&mut clocks, &mut record, "x", Object::new())
+                    .map(drop)
+            } else {
+                observer.events(&mut clocks, &mut record).map(drop)
+            };
+            (matches!(result, Err(ObserverError::Clock(_))), clocks.sleeps)
+        })
+    };
+    assert_eq!(clock_error(scratch.0.clone(), 0, vec![], false), (true, 0));
+    assert_eq!(clock_error(scratch.0.clone(), 1, vec![READING], true), (true, 0));
+    assert_eq!(fs::read_to_string(&log).expect("reads"), "{\"a\": 1}\n");
+    let probe = opened(&log);
+    let free = (0..100).any(|_| {
+        let taken = probe.try_lock().is_ok();
+        if !taken {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        taken
+    });
+    assert!(free, "the append left its lock free");
+    drop(probe);
+    let _held = holder(&log);
+    assert_eq!(clock_error(scratch.0.clone(), 1, vec![READING], false), (true, 0));
+}
+
 /// A deadline past the range of `u64` stands whole: a first reading one second below the top of the
 /// range and a limit of 5 s leave a reading at the top of the range below the deadline, so the wait
 /// sleeps and takes the lock once the holder frees it.
 #[test]
 fn a_deadline_past_the_range_of_a_reading_stands_whole() {
     let scratch = Scratch::new("observer-top");
-    let held = holder(&scratch.0.join("e.jsonl"));
+    let held = Shared::new(holder(&scratch.0.join("e.jsonl")));
+    let handle = held.handle();
     let directory = scratch.0.clone();
     let (read, sleeps) = within("a wait near the top of the range", move || {
-        let mut held = Some(held);
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         let mut clocks = Scripted::new(&[u64::MAX - 1_000_000_000, u64::MAX]);
         *clocks.beyond.borrow_mut() = Some(u64::MAX);
         clocks.still.set(true);
-        clocks.on_sleep = Box::new(move |_| drop(held.take()));
+        clocks.on_sleep = Box::new(move |_| drop(take(&handle)));
         let read = observer(directory.as_os_str(), "e")
             .events(&mut clocks, &mut record)
             .map_err(|error| error.to_string());
