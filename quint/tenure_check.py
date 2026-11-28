@@ -764,6 +764,17 @@ def chain_settings(depth):
 REPLACED = (['nameStandby("h3")'] + r_end(2) + r_reclaim(2) + r_attach("h4", 4) + ['nameStandby("h4")']
             + r_end(3) + r_reclaim(3) + r_attach("h2", 5) + ['nameStandby("h2")'] + r_end(4) + r_reclaim(4)
             + r_takeover("h2", 2))
+# h2 takes over to FB and h1 takes the record back to FB; h2's entry ends and is reclaimed, h2 attaches again under k4
+# and is named, and h1 drains and transfers the record to h2.
+TRANSFERRED_REATTACH = (r_takeover("h2", 2) + ['nameStandby("h1")'] + r_takeover("h1", 3) + r_end(2) + r_reclaim(2)
+                        + r_attach("h2", 4) + ['nameStandby("h2")', "planDrain(3)", "transferStart(3)", "decideAny",
+                                               "transferReply(3)"])
+# h3's entry ends and is reclaimed, and h3 attaches again under keys k4, k5 and k6 in turn, each entry ended and
+# reclaimed before its request; a last attach of h3 takes k7, the last key of the map, and fills the third live slot.
+KEY_MAP_SPENT = (r_end(3) + r_reclaim(3)
+                 + [a for i in (4, 5, 6) for a in ['recordAttach("h3")', f"endRead({i})", f"endWrite({i})",
+                                                   f"detachRequest({i})", f"detachDone({i})", f"markGone({i})"]]
+                 + ['recordAttach("h3")'])
 # Each reclaim run: its recipe, the state its last turn reaches, and its model replacements.
 RECLAIM_RUNS = {
     "fourthAttachTakesOver": (r_takeover("h2", 2) + r_end(1) + r_attach("h4", 4) + ['nameStandby("h4")']
@@ -943,6 +954,27 @@ RECLAIM_RUNS = {
     "registerVoidsAbsence": (PAUSED_ABSENT_REGISTERED + ["any { dropPair(2), reportPoll }"],
                              'ev.act == "reportPoll" and rc.attaches.get(2).pair and rc.regs.contains("h2") '
                              'and rc.drops == Set()', []),
+    # h2's attach is reclaimed after its takeover and h1's, h2 attaches again under k4 and the owner h1 transfers the
+    # record to it: h2's first attach's takeover row authorizes no preempt of h1's key by h2's new attach.
+    "transferredReattachAdmitsNoTakeoverPreempt": (TRANSFERRED_REATTACH,
+                                                   'rec.owner == "h2" and attachKey("h2") == "k4" and handoffs.size() == 1 '
+                                                   'and not(preemptAdmitted("h2", "h1"))', [constant("EMAX", 3, 5)]),
+    # Entries 4 to 7 are recorded in turn, each ended and reclaimed but the last, which fills the third live slot: the
+    # record attempt of a fourth host past the key map refuses with no write.
+    "attachClosedPastKeyMap": (KEY_MAP_SPENT + ['recordAttach("h4")'],
+                               'ev.act == "attachClosed" and rc.next == 8 and liveCount == MAX_ATTACHED '
+                               'and not(rc.attaches.keys().contains(8))', FOUR),
+    # An ended-key preempt of h3's key, which no registration holds, lands with no effect: the landing removes nothing,
+    # and the removal witness stays false.
+    "noopLandingRemovesNothing": (r_end(3) + ['endedPreempt("h3")', "endedPreemptLands(false)"],
+                                  'ev.act == "endedPreemptLands" and rc.regs == Set("h1") and not(witnessEndedPreemptRemoves)',
+                                  []),
+    # A poll keeps serving beside h3's live entry; h3's entry then ends and is detached, and the next poll, whose
+    # listing lacks h3, keeps serving: the kept-beside-ended witness stays false.
+    "keptAfterDetachSeesNoEnded": (["readListing", "pollEntries"] + r_end(3) + r_reclaim(3)[:4]
+                                   + ["readListing", "pollEntries"],
+                                   'ev.act == "poll" and rc.attaches.get(3).state == "ended" '
+                                   'and not(listed.get("v1").contains("h3")) and not(witnessKeptBesideEnded)', []),
 }
 ISSUABLE = ("val issuable = endedKey(k) and k != attachKey(rec.owner) and servingPastFb(rec.owner) "
             "and not(holding and holder == k)")
@@ -1028,9 +1060,9 @@ RECLAIM_MUTANTS = {
     # The paused owner's preempt lands after h2's reattach registered and before h2's takeover preempt deposes h3.
     "reclaim-key-reused-across-attaches": ("EndedPreemptSparesLiveAttach",
                                            REATTACHED[:REATTACHED.index("takeoverPreempt(4)")] + ["endedPreemptLands(true)"],
-                                           [EMAX_FOUR, ("    val key = KEYS.get(rc.next)\n",
-                                                        "    val key = if (newest(h) == 0) KEYS.get(rc.next) "
-                                                        "else rc.attaches.get(newest(h)).key\n")]),
+                                           [EMAX_FOUR, ("key: KEYS.get(rc.next), state",
+                                                        "key: if (newest(h) == 0) KEYS.get(rc.next) "
+                                                        "else rc.attaches.get(newest(h)).key, state")]),
     # A restart of a record-named owner whose own attach ended: its ready wait is a device command after a records
     # read that failed its own-attach check.
     "reclaim-restart-reads-ended-own-attach": ("RecordsBeforeDevice",
@@ -1188,6 +1220,36 @@ RECLAIM_MUTANTS = {
     "reclaim-register-keeps-absence": ("EndOrder", PAUSED_ABSENT_REGISTERED + ["dropPair(2)"],
                                        [("absent: rc.absent.filter(x => rc.attaches.get(x._1).key != k)",
                                          "absent: rc.absent")]),
+    # The existing read-order mutation after h2's takeover: h1, the deposed owner, stays listed, and the poll judges
+    # h4's attach, recorded and landed between its two reads, against the entries it read first.
+    "attach-before-binding-after-takeover": ("RecordedAttachRetiresNothing", r_takeover("h2", 2) + RACING_POLL,
+                                             [("pollRead: listed.get(rec.active), poller", "pollRead: reclaimAdmitted, poller"),
+                                              ("    val listing = rc.pollRead\n", "    val listing = listed.get(rec.active)\n"),
+                                              ("    val admitted = reclaimAdmitted\n",
+                                               "    val admitted = rc.pollRead\n"), hosts(4)]),
+    # The poll admits the owner alone and retires on the requested standbys its listing read showed, while a foreign
+    # attachment joins the listing after that read.
+    "reclaim-poll-admits-owner-alone": ("RecordedAttachRetiresNothing",
+                                        ["readListing", 'foreignAttach("v1", false)', "pollEntries"],
+                                        [("    val admitted = reclaimAdmitted\n", "    val admitted = Set(rec.owner)\n")]),
+    # The Report keeps serving on an unrecorded holder: the deposing status's attempt takes its Report with `x` holding.
+    "reclaim-report-keeps-unrecorded-holder": ("EndedAttachNeverRetires", ["statusDeposition(true)", "reportPoll"],
+                                               [("    val keeps = (own or recordedHolder) and foreignRegs == Set()\n",
+                                                 "    val keeps = true\n")]),
+    # The Report's recorded-holder check drops its key test, so `x` reads as a recorded holder.
+    "reclaim-report-holder-ignores-key": ("EndedAttachNeverRetires", ["statusDeposition(true)", "reportPoll"],
+                                          [("val recordedHolder = holding and holder != ownKey and recordedKey(holder)\n",
+                                            "val recordedHolder = holding and holder != ownKey\n")]),
+    # The issuance and the ended form both drop the own-key test, so h1, serving under its ended key, names it.
+    "reclaim-ended-form-widened": ("NoPreemptOfForeignKey", OWN_KEY_ENDED + ['endedPreempt("h1")'],
+                                   [EMAX_FOUR, (ISSUABLE, ISSUABLE.replace(" and k != attachKey(rec.owner)", "")),
+                                    ("h == rec.owner and k != attachKey(h) and servingPastFb(h) and endedKey(k)",
+                                     "h == rec.owner and servingPastFb(h) and endedKey(k)")]),
+    # Once a takeover commits, the rule admits the first-use key of a host with no entry, which is no key of `KEYS`.
+    "reclaim-admits-first-use-key": ("NoPreemptOfForeignKey", ['takeoverStart("h2")', "decideAny"],
+                                     [("    val ownKey = k == attachKey(h)\n",
+                                       "    val ownKey = k == attachKey(h) or (HOSTS.contains(k) and newest(k) == 0 "
+                                       "and rec.e > 1)\n"), hosts(4)]),
     # The volume admits an attach at any count.
     "reclaim-attach-past-bound": ("HistoryBound", ['recordAttach("h4")'], [("    val open = liveCount < MAX_ATTACHED and retainedCount < MAX_EVENTS\n",
                                                                             "    val open = true\n"), hosts(4)]),
@@ -1235,10 +1297,12 @@ def arm_root_cases(Case):
 def reclaim_cases(Case):
     """The reclaim schedule's cases."""
     safety = "  val reclaimSafety = " + " and ".join(RECLAIM_INVARIANTS) + "\n"
+    # The model's own host set is the three-host root's; the four-host root replaces it.
     for root, (prefix, turns) in RECLAIM_ROOTS.items():
         for n in (3, 4):
             yield Case(f"tenure-reclaim-{root}-h{n}", invariant="reclaimSafety", family="tenure", step="prefixed",
-                       settings={"BOUND": str(len(prefix) + turns)}, mutations=[hosts(n)], depth=len(prefix) + turns + 1,
+                       settings={"BOUND": str(len(prefix) + turns)}, mutations=[hosts(n)] if n > 3 else [],
+                       depth=len(prefix) + turns + 1,
                        extra=RECLAIM_INIT + prefixed(prefix) + safety)
     for name, (recipe, end, mutations) in RECLAIM_RUNS.items():
         yield Case(f"tenure-run-{name}", invariant="runSafety", family="tenure", recipe=recipe,
@@ -1976,14 +2040,32 @@ def prune(text, keep, case_name):
     return "\n".join(head + kept + tail)
 
 
-def inputs(case, source):
-    text = (source / "tenure.qnt").read_text()
-    for old, new in case.mutations:
+def mutated(text, mutations, case_name):
+    """The model text after each of `mutations` in order replaces its target, which must occur once in the text the
+    earlier ones leave; a target absent or repeated raises ValueError."""
+    for old, new in mutations:
         if text.count(old) != 1:
-            raise ValueError(f"{case.name}: mutation target is not unique")
+            raise ValueError(f"{case_name}: mutation target is not unique")
         text = text.replace(old, new)
+    return text
+
+
+def inputs(case, source):
+    """The case's instance files. A case other than the typecheck has its model pruned to what the case reaches
+    (`prune`), and each of its mutations must change that instance by itself: a mutation whose omission leaves the
+    same instance, or leaves a later mutation's target absent or repeated, raises ValueError."""
+    original = (source / "tenure.qnt").read_text()
+    text = mutated(original, case.mutations, case.name)
     if case.command != "typecheck":
-        text = prune(text, entries(case), case.name)
+        keep = entries(case)
+        text = prune(text, keep, case.name)
+        for at in range(len(case.mutations)):
+            try:
+                others = mutated(original, case.mutations[:at] + case.mutations[at + 1:], case.name)
+            except ValueError:
+                raise ValueError(f"{case.name}: mutation {at + 1} cannot be left out: a later mutation needs it") from None
+            if prune(others, keep, case.name) == text:
+                raise ValueError(f"{case.name}: mutation {at + 1} changes no item of the case's instance")
     bound = case.settings.get("BOUND", CONSTANTS["BOUND"])
     extra = case.extra
     if case.recipe:

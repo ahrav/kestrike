@@ -1422,6 +1422,34 @@ class TenureSlicerChecks(unittest.TestCase):
         text = self.model("  const N: int", "  pure def a(): int = 1", "    + 1", "  pure def b(): int = 2")
         self.assertIn("  pure def a(): int = 1\n    + 1\n", check.tenure_checks.prune(text, {"a"}, "stray"))
 
+    def test_a_mutation_that_changes_no_item_of_the_instance_refuses(self):
+        mutant = CASES["tenure-mutant-reclaim-poll-never-retires"]
+        source = ROOT / "quint"
+        self.assertIn("  action pollEntries = {", check.inputs(mutant, source)["tenure.qnt"])
+        pruned = ('tick("standbyBind", 0)', 'tick("standbyBind", 1)')
+        self.assertEqual((source / "tenure.qnt").read_text().count(pruned[0]), 1)
+        self.assertNotIn("action standbyBind", check.inputs(mutant, source)["tenure.qnt"])
+        root = CASES["tenure-reclaim-serving-h3"]
+        identity = (check.tenure_checks.HOSTS_LINE, check.tenure_checks.HOSTS_LINE)
+        for name, case, at in (("pruned item", dataclasses.replace(mutant, mutations=[*mutant.mutations, pruned]), 2),
+                               ("pruned item alone", dataclasses.replace(mutant, mutations=[pruned]), 1),
+                               ("identity", dataclasses.replace(root, mutations=[identity]), 1)):
+            with self.subTest(name=name), \
+                    self.assertRaisesRegex(ValueError, f"mutation {at} changes no item of the case's instance"):
+                check.inputs(case, source)
+
+    def test_a_mutation_that_a_later_mutation_needs_refuses(self):
+        root = CASES["tenure-reclaim-serving-h3"]
+        hosts, four = check.tenure_checks.hosts(4)
+        self.assertEqual(root.mutations, [])
+        poll = CASES["tenure-mutant-reclaim-poll-never-retires"].mutations[0]
+        for name, mutations, at in (("a change put back", [(hosts, four), (four, hosts)], 1),
+                                    ("a change of the changed text", [(hosts, four), ('"h4")', '"h4", "h5")')], 1),
+                                    ("after an independent change", [poll, (hosts, four), (four, hosts)], 2)):
+            with self.subTest(name=name), \
+                    self.assertRaisesRegex(ValueError, f"mutation {at} cannot be left out: a later mutation needs it"):
+                check.inputs(dataclasses.replace(root, mutations=mutations), ROOT / "quint")
+
 
 if __name__ == "__main__":
     unittest.main()
