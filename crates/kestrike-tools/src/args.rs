@@ -1,5 +1,6 @@
-//! [`Reader::parse`] parses command-line arguments against an [`Opt`] table. Missing required options take
-//! precedence over leftover arguments.
+//! [`Reader::parse`] parses command-line arguments against an [`Opt`] table, and [`Commands::parse`] reads a
+//! command word before the options of that word's reader. Missing required options take precedence over
+//! leftover arguments.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -37,6 +38,18 @@ pub enum Kind {
     Repeated {
         check: Check,
     },
+    /// An option that takes no value and is present or absent, as `action="store_true"` gives. An explicit
+    /// value, as in `--name=V`, is refused as `ignored explicit argument 'V'`.
+    Flag,
+    /// An option that takes one or more values at each occurrence and keeps every value in command-line
+    /// order, as `nargs="+"` with `action="append"` gives. Without an explicit value it takes each
+    /// following argument of kind `Arg::Value`, at least one; with one, as in `--name=V`, it takes `V`
+    /// alone. `check` judges each value as it does for [`Kind::Value`]. `required` asks that the option
+    /// appear.
+    Many {
+        required: bool,
+        check: Check,
+    },
 }
 
 impl Opt {
@@ -51,7 +64,9 @@ pub struct Values(Vec<(&'static [&'static str], Vec<OsString>)>);
 impl Values {
     /// Returns the value the command line gave for the row that lists `name`, `None` when the command
     /// line left the option out; any of a row's names selects it. A required option's value is `Some`.
-    /// For a [`Kind::Repeated`] row it is the last value.
+    /// It is the last entry of [`Values::all`]: the last value for a [`Kind::Repeated`] or [`Kind::Many`]
+    /// row, whose every value `all` returns, and the empty value for a [`Kind::Flag`] row that appeared,
+    /// whose presence [`Values::flag`] tells.
     ///
     /// # Panics
     ///
@@ -62,7 +77,9 @@ impl Values {
     }
 
     /// Returns every value the command line gave for the row that lists `name`, in command-line order:
-    /// each occurrence for a [`Kind::Repeated`] row, and at most the last for any other row.
+    /// each occurrence for a [`Kind::Repeated`] row, each value of each occurrence for a [`Kind::Many`]
+    /// row, one empty value for a [`Kind::Flag`] row that appeared, and at most the last for any other
+    /// row.
     ///
     /// # Panics
     ///
@@ -73,6 +90,16 @@ impl Values {
             Some((_, values)) => values,
             None => panic!("the option table names {name}"),
         }
+    }
+
+    /// Whether the command line gave the [`Kind::Flag`] row that lists `name`.
+    ///
+    /// # Panics
+    ///
+    /// `flag` panics when no row of the option table lists `name`.
+    #[track_caller]
+    pub fn flag(&self, name: &str) -> bool {
+        !self.all(name).is_empty()
     }
 }
 
@@ -120,6 +147,16 @@ struct Match<'a> {
     option: usize,
     string: &'a [u8],
     explicit: Option<&'a [u8]>,
+}
+
+/// How [`Reader::reads`] reads one argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// `--`, which ends the options.
+    End,
+    Value,
+    Option,
+    Unknown,
 }
 
 #[derive(Clone, Copy)]
@@ -189,7 +226,8 @@ impl<'t> Reader<'t> {
         }
     }
 
-    fn refuse(&self, message: String) -> Parsed {
+    /// The refusal of code 2 with `message`, in the form of each refusal of [`Reader::parse`].
+    pub fn refuse<T>(&self, message: String) -> Parsed<T> {
         Parsed::Refused {
             code: 2,
             text: format!("{}\n{}: error: {message}\n", self.usage, self.tool),
@@ -197,13 +235,27 @@ impl<'t> Reader<'t> {
     }
 
     /// `parse` classifies every argument before it reads any value, so a classification error takes
-    /// precedence over help and value errors. A value-taking option consumes the next argument only when it
-    /// lacks an explicit value and the next argument has kind `Arg::Value`. `parse` calls the option's
+    /// precedence over help and value errors. An occurrence of [`Kind::Value`] or [`Kind::Repeated`] consumes
+    /// the next argument only when it lacks an explicit value and the next argument has kind `Arg::Value`.
+    /// An occurrence of [`Kind::Many`] with an explicit value takes that value alone; without one it takes
+    /// each next argument of kind `Arg::Value` up to the first that is not, and is refused where it takes
+    /// none. `parse` calls the option's
     /// `check` for every supplied value; a later occurrence replaces an earlier one, except under
-    /// [`Kind::Repeated`], which keeps each. `parse` returns
+    /// [`Kind::Repeated`] and [`Kind::Many`], which keep each. `parse` returns
     /// `Parsed::Help` immediately upon accepting help. Missing required options take precedence over
     /// leftover arguments.
     pub fn parse(&self, args: &[OsString]) -> Parsed {
+        match self.parse_known(args) {
+            Parsed::Run((values, extras)) if extras.is_empty() => Parsed::Run(values),
+            Parsed::Run((_, extras)) => self.refuse(unrecognized(&extras)),
+            Parsed::Help(text) => Parsed::Help(text),
+            Parsed::Refused { code, text } => Parsed::Refused { code, text },
+        }
+    }
+
+    /// `parse_known` reads `args` as [`Reader::parse`] does and returns the leftover arguments, in
+    /// command-line order, beside the values in place of refusing them.
+    pub fn parse_known(&self, args: &[OsString]) -> Parsed<(Values, Vec<OsString>)> {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let mut kinds = Vec::with_capacity(args.len());
         let mut ended = false;
@@ -244,6 +296,45 @@ impl<'t> Reader<'t> {
                         )),
                     };
                 }
+                Kind::Flag => {
+                    if let Some(explicit) = found.explicit {
+                        return self.refuse(format!(
+                            "argument {}: ignored explicit argument {}",
+                            option.name(),
+                            Text::from_os(OsStr::from_bytes(explicit)).repr()
+                        ));
+                    }
+                    values[found.option] = vec![OsString::new()];
+                    at += 1;
+                    continue;
+                }
+                Kind::Many { check, .. } => {
+                    let mut taken = Vec::new();
+                    match found.explicit {
+                        Some(explicit) => taken.push(explicit),
+                        None => {
+                            while let Some(Arg::Value) = kinds.get(at + 1) {
+                                at += 1;
+                                taken.push(args[at]);
+                            }
+                        }
+                    }
+                    if taken.is_empty() {
+                        return self.refuse(format!(
+                            "argument {}: expected at least one argument",
+                            option.name()
+                        ));
+                    }
+                    at += 1;
+                    for value in taken {
+                        let value = OsStr::from_bytes(value);
+                        if let Err(message) = check(&Text::from_os(value)) {
+                            return self.refuse(format!("argument {}: {message}", option.name()));
+                        }
+                        values[found.option].push(value.to_owned());
+                    }
+                    continue;
+                }
                 Kind::Value { check, .. } | Kind::Repeated { check } => check,
             };
             let value = match (found.explicit, kinds.get(at + 1)) {
@@ -273,7 +364,10 @@ impl<'t> Reader<'t> {
             .iter()
             .zip(&values)
             .filter(|(option, value)| {
-                matches!(option.kind, Kind::Value { required: true, .. }) && value.is_empty()
+                matches!(
+                    option.kind,
+                    Kind::Value { required: true, .. } | Kind::Many { required: true, .. }
+                ) && value.is_empty()
             })
             .map(|(option, _)| option.name())
             .collect();
@@ -283,12 +377,12 @@ impl<'t> Reader<'t> {
                 missing.join(", ")
             ));
         }
-        if !extras.is_empty() {
-            let shown: Vec<String> = extras.iter().map(|arg| shown(arg)).collect();
-            return self.refuse(format!("unrecognized arguments: {}", shown.join(" ")));
-        }
         let names = self.options.iter().map(|option| option.names);
-        Parsed::Run(Values(names.zip(values).collect()))
+        let extras = extras
+            .iter()
+            .map(|arg| OsStr::from_bytes(arg).to_owned())
+            .collect();
+        Parsed::Run((Values(names.zip(values).collect()), extras))
     }
 
     fn strings(&self) -> impl Iterator<Item = (usize, &'static [u8])> + '_ {
@@ -302,6 +396,19 @@ impl<'t> Reader<'t> {
         self.strings()
             .find(|&(_, name)| name == string)
             .map(|(option, _)| option)
+    }
+
+    /// How [`Reader::parse`] reads `arg` by the table: the end of the options, a value, a row's option or
+    /// an unknown option; `Err` holds the refusal's message of an ambiguous prefix.
+    pub fn reads(&self, arg: &OsStr) -> Result<Reads, String> {
+        if arg.as_bytes() == b"--" {
+            return Ok(Reads::End);
+        }
+        Ok(match self.classify(arg.as_bytes())? {
+            Arg::Value => Reads::Value,
+            Arg::Unknown => Reads::Unknown,
+            Arg::Option(_) => Reads::Option,
+        })
     }
 
     fn classify<'a>(&self, arg: &'a [u8]) -> Result<Arg<'a>, String> {
@@ -377,6 +484,106 @@ impl<'t> Reader<'t> {
     }
 }
 
+/// One command word of a [`Commands`] reader and the reader of the arguments that follow it.
+pub struct Word<'a> {
+    pub word: &'a str,
+    pub reader: Reader<'a>,
+}
+
+/// [`Commands::parse`] reads a command word and the options after it, as `argparse` reads a parser with
+/// required subparsers named `command`.
+pub struct Commands<'a> {
+    top: Reader<'a>,
+    words: &'a [Word<'a>],
+}
+
+/// The help row of a [`Commands`] reader's own table.
+const TOP: [Opt; 1] = [Opt {
+    names: &["-h", "--help"],
+    kind: Kind::Help,
+}];
+
+impl<'a> Commands<'a> {
+    /// `tool`, `usage` and `help` are those of the reader's own refusals and help, as [`Reader::new`]
+    /// takes them; its one option is `-h`/`--help`, which a unique prefix selects. `words` holds each
+    /// command word with the reader of its options.
+    pub fn new(tool: &'a str, usage: &'a str, help: &'a str, words: &'a [Word<'a>]) -> Self {
+        Self {
+            top: Reader::new(tool, usage, help, Prefixes::Select, &TOP),
+            words,
+        }
+    }
+
+    /// `parse` reads `args` in order up to the command word: help before it returns the reader's help,
+    /// another argument that reads as an option is unrecognized, and the first other argument, `--`
+    /// included where another argument follows it, is the command word; a `--` that ends `args` leaves the
+    /// command missing. The word's reader parses the arguments after it, and its help and
+    /// refusals are its own. The arguments that neither reader recognizes, those before the word first,
+    /// are refused as unrecognized with the reader's own usage. `parse` returns the index of the word in
+    /// `words` and the word's values.
+    pub fn parse(&self, args: &[OsString]) -> Parsed<(usize, Values)> {
+        let mut extras = Vec::new();
+        let mut at = 0;
+        while at < args.len() {
+            let arg = args[at].as_bytes();
+            if arg == b"--" {
+                break;
+            }
+            match self.top.classify(arg) {
+                Ok(Arg::Value) => break,
+                Ok(Arg::Unknown) | Err(_) => extras.push(args[at].clone()),
+                Ok(Arg::Option(found)) => match found
+                    .explicit
+                    .and_then(|explicit| ignored(found.string, explicit))
+                {
+                    None => return Parsed::Help(self.top.help.to_owned()),
+                    Some(rest) => {
+                        return self.top.refuse(format!(
+                            "argument -h/--help: ignored explicit argument {}",
+                            Text::from_os(OsStr::from_bytes(rest)).repr()
+                        ));
+                    }
+                },
+            }
+            at += 1;
+        }
+        let trailing = args.get(at).is_some_and(|arg| arg == "--") && at + 1 == args.len();
+        let Some(given) = args.get(at).filter(|_| !trailing) else {
+            return self
+                .top
+                .refuse("the following arguments are required: command".to_owned());
+        };
+        let Some(index) = self
+            .words
+            .iter()
+            .position(|word| given.as_bytes() == word.word.as_bytes())
+        else {
+            let choices: Vec<String> = self
+                .words
+                .iter()
+                .map(|word| Text::from(word.word).repr())
+                .collect();
+            return self.top.refuse(format!(
+                "argument command: invalid choice: {} (choose from {})",
+                Text::from_os(given).repr(),
+                choices.join(", ")
+            ));
+        };
+        match self.words[index].reader.parse_known(&args[at + 1..]) {
+            Parsed::Run((values, more)) => {
+                extras.extend(more);
+                if extras.is_empty() {
+                    Parsed::Run((index, values))
+                } else {
+                    self.top.refuse(unrecognized(&extras))
+                }
+            }
+            Parsed::Help(text) => Parsed::Help(text),
+            Parsed::Refused { code, text } => Parsed::Refused { code, text },
+        }
+    }
+}
+
 /// `ignored` returns the part of the text attached to the help name `string` that `parse` refuses, `None`
 /// when the argument is help. After a long name (as in `--help=x`, `--help=`) and after `-h=` with nothing
 /// behind it, that part is the whole text. After `-h`, an attachment of `h`s alone (as in `-hh`) is help,
@@ -404,6 +611,13 @@ fn looks_negative(arg: &[u8]) -> bool {
             digits(&number[..point]) && number.len() > point + 1 && digits(&number[point + 1..])
         }
     }
+}
+
+/// The message of a refusal of the leftover arguments `extras`: `unrecognized arguments: ` and each
+/// argument, joined by a space.
+pub fn unrecognized(extras: &[OsString]) -> String {
+    let shown: Vec<String> = extras.iter().map(|arg| shown(arg.as_bytes())).collect();
+    format!("unrecognized arguments: {}", shown.join(" "))
 }
 
 fn shown(arg: &[u8]) -> String {
