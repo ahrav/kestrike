@@ -490,9 +490,10 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
         Command::new("sh")
             .args([
                 "-c",
-                "trap '' TERM; \
-                 (n=0; while [ -d \"$2\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done) & \
-                 echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
+                &format!(
+                    "trap '' TERM; ({}) & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
+                    lingering("$2")
+                ),
                 "sh",
             ])
             .arg(&marker)
@@ -502,7 +503,7 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
             .expect("the leader starts")
     };
     let pid = child.id();
-    let state = super::leader_left_within(pid, WAIT, PAUSE, &|| false);
+    let state = super::leader_left_within(pid, WATCH_BEGINS, PAUSE, &|| false);
     assert_eq!(state.expect("the state reads"), super::Leader::Exited);
     let member = std::fs::read_to_string(&marker).expect("the leader wrote its member");
     let member = Member::watch(&pid.to_string(), &member);
@@ -681,6 +682,43 @@ const GONE: Duration = Duration::from_secs(30);
 /// scratch directory is gone or 120 seconds after its start, and a watch begins within 30 seconds of it.
 const LIFETIME: Duration = Duration::from_secs(80);
 
+/// [`lingering`] takes at least `MEMBER_ENDS` to complete its loop while its directory exists.
+pub(crate) const MEMBER_ENDS: Duration = Duration::from_secs(120);
+
+/// `WATCH_BEGINS` bounds the startup wait before a case watches a member.
+pub(crate) const WATCH_BEGINS: Duration = Duration::from_secs(30);
+
+// While the scratch directory exists, a member that completes its loop has a watch age of at least
+// `MEMBER_ENDS - WATCH_BEGINS` if the watch began within `WATCH_BEGINS` of startup. `LIFETIME` stays
+// below that age.
+const _: () = assert!(LIFETIME.as_millis() + WATCH_BEGINS.as_millis() < MEMBER_ENDS.as_millis());
+
+/// The fixture member exits when `directory` disappears or the loop completes [`MEMBER_ENDS`] of
+/// sleeps.
+pub(crate) fn lingering(directory: &str) -> String {
+    let rounds = MEMBER_ENDS.as_millis() / 100;
+    format!(
+        "n=0; while [ -d \"{directory}\" ] && [ $n -lt {rounds} ]; do sleep 0.1; n=$((n+1)); done"
+    )
+}
+
+/// The worker ignores SIGTERM; the leader ignores SIGTERM when `leader_ignores_term` is true. Both run
+/// [`lingering`] on the marker directory, the script's first argument.
+pub(crate) fn group_script(leader_ignores_term: bool) -> String {
+    let trap = if leader_ignores_term {
+        "trap '' TERM; "
+    } else {
+        ""
+    };
+    let linger = lingering("$1");
+    format!(
+        "{trap}sh -c 'trap \"\" TERM; echo $$ > \"$1/worker\"; {linger}' sh \"$1\" & \
+         n=0; while [ ! -s \"$1/worker\" ]; do \
+         if [ ! -d \"$1\" ] || [ $n -ge 2400 ]; then exit 1; fi; sleep 0.05; n=$((n+1)); done; \
+         echo $$ > \"$1/leader\"; {linger}"
+    )
+}
+
 /// `gone_within` calls `probe` every 10 ms until one call returns `Ok` or a call that began at or past
 /// `limit` has returned, and returns that call's result: the read that ends the poll is the read that
 /// decides, and a member counts as staying only by a read begun once the limit has passed.
@@ -798,19 +836,7 @@ impl Member {
 /// `marker` is gone or after about 120 seconds, and the leader exits without its marker where the
 /// worker's never appears, so a case that fails leaves no process past its scratch directory.
 fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Child, Member) {
-    let trap = if leader_ignores_term {
-        "trap '' TERM; "
-    } else {
-        ""
-    };
-    let script = format!(
-        "{trap}sh -c 'trap \"\" TERM; echo $$ > \"$1/worker\"; n=0; \
-         while [ -d \"$1\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done' sh \"$1\" & \
-         n=0; while [ ! -s \"$1/worker\" ]; do \
-         if [ ! -d \"$1\" ] || [ $n -ge 2400 ]; then exit 1; fi; sleep 0.05; n=$((n+1)); done; \
-         echo $$ > \"$1/leader\"; \
-         n=0; while [ -d \"$1\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done"
-    );
+    let script = group_script(leader_ignores_term);
     let child = {
         use std::os::unix::process::CommandExt;
         Command::new("sh")
@@ -822,7 +848,10 @@ fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Chil
     };
     let start = Instant::now();
     while !marker.join("leader").exists() {
-        assert!(start.elapsed() < WAIT, "the group stands within {WAIT:?}");
+        assert!(
+            start.elapsed() < WATCH_BEGINS,
+            "the group stands within {WATCH_BEGINS:?}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     let worker = std::fs::read_to_string(marker.join("worker")).expect("the worker wrote its pid");
