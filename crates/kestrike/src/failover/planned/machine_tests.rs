@@ -428,7 +428,9 @@ fn every_state_and_input_pair_takes_its_declared_step() {
                 Input::Record(_) | Input::Published(_) | Input::Certified(_) => true,
                 Input::Transfer(_) => !latches,
                 Input::Suffix(_) | Input::Coverage { .. } | Input::Clock(_) => false,
-                Input::Unopened => false,
+                Input::Unopened => {
+                    planned.state() != State::Sealed || planned.seal_issued || planned.confirming
+                }
             };
             if code == 'w' && ignored && after != planned {
                 broken.push(format!(
@@ -536,8 +538,12 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                 }
             };
             let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == SESSION);
-            let recorded = own.map_or(record.cut, |own| own.certified);
-            return named && certify == Some(durable) && durable == head && recorded == durable;
+            let bare = record.ancestry.as_slice().is_empty();
+            let recorded = own.map_or(bare.then_some(record.cut), |own| Some(own.certified));
+            return named
+                && certify == Some(durable)
+                && durable == head
+                && recorded == Some(durable);
         }
     }
     true
@@ -1602,7 +1608,11 @@ fn to_unopened(kind: ExitKind) -> Vec<Input> {
 
 #[test]
 fn an_unopened_tenure_confirms_and_withdraws_with_no_seal_or_certify() {
-    for kind in [ExitKind::Restart, ExitKind::Roll { publish: false }] {
+    for kind in [
+        ExitKind::Restart,
+        ExitKind::Roll { publish: true },
+        ExitKind::Roll { publish: false },
+    ] {
         let mut planned = unopened(kind);
         let mut steps = run(&mut planned, &to_unopened(kind));
         steps.push(planned.step(Input::Clock(20)));
@@ -1752,5 +1762,118 @@ fn a_refused_or_unknown_transfer_gives_the_transfer_labels_of_the_restarting_row
         assert_eq!(status, ExitStatus::Restarting(reason), "{label}");
         assert_eq!(crate::failover::report::tests::exit_label(status), label);
         assert!(named.iter().any(|value| value == label), "{label}");
+    }
+}
+
+/// [`predecessor_only`] with the predecessor's suffix certified below its end: the record holds no suffix of the
+/// own session, its cut is 0, and the replay of the predecessor's suffix is certified only to 3 of the 5 LSNs the
+/// tenure loaded.
+fn uncovered_predecessor() -> ShardRecord {
+    let short = Suffix {
+        certified: END - 2,
+        ..loaded()
+    };
+    ShardRecord {
+        ancestry: Ancestry::new(&[short]).unwrap(),
+        ..predecessor_only()
+    }
+}
+
+/// A restart or roll that skipped its Publish, fed no [`Input::Unopened`], seals a settled empty log and certifies
+/// at 0, the record's cut. Its record holds no suffix of the own session and still holds the predecessor's suffix,
+/// which the checkpoint does not cover, so the acknowledgment resumes `cut`, with the predecessor's suffix certified
+/// below its end or at it.
+#[test]
+fn a_cut_at_the_certified_end_with_a_predecessor_suffix_left_resumes_cut() {
+    assert_eq!(
+        ShardRecord::decode(&uncovered_predecessor().encode()),
+        Ok(uncovered_predecessor())
+    );
+    assert_eq!(
+        uncovered_predecessor().succeeds(&uncovered_predecessor()),
+        Ok(())
+    );
+    for record in [uncovered_predecessor(), predecessor_only()] {
+        for kind in [
+            ExitKind::Restart,
+            ExitKind::Roll { publish: true },
+            ExitKind::Roll { publish: false },
+        ] {
+            let mut planned = unopened(kind);
+            let stop = match kind {
+                ExitKind::Roll { publish: false } => vec![],
+                _ => inputs(&[NO_SLOT]),
+            };
+            let script = [
+                &[Input::Record(record)][..],
+                &inputs(&[TICK]),
+                &stop,
+                &inputs(&[CLEAR]),
+            ]
+            .concat();
+            let steps = run(&mut planned, &script);
+            assert_eq!(steps.last(), Some(&Step::Wait), "{kind:?}: {steps:?}");
+            assert_eq!(planned.step(Input::Clock(20)), Step::Seal, "{kind:?}");
+            assert_eq!(
+                planned.step(settled(0)),
+                Step::Certify { end: 0 },
+                "{kind:?}"
+            );
+            assert_eq!(
+                planned.step(acknowledged(record)),
+                Step::Resume(Resume::Cut),
+                "{kind:?} over {:?}",
+                record.ancestry
+            );
+        }
+    }
+}
+
+/// [`Input::Unopened`] latches only in `Sealed` before the seal or the confirm is issued. Fed in `Received`, in
+/// `FillsStopped` before or during the capture, after the seal or after the confirm, it leaves the machine equal, so
+/// a premature reading leaves the drain to its seal and certify after mutations stop.
+#[test]
+fn an_unopened_input_outside_its_window_changes_nothing() {
+    let kind = ExitKind::Restart;
+    let record = Input::Record(predecessor_only());
+    let no_slot = Input::Published(Published::NoSlot);
+    let mut at = Vec::new();
+    let mut walk = |name: &'static str, script: &[Input]| {
+        let mut planned = unopened(kind);
+        let _ = run(&mut planned, script);
+        at.push((name, planned));
+    };
+    walk("received", &[]);
+    walk("fills stopped", &[record]);
+    walk("capturing", &[record, Input::Clock(10)]);
+    walk(
+        "sealed",
+        &[record, Input::Clock(10), no_slot, Input::Clock(20)],
+    );
+    let confirming = [&to_unopened(kind)[..], &[Input::Clock(20)]].concat();
+    walk("confirming", &confirming);
+    for (name, planned) in at {
+        let mut after = planned.clone();
+        assert_eq!(after.step(Input::Unopened), Step::Wait, "{name}");
+        assert_eq!(after, planned, "{name}: the input changed the machine");
+    }
+    for early in [0, 1, 2] {
+        let mut planned = unopened(kind);
+        let mut script = vec![
+            record,
+            Input::Clock(10),
+            no_slot,
+            Input::Coverage {
+                acknowledgeable: false,
+            },
+        ];
+        script.insert(early, Input::Unopened);
+        let _ = run(&mut planned, &script);
+        assert_eq!(planned.state(), State::Sealed, "Unopened at {early}");
+        assert_eq!(
+            planned.step(Input::Clock(20)),
+            Step::Seal,
+            "Unopened at {early}"
+        );
     }
 }

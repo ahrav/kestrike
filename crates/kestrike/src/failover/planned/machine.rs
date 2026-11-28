@@ -14,7 +14,9 @@
 //! - W2: the record names the checkpoint of this drain's acknowledged Publish, or, for a restart or roll that skipped
 //!   the Publish, the receipt's checkpoint;
 //! - W3: the newest suffix position is settled at the certified end, and the record's own-session suffix is
-//!   certified at that end, or, when the own-session suffix is empty, the record's cut is at that end;
+//!   certified at that end, or, when the record holds no suffix at all, the record's cut is at that end. Every suffix
+//!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
+//!   predecessor's suffix fails W3: its checkpoint does not cover that suffix;
 //! - W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged;
 //! - W5: the record names the transfer's target as standby, or any standby for a restart or roll;
 //! - W6: the deadline has not passed.
@@ -25,8 +27,9 @@
 //! UNOPENED: a restart or roll with no Publish of its own, by a tenure whose log stayed closed since its open
 //! ([`Input::Unopened`]), has no suffix to seal or certify. It confirms the record with its own exact-version write
 //! ([`Step::Confirm`]) and withdraws on that acknowledgment when W1, W2 over the receipt's checkpoint and cut, W4, W5
-//! and W6 hold and the record holds no suffix of the own session. The tenure admitted no mutation, so the next tenure
-//! replays the checkpoint and the certified predecessor suffixes this tenure loaded (`HandoffCutIsExact`).
+//! and W6 hold and the record holds no suffix of the own session. The tenure's closed log journaled nothing: it
+//! admitted no FILL, removed no resident member, and W4 holds the coverage of each INVALIDATE it admitted. The next
+//! tenure replays the checkpoint and the certified predecessor suffixes this tenure loaded (`HandoffCutIsExact`).
 //!
 //! RESUME-BEFORE-WITHDRAWAL: from `Received`, `FillsStopped` and `Sealed` the machine leaves by [`Step::Resume`] or
 //! [`Step::Withdraw`]. A passed deadline resumes `deadline`; a record naming another tenure or leaving no room for
@@ -227,11 +230,14 @@ pub enum Input {
     /// A reading of the owner's suspend-aware clock in microseconds. A reading below an earlier one leaves the
     /// machine's time unchanged.
     Clock(u64),
-    /// The tenure's suffix log has stayed closed since the tenure opened, so the tenure admitted no FILL and no
-    /// INVALIDATE, and the record certifies each predecessor suffix to the end the tenure's warm load established.
+    /// The tenure's suffix log has stayed closed since the tenure opened and the tenure's open reserved no suffix of
+    /// the own session, and the record certifies each predecessor suffix to the end the tenure's warm load
+    /// established. A closed log journals nothing, so the tenure admitted no FILL and removed no resident member; an
+    /// INVALIDATE the tenure admits for a nonresident key keeps the resident set and holds the coverage write W4 reads.
     /// The driver feeds it, when it holds, after [`Step::StopMutations`] took effect and before the next `Clock`.
     /// That `Clock` returns [`Step::Confirm`] for a restart or roll with no Publish of its own and [`Step::Seal`]
-    /// for every other drain, and an `Unopened` fed after the seal was issued changes nothing.
+    /// for every other drain. The machine takes it only in `Sealed` before the seal or the confirm is issued; an
+    /// `Unopened` fed in `Received` or `FillsStopped`, or after the seal or the confirm was issued, changes nothing.
     Unopened,
 }
 
@@ -430,7 +436,7 @@ impl Planned {
             (State::FillsStopped, Input::Published(published)) if self.capturing => {
                 self.published(published)
             }
-            (_, Input::Unopened) => {
+            (State::Sealed, Input::Unopened) if !self.seal_issued && !self.confirming => {
                 self.unopened = true;
                 Step::Wait
             }
@@ -465,9 +471,16 @@ impl Planned {
             }
             (
                 State::Received | State::FillsStopped,
-                Input::Published(_) | Input::Certified(_) | Input::Transfer(_) | Input::Clock(_),
+                Input::Published(_)
+                | Input::Certified(_)
+                | Input::Transfer(_)
+                | Input::Clock(_)
+                | Input::Unopened,
             )
-            | (State::Sealed, Input::Published(_) | Input::Transfer(_) | Input::Clock(_))
+            | (
+                State::Sealed,
+                Input::Published(_) | Input::Transfer(_) | Input::Clock(_) | Input::Unopened,
+            )
             | (
                 State::Withdrawn
                 | State::Transferred
@@ -574,7 +587,9 @@ impl Planned {
         };
         let named = record.checkpoint == Some(checkpoint) && record.cut == cut;
         let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == self.session);
-        let covered = own.map_or(cut == end, |own| own.certified == end);
+        let covered = own.map_or(cut == end && record.ancestry.as_slice().is_empty(), |own| {
+            own.certified == end
+        });
         if floor.is_some() && named && covered && !self.acknowledgeable {
             self.withdraw()
         } else {
