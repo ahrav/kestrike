@@ -36,6 +36,8 @@
 //! directory. The failure line names the paths. The check covers configuration another user plants above
 //! the worktree. The check trusts the tip's files and the pusher's environment.
 //!
+//! A tip that runs Cargo gets its worktree under [`own`] because Cargo searches its working directory and its ancestors for configuration.
+//!
 //! `git worktree add` and `git worktree remove` each lead a process group of their own, so a signal sent to
 //! the tool's process group reaches them only through the tool. A recorded cancellation signal causes the
 //! tool to stop `git worktree add` as it would a running check, also after Git exits while a process of
