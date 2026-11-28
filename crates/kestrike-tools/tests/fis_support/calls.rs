@@ -10,6 +10,8 @@
 //! its call's limit is no reply, and the call takes its limit and then the reply's teardown, the time
 //! a cut child takes to be stopped and reaped, zero unless a case sets it; a call the record
 //! interrupts also takes the teardown, where the record lets it pass.
+//! A cut call uses an unarmed record during teardown and reads the caller's record only if teardown
+//! and the preceding wait both succeed.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -115,6 +117,7 @@ impl Calls {
             let mut unarmed = Record::new(&quiet);
             clock.pass(&mut unarmed, reply.teardown)?;
             waited?;
+            record.read()?;
             return Ok(None);
         }
         Ok(reply.value.filter(|value| *value != Value::Null))
