@@ -382,11 +382,12 @@ RUNS = {
                                              'fb.keys().contains(3) and holder == "h3" and preempts == Set(("h3", "h1", true)) '
                                              'and rec.owner == "h3" and rec.standby == "" and rec.g == 1 '
                                              'and rec.active == "v1" and not(retired.contains("v1"))'),
-    # The third successor preempts A, three takeovers back, and reaches FB on v1.
+    # The third successor preempts A, three takeovers back, and reaches FB on v1. Its host h2 deposed A directly
+    # in its first takeover, and the takeover preempt witness holds at the end through the third's own row.
     "threeHopFreshHostRecovers": (THREE_HOP + ["takeoverPreempt(4)", "restartReport2(4)"],
                                   'fb.keys().contains(4) and holder == "h2" and preempts == Set(("h2", "h1", true)) '
                                   'and rec.owner == "h2" and rec.e == 4 and rec.active == "v1" '
-                                  'and not(retired.contains("v1"))'),
+                                  'and not(retired.contains("v1")) and witnessSupersededPreempt'),
     # The same chain with B alive and paused after its CAS: once C holds, B's Report #1 shows C while the record names
     # C's tenure, so B refuses with no preempt and C keeps the reservation.
     "pausedSuccessorRefusesLaterHolder": (PAUSED_SUCCESSOR,
@@ -756,6 +757,11 @@ RECLAIM_RUNS = {
                                     + ["endWrite(3)", "takeoverReport1(2)", 'nameStandby("h2")'] + r_takeover("h2", 3),
                                     'procs.get(2).phase == "refused" and not(preempts.exists(x => x._1 == "h3")) '
                                     'and fb.keys().contains(3) and rec.owner == "h2" and not(retired.contains("v1"))', []),
+    # The serving owner h1 ends h3's entry and decides an ended-key preempt of h3's key, which holds no takeover:
+    # the preempt is recorded with admitted evidence and the takeover preempt witness stays false.
+    "endedPreemptIsNoTakeoverPreempt": (r_end(3) + ['endedPreempt("h3")'],
+                                        'preempts == Set(("h1", "h3", true)) and lineage == Set() '
+                                        'and not(witnessSupersededPreempt)', []),
     "endedPreemptNoEffectKeepsPair": (REGISTERED_ENDED + ["reportPoll", 'endedPreempt("h2")', "endedPreemptLands(false)",
                                                           "reportPoll"],
                                       'rc.regs.contains("h2") and rc.attaches.get(2).pair and rc.detaches == Set() '
@@ -1196,14 +1202,14 @@ def reclaim_cases(Case):
     extra = RECLAIM_INIT + prefixed(prefix) + "  val unreached = not(witnessFourthEntry)\n"
     settings = {"BOUND": str(len(prefix) + turns)}
     yield Case("tenure-reach-witnessFourthEntry", invariant="unreached", expected="violation", family="tenure",
-               step="prefixed", settings=settings, mutations=FOUR, extra=extra)
+               step="prefixed", settings=settings, mutations=FOUR, after=len(prefix) + 1, extra=extra)
     yield Case("tenure-mutant-reclaim-no-end", invariant="unreached", family="tenure", step="prefixed",
                settings=settings, mutations=FOUR + [NO_END], depth=len(prefix) + turns + 1, extra=extra)
     # witnessFourthAttach from the ended root: the fourth attach is recorded, enrolled, named and takes over to FB
     # within the root's search.
     prefix, turns = RECLAIM_ROOTS["ended"]
     yield Case("tenure-reach-witnessFourthAttach", invariant="unreached", expected="violation", family="tenure",
-               step="prefixed", settings={"BOUND": str(len(prefix) + turns)}, mutations=FOUR,
+               step="prefixed", settings={"BOUND": str(len(prefix) + turns)}, mutations=FOUR, after=len(prefix) + 1,
                extra=RECLAIM_INIT + prefixed(prefix) + "  val unreached = not(witnessFourthAttach)\n")
     # The reclaim witnesses, each reached on a recipe of the unmutated model.
     for witness, recipe, mutations in (

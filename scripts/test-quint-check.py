@@ -614,24 +614,45 @@ class Projections(unittest.TestCase):
                 check.judge(case, passing(depth), 0)
 
     def test_a_handoff_root_short_of_its_bound_or_a_witness_inside_its_prefix_is_refused(self):
+        handoff = check.tenure_checks.HANDOFF_ROOTS
+        self.assertEqual(sorted(handoff), ["draining", "issued", "serving", "targetBumped", "transferred"])
         roots = [case for name, case in CASES.items() if name.startswith("tenure-handoff-") and case.expected == "ok"]
         reaches = [case for name, case in CASES.items() if name.startswith("tenure-handoff-reach-")]
-        self.assertTrue(roots and reaches)
-        prefixes = {f"tenure-handoff-reach-{witness}": len(check.tenure_checks.HANDOFF_ROOTS[root][0])
-                    for root, witness in check.tenure_checks.HANDOFF_REACHES}
-        self.assertEqual(sorted(prefixes), sorted(case.name for case in reaches))
+        self.assertEqual(sorted(case.name for case in roots), sorted(f"tenure-handoff-{root}" for root in handoff))
+        prefixes = {f"tenure-handoff-{root}": handoff[root][0] for root in handoff}
+        prefixes.update({f"tenure-handoff-reach-{witness}": handoff[root][0]
+                         for root, witness in check.tenure_checks.HANDOFF_REACHES})
+        self.assertEqual(sorted(case.name for case in roots + reaches), sorted(prefixes))
         for case in roots:
             with self.subTest(case=case.name):
+                turns = handoff[case.name.removeprefix("tenure-handoff-")][1]
                 self.assertEqual(case.depth, int(case.settings["BOUND"]) + 1)
+                self.assertEqual(case.depth, len(prefixes[case.name]) + turns + 1)
                 self.assertEqual(check.judge(case, passing(case.depth), 0)["depth"], case.depth)
-                with self.assertRaisesRegex(RuntimeError, "reached depth"):
-                    check.judge(case, passing(case.depth - 1), 0)
+                for depth in (case.depth - 1, case.depth + 1):
+                    with self.subTest(depth=depth), self.assertRaisesRegex(RuntimeError, "reached depth"):
+                        check.judge(case, passing(depth), 0)
         for case in reaches:
+            limit = int(case.settings["BOUND"]) + 1
             with self.subTest(case=case.name):
-                self.assertEqual(case.after, prefixes[case.name] + 1)
-                self.assertEqual(check.judge(case, violation(case.after + 1), 1)["trace"], case.after + 1)
-                with self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
-                    check.judge(case, violation(case.after), 1)
+                self.assertEqual(case.after, len(prefixes[case.name]) + 1)
+                for states in (case.after + 1, limit):
+                    self.assertEqual(check.judge(case, violation(states), 1)["trace"], states)
+                for states in (case.after, limit + 1):
+                    with self.subTest(states=states), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
+                        check.judge(case, violation(states), 1)
+        for case in roots + reaches:
+            prefix = prefixes[case.name]
+            scheduler = (f"  action prefixed = any {{ prefix, all {{ turn >= {len(prefix)}, handoffStep }} }}\n"
+                         if prefix else "  action prefixed = handoffStep\n")
+            with self.subTest(case=case.name):
+                texts = check.inputs(case, ROOT / "quint")
+                self.assertEqual(case.step, "prefixed")
+                self.assertIn("  action caseInit = reclaimInit\n", texts["case.qnt"])
+                self.assertIn(scheduler, texts["case.qnt"])
+                for at, action in enumerate(prefix):
+                    self.assertIn(f"    all {{ turn == {at}, {action} }},\n", texts["case.qnt"])
+                self.assertIn("  action handoffStep = any {\n", texts["tenure.qnt"])
 
     def test_the_arm_root_short_of_its_bound_or_a_violation_inside_its_prefix_is_refused(self):
         rooted = {name: case for name, case in CASES.items()
@@ -663,6 +684,25 @@ class Projections(unittest.TestCase):
         for states in (case.after, limit + 1):
             with self.subTest(states=states), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
                 check.judge(case, violation(states), 1)
+
+    def test_a_reclaim_reach_violation_inside_its_prefix_or_past_its_bound_is_refused(self):
+        roots = check.tenure_checks.RECLAIM_ROOTS
+        for name, root in (("tenure-reach-witnessFourthEntry", "takenOver"),
+                           ("tenure-reach-witnessFourthAttach", "ended")):
+            case, (prefix, turns) = CASES[name], roots[root]
+            limit = int(case.settings["BOUND"]) + 1
+            with self.subTest(case=name):
+                self.assertEqual((case.step, case.after, limit), ("prefixed", len(prefix) + 1, len(prefix) + turns + 1))
+                for states in (len(prefix) + 2, limit):
+                    self.assertEqual(check.judge(case, violation(states), 1)["trace"], states)
+                for states in (len(prefix) + 1, limit + 1):
+                    with self.subTest(states=states), self.assertRaisesRegex(RuntimeError, "states 1 to N in order"):
+                        check.judge(case, violation(states), 1)
+
+    def test_every_prefixed_violation_declares_the_states_its_trace_may_hold(self):
+        unpinned = [name for name, case in CASES.items() if case.step == "prefixed" and case.expected == "violation"
+                    and case.after is None and case.trace is None]
+        self.assertEqual(unpinned, [])
 
     def test_a_join_violation_with_malformed_state_labels_is_refused(self):
         case = CASES["join-capture-suffix-mutant-release-ignores-hold"]

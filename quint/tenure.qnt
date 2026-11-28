@@ -33,8 +33,9 @@
 /// each takeover consumed, so its depth is bounded only by the committed takeovers `EMAX` admits, not by the rule.
 /// `NoPreemptOfForeignKey` checks that rule's definition in every reachable state, and checks the issued preempts: a
 /// self preempt names its issuer's own key, a takeover preempt names a host whose tenure the issuer's own
-/// acknowledged takeover succeeded, and a lineage preempt names the recorded pair of another host that the issuer's
-/// Report #1 showed holding, after the issuer's own acknowledged bump and a reread that named the tenure that bump
+/// acknowledged takeover succeeded, an ended-key preempt, a Preempt with no abort recorded at its decision, names an
+/// ended key that does not hold from the record-named owner past its FB, and a lineage preempt names the recorded
+/// pair of another host that the issuer's Report #1 showed holding, after the issuer's own acknowledged bump and a reread that named the tenure that bump
 /// activated, whether the device took the takeover or lineage preempt, refused it for a lost registration or failed
 /// it.
 /// An active attempt that observes a loss, a shard record with another `(g, owner, E)`, a page fence above its
@@ -110,8 +111,8 @@
 /// no pair and marks it gone after clean listings. A standby registers at its takeover (D18). The owner's poll reads
 /// the listing, then the record, and admits the instances of the retained entries; an owner whose own entry the record
 /// shows ended or gone withdraws at that poll. `EndedAttachNeverRetires`, `EndedGrantsNothing`,
-/// `EndedOwnerServesNothing`, `EndedPreemptSparesLiveAttach`, `EndOrder` and `HistoryBound` check the ended attach
-/// there.
+/// `EndedOwnerServesNothing`, `EndedPreemptSparesLiveAttach`, `EndOrder`, `EndedHoldsNoRole`, `HistoryBound` and
+/// `AttachAfterGone` check the ended attach there.
 /// The handoff schedule (`handoffStep` from `reclaimInit`) carries a planned transfer (A2, D19 to D21): the serving
 /// owner drains (`planDrain`), stops admission and, before its withdrawal, may resume in place (`planResume`); it then
 /// withdraws and either exits for a same-host restart (`planRestart`) or issues, in the same step, the transfer write
@@ -1801,9 +1802,18 @@ module tenure {
   val witnessFreshFb = fb.keys().exists(p => not(procs.get(p).restart) and not(procs.get(p).takeover))
   val witnessTakeoverFb = fb.keys().exists(p => procs.get(p).takeover)
   val witnessTakeoverChain = lineage.exists(a => lineage.exists(b => a._2 == b._1))
-  /// A takeover preempt names a host its issuer's committed takeover did not depose directly.
-  val witnessSupersededPreempt = preempts.exists(p => p._1 != keyHost(p._2) and p._3
-    and not(lineage.exists(l => l._1 == p._1 and l._7 == p._2)))
+  /// A takeover preempt the device took names a host its issuer's committed takeover did not depose directly: a
+  /// takeover process in phase `preempted` or `active` whose recorded preempt names another host's key with the
+  /// takeover's own evidence, its committed CAS succeeding that key's tenure and its acknowledged activation, and
+  /// whose own lineage row deposed another key. An earlier takeover by the same host that deposed the named key
+  /// directly leaves the predicate true, and an ended-key or lineage preempt of the same key leaves it false.
+  val witnessSupersededPreempt = procs.keys().exists(t => procs.get(t).takeover
+    and Set("preempted", "active").contains(procs.get(t).phase)
+    and procs.get(t).host != keyHost(procs.get(t).prkey)
+    and preempts.contains((procs.get(t).host, procs.get(t).prkey, true))
+    and lineage.exists(l => l._4 == t and l._1 == procs.get(t).host and supersedes(l, procs.get(t).prkey))
+    and activations.exists(a => a._3 == t)
+    and not(lineage.exists(l => l._4 == t and l._7 == procs.get(t).prkey)))
   /// A host the record does not name as standby refuses its takeover with no request.
   val witnessUnnamedRefused = procs.keys().exists(p => procs.get(p).takeover and procs.get(p).phase == "refused"
     and not(decided.keys().contains(p)) and not(pending.exists(r => r.id == p)))
