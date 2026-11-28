@@ -248,6 +248,9 @@ impl Observer {
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
     /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
     /// JSON value, the clock, [`NODE`]'s read, and the write or the close.
+    ///
+    /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
+    /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
     pub fn append(
         &self,
         clocks: &mut impl Clocks,
@@ -358,9 +361,10 @@ impl Observer {
     /// the limit, summed without overflow. Each attempt refused by another holder is followed by one
     /// reading: a reading at or past the deadline ends the wait, and one below it sleeps [`POLL`] and
     /// tries again. The deadline is read after refusals alone, so a sleep that starts just below it
-    /// runs whole and the attempt after it can take the lock up to one [`POLL`], and the sleep's own
-    /// lateness, past the deadline. A `flock` that a signal interrupts runs again at once. Closing
-    /// `file` frees the lock.
+    /// runs whole and the attempt after it can take the lock past the deadline. On signal
+    /// interruption, the loop retries `flock` directly. The lock ends when the last descriptor of
+    /// `file`'s open file description closes, or at an unlock through any of them; a child that another
+    /// thread forks can hold a copy until its exec.
     fn lock(
         &self,
         file: &File,

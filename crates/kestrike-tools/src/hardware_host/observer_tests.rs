@@ -306,8 +306,14 @@ fn torn_line_probe() {
         other => panic!("the write fails with EFBIG: {other:?}"),
     }
     let after = fs::read(&log).expect("reads");
-    let tail = after.strip_prefix(before.as_slice()).expect("the earlier event stands");
-    assert!(!tail.is_empty() && tail.len() < line.len(), "{}", tail.len());
+    let tail = after
+        .strip_prefix(before.as_slice())
+        .expect("the earlier event stands");
+    assert!(
+        !tail.is_empty() && tail.len() < line.len(),
+        "{}",
+        tail.len()
+    );
     assert_eq!(tail, &line.as_bytes()[..tail.len()]);
     assert!(matches!(
         observer.events(&mut clocks, &mut record),
@@ -506,7 +512,12 @@ fn an_append_refuses_a_field_that_would_nest_the_line_past_the_reader_limit() {
         let log = scratch.0.join(format!("{episode}.jsonl"));
         let observer = observer(scratch.0.as_os_str(), episode);
         observer
-            .append(&mut clocks, &mut record, "x", deep(wrap, json::MAX_DEPTH - 1))
+            .append(
+                &mut clocks,
+                &mut record,
+                "x",
+                deep(wrap, json::MAX_DEPTH - 1),
+            )
             .expect("the deepest field is written");
         assert_eq!(
             observer
@@ -947,7 +958,9 @@ fn a_lock_freed_during_the_sleep_that_crosses_the_deadline_is_taken() {
 fn a_read_copies_the_log_under_its_lock() {
     let scratch = Scratch::new("observer-read-locked");
     let mut writer = holder(&scratch.0.join("e.jsonl"));
-    writer.write_all(b"{\"a\":").expect("the holder writes a prefix");
+    writer
+        .write_all(b"{\"a\":")
+        .expect("the holder writes a prefix");
     let held = Shared::new(writer);
     let handle = held.handle();
     let directory = scratch.0.clone();
@@ -957,7 +970,8 @@ fn a_read_copies_the_log_under_its_lock() {
         let mut clocks = Scripted::new(&[1_000, 2_000]);
         clocks.on_sleep = Box::new(move |_| {
             if let Some(mut file) = take(&handle) {
-                file.write_all(b" 1}\n").expect("the holder finishes the line");
+                file.write_all(b" 1}\n")
+                    .expect("the holder finishes the line");
                 file.unlock().expect("the holder unlocks");
             }
         });
@@ -1022,11 +1036,17 @@ fn a_failed_clock_reading_is_a_clock_error() {
             } else {
                 observer.events(&mut clocks, &mut record).map(drop)
             };
-            (matches!(result, Err(ObserverError::Clock(_))), clocks.sleeps)
+            (
+                matches!(result, Err(ObserverError::Clock(_))),
+                clocks.sleeps,
+            )
         })
     };
     assert_eq!(clock_error(scratch.0.clone(), 0, vec![], false), (true, 0));
-    assert_eq!(clock_error(scratch.0.clone(), 1, vec![READING], true), (true, 0));
+    assert_eq!(
+        clock_error(scratch.0.clone(), 1, vec![READING], true),
+        (true, 0)
+    );
     assert_eq!(fs::read_to_string(&log).expect("reads"), "{\"a\": 1}\n");
     let probe = opened(&log);
     let free = (0..100).any(|_| {
@@ -1039,7 +1059,10 @@ fn a_failed_clock_reading_is_a_clock_error() {
     assert!(free, "the append left its lock free");
     drop(probe);
     let _held = holder(&log);
-    assert_eq!(clock_error(scratch.0.clone(), 1, vec![READING], false), (true, 0));
+    assert_eq!(
+        clock_error(scratch.0.clone(), 1, vec![READING], false),
+        (true, 0)
+    );
 }
 
 /// A deadline past the range of `u64` stands whole: a first reading one second below the top of the

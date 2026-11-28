@@ -9,7 +9,9 @@ use std::time::Duration;
 pub(super) const BOUND: Duration = Duration::from_secs(10);
 
 /// Runs `probe` on a thread of its own and gives its result, failing the case with `what` when the
-/// probe has not ended within [`BOUND`]; a probe left blocked holds only what it was given.
+/// probe has not ended within [`BOUND`]. A blocked `probe` retains the descriptors and locks it still
+/// owns at [`BOUND`], including any open FIFO end; a case that wants a blocked probe released keeps
+/// the holder on the test thread and drops it there.
 pub(super) fn within<T: Send + 'static>(
     what: &str,
     probe: impl FnOnce() -> T + Send + 'static,
