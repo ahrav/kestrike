@@ -272,6 +272,18 @@ pub(crate) fn parent(path: &str) -> String {
 /// `/` for one or three or more, the components with empty and `.` ones dropped and the last removed, and
 /// `.` where neither a root nor a component is left.
 pub(crate) fn parent_os(path: &[u8]) -> Vec<u8> {
+    let (root, mut names) = parts_os(path);
+    names.pop();
+    assembled_os(root, &names)
+}
+
+/// `pure_os` applies the same POSIX normalization as [`parent_os`] but retains the final component.
+pub(crate) fn pure_os(path: &[u8]) -> Vec<u8> {
+    let (root, names) = parts_os(path);
+    assembled_os(root, &names)
+}
+
+fn parts_os(path: &[u8]) -> (&'static [u8], Vec<&[u8]>) {
     let root: &[u8] = if path.starts_with(b"//") && !path.starts_with(b"///") {
         b"//"
     } else if path.starts_with(b"/") {
@@ -279,11 +291,14 @@ pub(crate) fn parent_os(path: &[u8]) -> Vec<u8> {
     } else {
         b""
     };
-    let mut names: Vec<&[u8]> = path
+    let names = path
         .split(|&byte| byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
         .collect();
-    names.pop();
+    (root, names)
+}
+
+fn assembled_os(root: &[u8], names: &[&[u8]]) -> Vec<u8> {
     if names.is_empty() && root.is_empty() {
         return b".".to_vec();
     }
