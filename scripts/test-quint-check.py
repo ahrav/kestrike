@@ -39,6 +39,10 @@ outside the record. Each binder invariant that a passing case defines in its
 instance module has a mutant case that must violate it. The generator test
 checks that the grace, lookup, reclaim and register trace generators, given a
 relative `--output`, write one trace per committed fixture under it.
+
+The tenure slicer tests check that a definition keeps its dependencies when a
+type shares its name, and that a line outside every item's body refuses, a
+line after an item's closing brace included.
 """
 
 import dataclasses
@@ -1377,6 +1381,46 @@ with open(sys.argv[sys.argv.index("--out-itf") + 1], "w") as out:
                 self.assertEqual({bound for bound, _, _ in calls}, {timeout})
                 self.assertEqual({step for _, step, _ in calls}, {"recipe", "rooted"})
                 self.assertTrue(all("action rooted" in text for _, step, text in calls if step == "rooted"))
+
+
+
+class TenureSlicerChecks(unittest.TestCase):
+    """The tenure slicer keeps a definition's dependencies whatever other kind shares its name, and refuses a line
+    outside every item's body."""
+
+    @staticmethod
+    def model(*lines):
+        return "module stray {\n" + "".join(f"{line}\n" for line in lines) + "}\n"
+
+    def test_a_definition_keeps_its_dependencies_when_a_type_shares_its_name(self):
+        text = self.model("  pure def x(): int = helper()", "  type x = int", "  pure def helper(): int = 1",
+                          "  pure def unused(): int = 2")
+        kept = check.tenure_checks.prune(text, {"x"}, "stray")
+        self.assertIn("  pure def helper(): int = 1\n", kept)
+        self.assertIn("  type x = int\n", kept)
+        self.assertNotIn("unused", kept)
+
+    def test_a_line_outside_every_items_body_refuses(self):
+        for name, lines in (("unindented", ("x = 1",)), ("one space", (" x = 1",)),
+                            ("closing brace after a doc comment", ("  /// A note.", "  }")),
+                            ("body line after a doc comment", ("  /// A note.", "    + 1"))):
+            text = self.model("  const N: int", "  pure def a(): int = 1", *lines, "  pure def b(): int = 2")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "stray: .*outside every item's body"):
+                check.tenure_checks.prune(text, {"b"}, "stray")
+        text = self.model("  const N: int", "  pure def a(): int = {", "    1", "  }", "", "  pure def b(): int = 2")
+        self.assertIn("    1\n  }\n", check.tenure_checks.prune(text, {"a"}, "stray"))
+
+    def test_a_line_after_an_items_closing_brace_refuses(self):
+        for name, lines in (("indented line", ("    bad",)), ("indented line after a blank line", ("", "    bad")),
+                            ("second closing brace", ("  }",))):
+            text = self.model("  const N: int", "  pure def a(): int = {", "    1", "  }", *lines,
+                              "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), \
+                        self.assertRaisesRegex(ValueError, "stray: .*outside every item's body"):
+                    check.tenure_checks.prune(text, {keep}, "stray")
+        text = self.model("  const N: int", "  pure def a(): int = 1", "    + 1", "  pure def b(): int = 2")
+        self.assertIn("  pure def a(): int = 1\n    + 1\n", check.tenure_checks.prune(text, {"a"}, "stray"))
 
 
 if __name__ == "__main__":

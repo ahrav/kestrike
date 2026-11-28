@@ -27,18 +27,18 @@
 /// naming its own attach's key or the key of an attach whose tenure its committed takeover succeeded, directly or
 /// through committed takeover writes: the predecessor that takeover deposed, or, at any depth, an attach that an
 /// earlier committed takeover by an attach in that chain deposed, the chain successors that stopped before their
-/// preempt leave; past its FB, an ended key that does not hold, which a Preempt with no abort removes (the ended
-/// form); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the
+/// preempt leave; past its FB, an ended key of another attach than its own that does not hold, which a Preempt
+/// with no abort removes (the ended form); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the
 /// bumped form, amendment A1). The chain is the transitive closure of `lineage` over attach keys, ordered by the `E`
 /// each takeover consumed, so its depth is bounded only by the committed takeovers `EMAX` admits, not by the rule.
 /// `NoPreemptOfForeignKey` checks that rule's definition in every reachable state, and checks the issued preempts: a
 /// self preempt names its issuer's own key, a takeover preempt names a host whose tenure the issuer's own
 /// acknowledged takeover succeeded, an ended-key preempt, a Preempt with no abort recorded at its decision, names an
-/// ended key that does not hold from the record-named owner past its FB, and a lineage preempt names the recorded
+/// ended key of another attach that does not hold from the record-named owner past its FB, and a lineage preempt names the recorded
 /// pair of another host that the issuer's Report #1 showed holding, after the issuer's own acknowledged bump and a reread that named the tenure that bump
 /// activated, whether the device took the takeover or lineage preempt, refused it for a lost registration or failed
 /// it.
-/// An active attempt that observes a loss, a shard record with another `(g, owner, E)`, a page fence above its
+/// An active or draining attempt that observes a loss, a shard record with another `(g, owner, E)`, a page fence above its
 /// session, a failed write showing a later tenure, a result below its watermark, a retirement trigger or a planned
 /// change, withdraws in the step that observes it, and a withdrawn attempt takes no command action;
 /// `DetectedLossWithdraws` checks that no attempt that observed a loss takes a later command action.
@@ -48,7 +48,8 @@
 /// incarnation is card-held), Report #1 (`restartReport1`, refusing unless the own pair holds or a recorded pair of
 /// another host holds), the `E` bump conditioned on the records read (`restartBump`, then `decide` and `reply`), the
 /// self Preempt-and-Abort (`restartPreempt`, which aborts the ended incarnation's outstanding writes, or returns
-/// success while unregistering its caller), and Report #2 (`restartReport2`, refusing unless the own pair still
+/// success while unregistering its caller, and which the device refuses with no effect from an unregistered caller),
+/// and Report #2 (`restartReport2`, refusing unless the own pair still
 /// holds). When Report #1 shows a recorded pair of another host holding, the restart takes the lineage arm (D20) in
 /// place of the self preempt: after its acknowledged bump it registers (`restartRegister`), rereads the shard record,
 /// which must still name the bumped tenure (`restartReread`), preempts the holder's key (`restartLineagePreempt`),
@@ -107,14 +108,17 @@
 /// requests the attach, which lands, fails or lands late; the standby enrolls its pair; a designation names any live,
 /// enrolled attach (D16); the reconciler ends an entry whose host the shard record names neither owner nor standby;
 /// the owner past its FB removes an ended key that does not hold by a Preempt with no abort, whose next Report is its
-/// only receipt (D17), and drops the pair after a Report showed the key absent; the reconciler detaches an entry with
+/// only receipt (D17), and drops the pair after a Report of its own tenure showed the key absent with no Register of
+/// that key since; the reconciler detaches an entry with
 /// no pair and marks it gone after clean listings. A standby registers at its takeover (D18). The owner's poll reads
 /// the listing, then the record, and admits the instances of the retained entries; an owner whose own entry the record
-/// shows ended or gone withdraws at that poll. `EndedAttachNeverRetires`, `EndedGrantsNothing`,
-/// `EndedOwnerServesNothing`, `EndedPreemptSparesLiveAttach`, `EndOrder`, `EndedHoldsNoRole`, `HistoryBound` and
+/// shows ended or gone withdraws at that poll, every attempt of its host at the generation that has not ended, a
+/// takeover or restart between its request and its FB and a draining one included. `EndedAttachNeverRetires`,
+/// `EndedGrantsNothing`, `EndedOwnerServesNothing`, `EndedOwnerKeepsNothing`, `EndedPreemptSparesLiveAttach`, `EndOrder`, `EndedHoldsNoRole`, `HistoryBound` and
 /// `AttachAfterGone` check the ended attach there.
 /// The handoff schedule (`handoffStep` from `reclaimInit`) carries a planned transfer (A2, D19 to D21): the serving
-/// owner drains (`planDrain`), stops admission and, before its withdrawal, may resume in place (`planResume`); it then
+/// owner drains (`planDrain`), stops admission and keeps its loss checks, so a loss withdraws it, and, before its
+/// withdrawal, may resume in place (`planResume`); it then
 /// withdraws and either exits for a same-host restart (`planRestart`) or issues, in the same step, the transfer write
 /// (`transferStart`), the model's field-conditioned form of the exact-version write, conditioned on its own tenure and
 /// the record's standby, that names the standby owner at `E + 1` and no standby; the model has no record versions, so
@@ -155,7 +159,8 @@ module tenure {
   /// every pair drop with whether the record-named owner served past its FB and a Report after the end had recorded
   /// the key absent, an end write that changes its entry's pair counting as a drop with neither (`drops`), every
   /// detach request with whether the entry was live or the record still held its pair
-  /// (`detaches`), the entries whose key such a Report showed absent (`absent`, which the pair drop also reads), the
+  /// (`detaches`), the entries whose key such a Report showed absent, each with the owner, generation and `E` of the
+  /// reporting tenure, until a Register of that key (`absent`, which the pair drop also reads), the
   /// entries a Report recorded absent while it listed their key or was not a serving owner's Report on which the own
   /// pair holds (`unshown`), the entries whose end was decided while the shard record named their host owner or
   /// standby or held `E = 0` (`roleEnds`), every ended-key preempt's landing with whether it removed a live
@@ -167,7 +172,7 @@ module tenure {
     attaches: int -> Attach, next: int, regs: Set[str], pollRead: Set[str], poller: str, pollE: int, ending: int,
     due: str, dueBy: str,
     retiredOn: Set[str], grants: Set[(str, int, bool)], drops: Set[(int, bool)], detaches: Set[(int, bool)],
-    absent: Set[int], unshown: Set[int], roleEnds: Set[int], spared: Set[(str, bool, bool)],
+    absent: Set[(int, str, int, int)], unshown: Set[int], roleEnds: Set[int], spared: Set[(str, bool, bool)],
     endedPolls: Set[(str, int, int)], rereads: Set[(int, bool)]
   }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
@@ -185,6 +190,10 @@ module tenure {
   pure val FOREIGN_DETACH = false
   /// The losses an attempt observes: the four deposition observations, a retirement trigger and a planned change.
   pure val LOSSES = Set("flipped", "newerFence", "laterTenure", "regression", "trigger", "planned")
+  /// The phases of an attempt that has not ended: from its bump or takeover request through its FB, serving and
+  /// draining. A poll verdict that withdraws withdraws every such attempt of the owner at the record's generation.
+  pure val UNENDED = Set("sent", "active", "draining", "records", "ready", "reported", "reportedHolder", "bumped",
+    "registered", "reread", "preempted")
   var rec: Shard
   var pending: Set[Req]
   var decided: int -> bool
@@ -442,6 +451,10 @@ module tenure {
   }
   /// The reclaim state after attach entry `i` takes `a`.
   def withEntry(i: int, a: Attach): Reclaim = { ...rc, attaches: rc.attaches.put(i, a) }
+  /// The reclaim state after a Register of key `k`: `k` is registered, and each recorded absence of an entry under
+  /// `k` ends, since a later Report lists the key.
+  def withRegister(k: str): Reclaim = { ...rc, regs: rc.regs.union(Set(k)),
+    absent: rc.absent.filter(x => rc.attaches.get(x._1).key != k) }
   /// Whether every entry of host `h` is gone, so a new attach of `h` may be recorded.
   def afterGone(h: str): bool = entriesOf(h).forall(i => rc.attaches.get(i).state == "gone")
   /// The live and the retained (live or ended) attach entries.
@@ -524,10 +537,12 @@ module tenure {
         drops: if (written.pair == a.pair) rc.drops else rc.drops.union(Set((i, false))) }, unchangedAttachments,
     }
   }
-  /// The record-named owner, serving past its FB, decides a Preempt with no abort naming ended key `k` that does not
-  /// hold; the issued preempt and its key evidence are recorded at the decision. The preempt lands at a later step.
+  /// The record-named owner, serving past its FB, decides a Preempt with no abort naming ended key `k`, another key
+  /// than its own attach's, that does not hold; the issued preempt and its key evidence are recorded at the decision.
+  /// The preempt lands at a later step. An owner whose own entry ended names no own key and leaves its own
+  /// registration to the poll that withdraws it.
   action endedPreempt(k: str): bool = {
-    val issuable = endedKey(k) and servingPastFb(rec.owner) and not(holding and holder == k)
+    val issuable = endedKey(k) and k != attachKey(rec.owner) and servingPastFb(rec.owner) and not(holding and holder == k)
     all {
       issuable, rc.due == "", advance("endedPreempt", 0), unchangedShard, unchangedAttachments,
       rc' = { ...rc, due: k, dueBy: attachKey(rec.owner) },
@@ -553,16 +568,18 @@ module tenure {
       queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead, deviceActs' = deviceActs, fencing' = fencing, writes' = writes,
     }
   }
-  /// The record-named owner, serving past its FB, drops the pair of ended entry `i` after one of its Reports showed
-  /// the entry's key absent.
+  /// The record-named owner, serving past its FB, drops the pair of ended entry `i` after a Report of its own tenure
+  /// showed the entry's key absent with no Register of that key since. `rc.drops` records the drop with whether
+  /// that absence is the current tenure's, the entry ended, the owner serving and the key unregistered.
   action dropPair(i: int): bool = {
     val a = rc.attaches.get(i)
-    val reported = rc.absent.contains(i)
+    val reported = rc.absent.contains((i, rec.owner, rec.g, rec.e))
     all {
       rc.attaches.keys().contains(i), a.state == "ended", a.pair, servingPastFb(rec.owner), reported,
       advance("dropPair", i), unchangedRestart, unchangedShard,
-      rc' = { ...withEntry(i, { ...a, pair: false }), drops: rc.drops.union(Set((i, rc.absent.contains(i) and a.state == "ended"
-        and servingPastFb(rec.owner)))) },
+      rc' = { ...withEntry(i, { ...a, pair: false }), drops: rc.drops.union(Set((i,
+        rc.absent.contains((i, rec.owner, rec.g, rec.e)) and a.state == "ended" and servingPastFb(rec.owner)
+        and not(rc.regs.contains(a.key))))) },
       unchangedAttachments,
     }
   }
@@ -619,13 +636,14 @@ module tenure {
   /// The poll's record read after its listing read: the entries bind the instances, and the poll gives the first
   /// verdict of this order that applies. A listing with an instance outside the owner and the retained entries, live
   /// or ended, retires the volume as `poll` does. A record that shows the entry under the key of the owner's tenure
-  /// ended or gone withdraws every active or sent attempt of the owner at the record's generation with no retirement
+  /// ended or gone withdraws every attempt of the owner at the record's generation that has not ended (`UNENDED`),
+  /// a takeover or restart between its request and its FB and a draining one included, with no retirement
   /// (`pollWithdrawn`, ENDED-GRANTS-NOTHING), whether or not the listing holds the owner's attachment: the verdict
   /// volume record format 3 gives an owner whose own attach ended. A listing that holds the owner's attachment keeps
   /// the owner serving. A listing that lacks it ends the poll with no verdict (`pollUnobserved`), as Rust's missing
   /// attachment refuses without retiring. The listing drops a host only at the detach of its ended entry, so under
   /// the reclaim schedule a poll whose listing lacks the owner withdraws. The step records a tenure whose own entry
-  /// it read ended or gone in `endedPolls` from that read alone.
+  /// it read ended or gone in `endedPolls` from that read alone. A retiring verdict withdraws the same attempts.
   action pollEntries = {
     val listing = rc.pollRead
     val admitted = reclaimAdmitted
@@ -635,7 +653,7 @@ module tenure {
     val withdraws = outside or ownEnded
     val entryHosts = rc.attaches.keys().filter(i => Set("live", "ended").contains(rc.attaches.get(i).state))
       .map(i => rc.attaches.get(i).host)
-    val owning = procs.keys().filter(p => Set("active", "sent").contains(procs.get(p).phase)
+    val owning = procs.keys().filter(p => UNENDED.contains(procs.get(p).phase)
       and procs.get(p).host == rec.owner and procs.get(p).g == rec.g)
     all {
       rc.poller != "", pollCurrent, not(retired.contains(rec.active)),
@@ -669,12 +687,12 @@ module tenure {
   def requestedHosts(v: str): Set[str] = attaching.filter(a => a._1 == v).map(a => a._2)
   /// The owner's poll of its active volume: it keeps serving on a listing inside its admitted set that holds its own
   /// attachment, so a listing that lacks a recorded standby retires nothing, and otherwise retires the volume, and
-  /// each active or sent attempt of the owner at the record's generation observes the retirement trigger and
-  /// withdraws in the same step, so a later bump reply activates none of them.
+  /// each attempt of the owner at the record's generation that has not ended (`UNENDED`) observes the retirement
+  /// trigger and withdraws in the same step, so a later bump reply activates none of them.
   action poll = {
     val listing = listed.get(rec.active)
     val inside = listing.contains(rec.owner) and listing.subseteq(admittedSet(rec.active))
-    val owning = procs.keys().filter(p => Set("active", "sent").contains(procs.get(p).phase)
+    val owning = procs.keys().filter(p => UNENDED.contains(procs.get(p).phase)
       and procs.get(p).host == rec.owner and procs.get(p).g == rec.g)
     all {
       not(retired.contains(rec.active)), tick(if (inside) "poll" else "pollRetired", 0), unchangedRestart,
@@ -693,15 +711,18 @@ module tenure {
   /// The serving owner's Report at its poll under the takeover and reclaim schedules: the own pair holding keeps it
   /// serving; a holder that is a recorded attachment of another host, under a recorded pair of a live or an ended
   /// attach or under an ended key whose pair the record dropped (RECORDED-HOLDER-HOLD),
-  /// withdraws every serving attempt of the record's current tenure, active past its FB at the record's generation
-  /// and `E`, with no retirement; an unrecorded holder, or a registrant under no recorded pair and no ended key,
+  /// withdraws every serving attempt of the record's current tenure, active or draining past its FB at the record's
+  /// generation and `E`, with no retirement: the drain stops command admission and leaves the loss checks running;
+  /// an unrecorded holder, or a registrant under no recorded pair and no ended key,
   /// retires the volume with the alarm. A registrant under an ended key is no observation. `UNRECORDED`, the holder
-  /// of `statusDeposition(true)`, is the only key no entry names. A serving Report on which the own pair holds
-  /// records each ended entry whose key it shows absent while the record holds the pair.
+  /// of `statusDeposition(true)`, is the only key no entry names. A Report on which the own pair holds and an active
+  /// attempt serves records each ended entry whose key it shows absent while the record holds the pair, under the
+  /// owner, generation and `E` of the reporting tenure.
   /// STATUS-REJUDGE: an attempt a deposing status withdrew takes this Report once more, which judges the holder.
   action reportPoll = {
-    val owning = procs.keys().filter(p => procs.get(p).phase == "active" and fb.keys().contains(p)
+    val owning = procs.keys().filter(p => Set("active", "draining").contains(procs.get(p).phase) and fb.keys().contains(p)
       and procs.get(p).host == rec.owner and procs.get(p).g == rec.g and procs.get(p).n + 1 == rec.e)
+    val servingNow = owning.filter(p => procs.get(p).phase == "active")
     val deposed = procs.keys().filter(p => procs.get(p).phase == "withdrawn" and procs.get(p).host == rec.owner
       and procs.get(p).g == rec.g and procs.get(p).n + 1 == rec.e and observations.exists(o => o._1 == p and o._2 == "status")
       and not(observations.exists(o => o._1 == p and o._2 == "judged")))
@@ -712,13 +733,13 @@ module tenure {
     val keeps = (own or recordedHolder) and foreignRegs == Set()
     val shownAbsent = rc.attaches.keys().filter(i => rc.attaches.get(i).state == "ended" and rc.attaches.get(i).pair
       and not(rc.regs.contains(rc.attaches.get(i).key)))
-    val recorded = if (own and owning.size() > 0) rc.absent.union(shownAbsent) else rc.absent
+    val recorded = if (own and servingNow.size() > 0) shownAbsent else Set()
     val servingOwn = holding and holder == attachKey(rec.owner) and servingPastFb(rec.owner)
     all {
       not(retired.contains(rec.active)), owning.size() + deposed.size() > 0, holding,
       advance(if (not(keeps)) "reportRetired" else if (own) "reportPoll" else "reportHold", 0), unchangedRestart,
-      rc' = { ...rc, absent: recorded,
-        unshown: rc.unshown.union(recorded.exclude(rc.absent).filter(i => not(servingOwn)
+      rc' = { ...rc, absent: rc.absent.union(recorded.map(i => (i, rec.owner, rec.g, rec.e))),
+        unshown: rc.unshown.union(recorded.filter(i => not(servingOwn)
           or rc.regs.contains(rc.attaches.get(i).key) or rc.attaches.get(i).state != "ended")),
         retiredOn: if (keeps) rc.retiredOn else rc.retiredOn.union(foreignRegs).union(if (own or recordedHolder) Set() else Set(holder)) },
       kept' = kept,
@@ -735,13 +756,13 @@ module tenure {
   }
   /// A deposed owner's outstanding command completes with a deposing status (`0x1B` after a preempt, `0x83` after
   /// the reservation passed), while serving or after a Report's withdrawal, since Withdrawn keeps command custody:
-  /// STATUS-IS-DEPOSITION, every serving attempt of the record's current tenure, at least one, withdraws with no
-  /// retirement, and STATUS-REJUDGE, a later
+  /// STATUS-IS-DEPOSITION, every serving attempt of the record's current tenure, active or draining past its FB, at
+  /// least one, withdraws with no retirement, and STATUS-REJUDGE, a later
   /// `reportPoll` judges the holder. With `unrecorded`, the status follows a preempt of the owner holding by
   /// `UNRECORDED`, a pair outside the recorded set. `statusRetires` is the retirement the status itself requests.
   action statusDeposition(unrecorded: bool): bool = {
     val statusRetires = false
-    val owning = procs.keys().filter(p => procs.get(p).phase == "active" and fb.keys().contains(p)
+    val owning = procs.keys().filter(p => Set("active", "draining").contains(procs.get(p).phase) and fb.keys().contains(p)
       and procs.get(p).host == rec.owner and procs.get(p).g == rec.g and procs.get(p).n + 1 == rec.e)
     all {
       not(retired.contains(rec.active)), holding, (holder == attachKey(rec.owner)) == unrecorded, HOSTS.contains(rec.owner),
@@ -794,8 +815,10 @@ module tenure {
   /// pair at that Report, so a pair dropped before the preempt lands leaves the evidence admitted.
   def armKey(p: int, k: str): bool = activations.contains((procs.get(p).g, procs.get(p).n, p)) and shown.contains((p, k, true))
   /// The ended form of a preempt: `h` is the record-named owner with an attempt serving past its FB at the record's
-  /// tenure, and `k` is the key of an ended entry and does not hold the reservation.
-  def endedForm(h: str, k: str): bool = h == rec.owner and servingPastFb(h) and endedKey(k) and not(holding and holder == k)
+  /// tenure, and `k` is the key of an ended entry, another key than `h`'s own attach's, and does not hold the
+  /// reservation.
+  def endedForm(h: str, k: str): bool = h == rec.owner and k != attachKey(h) and servingPastFb(h) and endedKey(k)
+    and not(holding and holder == k)
   /// Whether an attempt of `h` at the record's current tenure is active past its FB.
   def servingPastFb(h: str): bool = procs.keys().exists(p => procs.get(p).phase == "active" and fb.keys().contains(p)
     and procs.get(p).host == h and procs.get(p).g == rec.g and procs.get(p).n + 1 == rec.e)
@@ -921,13 +944,13 @@ module tenure {
       flipWins' = flipWins, replaced' = replaced, unchangedTakeovers, unchangedAttachments,
     }
   }
-  /// Active attempt `p` observes loss `c` and withdraws in that step. A flip is observable once the record shows
-  /// another `(g, owner, E)` than the attempt's.
+  /// Active or draining attempt `p` observes loss `c` and withdraws in that step. A flip is observable once the
+  /// record shows another `(g, owner, E)` than the attempt's.
   action observe(p: int, c: str): bool = {
     val q = procs.get(p)
     val withdraws = LOSSES.contains(c)
     all {
-      procs.keys().contains(p), q.phase == "active", LOSSES.contains(c),
+      procs.keys().contains(p), Set("active", "draining").contains(q.phase), LOSSES.contains(c),
       c != "flipped" or rec.g != q.g or rec.owner != q.host or rec.e != q.n + 1,
       tick("observe", p), unchangedRestart,
       observations' = observations.union(Set((p, c, turn + 1))),
@@ -957,7 +980,8 @@ module tenure {
   def serving(p: int): bool = procs.keys().contains(p) and procs.get(p).phase == "active" and fb.keys().contains(p)
     and procs.get(p).host == rec.owner and procs.get(p).g == rec.g and procs.get(p).n + 1 == rec.e
   /// The planned exit of serving attempt `p` starts: the owner stops mutation admission and publishes and certifies
-  /// its recoverable cut; hits continue. `command` admits an active attempt alone, so
+  /// its recoverable cut; hits continue. The loss checks keep running: the polls, the Report, a deposing status and
+  /// `observe` withdraw a draining attempt as they withdraw an active one. `command` admits an active attempt alone, so
   /// the drain's own medium writes, the publish and the certify, are the suffix model's, and the tenure invariants
   /// judge the withdrawal and the transfer, whichever phase they follow.
   action planDrain(p: int): bool = all {
@@ -965,7 +989,7 @@ module tenure {
     unchangedRestart, unchangedAttachments,
   }
   /// A planned exit that fails before the withdrawal resumes in place (D21): the same tenure serves again and no `E`
-  /// is consumed.
+  /// is consumed. A draining attempt that a loss withdrew resumes no more.
   action planResume(p: int): bool = {
     val q = procs.get(p)
     val resumable = q.phase == "draining"
@@ -1200,15 +1224,25 @@ module tenure {
       nextId' = nextId, flipWins' = flipWins, replaced' = replaced, unchangedTakeovers, unchangedAttachments,
     }
   }
-  /// Step 7: the self Preempt-and-Abort after the acknowledged bump. It aborts the ended incarnation's outstanding
-  /// writes, or returns success while unregistering its caller when `unregisters`.
-  action restartPreempt(p: int, unregisters: bool): bool = all {
-    holding, procs.keys().contains(p), not(procs.get(p).takeover), procs.get(p).prkey == "", advance("restartPreempt", p),
-    rc' = if (unregisters) { ...rc, regs: rc.regs.exclude(Set(procs.get(p).key)) } else rc,
-    deviceStep(p, "bumped", "preempted", "", true),
-    holding' = not(unregisters), holder' = if (unregisters) "" else holder, preempts' = preempts.union(Set((procs.get(p).host, procs.get(p).key, true))), queued' = if (unregisters) queued else 0,
-    held' = held, landed' = landed, fb' = fb, recordsRead' = recordsRead,
-    unchangedRecords, unchangedAttachments,
+  /// Step 7: the self Preempt-and-Abort after the acknowledged bump. The device takes it only from a registered
+  /// issuer: it aborts the ended incarnation's outstanding writes, or returns success while unregistering its caller
+  /// when `unregisters`, which releases the reservation only when the caller holds it. An issuer whose key lost its
+  /// registration, as to a takeover preempt, is refused with no effect: no write is aborted, no preempt is
+  /// recorded, and the restart refuses.
+  action restartPreempt(p: int, unregisters: bool): bool = {
+    val q = procs.get(p)
+    val issuerKept = rc.regs.contains(q.key)
+    val releases = issuerKept and unregisters and holder == q.key
+    all {
+      holding, procs.keys().contains(p), not(q.takeover), q.prkey == "", advance("restartPreempt", p),
+      rc' = if (issuerKept and unregisters) { ...rc, regs: rc.regs.exclude(Set(q.key)) } else rc,
+      deviceStep(p, "bumped", if (issuerKept) "preempted" else "refused", "", true),
+      holding' = if (releases) false else holding, holder' = if (releases) "" else holder,
+      preempts' = if (issuerKept) preempts.union(Set((q.host, q.key, true))) else preempts,
+      queued' = if (issuerKept and not(unregisters)) 0 else queued,
+      held' = held, landed' = landed, fb' = fb, recordsRead' = recordsRead,
+      unchangedRecords, unchangedAttachments,
+    }
   }
   /// The lineage arm's Register (D20), after the acknowledged bump of a restart whose Report #1 showed a recorded
   /// pair of another host holding: it adds the restart's own key.
@@ -1217,7 +1251,7 @@ module tenure {
     val bumped = q.phase == "bumped"
     all {
       procs.keys().contains(p), q.restart, q.prkey != "", bumped, advance("restartRegister", p),
-      rc' = { ...rc, regs: rc.regs.union(Set(q.key)) },
+      rc' = withRegister(q.key),
       deviceStep(p, q.phase, "registered", q.prkey, true),
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed,
       fb' = fb, recordsRead' = recordsRead, unchangedRecords, unchangedAttachments,
@@ -1321,7 +1355,7 @@ module tenure {
     val admitted = recordedHolder and current
     all {
       procs.keys().contains(p), q.takeover, q.phase == "bumped", advance("takeoverReport1", p),
-      rc' = { ...rc, regs: rc.regs.union(Set(q.key)) },
+      rc' = withRegister(q.key),
       procs' = procs.set(p, { ...q, phase: if (admitted) "reported" else "refused", prkey: holder }),
       deviceActs' = deviceActs.union(Set(p)), fencing' = fencing.union(Set(p)), writes' = writes,
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
@@ -1381,7 +1415,7 @@ module tenure {
     val q = procs.get(p)
     all {
       procs.keys().contains(p), not(q.restart), q.n == 0, not(fb.keys().contains(p)), advance("freshReport", p),
-      rc' = { ...rc, regs: rc.regs.union(Set(q.key)) },
+      rc' = withRegister(q.key),
       deviceStep(p, "active", "active", "", true),
       fb' = fb.put(p, turn + 1), holding' = true, holder' = q.key, preempts' = preempts, held' = held, queued' = queued, landed' = landed,
       recordsRead' = recordsRead, unchangedRecords, unchangedAttachments,
@@ -1686,18 +1720,23 @@ module tenure {
   /// Register relies on its CAS's read. A designation and an end commit in either order, so the record can name an
   /// ended host afterwards.
   val EndedGrantsNothing = rc.grants.forall(g => not(g._3))
-  /// No attempt serves a tenure after a poll of that tenure read its own entry ended or gone: an owner whose attach
-  /// ended withdraws at that poll (ENDED-GRANTS-NOTHING), however the end raced its takeover.
-  val EndedOwnerServesNothing = rc.endedPolls.forall(t => procs.keys().forall(p => not(procs.get(p).phase == "active"
+  /// No attempt serves or drains a tenure after a poll of that tenure read its own entry ended or gone: an owner
+  /// whose attach ended withdraws at that poll (ENDED-GRANTS-NOTHING), however the end raced its takeover.
+  val EndedOwnerServesNothing = rc.endedPolls.forall(t => procs.keys().forall(p =>
+    not(Set("active", "draining").contains(procs.get(p).phase)
     and procs.get(p).host == t._1 and procs.get(p).g == t._2 and procs.get(p).n + 1 == t._3)))
+  /// No poll keeps serving the tenure whose own entry its record read found ended or gone: the keep verdict and
+  /// `rc.endedPolls` judge the same read, so a poll that judges another entry than the one under the tenure's key
+  /// keeps a tenure this property refuses.
+  val EndedOwnerKeepsNothing = ev.act == "poll" implies not(rc.endedPolls.contains((rec.owner, rec.g, rec.e)))
   /// No ended-key preempt, however late it lands, removes the registration of a live entry or moves the reservation.
   /// The reclaim roots, which start at most three takeover processes and commit at most two takeovers, reach no
   /// landing that moves the reservation; `witnessEndedPreemptMovesHolder` reaches one with four takeover processes,
   /// each of which commits its takeover.
   val EndedPreemptSparesLiveAttach = rc.spared.forall(s => not(s._2) and not(s._3))
-  /// Every pair drop is the record-named owner's while it serves past its FB and follows the end mark and a recorded
-  /// absence, so the end write itself drops no pair; every recorded absence is of an ended entry whose key a serving
-  /// owner's Report, on which its own pair
+  /// Every pair drop is the record-named owner's while it serves past its FB and follows the end mark and an absence
+  /// a Report of that owner's tenure recorded, with the key unregistered at the drop, so the end write itself drops
+  /// no pair; every recorded absence is of an ended entry whose key a serving owner's Report, on which its own pair
   /// held, did not list; and every detach request names an ended entry whose pair the record no longer holds.
   val EndOrder = rc.drops.forall(d => d._2) and rc.detaches.forall(d => not(d._2)) and rc.unshown == Set()
   /// Every end was decided on a shard read that named the entry's host neither owner nor standby at `E > 0`: only an

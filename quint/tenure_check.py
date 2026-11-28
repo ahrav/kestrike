@@ -572,7 +572,8 @@ def constant(name, old, new):
 RECLAIM_INIT = "  action caseInit = reclaimInit\n"
 # `safety` holds every tenure invariant, the device-order ones included; the reclaim properties join it.
 RECLAIM_INVARIANTS = ("safety", "EndedAttachNeverRetires", "EndedGrantsNothing", "EndedPreemptSparesLiveAttach",
-                      "EndOrder", "EndedHoldsNoRole", "HistoryBound", "AttachAfterGone", "EndedOwnerServesNothing")
+                      "EndOrder", "EndedHoldsNoRole", "HistoryBound", "AttachAfterGone", "EndedOwnerServesNothing",
+                      "EndedOwnerKeepsNothing")
 
 
 def r_takeover(h, p):
@@ -706,6 +707,37 @@ ENDED_PREEMPT_MOVES = (r_cas("h2", 2) + ["takeoverReport1(2)", 'nameStandby("h1"
                                      "endedPreemptLands(true)"])
 
 
+# h3's end is decided before its designation; h3 takes over to FB and drains, the end is written, and the owner's poll
+# reads h3's own entry ended while the drain is in progress.
+DRAINING_OWNER_ENDED = (["endRead(3)", 'nameStandby("h3")'] + r_takeover("h3", 2)
+                        + ["planDrain(2)", "endWrite(3)", "readListing", "pollEntries"])
+# h1, deposed by h2's stale preempt, serves past its restart's FB and drains; its Report then shows h2 holding.
+DRAIN_LOSS = DEPOSED_SERVING + ["planDrain(4)", "reportPoll"]
+# h1 drains at the root, and an unrecorded holder's preempt completes its outstanding command with a deposing status.
+DRAIN_STATUS = ["planDrain(1)", "statusDeposition(true)"]
+# h1 drains at the root and observes a page fence above its session.
+DRAIN_OBSERVE = ["planDrain(1)", 'observe(1, "newerFence")']
+# The deposed-serving schedule with h1's entry ended: the end is decided while h2 owns the record and written after
+# h1's restart reached FB, before h2's stale preempt takes the reservation, so h1 serves past its FB under an ended
+# key that does not hold.
+OWN_KEY_ENDED = (DEPOSED_SERVING[:DEPOSED_SERVING.index("takeoverReport1(2)") + 1] + ["endRead(1)"]
+                 + DEPOSED_SERVING[DEPOSED_SERVING.index("takeoverReport1(2)") + 1:
+                                   DEPOSED_SERVING.index("restartReport2(4)") + 1]
+                 + ["endWrite(1)"] + DEPOSED_SERVING[DEPOSED_SERVING.index("restartReport2(4)") + 1:])
+# A reset ends h1's incarnation with one write outstanding; h1's restart bumps, and before its self preempt the named
+# standby h2 takes over to FB, its preempt removing h1's registration; the self preempt follows.
+SELF_PREEMPT_UNREGISTERED = (['midTenure(1, "reset", true)', 'restartRecords("h1")', "land", "restartReady(2)",
+                              "restartReport1(2)", "restartBump(2)", "decideAny", "reply(2)"] + r_takeover("h2", 3)
+                             + ["restartPreempt(2, false)"])
+SELF_PREEMPT_END = ('procs.get(2).phase == "refused" and fencing.contains(2) and queued == 1 '
+                    'and preempts == Set(("h2", "h1", true)) and holder == "h2" and fb.keys().contains(3) '
+                    'and not(retired.contains("v1"))')
+# h3's entry ends and h1's Report shows its key absent; h2 then takes over to FB.
+ABSENT_THEN_TAKEOVER = r_end(3) + ["reportPoll"] + r_takeover("h2", 2)
+# From the paused root, h2's entry ends and h3's Report shows its key absent; h2's stale Report #1 then registers it.
+PAUSED_ABSENT_REGISTERED = RECLAIM_ROOTS_PAUSED + r_end(2) + ["reportPoll", "takeoverReport1(2)"]
+
+
 def chain(depth):
     """A takeover chain over ended predecessors: h1 serves past its FB, each of `depth - 1` successors commits its
     CAS and stops before its preempt, each deposed host's entry ends with its pair recorded, and a new host's entry is
@@ -765,7 +797,7 @@ RECLAIM_RUNS = {
     "endedPreemptNoEffectKeepsPair": (REGISTERED_ENDED + ["reportPoll", 'endedPreempt("h2")', "endedPreemptLands(false)",
                                                           "reportPoll"],
                                       'rc.regs.contains("h2") and rc.attaches.get(2).pair and rc.detaches == Set() '
-                                      'and not(rc.absent.contains(2)) and ev.act == "reportPoll"', []),
+                                      'and not(rc.absent.exists(x => x._1 == 2)) and ev.act == "reportPoll"', []),
     "standbyReplacedThreeTimes": (REPLACED,
                                   'fb.keys().contains(2) and holder == "k5" and rec.owner == "h2" and rec.g == 1 '
                                   'and HistoryBound and rc.attaches.get(2).state == "gone" and not(retired.contains("v1"))',
@@ -796,7 +828,8 @@ RECLAIM_RUNS = {
     # retirement.
     "missingOwnerPollWithdraws": (MISSING_OWNER,
                                   'ev.act == "pollWithdrawn" and kept == Set() and not(retired.contains("v1")) '
-                                  'and rec.owner == "h2" and rc.endedPolls == Set(("h2", 1, 2))', []),
+                                  'and rec.owner == "h2" and rc.endedPolls == Set(("h2", 1, 2)) '
+                                  'and procs.get(2).phase == "withdrawn"', []),
     # h1 reads the listing, h2 takes over and h1 takes the record back at a higher E; the open poll ends with no
     # verdict.
     "pollSupersededAtLaterE": (SUPERSEDED_POLL,
@@ -865,8 +898,54 @@ RECLAIM_RUNS = {
     "droppedKeyHolderRestartHolds": (DROPPED_KEY_RESTART,
                                      'procs.get(6).phase == "refusedRecorded" and holder == "h2" and not(paired("h2")) '
                                      'and not(retired.contains("v1"))', processes(6)),
+    # The owner's poll reads h3's own entry ended while h3 drains, and withdraws the draining attempt with no
+    # retirement.
+    "drainingOwnerEndedPollWithdraws": (DRAINING_OWNER_ENDED,
+                                        'ev.act == "pollWithdrawn" and procs.get(2).phase == "withdrawn" '
+                                        'and rc.endedPolls == Set(("h3", 1, 2)) and not(retired.contains("v1"))', []),
+    # The Report of h1's draining attempt shows h2's recorded pair holding and withdraws it: of the two steps the
+    # recipe's last step offers, the resume in place and the designation of h3, the designation alone is enabled.
+    "drainLossRefusesResume": (DRAIN_LOSS + ['any { planResume(4), nameStandby("h3") }'],
+                               'ev.act == "nameStandby" and procs.get(4).phase == "withdrawn" '
+                               'and observations.exists(o => o._1 == 4 and o._2 == "trigger") and holder == "h2" '
+                               'and not(retired.contains("v1"))', [EMAX_FOUR]),
+    # A command of h1's draining attempt completes with a deposing status after an unrecorded holder took the
+    # reservation, and the status withdraws the attempt: of the two steps the recipe's last step offers, the resume
+    # in place and the Report that judges the holder, the Report alone is enabled, and it retires the volume.
+    "drainingStatusDepositionWithdraws": (DRAIN_STATUS + ["any { planResume(1), reportPoll }"],
+                                          'ev.act == "reportRetired" and procs.get(1).phase == "withdrawn" '
+                                          'and observations.contains((1, "status", 2)) '
+                                          'and rc.retiredOn == Set(UNRECORDED) and retired.contains("v1")', []),
+    # h1's draining attempt observes a page fence above its session and withdraws: of the two steps the recipe's last
+    # step offers, the resume in place and the designation of h3, the designation alone is enabled.
+    "drainingObserveWithdraws": (DRAIN_OBSERVE + ['any { planResume(1), nameStandby("h3") }'],
+                                 'ev.act == "nameStandby" and procs.get(1).phase == "withdrawn" '
+                                 'and observations == Set((1, "newerFence", 2)) and commands == Set() '
+                                 'and not(retired.contains("v1"))', []),
+    # h1 serves past its FB under its own ended key, which does not hold: of the two steps the recipe's last step
+    # offers, an ended-key preempt of that key and the designation of h3, the designation alone is enabled.
+    "endedOwnerNamesNoOwnKey": (OWN_KEY_ENDED + ['any { endedPreempt("h1"), nameStandby("h3") }'],
+                                'ev.act == "nameStandby" and rc.due == "" and holder == "h2" and servingPastFb("h1") '
+                                'and rc.attaches.get(1).state == "ended"', [EMAX_FOUR]),
+    # h1's restart issues its self preempt after h2's takeover preempt removed h1's registration: the device refuses
+    # the command from the unregistered issuer, which aborts no write and records no preempt, and the restart refuses.
+    "selfPreemptAfterOwnKeyRemovedRefuses": (SELF_PREEMPT_UNREGISTERED, SELF_PREEMPT_END, []),
+    # h1's Report recorded h3's key absent before h2's takeover: of the two steps the recipe's last step offers, h2's
+    # drop of h3's pair and h2's own Report, the Report alone is enabled.
+    "absenceStaysWithItsTenure": (ABSENT_THEN_TAKEOVER + ["any { dropPair(3), reportPoll }"],
+                                  'ev.act == "reportPoll" and rc.attaches.get(3).pair and rc.drops == Set() '
+                                  'and rec.owner == "h2"', []),
+    # h2's own Report shows h3's key absent, and h2 drops h3's pair on it.
+    "absenceOfOwnReportDrops": (ABSENT_THEN_TAKEOVER + ["reportPoll", "dropPair(3)"],
+                                'not(rc.attaches.get(3).pair) and rc.drops == Set((3, true)) and rec.owner == "h2"', []),
+    # h3's Report recorded h2's key absent before h2's stale Report #1 registered it: of the two steps the recipe's
+    # last step offers, the drop of h2's pair and h3's next Report, the Report alone is enabled.
+    "registerVoidsAbsence": (PAUSED_ABSENT_REGISTERED + ["any { dropPair(2), reportPoll }"],
+                             'ev.act == "reportPoll" and rc.attaches.get(2).pair and rc.regs.contains("h2") '
+                             'and rc.drops == Set()', []),
 }
-ISSUABLE = "val issuable = endedKey(k) and servingPastFb(rec.owner) and not(holding and holder == k)"
+ISSUABLE = ("val issuable = endedKey(k) and k != attachKey(rec.owner) and servingPastFb(rec.owner) "
+            "and not(holding and holder == k)")
 ENDABLE = "val endable = rec.e > 0 and a.host != rec.owner and a.host != rec.standby"
 NAME_GUARD = "HOSTS.contains(h), h != rec.owner, rec.standby != h, live(h), paired(attachKey(h)),"
 # Each reclaim mutant: the invariant it breaks, its recipe, the replacements of the model's text and the constants.
@@ -942,10 +1021,10 @@ RECLAIM_MUTANTS = {
                                        [("val issuable = endedKey(k) and", "val issuable = true and")]),
     "reclaim-ended-preempt-holder-key": ("NoPreemptOfForeignKey",
                                          DEPOSED_SERVING + r_end(2) + ['endedPreempt("h2")'],
-                                         [EMAX_FOUR, (ISSUABLE, "val issuable = endedKey(k) and servingPastFb(rec.owner)")]),
+                                         [EMAX_FOUR, (ISSUABLE, ISSUABLE.replace(" and not(holding and holder == k)", ""))]),
     "reclaim-ended-preempt-before-fb": ("NoPreemptOfForeignKey",
                                         r_cas("h2", 2) + r_end(3) + ['endedPreempt("h3")'],
-                                        [(ISSUABLE, "val issuable = endedKey(k) and not(holding and holder == k)")]),
+                                        [(ISSUABLE, ISSUABLE.replace(" and servingPastFb(rec.owner)", ""))]),
     # The paused owner's preempt lands after h2's reattach registered and before h2's takeover preempt deposes h3.
     "reclaim-key-reused-across-attaches": ("EndedPreemptSparesLiveAttach",
                                            REATTACHED[:REATTACHED.index("takeoverPreempt(4)")] + ["endedPreemptLands(true)"],
@@ -966,7 +1045,7 @@ RECLAIM_MUTANTS = {
                                            DEPOSED_SERVING + r_end(2)
                                            + ['endedPreempt("h2")', "endedPreemptLands(true)"],
                                            [EMAX_FOUR,
-                                            (ISSUABLE, "val issuable = endedKey(k) and servingPastFb(rec.owner)"),
+                                            (ISSUABLE, ISSUABLE.replace(" and not(holding and holder == k)", "")),
                                             ("    val takes = effect and rc.regs.contains(rc.dueBy)\n",
                                              "    val takes = effect\n")]),
     # The arm's reread admits a restart whose own attach ended after its Register, and its preempt of h1's key follows
@@ -983,7 +1062,8 @@ RECLAIM_MUTANTS = {
                                   [('rc.attaches.keys().contains(i), a.state == "ended", unpaired,',
                                     "rc.attaches.keys().contains(i), unpaired,"), hosts(4)]),
     "reclaim-drop-without-report": ("EndOrder", REGISTERED_ENDED + ["dropPair(2)"],
-                                    [("    val reported = rc.absent.contains(i)\n", "    val reported = true\n")]),
+                                    [("    val reported = rc.absent.contains((i, rec.owner, rec.g, rec.e))\n",
+                                      "    val reported = true\n")]),
     # The serving Report records an ended entry absent though it lists the entry's key.
     "reclaim-report-absent-lists-key": ("EndOrder", REGISTERED_ENDED + ["reportPoll"],
                                         [("and rc.attaches.get(i).pair\n"
@@ -991,11 +1071,11 @@ RECLAIM_MUTANTS = {
                                           "and rc.attaches.get(i).pair)")]),
     # A Report on which another host's recorded pair holds records an absence: h1 serves past its FB under h2's hold.
     "reclaim-hold-report-records-absence": ("EndOrder", DEPOSED_SERVING + r_end(3) + ["reportPoll"],
-                                            [EMAX_FOUR, ("val recorded = if (own and owning.size() > 0)",
-                                                         "val recorded = if (owning.size() > 0)")]),
-    # The pair drops after h2's takeover CAS deposed the owner whose Report showed the key absent, with no owner
-    # serving past its FB.
-    "reclaim-drop-not-serving": ("EndOrder", r_end(3) + ["reportPoll"] + r_cas("h2", 2) + ["dropPair(3)"],
+                                            [EMAX_FOUR, ("val recorded = if (own and servingNow.size() > 0)",
+                                                         "val recorded = if (servingNow.size() > 0)")]),
+    # The pair drops after the owner whose Report showed the key absent began its drain, with no owner serving past
+    # its FB.
+    "reclaim-drop-not-serving": ("EndOrder", r_end(3) + ["reportPoll", "planDrain(1)", "dropPair(3)"],
                                  [('a.state == "ended", a.pair, servingPastFb(rec.owner), reported,',
                                    'a.state == "ended", a.pair, reported,')]),
     "reclaim-reattach-resumes-epoch": ("NoEpochReuse", REATTACHED[:REATTACHED.index("reply(4)") + 1],
@@ -1063,6 +1143,51 @@ RECLAIM_MUTANTS = {
                                          + ['recordAttach("h5")'],
                                          [("    val open = liveCount < MAX_ATTACHED and retainedCount < MAX_EVENTS\n",
                                            "    val open = liveCount < MAX_ATTACHED\n"), hosts(5)]),
+    # The poll judges the host's newest entry in place of the one under its tenure's key: the stale CAS's tenure,
+    # whose key is gone, keeps serving on h2's reattach.
+    "reclaim-poll-judges-newest-attach": ("EndedOwnerKeepsNothing", STALE_CAS + ["readListing", "pollEntries"],
+                                          [("val ownEnded = not(liveKey(tenureKey(rec.owner)))",
+                                            "val ownEnded = not(live(rec.owner))")]),
+    # The poll's verdict withdraws active and sent attempts alone, so h3's draining attempt outlives the poll that
+    # read h3's own entry ended.
+    "reclaim-poll-spares-draining": ("EndedOwnerServesNothing", DRAINING_OWNER_ENDED,
+                                     [("    val owning = procs.keys().filter(p => UNENDED.contains(procs.get(p).phase)\n"
+                                       "      and procs.get(p).host == rec.owner and procs.get(p).g == rec.g)\n    all {\n"
+                                       "      rc.poller",
+                                       '    val owning = procs.keys().filter(p => Set("active", "sent").contains('
+                                       "procs.get(p).phase)\n      and procs.get(p).host == rec.owner and procs.get(p).g == "
+                                       "rec.g)\n    all {\n      rc.poller")]),
+    # The resume in place admits an attempt the Report withdrew: h1's draining attempt resumes after the Report showed
+    # h2 holding and commands after the trigger it observed.
+    "reclaim-drain-resumes-after-withdraw": ("DetectedLossWithdraws", DRAIN_LOSS + ["planResume(4)", "command(4)"],
+                                             [EMAX_FOUR, ('val resumable = q.phase == "draining"',
+                                                          'val resumable = Set("draining", "withdrawn").contains(q.phase)')]),
+    # The deposing status withdraws active attempts alone: h1's draining attempt observes the status, resumes and
+    # commands after it.
+    "reclaim-status-spares-draining": ("DetectedLossWithdraws", DRAIN_STATUS + ["planResume(1)", "command(1)"],
+                                       [("if (owning.contains(p)) { ...procs.get(p), phase: \"withdrawn\" } else "
+                                         "procs.get(p)),\n      observations' = observations.union(owning.map(p => "
+                                         "(p, \"status\", turn + 1))),",
+                                         "if (owning.contains(p) and procs.get(p).phase == \"active\") "
+                                         "{ ...procs.get(p), phase: \"withdrawn\" } else procs.get(p)),\n"
+                                         "      observations' = observations.union(owning.map(p => "
+                                         "(p, \"status\", turn + 1))),")]),
+    # `observe` withdraws an active attempt alone: h1's draining attempt observes the fence, resumes and commands
+    # after it.
+    "reclaim-observe-spares-draining": ("DetectedLossWithdraws", DRAIN_OBSERVE + ["planResume(1)", "command(1)"],
+                                        [('phase: if (withdraws) "withdrawn" else q.phase',
+                                          'phase: if (withdraws and q.phase == "active") "withdrawn" else q.phase')]),
+    # The ended-key preempt admits the issuer's own key: h1, serving under its ended key, names it.
+    "reclaim-ended-preempt-own-key": ("NoPreemptOfForeignKey", OWN_KEY_ENDED + ['endedPreempt("h1")'],
+                                      [EMAX_FOUR, (ISSUABLE, ISSUABLE.replace(" and k != attachKey(rec.owner)", ""))]),
+    # The pair drop reads any tenure's absence: h2 drops h3's pair on h1's Report.
+    "reclaim-drop-ignores-tenure": ("EndOrder", ABSENT_THEN_TAKEOVER + ["dropPair(3)"],
+                                    [("    val reported = rc.absent.contains((i, rec.owner, rec.g, rec.e))\n",
+                                      "    val reported = rc.absent.exists(x => x._1 == i)\n")]),
+    # A Register keeps the recorded absence of its key: h3 drops h2's pair after h2's stale Report #1 registered it.
+    "reclaim-register-keeps-absence": ("EndOrder", PAUSED_ABSENT_REGISTERED + ["dropPair(2)"],
+                                       [("absent: rc.absent.filter(x => rc.attaches.get(x._1).key != k)",
+                                         "absent: rc.absent")]),
     # The volume admits an attach at any count.
     "reclaim-attach-past-bound": ("HistoryBound", ['recordAttach("h4")'], [("    val open = liveCount < MAX_ATTACHED and retainedCount < MAX_EVENTS\n",
                                                                             "    val open = true\n"), hosts(4)]),
@@ -1126,6 +1251,20 @@ def reclaim_cases(Case):
         yield Case(f"tenure-mutant-{name}", invariant=prop, expected="violation", family="tenure", recipe=recipe,
                    settings={"BOUND": str(len(recipe))}, mutations=mutations,
                    trace=len(recipe) + 1, extra=RECLAIM_INIT)
+    # h2's CAS commits and h2 pauses before its Report #1 while a foreign attachment joins the listing: the owner's
+    # poll retires the volume and withdraws h2's bumped takeover, which observes the trigger. The reclaim schedule
+    # holds no foreign attach, and `InterruptedTakeoverRetainsVolume` reads every retirement after a committed
+    # takeover as an unrecorded holder's, so this run checks the loss properties and its end.
+    recipe = r_cas("h2", 2) + FOREIGN_POLL
+    end = (f'ev.act == "pollRetired" and retired.contains("v1") and procs.get(2).phase == "withdrawn" '
+           f'and observations.contains((2, "trigger", {len(recipe)}))')
+    yield Case("tenure-run-foreignPollWithdrawsBumpedTakeover", invariant="pollEnd", family="tenure", recipe=recipe,
+               settings={"BOUND": str(len(recipe))},
+               extra=RECLAIM_INIT + "  val pollEnd = DetectedLossWithdraws and EndedOwnerServesNothing "
+                                    f"and (turn == {len(recipe)} implies ({end}))\n")
+    yield Case("tenure-run-foreignPollWithdrawsBumpedTakeover-reached", invariant="runWitness", expected="violation",
+               family="tenure", recipe=recipe, settings={"BOUND": str(len(recipe))}, trace=len(recipe) + 1,
+               extra=RECLAIM_INIT + f"  val runWitness = not(turn == {len(recipe)} and ({end}))\n")
     # The issuer check of the takeover preempt dropped: h2's preempt takes effect though its key lost its
     # registration, so the run's end is unreached.
     recipe = RECLAIM_RUNS["preemptAfterOwnKeyRemovedRefuses"][0]
@@ -1142,6 +1281,14 @@ def reclaim_cases(Case):
                            'deviceStep(p, "reported", if (registered) "preempted" else "refused", '
                            'if (registered) q.prkey else "h3", true),')],
                trace=len(recipe) + 1, extra=RECLAIM_INIT)
+    # The issuer check of the self preempt dropped: h1's self preempt takes effect though h2's takeover preempt removed
+    # h1's registration, so the run's end is unreached.
+    recipe = RECLAIM_RUNS["selfPreemptAfterOwnKeyRemovedRefuses"][0]
+    yield Case("tenure-run-selfPreemptAfterOwnKeyRemovedRefuses-ignores-issuer", invariant="refusedEnd",
+               expected="violation", family="tenure", recipe=recipe, settings={"BOUND": str(len(recipe))},
+               mutations=[("    val issuerKept = rc.regs.contains(q.key)\n", "    val issuerKept = true\n")],
+               trace=len(recipe) + 1,
+               extra=RECLAIM_INIT + f"  val refusedEnd = turn == {len(recipe)} implies ({SELF_PREEMPT_END})\n")
     # The issuer check of the arm's preempt dropped: h2's preempt takes the reservation though its key lost its
     # registration, so the run's end is unreached.
     recipe, end, mutations = RECLAIM_RUNS["armPreemptAfterOwnKeyRemovedRefuses"]
@@ -1582,6 +1729,29 @@ def cases(Case):
     yield Case("tenure-run-midTenureReset-drop-report-2", invariant="NoPredecessorEffectAfterFB", family="tenure",
                recipe=recipe, expected="violation", settings={"BOUND": str(len(recipe))},
                mutations=[MUTANTS["restart-drops-report-2"][1]], trace=len(recipe) + 1)
+    # h1 activates fresh and drains; a foreign attachment joins the listing of v1, and the owner's poll retires the
+    # volume and withdraws the draining attempt, which observes the trigger: of the two steps the recipe's last step
+    # offers, the resume in place and the standby's check of the spare, the check alone is enabled.
+    recipe = FRESH_H1 + ["planDrain(1)", 'foreignAttach("v1", false)', "poll", "any { planResume(1), sparePoll }"]
+    end = (f'ev.act == "sparePoll" and retired == Set("v1") and procs.get(1).phase == "withdrawn" '
+           f'and observations == Set((1, "trigger", {len(recipe) - 1})) and commands == Set()')
+    yield Case("tenure-run-drainingPollRetiredWithdraws", invariant="runSafety", family="tenure", recipe=recipe,
+               settings={"BOUND": str(len(recipe))},
+               extra=f"  val runSafety = safety and (turn == {len(recipe)} implies ({end}))\n")
+    yield Case("tenure-run-drainingPollRetiredWithdraws-reached", invariant="runWitness", expected="violation",
+               family="tenure", recipe=recipe, settings={"BOUND": str(len(recipe))}, trace=len(recipe) + 1,
+               extra=f"  val runWitness = not(turn == {len(recipe)} and ({end}))\n")
+    # The poll's retiring verdict withdraws active and sent attempts alone: h1's draining attempt outlives the
+    # retirement, so the last step's resume is enabled and the run's end fails on that branch.
+    yield Case("tenure-run-drainingPollRetiredWithdraws-spares-draining", invariant="drainEnd", expected="violation",
+               family="tenure", recipe=recipe, settings={"BOUND": str(len(recipe))}, trace=len(recipe) + 1,
+               mutations=[("    val owning = procs.keys().filter(p => UNENDED.contains(procs.get(p).phase)\n"
+                           "      and procs.get(p).host == rec.owner and procs.get(p).g == rec.g)\n    all {\n"
+                           "      not(retired.contains(rec.active)), tick(if (inside)",
+                           '    val owning = procs.keys().filter(p => Set("active", "sent").contains('
+                           "procs.get(p).phase)\n      and procs.get(p).host == rec.owner and procs.get(p).g == "
+                           "rec.g)\n    all {\n      not(retired.contains(rec.active)), tick(if (inside)")],
+               extra=f"  val drainEnd = turn == {len(recipe)} implies ({end})\n")
     # The restart-first race with a takeover CAS that ignores E: both requests commit at one E and both replies
     # activate the same (g, n).
     recipe = RUNS["takeoverLosesToRestart"][0]
@@ -1745,44 +1915,58 @@ def entries(case):
 def items(text, case_name):
     """The model's text as its lines before the module's first item, its module-level items in order, each a
     `(kind, name, lines)` triple that starts at its first doc-comment line and ends before the next item, and the
-    line that closes the module. A module-level line that is neither a doc comment, an item's opening line nor a
-    closing brace raises ValueError, as does a doc comment that no item follows."""
+    line that closes the module. Inside the module each nonblank line is a doc comment or an item's opening line at
+    two spaces of indentation, or, after an item's opening line, a line of that item's body: one indented past two
+    spaces or one that starts with `  }`, which closes the body, so no body line follows it. Any other nonblank line
+    raises ValueError, as does a doc comment that no item follows."""
     lines = text.split("\n")
     last = max(at for at, line in enumerate(lines) if line == "}")
     first = next(at for at, line in enumerate(lines) if line.startswith("module ")) + 1
-    found, block, opened = [], [], None
+    found, block, opened, closed = [], [], None, False
     for line in lines[first:last]:
         level = line.startswith("  ") and not line.startswith("   ")
         doc = level and line.startswith("  ///")
         opening = ITEM.match(line) if level and not doc else None
-        if level and not doc and not opening and line != "  }":
+        body = line.startswith(("   ", "  }"))
+        if level and not doc and not opening and not body:
             raise ValueError(f"{case_name}: the model holds a module-level line that opens no item: {line!r}")
-        if (doc or opening) and opened and (opening or not block[-1].startswith("  ///")):
+        if line.strip() and not doc and not opening and not (opened and body and not closed):
+            raise ValueError(f"{case_name}: the model holds a line outside every item's body: {line!r}")
+        if (doc or opening) and opened:
             found.append((*opened, block))
             block, opened = [], None
         block.append(line)
         if opening:
-            opened = (opening[1], opening[2])
+            opened, closed = (opening[1], opening[2]), False
+        elif line.startswith("  }"):
+            closed = True
     if not opened:
         raise ValueError(f"{case_name}: the model ends in a doc comment that no item follows")
     found.append((*opened, block))
     return lines[:first], found, lines[last:]
 
 
+def code(block):
+    """The words of an item's lines, its doc comment left out."""
+    return set(WORD.findall("\n".join(line for line in block if not line.startswith("  ///"))))
+
+
 def prune(text, keep, case_name):
     """The model text without the actions, definitions and values that nothing in `keep` reaches: an item is reached
     when `keep` names it or a reached item's code, or a constant's, type's or variable's, names it. Every action a
     kept item names is part of the instance Apalache translates for TLC, whose size its server bounds, so an instance
-    holds only what its case checks. A prunable name defined twice raises ValueError."""
+    holds only what its case checks. A name that two types, or two items of the value namespace (every other kind),
+    define raises ValueError."""
     head, found, tail = items(text, case_name)
-    prunable = [name for kind, name, _ in found if kind in PRUNABLE]
-    repeated = sorted({name for name in prunable if prunable.count(name) > 1})
-    if repeated:
-        raise ValueError(f"{case_name}: the model defines {repeated} more than once")
-    words = {name: set(WORD.findall("\n".join(line for line in block if not line.startswith("  ///"))))
-             for _, name, block in found}
+    for space in (lambda kind: kind == "type", lambda kind: kind != "type"):
+        names = [name for kind, name, _ in found if space(kind)]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"{case_name}: the model defines {repeated} more than once")
+    prunable = {name for kind, name, _ in found if kind in PRUNABLE}
+    words = {name: code(block) for kind, name, block in found if kind in PRUNABLE}
     reached = set()
-    frontier = set(keep) | {word for kind, name, _ in found if kind not in PRUNABLE for word in words[name]}
+    frontier = set(keep) | {word for kind, _, block in found if kind not in PRUNABLE for word in code(block)}
     while frontier:
         name = frontier.pop()
         if name in prunable and name not in reached:

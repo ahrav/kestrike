@@ -410,7 +410,8 @@ preempt names the issuer's key, such a host's key or a key of one of those
 forms, and that every issued preempt carries admitted key evidence: a self
 preempt names its issuer's own key, a takeover preempt names a host whose
 tenure the issuer's own acknowledged takeover succeeded, an ended-key preempt
-names an ended key that does not hold from the owner past its FB, and a
+names an ended key of another attach that does not hold from the owner past
+its FB, and a
 lineage preempt names the recorded pair of another host that its restart's
 Report #1 showed holding, after that restart's own bump and a reread that
 named the bumped tenure.
@@ -540,7 +541,7 @@ runs from an active attempt whose FB is recorded. The write history includes
 | `AttachOutsideDesiredStateRetires` | Every poll that keeps its volume serving read a listing that holds the owner's attachment and otherwise only hosts whose attach event the volume record held and the caller bound at that poll, as the `kept` ghost records them, and left the volume unretired; and the free scheduler's poll or fresh check that read any other listing retired the volume in its step, as did a reclaim poll whose listing held an instance outside the owner and the retained entries. A reclaim poll whose listing holds no such instance retires nothing, whether or not the listing holds the owner: it keeps serving, ends with no verdict (`pollUnobserved`) or, when the owner's own entry is ended or gone, withdraws (`pollWithdrawn`; `missingOwnerPollWithdraws` withdraws on a listing that lacks the owner). This property checks that for the first two, and `EndedAttachNeverRetires` for the withdrawal. `poll-ignores-listing`, `poll-never-retires`, `poll-retires-kept`, whose poll retires on every listing, the kept ones included, `poll-filters-listing`, whose poll judges only the listed attachments with a recorded attach event, `poll-admits-unbound-attach`, whose poll admits every recorded attach event whether its caller binds the host or not, `admitted-set-ignores-binding`, the same widening in the admitted set's definition, and `admitted-set-ignores-events`, whose caller binds a host with no recorded attach event and whose admitted set drops the recorded event, each break it. |
 | `RecordedAttachRetiresNothing` | No poll retires a volume whose listing holds the owner's attachment and otherwise only standbys whose attach the reconciler requested. `attach-request-before-record`, whose request needs no attach event, `attach-before-caller-binding`, whose request follows the attach event and precedes the caller's binding, `bind-without-attach-event`, whose caller binds a host with no recorded attach event, so the request follows with no event recorded, `poll-requires-every-standby`, whose poll requires the listing to equal the admitted set, and `poll-judges-recorded-events`, whose poll also requires the caller to bind every recorded attach event, each break it. |
 | `FreshIsEmpty` | Every fresh check that passes finds its volume unwritten by any foreign attachment, and every fresh FB has such a check. |
-| `NoPreemptOfForeignKey` | Every preempt the issuance rule admits names its issuer's key or the key of a host whose tenure its committed takeover succeeded, each by a Preempt-and-Abort; from the record-named owner past its FB an ended key that does not hold, by a Preempt with no abort (the ended form of the reclaim schedule, amendment A1); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the bumped form, amendment A1), by a Preempt-and-Abort, and every issued preempt carries admitted key evidence: a self preempt names its issuer's own key, an ended-key preempt, recorded at its decision (`endedPreempt`), names an ended key that does not hold from the record-named owner past its FB (`endedForm`), which `reclaim-ended-preempt-live-key`, `reclaim-ended-preempt-holder-key` and `reclaim-ended-preempt-before-fb` each break by dropping one condition of its issuance, a lineage preempt names the recorded pair of another host that the issuing restart's Report #1 showed holding, after that restart's own acknowledged bump and a reread that named the tenure the bump activated (`armKey`, which reads the `shown` ghost of that Report #1, and `rc.rereads`, fixed at that Report and at the reread, so a preempt that lands after the record moved or after the holder's pair was dropped keeps its evidence, as the reclaim run `armPreemptAfterHolderPairDropped` shows), and a takeover preempt names a host whose tenure the issuing attempt's own committed and acknowledged CAS succeeded, directly or through earlier committed takeover writes at any depth the model's bounds admit (`deposedBy` and `supersedes`). The first clause checks the rule's definition alone, since no action reads `preemptAdmitted`, and `cross-host-preempt`, `foreign-key-preempt` and `takeover-preempt-any-key` rewrite that definition. `takeoverReport1` reads only the record and the Report: a recorded holder other than the issuer while the record names the issuer's tenure. `takeover-preempts-unrecorded-holder` lets it admit a holder outside the recorded hosts, and the `pausedSuccessorRefusesLaterHolder-skips-tenure-check` run drops its tenure check so a paused successor captures the key of a later tenure; each names a key no takeover of the issuer succeeded and breaks the second clause. The lineage arm's `armRereadRefusesMovedRecord-skips-reread`, `armAdmitsUnrecordedHolder`, `armPreemptsUnshownKey`, whose Report #1 captures a recorded pair it did not show holding, and `armPreemptsBeforeBump`, whose Register and reread follow Report #1 with no bump, each break the second clause at the arm's preempt. `preempts` holds a takeover or lineage preempt once the device takes it, an ended-key preempt at its decision and a self preempt when issued, so two further clauses judge the lineage preempt and the takeover preempt in the state their action leaves, whether the device took the command or refused it for a lost registration: the key the command named carries the bumped form's evidence or the takeover's. `armPreemptAfterOwnKeyRemovedRefuses-names-unshown-key`, whose refused lineage preempt names `h3`'s key, which Report #1 did not show, and `preemptAfterOwnKeyRemovedRefuses-names-later-key`, whose refused takeover preempt names `h3`'s key, the key of a later tenure that no takeover of its issuer succeeded, each break their clause. A last clause judges the same key after a failed device step of an attempt whose reread named its tenure, which is the arm's failed lineage preempt (`restartDeviceFail` from `reread`) or its failed Report #2: `armFailedPreemptNamesUnshownKey`, whose failed lineage preempt names `h3`'s key, breaks it. |
+| `NoPreemptOfForeignKey` | Every preempt the issuance rule admits names its issuer's key or the key of a host whose tenure its committed takeover succeeded, each by a Preempt-and-Abort; from the record-named owner past its FB an ended key of another attach than its own that does not hold, by a Preempt with no abort (the ended form of the reclaim schedule, amendment A1); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the bumped form, amendment A1), by a Preempt-and-Abort, and every issued preempt carries admitted key evidence: a self preempt names its issuer's own key, an ended-key preempt, recorded at its decision (`endedPreempt`), names an ended key of another attach than the issuer's that does not hold from the record-named owner past its FB (`endedForm`), which `reclaim-ended-preempt-live-key`, `reclaim-ended-preempt-holder-key`, `reclaim-ended-preempt-before-fb` and `reclaim-ended-preempt-own-key` each break by dropping one condition of its issuance, a lineage preempt names the recorded pair of another host that the issuing restart's Report #1 showed holding, after that restart's own acknowledged bump and a reread that named the tenure the bump activated (`armKey`, which reads the `shown` ghost of that Report #1, and `rc.rereads`, fixed at that Report and at the reread, so a preempt that lands after the record moved or after the holder's pair was dropped keeps its evidence, as the reclaim run `armPreemptAfterHolderPairDropped` shows), and a takeover preempt names a host whose tenure the issuing attempt's own committed and acknowledged CAS succeeded, directly or through earlier committed takeover writes at any depth the model's bounds admit (`deposedBy` and `supersedes`). The first clause checks the rule's definition alone, since no action reads `preemptAdmitted`, and `cross-host-preempt`, `foreign-key-preempt` and `takeover-preempt-any-key` rewrite that definition. `takeoverReport1` reads only the record and the Report: a recorded holder other than the issuer while the record names the issuer's tenure. `takeover-preempts-unrecorded-holder` lets it admit a holder outside the recorded hosts, and the `pausedSuccessorRefusesLaterHolder-skips-tenure-check` run drops its tenure check so a paused successor captures the key of a later tenure; each names a key no takeover of the issuer succeeded and breaks the second clause. The lineage arm's `armRereadRefusesMovedRecord-skips-reread`, `armAdmitsUnrecordedHolder`, `armPreemptsUnshownKey`, whose Report #1 captures a recorded pair it did not show holding, and `armPreemptsBeforeBump`, whose Register and reread follow Report #1 with no bump, each break the second clause at the arm's preempt. `preempts` holds a takeover or lineage preempt once the device takes it, an ended-key preempt at its decision and a self preempt when issued, so two further clauses judge the lineage preempt and the takeover preempt in the state their action leaves, whether the device took the command or refused it for a lost registration: the key the command named carries the bumped form's evidence or the takeover's. `armPreemptAfterOwnKeyRemovedRefuses-names-unshown-key`, whose refused lineage preempt names `h3`'s key, which Report #1 did not show, and `preemptAfterOwnKeyRemovedRefuses-names-later-key`, whose refused takeover preempt names `h3`'s key, the key of a later tenure that no takeover of its issuer succeeded, each break their clause. A last clause judges the same key after a failed device step of an attempt whose reread named its tenure, which is the arm's failed lineage preempt (`restartDeviceFail` from `reread`) or its failed Report #2: `armFailedPreemptNamesUnshownKey`, whose failed lineage preempt names `h3`'s key, breaks it. |
 | `NamedStandbyTakesOver` | Every committed takeover's and planned transfer's successor is the standby the record named when its write committed; `takeover-unnamed-standby` drops the standby from the start and the CAS condition and breaks it. The takeover schedules check it for the takeover; the handoff roots and the handoff runs check it for the planned transfer, within `safety`. |
 | `TakeoverCasBeforeDevice` | Every takeover process that issued a device command activated through its own acknowledged CAS; `takeover-device-before-cas` admits Report #1 while the CAS reply is outstanding and breaks it. Checked under the takeover schedules. |
 | `TakeoverIssuesNoBump` | Every outstanding bump of `E` is a fresh attempt's or a restart's: a takeover's one store write is its CAS, and `restartBump` admits restart processes alone. `takeoverBumpsAfterReport1`, whose `restartBump` admits a takeover that its Report #1 left `reported`, breaks it. Checked within `safety`: from the arm root, from the reclaim roots, of which `serving`, `takenOver` and `ended` reach a takeover that its Report #1 left `reported`, and on every run. |
@@ -775,7 +776,14 @@ record, breaks `NoPreemptOfForeignKey`, and
 reaches no lineage preempt of an unregistered issuer; that refusal is the
 reclaim run `armPreemptAfterOwnKeyRemovedRefuses`, the one case in which
 `NoPreemptOfForeignKey` judges the key of a refused lineage preempt, as
-`preemptAfterOwnKeyRemovedRefuses` is for a refused takeover preempt.
+`preemptAfterOwnKeyRemovedRefuses` is for a refused takeover preempt. The
+device refuses a self preempt from an unregistered issuer the same way:
+`selfPreemptAfterOwnKeyRemovedRefuses` bumps `h1`'s restart after a reset
+left one write outstanding, lets `h2`'s takeover preempt remove `h1`'s
+registration and then issues the self preempt, which aborts no write,
+records no preempt and leaves `h2` holding, and the restart refuses;
+`-ignores-issuer` drops that check and reaches another end. The
+`unregisters` form releases the reservation only when its caller holds it.
 
 DEVICE-FAILURE-HOLD: `restartDeviceFail(p)` ends a restart device step without
 success, from `records` (the ready wait), `ready` (the host ID or Report #1),
@@ -972,7 +980,10 @@ Rust.
   the holder's own attach.
   `witnessOwnerEntryEnded` reaches that withdrawal on an end decided before
   its host's designation and written after its takeover's FB. Such an owner
-  serves nothing after that poll (`EndedOwnerServesNothing`). Its later
+  serves and drains nothing after that poll (`EndedOwnerServesNothing`):
+  `drainingOwnerEndedPollWithdraws` reads the end during the owner's drain
+  and withdraws the draining attempt, and `reclaim-poll-spares-draining`,
+  whose verdict spares a draining attempt, breaks it at the poll. Its later
   restart refuses at step 1, since `restartRecords` requires the host's
   newest attach live with its pair recorded, the enrolled own pair of Rust's
   step 2, and its entry stays undropped while it is the owner, until another
@@ -982,9 +993,25 @@ Rust.
   naming an ended key that does not hold (`endedPreempt(k)`), and the preempt
   lands later (`endedPreemptLands(effect)`), however late: it removes the
   key's registrations, or reports success and changes nothing; the next Report
-  is its only receipt (D17). One decided preempt is in flight at a time. That
-  owner drops an ended entry's pair once one of its serving Reports showed the
-  key absent (`dropPair(i)`). The device takes the ended-key preempt only
+  is its only receipt (D17). One decided preempt is in flight at a time.
+  The preempt names another key than the owner's own attach's, as Rust's
+  `EndedPreempt::resolve` refuses the own key: `endedOwnerNamesNoOwnKey`
+  offers an owner serving past its FB under its own ended key, which does
+  not hold, that preempt beside the designation of `h3`, and only the
+  designation is enabled; `reclaim-ended-preempt-own-key` admits the own key
+  and breaks `NoPreemptOfForeignKey`. That
+  owner drops an ended entry's pair once a serving Report of its own tenure
+  showed the key absent with no Register of that key since (`dropPair(i)`).
+  `absenceStaysWithItsTenure` offers `h2`, after its takeover, the drop on
+  `h1`'s Report beside `h2`'s own Report, and only the Report is enabled;
+  `absenceOfOwnReportDrops` drops after it. `registerVoidsAbsence` offers the
+  drop after `h2`'s stale Report #1 registered the key, and only the next
+  Report is enabled. `reclaim-drop-ignores-tenure` and
+  `reclaim-register-keeps-absence` each drop one of those conditions and
+  break `EndOrder`, whose drop evidence reads the absence's tenure and the
+  registrations at the drop. A Register that lands between the Report and
+  the drop leaves, with the drop, the state that the drop and then the
+  Register leave, which the model reaches. The device takes the ended-key preempt only
   while its issuer's key is registered, and a takeover preempt likewise:
   `preemptAfterOwnKeyRemovedRefuses` resumes a paused successor after the
   owner removed its key, and its preempt refuses with no effect, which
@@ -1014,8 +1041,20 @@ Rust.
   retirement when the record shows the owner's own entry ended or gone
   (`pollWithdrawn`), whether or not the listing holds the owner:
   `witnessOwnerEntryEnded` withdraws on a listing that holds the owner and
-  the instances of the two other retained entries. It keeps serving on a
-  listing that holds the owner. It ends with no verdict on a listing that
+  the instances of the two other retained entries. That verdict and the
+  retiring one withdraw every attempt of the owner at the record's
+  generation that has not ended, a takeover or restart between its request
+  and its FB included: `missingOwnerPollWithdraws` asserts the withdrawal of
+  the bumped takeover whose own entry the poll read ended, and
+  `foreignPollWithdrawsBumpedTakeover` that of a bumped takeover on a
+  retiring listing. That run checks the loss properties and its end alone,
+  since `InterruptedTakeoverRetainsVolume` reads every retirement after a
+  committed takeover as an unrecorded holder's. It keeps serving on a
+  listing that holds the owner, and a keep verdict on a record that shows
+  the tenure's own entry ended breaks `EndedOwnerKeepsNothing`:
+  `reclaim-poll-judges-newest-attach`, whose poll judges the host's newest
+  entry, keeps the stale CAS's tenure of `staleCasAfterReattach` serving on
+  `h2`'s reattach. It ends with no verdict on a listing that
   lacks the owner (`pollUnobserved`), as Rust's missing attachment refuses
   without retiring. The schedule reaches no such verdict: the listing drops
   a host only at the detach of its ended entry, so a poll whose listing
@@ -1032,7 +1071,7 @@ Rust.
   like a recorded pair as the holder, since the record keeps its entry after
   the pair drops, and any other key, which retires. Report #1 of a restart
   reads the holder the same way. A serving Report records each ended entry
-  whose key it shows absent.
+  whose key it shows absent, under its tenure, until a Register of that key.
 
 `reclaimStep` holds the record-named owner's restart with its lineage arm and
 no mid-tenure event, status deposition, foreign attach, flip, fresh activation
@@ -1074,9 +1113,10 @@ a rule the parent specification does not state. `rc.retiredOn`, `rc.grants`, `rc
 | `EndedAttachNeverRetires` | Every attachment a retiring poll found outside its admitted set, and every holder or registrant a retiring Report found outside its recorded pairs and ended keys, is `UNRECORDED`: no retirement follows from a listed attachment of a retained entry, a registrant with a recorded pair or a registrant under an ended key, holding or not. The active volume is retired exactly when such a check found one: a check that finds one retires in its step, and none retires with nothing found; `reclaim-poll-outside-unobserved`, whose poll ends with no verdict on a foreign attachment, and `reclaim-report-retires-kept`, whose Report retires while its own pair holds, break that clause. No root search retires the volume, since the reclaim scheduler holds no foreign attach: the roots check that nothing in them retires, and the recipes reach the retiring arms. `reclaim-report-ignores-recorded-pair`, whose Report reads a registrant with a recorded pair as foreign, breaks it when a paused successor registers under its live attach; `reclaim-judges-ignore-ended-key` breaks it at the Report that judges `lateRegisterAfterDrop`'s late registrant; `reclaim-remove-while-listed` marks an entry gone while it is listed and breaks it at the next poll. `reclaim-report-retires-dropped-key-holder` and `reclaim-restart-retires-dropped-key-holder`, whose serving Report and restart Report #1 read a holder as recorded by its pair alone, break it on `droppedKeyHolderReportHolds` and `droppedKeyHolderRestartHolds`, where an ended key whose pair the record dropped holds the reservation. |
 | `EndedGrantsNothing` | No enrollment, takeover CAS or FB belongs to an attach whose entry was ended at the record read it relied on, judged by the entry under the process's key; no enrollment to an attach whose request had not landed (`reclaim-enroll-before-landed`); no takeover CAS to an attach without its enrolled pair; and no designation names a host whose newest attach was ended (`reclaim-designation-names-ended`) or unenrolled (`reclaim-designation-names-unenrolled`) when it was written. A takeover's Register relies on its CAS's read. `reclaim-enroll-admits-ended` enrolls the ended entry of `failedAttachLandsLate` and breaks it; `reclaim-ended-attach-takes-over` lets a named standby with an ended entry submit its CAS and breaks it on `designationRacesEnd`; `reclaim-reread-judges-newest-attach`, whose Reports judge the host's newest attach, gives `staleCasAfterReattach`'s stale CAS an FB under a gone attach's key; `reclaim-report2-skips-reread`, whose Report #2 does not reread the entry, grants the FB of `endLandsBeforeReport2Refuses`, where the end lands between the takeover's preempt and Report #2. Report #1's reread guards the preempt, which the property does not record: `designationRacesEndAfterCas-skips-reread` drops it, and that run's end, the ended standby refused with no preempt, is unreached. |
 | `EndedPreemptSparesLiveAttach` | No ended-key preempt, however late it lands, removes a live entry's registration or moves the reservation. `reclaim-key-reused-across-attaches`, whose new entry of a host reuses its earlier key, breaks it on `pausedOwnerEndedPreemptAfterReattach` with the preempt landing after the reattached host registered and before its takeover preempt. The clause that the reservation stays has one control, `reclaim-ended-preempt-moves-holder`, which replaces two texts: the owner names the holder's key, and the device takes the preempt from an unregistered issuer. Either replacement alone moves nothing in this schedule. The roots reach no landing that moves the reservation; `witnessEndedPreemptMovesHolder` reaches one with four takeover processes, one more than the roots' three, each of which commits its takeover, so that clause is established within the roots' bound alone. |
-| `EndedOwnerServesNothing` | No attempt serves a tenure after a poll of that tenure read its own entry ended or gone: `pollEntries`, on a listing with no outside instance, withdraws every active or sent attempt of the owner at the record's generation with no retirement when the record shows the entry under the key of the owner's tenure ended or gone (`pollWithdrawn`). `rc.endedPolls` records each such tenure from the record read alone. `witnessOwnerEntryEnded` reaches the withdrawal, and `reclaim-poll-serves-ended-owner`, whose poll keeps serving on that record, breaks it at the poll. |
+| `EndedOwnerServesNothing` | No attempt serves or drains a tenure after a poll of that tenure read its own entry ended or gone: `pollEntries`, on a listing with no outside instance, withdraws every attempt of the owner at the record's generation that has not ended (`UNENDED`) with no retirement when the record shows the entry under the key of the owner's tenure ended or gone (`pollWithdrawn`). `rc.endedPolls` records each such tenure from the record read alone. `witnessOwnerEntryEnded` reaches the withdrawal, and `reclaim-poll-serves-ended-owner`, whose poll keeps serving on that record, breaks it at the poll. |
+| `EndedOwnerKeepsNothing` | No poll keeps serving the tenure whose own entry its record read found ended or gone: the keep verdict and `rc.endedPolls` judge the same read. `reclaim-poll-judges-newest-attach`, whose poll judges the host's newest entry in place of the one under the tenure's key, keeps the tenure of `staleCasAfterReattach`'s stale CAS serving on `h2`'s reattach and breaks it; `EndedOwnerServesNothing` holds there, since that tenure's process refused at Report #1. |
 | `AttachAfterGone` | No host holds two retained entries. |
-| `EndOrder` | Every pair drop is the record-named owner's while it serves past its FB and follows the end mark and a recorded absence, so an end write drops no pair; every recorded absence is of an ended entry whose key a serving owner's Report, on which its own pair held, did not list (`rc.unshown` holds any other); and every detach request names an ended entry whose pair the record no longer holds. `reclaim-drop-without-report`, `reclaim-drop-not-serving`, whose drop follows a takeover CAS that deposed the reporting owner, and `reclaim-end-drops-pair`, whose end write drops the pair, break the first clause; `reclaim-report-absent-lists-key`, whose Report records a listed key absent, and `reclaim-hold-report-records-absence`, whose Report records an absence while another host's pair holds, break the second; `reclaim-detach-before-drop` and `reclaim-detach-before-end`, which detaches a recorded, live entry, break the third. |
+| `EndOrder` | Every pair drop is the record-named owner's while it serves past its FB and follows the end mark and an absence a Report of its tenure recorded, with the key unregistered at the drop, so an end write drops no pair; every recorded absence is of an ended entry whose key a serving owner's Report, on which its own pair held, did not list (`rc.unshown` holds any other); and every detach request names an ended entry whose pair the record no longer holds. `reclaim-drop-without-report`, `reclaim-drop-not-serving`, whose drop follows the reporting owner's drain, `reclaim-drop-ignores-tenure`, whose drop reads another tenure's absence, `reclaim-register-keeps-absence`, whose drop follows a Register of the key, and `reclaim-end-drops-pair`, whose end write drops the pair, break the first clause; `reclaim-report-absent-lists-key`, whose Report records a listed key absent, and `reclaim-hold-report-records-absence`, whose Report records an absence while another host's pair holds, break the second; `reclaim-detach-before-drop` and `reclaim-detach-before-end`, which detaches a recorded, live entry, break the third. |
 | `EndedHoldsNoRole` | Every end was decided on a shard read that named the entry's host neither owner nor standby at `E > 0`; the end write lands whatever the record names by then. `reclaim-end-ignores-owner` and `reclaim-end-ignores-standby` break it at the decision. With either clause removed and this property set aside, every root and run keeps its outcome: the takeover's own reads refuse an ended standby, and an end can land on an owner in any case. |
 | `HistoryBound` | At most `MAX_ATTACHED` live and `MAX_EVENTS` retained entries exist; `witnessClosedAtLive` and `witnessClosedAtEvents` reach the refusal at each bound, and `reclaim-attach-past-bound`, which admits an attach at any count, breaks it at the live bound. `reclaim-attach-past-events-bound` drops the retained-entry bound alone and breaks it at five hosts: a host holds at most one retained entry, so with four hosts no schedule holds a fifth. |
 
@@ -1123,7 +1163,7 @@ searches, the searches of `witnessFourthEntry`, `reclaim-no-end` and
 `ownerLostTwiceThenStandbyLost` with its `-reached` companion and its
 `-two-rounds` control, and six for the depth-five chain
 `takeoverChainDepthFive` with its `-reached` companion and its three controls.
-Each of four prefix roots runs `reclaimSafety`, `safety` and the eight reclaim
+Each of four prefix roots runs `reclaimSafety`, `safety` and the nine reclaim
 properties, exhaustively at three and four hosts under `EMAX = 3` and
 `REQUESTS = 4`, so a root's search commits at most two takeovers, its
 prefix's included, and starts at most three takeover processes: `serving` (the initial state,
@@ -1166,7 +1206,8 @@ that takeover and `h1`'s end, 10 turns) and `paused` (after `h2`'s CAS and
   retire under `reclaimSafety`, so the retiring arms of
   `EndedAttachNeverRetires`, `AttachOutsideDesiredStateRetires` and
   `RecordedAttachRetiresNothing` are checked where a retirement happens; no
-  root and no other run retires.
+  root and no other run under `reclaimSafety` retires, and
+  `foreignPollWithdrawsBumpedTakeover` retires under the loss properties.
 - `endLandsBeforeReport2Refuses`: `h3`'s end is decided before its
   designation and lands between its takeover's preempt and Report #2, which
   rereads the entry under `h3`'s key and grants no FB; `h3`'s recorded pair
@@ -1262,7 +1303,25 @@ lineage arm.
 
 `handoffStep` runs from `reclaimInit`, whose owner `h1` serves past its FB at
 `E = 1` with `h2` named standby, and carries a planned transfer (amendment A2,
-D19 to D21). `planDrain` stops the serving owner's admission; `command` admits an active
+D19 to D21). `planDrain` stops the serving owner's admission and leaves its
+loss checks running: the polls, the Report, a deposing status and `observe`
+withdraw a draining attempt as they withdraw an active one, and a withdrawn
+attempt resumes no more. `drainLossRefusesResume` drains `h1` after `h2`'s
+stale preempt deposed it; `h1`'s Report then shows `h2` holding and
+withdraws it, and the resume it offers next is disabled;
+`reclaim-drain-resumes-after-withdraw` lets the withdrawn attempt resume and
+command, and breaks `DetectedLossWithdraws`. Three more runs withdraw a
+draining attempt and disable the resume each offers next:
+`drainingStatusDepositionWithdraws` by a deposing status after an unrecorded
+holder took the reservation, `drainingObserveWithdraws` by an observed page
+fence, both on `h1` at the root, and `drainingPollRetiredWithdraws` by the
+retiring poll of a fresh owner's drain, from `init`.
+`reclaim-status-spares-draining` and `reclaim-observe-spares-draining`, whose
+withdrawal spares a draining attempt, break `DetectedLossWithdraws` at the
+resumed attempt's command, and
+`drainingPollRetiredWithdraws-spares-draining`, whose retiring poll withdraws
+active and sent attempts alone, fails the run's end at the enabled resume.
+`command` admits an active
 attempt alone, so the schedules hold no command action of a draining attempt,
 and the drain's publish and certify are actions of the suffix model, whose
 handoff cut blotter pull request 2019 adds. Before its
