@@ -859,3 +859,26 @@ pub fn defaults(command: &mut Command) {
         });
     }
 }
+
+/// `file_size_limit` starts `command` under a soft `RLIMIT_FSIZE` of `bytes`, the hard limit kept.
+pub fn file_size_limit(command: &mut Command, bytes: u64) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `getrlimit` and
+    // `setrlimit`, each one system call on a live local `rlimit`; the error path reads `errno` alone.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = bytes;
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}

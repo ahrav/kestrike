@@ -1443,3 +1443,45 @@ fn a_helper_that_reads_its_loader_at_its_load_judges_its_reruns() {
     );
     fx.verdict("p-miss", "missed", "each expected profile reached");
 }
+
+/// The length of the padded helper of the file size cases, the longest file their runs write.
+const PADDED: usize = 1 << 20;
+
+/// `judged_under_a_file_size_limit` runs `p-miss` on a head whose helper holds [`PADDED`] bytes, under
+/// a soft file size limit of `more` bytes past that length, and asserts that the setup's question and
+/// both reruns' questions are answered and the plant is judged.
+fn judged_under_a_file_size_limit(more: u64) {
+    let mut fx = Fixture::new();
+    let mut helper = String::from(super::fixture::HELPER);
+    helper.push_str(&"#".repeat(PADDED - helper.len() - 1));
+    helper.push('\n');
+    assert_eq!(helper.len(), PADDED);
+    std::fs::write(fx.repo.join("scripts/reproduce-test.py"), helper).expect("written");
+    fx.commit("a helper of 1 MiB");
+    let limit = PADDED as u64 + more;
+    let (code, err) = fx
+        .spawn_with(&["p-miss"], &[], false, |command| {
+            super::fixture::file_size_limit(command, limit);
+        })
+        .finish();
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("p-miss: proof {'head': 0, 'plant': 1}\n"),
+        "{err}"
+    );
+    fx.verdict("p-miss", "missed", "each expected profile reached");
+}
+
+/// A helper as long as the soft file size limit is asked its questions: the limit judges the helper's
+/// source in a file of its own.
+#[test]
+fn a_helper_as_long_as_the_file_size_limit_is_asked_its_questions() {
+    judged_under_a_file_size_limit(0);
+}
+
+/// A helper 13 bytes below the soft file size limit is asked about a rerun whose last line holds more
+/// than 13 bytes: the limit judges the helper's source and the rerun's line each on its own.
+#[test]
+fn a_helper_and_a_rerun_s_line_that_each_fit_the_file_size_limit_are_judged() {
+    judged_under_a_file_size_limit(13);
+}
