@@ -372,6 +372,17 @@ fn an_exit_file_reads_as_an_integer_or_none() {
         ("+0_42", Some("42")),
         ("x\n", None),
         ("", None),
+        ("\u{660}", Some("0")),
+        ("-\u{663}", Some("-3")),
+        ("\u{10d30}", Some("0")),
+        ("\u{1fbf9}", Some("9")),
+        ("\u{11f50}", None),
+        ("\u{16ac0}", None),
+        ("\u{1e4f0}", None),
+        ("\u{11f54}\u{11f52}", None),
+        ("4\u{11f52}", None),
+        ("\u{11f50}4", None),
+        ("\u{b2}", None),
     ] {
         fs::write(&exit, written).expect("the exit writes");
         assert_eq!(
@@ -380,6 +391,27 @@ fn an_exit_file_reads_as_an_integer_or_none() {
             "{written:?}"
         );
     }
+    // Python 3.9.25's `int` reads 650 code points as one digit, the decimal digits of Unicode 13.0, and
+    // refuses the 110 of the crate's tables that Unicode assigned later.
+    let (mut read, mut refused) = (0, 0);
+    for digit in (0..=0x10_ffff_u32)
+        .filter_map(char::from_u32)
+        .filter(|&c| crate::classes::is_digit(c))
+    {
+        fs::write(&exit, digit.to_string()).expect("the exit writes");
+        match case_exit(&scratch.0, CASE) {
+            Some(code) => {
+                assert_eq!(
+                    Some(code.to_string()),
+                    crate::python::digit_value(digit).map(|value| value.to_string()),
+                    "{digit:?}"
+                );
+                read += 1;
+            }
+            None => refused += 1,
+        }
+    }
+    assert_eq!((read, refused), (650, 110));
 }
 
 #[test]
@@ -554,7 +586,8 @@ RUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n";
 /// the rebuild line names the package and no checkout, the environment file keeps its lines with `=`
 /// and the last of a repeated name, the identity record is checked for the fields the command reads,
 /// the output and check log read with ill-formed bytes replaced and any line end, the checks stand in
-/// their order, and the kill attempt needs both its failure and its kernel.
+/// their order, the kill attempt needs both its failure and its kernel, and an exit written in a digit
+/// that Unicode assigned after 13.0 is no exit code.
 #[test]
 fn a_genmc_verdict_reads_each_lane_file_as_its_rules_read_it() {
     let declared = declaration();
@@ -581,6 +614,7 @@ fn a_genmc_verdict_reads_each_lane_file_as_its_rules_read_it() {
         "no evidence that the kernel rebuilt".to_owned(),
         None,
     );
+    let no_exit = (Verdict::NoVerdict, "no exit code".to_owned(), None);
     let command = |reason: &str| {
         (
             Verdict::NoVerdict,
@@ -621,6 +655,10 @@ not {'CASE': 'join-production', 'RUSTUP_TOOLCHAIN': 'nightly-2026-07-27', 'RUSTC
         ("a kill's count", judge(&Lane::new(&counted, &killing_graph, "42"), kill, &[], &[]),
          (Verdict::Killed, "judge_case accepts the violation declaration".to_owned(), Some(5))),
         ("an exit in Arabic-Indic digits", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{660}"), kill, &[], &[]), survived.clone()),
+        ("an exit in a Kawi digit", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{11f50}"), kill, &[], &[]), no_exit.clone()),
+        ("an exit in a Tangsa digit", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{16ac0}"), kill, &[], &[]), no_exit.clone()),
+        ("an exit in a Nag Mundari digit", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{1e4f0}"), kill, &[], &[]), no_exit.clone()),
+        ("an exit in two Kawi digits", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{11f54}\u{11f52}"), kill, &[], &[]), no_exit.clone()),
     ];
     for (row, found, wanted) in rows {
         assert_eq!(found, wanted, "{row}");

@@ -126,8 +126,9 @@ pub fn loom_result(
     ))
 }
 
-/// The exit the lane recorded for `case` in `genmc-<case>.exit`, read as `int` reads a string, or `None`
-/// for a file that does not read or holds no integer.
+/// The exit the lane recorded for `case` in `genmc-<case>.exit`, read as Python 3.9's `int` reads a
+/// string, or `None` for a file that does not read or holds no integer. The digits are the decimal
+/// digits of Unicode 13.0, so a digit assigned later makes the text no integer.
 pub fn case_exit(evidence: &Path, case: &str) -> Option<Integer> {
     let text = read_text(&evidence.join(format!("genmc-{case}.exit"))).ok()?;
     let digits = ascii_digits(&text);

@@ -516,12 +516,37 @@ pub(crate) fn digit_value(c: char) -> Option<u32> {
     Some(before % 10)
 }
 
-/// `text` with each non-ASCII decimal digit (category `Nd`) written as the ASCII digit of its value, the
-/// form in which Python's `int` reads a string's digits.
+/// The decimal digits (category `Nd`) that Unicode assigned after 13.0, the version of Python 3.9's
+/// tables, which the crate's Unicode 16.0 tables hold among their digits.
+const LATER_DIGITS: [(u32, u32); 10] = [
+    (0x10d40, 0x10d49),
+    (0x116d0, 0x116e3),
+    (0x11bf0, 0x11bf9),
+    (0x11f50, 0x11f59),
+    (0x16130, 0x16139),
+    (0x16ac0, 0x16ac9),
+    (0x16d70, 0x16d79),
+    (0x1ccf0, 0x1ccf9),
+    (0x1e4f0, 0x1e4f9),
+    (0x1e5f1, 0x1e5fa),
+];
+
+/// Whether `code` is one of [`LATER_DIGITS`], a decimal digit Python 3.9 reads as no digit.
+pub(crate) fn is_later_digit(code: u32) -> bool {
+    LATER_DIGITS
+        .iter()
+        .any(|&(low, high)| (low..=high).contains(&code))
+}
+
+/// `text` with each non-ASCII decimal digit of Unicode 13.0 written as the ASCII digit of its value, the
+/// form in which Python 3.9's `int` reads a string's digits. A digit of [`LATER_DIGITS`] stays as it
+/// is, so [`int`] refuses the text that holds it.
 pub fn ascii_digits(text: &str) -> String {
     text.chars()
         .map(|c| match digit_value(c) {
-            Some(value) if !c.is_ascii() => char::from_digit(value, 10).unwrap_or(c),
+            Some(value) if !c.is_ascii() && !is_later_digit(u32::from(c)) => {
+                char::from_digit(value, 10).unwrap_or(c)
+            }
             _ => c,
         })
         .collect()
