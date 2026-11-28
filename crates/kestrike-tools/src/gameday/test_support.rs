@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::constants::{COLLECTED, FILE_LIMIT};
-use super::{Evidence, FleetBounds, Refusal, load_evidence};
-use crate::json::{Object, Value, line, parse_strict};
+use super::{Evidence, FleetBounds, Refusal, load_evidence, parsed};
+use crate::json::{Object, Value, line, parse_strict, parse_unique};
 use crate::python::hexdigest;
 use crate::text::Text;
 
@@ -38,52 +38,62 @@ pub(crate) fn object(value: &Value) -> &Object {
 /// `patched` is `value` with each `(path, new)` applied in turn: the member or item at the `/`-separated
 /// path takes the JSON value `new`, or is removed when `new` is `None`.
 pub(crate) fn patched(value: &Value, patches: &[(&str, Option<&str>)]) -> Value {
+    patched_by(value, patches, &['/'], self::value)
+}
+
+fn patched_by(
+    value: &Value,
+    patches: &[(&str, Option<&str>)],
+    separators: &[char],
+    decode: fn(&str) -> Value,
+) -> Value {
     let mut value = value.clone();
     for &(path, new) in patches {
-        let mut steps: Vec<&str> = path.split('/').collect();
+        let mut steps: Vec<&str> = path.split(separators).collect();
         let last = steps.pop().expect("a path has a step");
-        let mut at = &mut value;
-        for step in steps {
-            at = match at {
-                Value::Object(object) => object.get_mut(step).expect("the path exists"),
-                Value::Array(items) => &mut items[step.parse::<usize>().expect("an index")],
-                _ => panic!("{path} passes through a container"),
-            };
-        }
-        match (at, new) {
-            (Value::Object(object), Some(new)) => object.insert(Text::from(last), self::value(new)),
-            (Value::Object(object), None) => {
-                object.remove(last).expect("the member exists");
-            }
-            (Value::Array(items), Some(new)) => {
-                items[last.parse::<usize>().expect("an index")] = self::value(new)
-            }
-            (Value::Array(items), None) => {
-                items.remove(last.parse::<usize>().expect("an index"));
-            }
-            _ => panic!("{path} ends in a container"),
-        }
+        let at = steps.into_iter().fold(&mut value, step);
+        place(at, last, new.map(decode), true);
     }
     value
 }
 
-/// Both `:` and `/` separate steps in `patches` paths.
+/// `Edit::Set` requires an existing object member; `patched_by` can create one.
+fn place(parent: &mut Value, last: &str, new: Option<Value>, add: bool) {
+    match (parent, new) {
+        (Value::Object(object), Some(new)) => {
+            assert!(add || object.get(last).is_some(), "{last} names a member");
+            object.insert(Text::from(last), new);
+        }
+        (Value::Object(object), None) => {
+            object.remove(last).expect("the member exists");
+        }
+        (Value::Array(items), Some(new)) => items[index(last)] = new,
+        (Value::Array(items), None) => {
+            items.remove(index(last));
+        }
+        (other, _) => panic!("{last} ends in no container: {other:?}"),
+    }
+}
+
+fn unique(text: &str) -> Value {
+    parse_unique(text).unwrap_or_else(|error| panic!("{text}: {error:?}"))
+}
+
+/// The catalog's `budgets` object with each [`BUDGETS`](super::BUDGETS) value set to null, then each
+/// patch applied in order. Both `:` and `/` separate path steps. [`parse_unique`] parses the catalog and
+/// each replacement value.
 pub(crate) fn budgets(patches: &[(&str, Option<&str>)]) -> Object {
     let path = tree().join("verification/readiness/gamedays.json");
     let text = std::fs::read_to_string(path).expect("the catalog reads");
-    let budgets = object(&value(&text))
+    let mut budgets = object(&unique(&text))
         .get("budgets")
         .expect("the catalog holds budgets")
         .clone();
-    let paths: Vec<(String, Option<&str>)> = patches
-        .iter()
-        .map(|(path, new)| (path.replace(':', "/"), *new))
-        .collect();
-    let paths: Vec<(&str, Option<&str>)> = paths
-        .iter()
-        .map(|(path, new)| (path.as_str(), *new))
-        .collect();
-    object(&patched(&budgets, &paths)).clone()
+    for name in super::BUDGETS {
+        let at = step(&mut budgets, name);
+        place(at, "value", Some(Value::Null), false);
+    }
+    object(&patched_by(&budgets, patches, &[':', '/'], unique)).clone()
 }
 
 /// `f` run on a thread of its own, whose result must come within ten seconds.
@@ -132,16 +142,6 @@ fn walk<'v>(value: &'v mut Value, path: &str) -> &'v mut Value {
         .fold(value, |value, key| step(value, key))
 }
 
-fn decoded(rel: &str, data: &[u8]) -> Value {
-    let text = std::str::from_utf8(data).expect("the fixture is UTF-8");
-    if !rel.ends_with(".jsonl") {
-        return value(text);
-    }
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    assert_eq!(lines.pop(), Some(""), "{rel} ends in a newline");
-    Value::Array(lines.into_iter().map(value).collect())
-}
-
 fn encoded(rel: &str, file: &Value) -> Vec<u8> {
     let rows = match file {
         Value::Array(rows) if rel.ends_with(".jsonl") => rows.iter().collect(),
@@ -181,7 +181,8 @@ impl Fixture {
                     format!("{dir}/{name}")
                 };
                 let data = std::fs::read(entry.path()).expect("the fixture reads");
-                let file = decoded(&rel, &data);
+                let file = parsed(&data, &Text::from(rel.as_str()))
+                    .unwrap_or_else(|refusal| panic!("the held fixture parses: {refusal}"));
                 held.insert(rel, (data, file));
             }
         }
@@ -224,20 +225,7 @@ impl Fixture {
                 };
                 let (parent, last) = path.rsplit_once(':').unwrap_or(("", path));
                 let parent = walk(self.files.get_mut(rel).expect("the file stands"), parent);
-                match (parent, new) {
-                    (Value::Object(object), Some(new)) => {
-                        assert!(object.get(last).is_some(), "{path} names a member of {rel}");
-                        object.insert(last, new);
-                    }
-                    (Value::Object(object), None) => {
-                        object.remove(last).expect("the member exists");
-                    }
-                    (Value::Array(items), Some(new)) => items[index(last)] = new,
-                    (Value::Array(items), None) => {
-                        items.remove(index(last));
-                    }
-                    _ => panic!("{path} ends in no container"),
-                }
+                place(parent, last, new, false);
             }
             Edit::Insert(rel, path, at, new) => {
                 match walk(self.files.get_mut(rel).expect("the file stands"), path) {
@@ -259,20 +247,24 @@ impl Fixture {
     /// `bytes` returns encoded files after refreshing, in order, each derived value that `self.keep`
     /// leaves out: the package digest in `injection/roles.json`; the line count of each span in
     /// `coverage.json`, with a span from 0 to the run window's end added for a collected file that lacks
-    /// one and the span of an absent file dropped; and the digests in `injection/collected.json`.
+    /// one and the span of an absent file dropped; and the digests in `injection/collected.json`. A refresh
+    /// runs only where the files it reads and writes stand, so the loader reports a removed one.
     pub(crate) fn bytes(&self) -> BTreeMap<Text, Vec<u8>> {
         let mut files = self.files.clone();
-        let package = self.encoded("package.json", &files["package.json"]);
-        if !self.keep.contains(&Stale::Digest) {
+        let stands = |files: &BTreeMap<String, Value>, rels: &[&str]| {
+            rels.iter().all(|rel| files.contains_key(*rel))
+        };
+        let roles = "injection/roles.json";
+        if !self.keep.contains(&Stale::Digest) && stands(&files, &["package.json", roles]) {
+            let package = self.encoded("package.json", &files["package.json"]);
             let digest = Value::String(Text::from(hexdigest(&package)));
-            let roles = files
-                .get_mut("injection/roles.json")
-                .expect("the roles stand");
-            if let Value::Object(roles) = roles {
+            if let Some(Value::Object(roles)) = files.get_mut(roles) {
                 roles.insert("package_sha256", digest);
             }
         }
-        if !self.keep.contains(&Stale::Coverage) {
+        if !self.keep.contains(&Stale::Coverage)
+            && stands(&files, &["package.json", "coverage.json"])
+        {
             let counts: BTreeMap<&str, usize> = files
                 .iter()
                 .filter(|(rel, _)| rel.starts_with("records/") || COLLECTED.contains(&rel.as_str()))
@@ -314,7 +306,7 @@ impl Fixture {
             .map(|(rel, file)| (rel.clone(), self.encoded(rel, file)))
             .collect();
         let seal = "injection/collected.json";
-        if !self.keep.contains(&Stale::Seal) {
+        if !self.keep.contains(&Stale::Seal) && files.contains_key(seal) {
             let mut digests = Object::new();
             for (rel, data) in out
                 .iter()

@@ -15,7 +15,8 @@ use super::package::{number, shards};
 use super::reach::roles_reach;
 use super::refusal::{Refusal, need, said};
 use super::schema::{
-    Names, Scalar, checked_field, checked_list, checked_member, checked_object, checked_text, sorted,
+    Names, Scalar, checked_field, checked_list, checked_member, checked_object, checked_text,
+    sorted,
 };
 use crate::decimal::Decimal;
 use crate::json::{Object, Value};
@@ -138,7 +139,10 @@ pub fn observed(evidence: &Evidence) -> Observed<'_> {
 }
 
 fn members(value: &Value) -> BTreeMap<&Text, &Value> {
-    checked_object(value).iter().map(|(key, item)| (key, item)).collect()
+    checked_object(value)
+        .iter()
+        .map(|(key, item)| (key, item))
+        .collect()
 }
 
 /// # Panics
@@ -210,9 +214,8 @@ pub fn bounds(budgets: &Object, p: &Object) -> Result<Vec<(&'static str, Budget)
             Some(Value::Object(entry)) => entry.get("value"),
             _ => None,
         };
-        let value = value.filter(|value| {
-            **value == Value::Null || Scalar::Positive.holds(value, &Names::new())
-        });
+        let value = value
+            .filter(|value| **value == Value::Null || Scalar::Positive.holds(value, &Names::new()));
         let value = value.ok_or_else(|| {
             Refusal::new(said!(
                 "the catalog holds no budget ",

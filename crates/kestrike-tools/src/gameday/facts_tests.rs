@@ -1,5 +1,7 @@
 //! Each `Case::said` expression refers to the result of [`reading`] on the edited fixture and pairs it with
-//! the expected value in Python `repr` format.
+//! the value the script gives: Python's `repr` of the value; the text itself for a `shown(...)`
+//! expression; the refusal's sentence, or `<no refusal>`, for `refusal`; and `<refused: ...>` for any
+//! other expression on a refused copy.
 
 use super::{BUDGETS, Reading, found_or_held, in_run, inside, placed, reading};
 use crate::gameday::constants::WRITTEN_CLAUSES;
@@ -278,6 +280,130 @@ fn the_history_of_a_shard_is_its_entry_and_none_for_another_name() {
 }
 
 #[test]
+fn the_takeover_write_of_an_owned_shard_is_its_entry_and_none_for_another() {
+    let evidence = Fixture::held().load().expect("the held fixture loads");
+    let read = reading(&evidence, &budgets(&[])).expect("the held fixture reads");
+    let facts = read.facts();
+    assert_eq!(facts.writes().len(), 3);
+    for (shard, rows) in facts.writes() {
+        assert_eq!(facts.write(shard), Some(rows.as_slice()), "{shard}");
+    }
+    let s1 = facts.write(&Text::from("s1")).expect("the target owned s1");
+    assert_eq!(object(&s1[0]).get("time"), Some(&value("125")));
+    assert_eq!(
+        facts.write(&Text::from("s4")),
+        None,
+        "s4 the target stood by for"
+    );
+    assert_eq!(facts.write(&Text::from("s9")), None);
+    let one = r#"[{"time": 50, "owner": "h1", "standby": "h2", "generation": 9, "volume": "vol-s3", "attempts": 1}]"#;
+    let evidence = Fixture::with(&[Edit::Set("records/s3.jsonl", "", one)])
+        .load()
+        .expect("the copy loads");
+    let read = reading(&evidence, &budgets(&[])).expect("the copy reads");
+    let empty: &[Value] = &[];
+    assert_eq!(read.facts().write(&Text::from("s3")), Some(empty));
+}
+
+#[test]
+fn a_budget_with_no_value_bounds_nothing() {
+    let working = Edit::Set("package.json", "working_budgets", r#"{"origin-load": 1}"#);
+    let evidence = Fixture::with(&[working]).load().expect("the copy loads");
+    let read = reading(&evidence, &budgets(&[])).expect("the copy reads");
+    assert_eq!(read.facts().bound("re-enrollment-drain"), None);
+    assert_eq!(read.facts().bound("origin-load"), Some(&value("1")));
+}
+
+#[test]
+#[should_panic(expected = "origin_load is a budget of BUDGETS")]
+fn a_bound_of_a_name_outside_the_budgets_panics() {
+    let evidence = Fixture::held().load().expect("the held fixture loads");
+    let read = reading(&evidence, &budgets(&[])).expect("the held fixture reads");
+    let _ = read.facts().bound("origin_load");
+}
+
+#[test]
+fn the_undecided_keys_are_those_the_never_sentences_name_undecided() {
+    let undecided = |edits: &[Edit]| -> Vec<Text> {
+        let evidence = Fixture::with(edits).load().expect("the copy loads");
+        let read = reading(&evidence, &budgets(&[])).expect("the copy reads");
+        read.facts().undecided().iter().cloned().collect()
+    };
+    let edits = [
+        Edit::Set("package.json", "clock_error_seconds", "15"),
+        Edit::Remove("witness.jsonl", "3"),
+        Edit::Insert(
+            "witness.jsonl",
+            "",
+            1,
+            r#"{"key": "img/k1", "host": "h2", "time": 120, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#,
+        ),
+    ];
+    assert_eq!(undecided(&edits), vec![Text::from("img/k1")]);
+    assert_eq!(undecided(&edits[..2]), Vec::<Text>::new());
+}
+
+#[test]
+fn placed_reads_the_first_reference_only_after_no_finding_on_the_last() {
+    let calls = |edits: &[Edit]| -> Vec<Option<Value>> {
+        let evidence = Fixture::with(edits).load().expect("the copy loads");
+        let read = reading(&evidence, &budgets(&[])).expect("the copy reads");
+        let mut calls = Vec::new();
+        placed(read.facts(), |shard, base, later| {
+            if *shard == "s1" {
+                calls.push(object(base).get("time").cloned());
+            }
+            generation(shard, base, later)
+        });
+        calls
+    };
+    let error = Edit::Set("package.json", "clock_error_seconds", "15");
+    let roles = Edit::Set("injection/roles.json", "time", "115");
+    let last = Edit::Set("records/s1.jsonl", "2:generation", "8");
+    let middle = Edit::Set("records/s1.jsonl", "1:generation", "8");
+    let at = |t: &str| Some(value(t));
+    assert_eq!(calls(&[error, roles, last]), vec![at("125")]);
+    assert_eq!(
+        calls(&[error, roles, middle, last]),
+        vec![at("125"), at("50")]
+    );
+}
+
+#[test]
+fn the_editor_leaves_a_removed_file_for_the_loader_to_refuse() {
+    for rel in [
+        "package.json",
+        "injection/roles.json",
+        "coverage.json",
+        "injection/collected.json",
+    ] {
+        let refused = Fixture::with(&[Edit::Remove(rel, "")]).load();
+        let refused = refused.expect_err("the copy is refused").to_string();
+        assert_eq!(refused, format!("{rel} is missing"), "{rel}");
+    }
+}
+
+#[test]
+fn the_editor_adds_a_span_for_a_collected_file_that_lacks_one() {
+    let removed = Edit::Remove("coverage.json", "witness.jsonl");
+    let bytes = Fixture::with(&[removed]).bytes();
+    let coverage = value(std::str::from_utf8(&bytes[&Text::from("coverage.json")]).expect("UTF-8"));
+    assert_eq!(
+        object(&coverage).get("witness.jsonl"),
+        Some(&value(r#"{"from": 0, "to": 400, "lines": 5}"#))
+    );
+    assert!(
+        Fixture::with(&[removed]).load().is_ok(),
+        "the fresh copy loads"
+    );
+    let kept = Fixture::with(&[removed, Edit::Keep(Stale::Coverage)]).bytes();
+    let coverage = value(std::str::from_utf8(&kept[&Text::from("coverage.json")]).expect("UTF-8"));
+    assert_eq!(object(&coverage).get("witness.jsonl"), None);
+    let stale = Fixture::with(&[removed, Edit::Keep(Stale::Coverage)]).load();
+    assert!(stale.is_err(), "the stale copy is refused");
+}
+
+#[test]
 fn the_budgets_are_the_bounds_of_the_hypothesis_clauses() {
     let bounds: Vec<&str> = WRITTEN_CLAUSES
         .iter()
@@ -521,6 +647,25 @@ const CUT: &[Case] = &[
         ],
     },
     Case {
+        label: r#"short spans stand in the order of coverage.json"#,
+        edits: &[Edit::Set(r#"coverage.json"#, r#"witness.jsonl:to"#, r#"350"#), Edit::Set(r#"coverage.json"#, r#"origin.jsonl:to"#, r#"360"#)],
+        budgets: &[],
+        said: &[
+            (r#"seen["short"]"#, r#"{'witness.jsonl': 350, 'origin.jsonl': 360}"#),
+        ],
+    },
+    Case {
+        label: r#"an end of observation that is the shortest form of no double"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"0.09999999999999999"#), Edit::Set(r#"injection/restoration.json"#, r#"time"#, r#"390.1"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 5, r#"{"key": "img/k3", "host": "h2", "time": 390, "outcome": "miss", "sha256": null}"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 6, r#"{"key": "img/k3", "host": "h2", "time": 390.00000000000006, "outcome": "miss", "sha256": null}"#), Edit::Insert(r#"activations.jsonl"#, r#"3:activations"#, 0, r#"{"shard": "s5", "generation": 5, "attempt": 2, "time": 390}"#), Edit::Insert(r#"activations.jsonl"#, r#"3:activations"#, 1, r#"{"shard": "s5", "generation": 5, "attempt": 2, "time": 390.00000000000006}"#), Edit::Set(r#"coverage.json"#, r#"witness.jsonl:to"#, r#"390"#)],
+        budgets: &[],
+        said: &[
+            (r#"seen["restored"]"#, r#"True"#),
+            (r#"seen["short"]"#, r#"{'witness.jsonl': 390}"#),
+            (r#"seen["witness.jsonl"]"#, r#"[{'key': 'img/k2', 'host': 'h1', 'time': 115, 'outcome': 'error', 'sha256': None}, {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}, {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}, {'key': 'img/k1', 'host': 'h2', 'time': 300, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k3', 'host': 'h2', 'time': 390, 'outcome': 'miss', 'sha256': None}]"#),
+            (r#"seen["activations.jsonl"]"#, r#"[{'host': 'h1', 'activations': [{'shard': 's1', 'generation': 7, 'attempt': 2, 'time': 10}, {'shard': 's2', 'generation': 4, 'attempt': 4, 'time': 11}, {'shard': 's3', 'generation': 9, 'attempt': 2, 'time': 12}]}, {'host': 'h2', 'activations': [{'shard': 's4', 'generation': 3, 'attempt': 2, 'time': 5}, {'shard': 's1', 'generation': 7, 'attempt': 4, 'time': 125}, {'shard': 's3', 'generation': 9, 'attempt': 4, 'time': 128}]}, {'host': 'h3', 'activations': [{'shard': 's5', 'generation': 5, 'attempt': 2, 'time': 6}, {'shard': 's2', 'generation': 4, 'attempt': 6, 'time': 130}]}, {'host': 'h4', 'activations': [{'shard': 's5', 'generation': 5, 'attempt': 2, 'time': 390}]}]"#),
+        ],
+    },
+    Case {
         label: r#"an observation outside the package's world"#,
         edits: &[Edit::Set(r#"package.json"#, r#"kind"#, r#""simulation""#), Edit::Set(r#"package.json"#, r#"outside"#, r#"{"origin": "the simulated world runs no origin"}"#), Edit::Remove(r#"origin.jsonl"#, r#""#)],
         budgets: &[],
@@ -590,11 +735,35 @@ const REFERENCE: &[Case] = &[
     },
     Case {
         label: r#"versions within the clock error of a roles read before the stop"#,
-        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"15"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 0, r#"{"key": "img/k3", "host": "h2", "time": 100, "outcome": "miss", "sha256": null}"#)],
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"15"#), Edit::Insert(r#"records/s4.jsonl"#, r#""#, 1, r#"{"time": 100, "owner": "h2", "standby": "h1", "generation": 3, "volume": "vol-s4", "attempts": 1}"#)],
+        budgets: &[],
+        said: &[
+            (r#"facts["history"]"#, r#"{'s1': ([{'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}], [{'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, {'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}]), 's2': ([{'owner': 'h1', 'standby': 'h3', 'generation': 4, 'volume': 'vol-s2', 'attempts': 2}], [{'time': 130, 'owner': 'h3', 'standby': None, 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}, {'time': 160, 'owner': 'h3', 'standby': 'h4', 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}]), 's3': ([{'owner': 'h1', 'standby': 'h2', 'generation': 9, 'volume': 'vol-s3', 'attempts': 1}], [{'time': 128, 'owner': 'h2', 'standby': None, 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}, {'time': 170, 'owner': 'h2', 'standby': 'h3', 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}]), 's4': ([{'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}], [{'time': 100, 'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}, {'time': 180, 'owner': 'h2', 'standby': 'h3', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}]), 's5': ([{'owner': 'h3', 'standby': 'h4', 'generation': 5, 'volume': 'vol-s5', 'attempts': 1}], [])}"#),
+            (r#"[facts["after_ref"](t) for t in [89, 90, 105, 120, 120.5, 121]]"#, r#"[False, None, None, None, True, True]"#),
+        ],
+    },
+    Case {
+        label: r#"two versions surely before the stop, under a roles read after it"#,
+        edits: &[Edit::Set(r#"injection/roles.json"#, r#"time"#, r#"115"#), Edit::Insert(r#"records/s4.jsonl"#, r#""#, 0, r#"{"time": 20, "owner": "h2", "standby": "h1", "generation": 3, "volume": "vol-s4", "attempts": 1}"#)],
+        budgets: &[],
+        said: &[
+            (r#"facts["history"]"#, r#"{'s1': ([{'time': 50, 'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}], [{'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, {'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}]), 's2': ([{'time': 50, 'owner': 'h1', 'standby': 'h3', 'generation': 4, 'volume': 'vol-s2', 'attempts': 2}], [{'time': 130, 'owner': 'h3', 'standby': None, 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}, {'time': 160, 'owner': 'h3', 'standby': 'h4', 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}]), 's3': ([{'time': 50, 'owner': 'h1', 'standby': 'h2', 'generation': 9, 'volume': 'vol-s3', 'attempts': 1}], [{'time': 128, 'owner': 'h2', 'standby': None, 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}, {'time': 170, 'owner': 'h2', 'standby': 'h3', 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}]), 's4': ([{'time': 50, 'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}], [{'time': 180, 'owner': 'h2', 'standby': 'h3', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}]), 's5': ([{'time': 50, 'owner': 'h3', 'standby': 'h4', 'generation': 5, 'volume': 'vol-s5', 'attempts': 1}], [])}"#),
+        ],
+    },
+    Case {
+        label: r#"a version before the anchor, under a roles read before the stop"#,
+        edits: &[Edit::Insert(r#"records/s4.jsonl"#, r#""#, 0, r#"{"time": 20, "owner": "h2", "standby": "h1", "generation": 3, "volume": "vol-s4", "attempts": 1}"#)],
         budgets: &[],
         said: &[
             (r#"facts["history"]"#, r#"{'s1': ([{'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}], [{'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, {'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}]), 's2': ([{'owner': 'h1', 'standby': 'h3', 'generation': 4, 'volume': 'vol-s2', 'attempts': 2}], [{'time': 130, 'owner': 'h3', 'standby': None, 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}, {'time': 160, 'owner': 'h3', 'standby': 'h4', 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}]), 's3': ([{'owner': 'h1', 'standby': 'h2', 'generation': 9, 'volume': 'vol-s3', 'attempts': 1}], [{'time': 128, 'owner': 'h2', 'standby': None, 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}, {'time': 170, 'owner': 'h2', 'standby': 'h3', 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}]), 's4': ([{'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}], [{'time': 180, 'owner': 'h2', 'standby': 'h3', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}]), 's5': ([{'owner': 'h3', 'standby': 'h4', 'generation': 5, 'volume': 'vol-s5', 'attempts': 1}], [])}"#),
-            (r#"[facts["after_ref"](t) for t in [89, 90, 105, 120, 120.5, 121]]"#, r#"[False, None, None, None, True, True]"#),
+        ],
+    },
+    Case {
+        label: r#"no version surely before the stop, versions within its clock error and one surely after it"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"15"#), Edit::Set(r#"injection/roles.json"#, r#"time"#, r#"115"#), Edit::Set(r#"records/s1.jsonl"#, r#"0:time"#, r#"100"#)],
+        budgets: &[],
+        said: &[
+            (r#"facts["history"]"#, r#"{'s1': ([{'time': 100, 'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}, {'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}], [{'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}]), 's2': ([{'time': 50, 'owner': 'h1', 'standby': 'h3', 'generation': 4, 'volume': 'vol-s2', 'attempts': 2}], [{'time': 130, 'owner': 'h3', 'standby': None, 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}, {'time': 160, 'owner': 'h3', 'standby': 'h4', 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}]), 's3': ([{'time': 50, 'owner': 'h1', 'standby': 'h2', 'generation': 9, 'volume': 'vol-s3', 'attempts': 1}], [{'time': 128, 'owner': 'h2', 'standby': None, 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}, {'time': 170, 'owner': 'h2', 'standby': 'h3', 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}]), 's4': ([{'time': 50, 'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}], [{'time': 180, 'owner': 'h2', 'standby': 'h3', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}]), 's5': ([{'time': 50, 'owner': 'h3', 'standby': 'h4', 'generation': 5, 'volume': 'vol-s5', 'attempts': 1}], [])}"#),
         ],
     },
     Case {
@@ -640,6 +809,19 @@ const REFERENCE: &[Case] = &[
             (r#"seen["short"]"#, r#"{}"#),
             (r#"seen["records/s1.jsonl"]"#, r#"[{'time': 50, 'owner': 'h1', 'standby': 'h3', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}]"#),
             (r#"facts["history"]"#, r#"{'s1': ([{'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}], []), 's2': ([{'owner': 'h1', 'standby': 'h3', 'generation': 4, 'volume': 'vol-s2', 'attempts': 2}], []), 's3': ([{'owner': 'h1', 'standby': 'h2', 'generation': 9, 'volume': 'vol-s3', 'attempts': 1}], []), 's4': ([{'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}], []), 's5': ([{'owner': 'h3', 'standby': 'h4', 'generation': 5, 'volume': 'vol-s5', 'attempts': 1}], [])}"#),
+            (r#"unmet"#, r#"[]"#),
+            (r#"facts["shown"]"#, r#"True"#),
+        ],
+    },
+    Case {
+        label: r#"shards listed out of name order"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"shards"#, r#"["s5", "s4", "s3", "s2", "s1"]"#)],
+        budgets: &[],
+        said: &[
+            (r#"facts["owned"]"#, r#"['s3', 's2', 's1']"#),
+            (r#"facts["stood"]"#, r#"['s4']"#),
+            (r#"facts["write"]"#, r#"{'s3': [{'time': 128, 'owner': 'h2', 'standby': None, 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}, {'time': 170, 'owner': 'h2', 'standby': 'h3', 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}], 's2': [{'time': 130, 'owner': 'h3', 'standby': None, 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}, {'time': 160, 'owner': 'h3', 'standby': 'h4', 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}], 's1': [{'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, {'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}]}"#),
+            (r#"facts["history"]"#, r#"{'s5': ([{'owner': 'h3', 'standby': 'h4', 'generation': 5, 'volume': 'vol-s5', 'attempts': 1}], []), 's4': ([{'owner': 'h2', 'standby': 'h1', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}], [{'time': 180, 'owner': 'h2', 'standby': 'h3', 'generation': 3, 'volume': 'vol-s4', 'attempts': 1}]), 's3': ([{'owner': 'h1', 'standby': 'h2', 'generation': 9, 'volume': 'vol-s3', 'attempts': 1}], [{'time': 128, 'owner': 'h2', 'standby': None, 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}, {'time': 170, 'owner': 'h2', 'standby': 'h3', 'generation': 9, 'volume': 'vol-s3', 'attempts': 2}]), 's2': ([{'owner': 'h1', 'standby': 'h3', 'generation': 4, 'volume': 'vol-s2', 'attempts': 2}], [{'time': 130, 'owner': 'h3', 'standby': None, 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}, {'time': 160, 'owner': 'h3', 'standby': 'h4', 'generation': 4, 'volume': 'vol-s2', 'attempts': 3}]), 's1': ([{'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}], [{'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}, {'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}])}"#),
         ],
     },
 ];
@@ -817,6 +999,46 @@ const WITNESS: &[Case] = &[
         ],
     },
     Case {
+        label: r#"a key's first hit ahead of a key that sorts before it"#,
+        edits: &[Edit::Insert(r#"witness.jsonl"#, r#""#, 1, r#"{"key": "img/k3", "host": "h2", "time": 130, "outcome": "hit", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}"#)],
+        budgets: &[],
+        said: &[
+            (r#"sorted(facts["requested"])"#, r#"['img/k1', 'img/k2', 'img/k3']"#),
+            (r#"facts["first_hit"]"#, r#"{'img/k3': {'key': 'img/k3', 'host': 'h2', 'time': 130, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}, 'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, 'img/k2': {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}}"#),
+            (r#"facts["never"]"#, r#"[]"#),
+        ],
+    },
+    Case {
+        label: r#"a hit surely before the stopped report counts for nothing"#,
+        edits: &[Edit::Insert(r#"witness.jsonl"#, r#""#, 0, r#"{"key": "img/k1", "host": "h2", "time": 111, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)],
+        budgets: &[],
+        said: &[
+            (r#"sorted(facts["requested"])"#, r#"['img/k1', 'img/k2', 'img/k3']"#),
+            (r#"facts["first_hit"]"#, r#"{'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, 'img/k2': {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}, 'img/k3': {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}}"#),
+            (r#"facts["never"]"#, r#"[]"#),
+        ],
+    },
+    Case {
+        label: r#"a key whose only row stands surely before the stopped report is never requested"#,
+        edits: &[Edit::Remove(r#"witness.jsonl"#, r#"3"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 0, r#"{"key": "img/k3", "host": "h2", "time": 111, "outcome": "hit", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}"#)],
+        budgets: &[],
+        said: &[
+            (r#"sorted(facts["requested"])"#, r#"['img/k1', 'img/k2']"#),
+            (r#"facts["first_hit"]"#, r#"{'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, 'img/k2': {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}}"#),
+            (r#"facts["never"]"#, r#"['witness key img/k3 is never requested']"#),
+        ],
+    },
+    Case {
+        label: r#"a hit at the stopped report's time counts under no clock error"#,
+        edits: &[Edit::Remove(r#"witness.jsonl"#, r#"3"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 0, r#"{"key": "img/k3", "host": "h2", "time": 112, "outcome": "hit", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}"#)],
+        budgets: &[],
+        said: &[
+            (r#"sorted(facts["requested"])"#, r#"['img/k1', 'img/k2', 'img/k3']"#),
+            (r#"facts["first_hit"]"#, r#"{'img/k3': {'key': 'img/k3', 'host': 'h2', 'time': 112, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}, 'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, 'img/k2': {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}}"#),
+            (r#"facts["never"]"#, r#"[]"#),
+        ],
+    },
+    Case {
         label: r#"a witness row before the run window, with no stop"#,
         edits: &[Edit::Remove(r#"injection/stop.json"#, r#""#), Edit::Remove(r#"injection/stopped.json"#, r#""#), Edit::Insert(r#"witness.jsonl"#, r#""#, 0, r#"{"key": "img/k3", "host": "h2", "time": 90, "outcome": "hit", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}"#)],
         budgets: &[],
@@ -835,6 +1057,7 @@ const WITNESS: &[Case] = &[
             (r#"sorted(facts["requested"])"#, r#"['img/k1', 'img/k2', 'img/k3']"#),
             (r#"facts["first_hit"]"#, r#"{'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, 'img/k2': {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}, 'img/k3': {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}}"#),
             (r#"facts["never"]"#, r#"[]"#),
+            (r#"seen["witness.jsonl"]"#, r#"[{'key': 'img/k2', 'host': 'h1', 'time': 115, 'outcome': 'error', 'sha256': None}, {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}, {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}, {'key': 'img/k1', 'host': 'h2', 'time': 300, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}]"#),
         ],
     },
 ];
@@ -955,6 +1178,30 @@ const BOUNDS: &[Case] = &[
         budgets: &[(r#"origin-load:value"#, Some(r#"9007199254740992"#))],
         said: &[
             (r#"budgets"#, r#"{'re-enrollment-drain': {'value': 120, 'source': 'package'}, 'origin-load': {'value': 9007199254740992, 'source': 'catalog'}}"#),
+        ],
+    },
+    Case {
+        label: r#"a budget of NaN"#,
+        edits: &[],
+        budgets: &[(r#"origin-load:value"#, Some(r#"NaN"#))],
+        said: &[
+            (r#"refusal"#, r#"the catalog holds no budget origin-load with a null or positive value"#),
+        ],
+    },
+    Case {
+        label: r#"a budget past a double's range"#,
+        edits: &[],
+        budgets: &[(r#"origin-load:value"#, Some(r#"1e309"#))],
+        said: &[
+            (r#"refusal"#, r#"the catalog holds no budget origin-load with a null or positive value"#),
+        ],
+    },
+    Case {
+        label: r#"a budget whose float rounds to 2^53"#,
+        edits: &[],
+        budgets: &[(r#"origin-load:value"#, Some(r#"9007199254740993.0"#))],
+        said: &[
+            (r#"budgets"#, r#"{'re-enrollment-drain': {'value': 120, 'source': 'package'}, 'origin-load': {'value': 9007199254740992.0, 'source': 'catalog'}}"#),
         ],
     },
     Case {
@@ -1105,6 +1352,24 @@ const REACH: &[Case] = &[
         ],
     },
     Case {
+        label: r#"a control plane record past the clock error before the stop request"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"2"#), Edit::Set(r#"injection/stopped.json"#, r#"request:time"#, r#"107.5"#)],
+        budgets: &[],
+        said: &[
+            (r#"unmet"#, r#"["the control plane's record of the stop request names another instance or identity than injection/stop.json, or a time beyond the clock error of its"]"#),
+            (r#"facts["shown"]"#, r#"False"#),
+        ],
+    },
+    Case {
+        label: r#"a control plane record at the clock error before the stop request"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"2"#), Edit::Set(r#"injection/stopped.json"#, r#"request:time"#, r#"108"#)],
+        budgets: &[],
+        said: &[
+            (r#"unmet"#, r#"[]"#),
+            (r#"facts["shown"]"#, r#"True"#),
+        ],
+    },
+    Case {
         label: r#"a control plane record at a decimal gap equal to the clock error"#,
         edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"0.1"#), Edit::Set(r#"injection/stop.json"#, r#"time"#, r#"110.1"#), Edit::Set(r#"injection/stopped.json"#, r#"request:time"#, r#"110.2"#)],
         budgets: &[],
@@ -1151,6 +1416,33 @@ const REACH: &[Case] = &[
             (r#"shown(exact(seen["end"]))"#, r#"102"#),
         ],
     },
+    Case {
+        label: r#"each limit of the reach at equality"#,
+        edits: &[Edit::Set(r#"injection/roles.json"#, r#"time"#, r#"0"#), Edit::Set(r#"injection/stopped.json"#, r#"time"#, r#"110"#), Edit::Set(r#"coverage.json"#, r#"records/s5.jsonl:to"#, r#"110"#)],
+        budgets: &[],
+        said: &[
+            (r#"unmet"#, r#"[]"#),
+            (r#"facts["shown"]"#, r#"True"#),
+        ],
+    },
+    Case {
+        label: r#"a records span that ends inside the clock error after the stop request"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"5"#), Edit::Set(r#"coverage.json"#, r#"records/s5.jsonl:to"#, r#"112"#)],
+        budgets: &[],
+        said: &[
+            (r#"unmet"#, r#"[]"#),
+            (r#"facts["shown"]"#, r#"True"#),
+        ],
+    },
+    Case {
+        label: r#"shards out of name order give the reach's sentences in the package's order"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"shards"#, r#"["s5", "s4", "s3", "s2", "s1"]"#), Edit::Set(r#"coverage.json"#, r#"records/s2.jsonl:to"#, r#"108"#), Edit::Set(r#"coverage.json"#, r#"records/s4.jsonl:from"#, r#"106"#)],
+        budgets: &[],
+        said: &[
+            (r#"unmet"#, r#"['the collection of records/s4.jsonl spans [106, 400], short of the span from the roles read to the stop', 'the collection of records/s2.jsonl spans [0, 108], short of the span from the roles read to the stop']"#),
+            (r#"facts["shown"]"#, r#"False"#),
+        ],
+    },
 ];
 
 #[rustfmt::skip]
@@ -1187,6 +1479,24 @@ const REFUSAL: &[Case] = &[
             (r#"refusal"#, r#"<no refusal>"#),
             (r#"unmet"#, r#"['injection/stopped.json shows no report of instance i-h1 stopped']"#),
             (r#"facts["owned"]"#, r#"['s1', 's2', 's3']"#),
+        ],
+    },
+    Case {
+        label: r#"a witness key on a shard the target did not own, under a reach whose roles condition alone is unmet"#,
+        edits: &[Edit::Insert(r#"package.json"#, r#"witness"#, 3, r#"{"key": "img/k4", "shard": "s4", "sha256": "4444444444444444444444444444444444444444444444444444444444444444"}"#), Edit::Set(r#"injection/roles.json"#, r#"standbys:h3:host_report"#, r#""impaired""#)],
+        budgets: &[],
+        said: &[
+            (r#"refusal"#, r#"<no refusal>"#),
+            (r#"unmet"#, r#"['standby host h3 of s2 reads running and impaired']"#),
+            (r#"facts["shown"]"#, r#"True"#),
+        ],
+    },
+    Case {
+        label: r#"owned shards with no witness key stand in the package's order"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"shards"#, r#"["s5", "s4", "s3", "s2", "s1"]"#), Edit::Remove(r#"package.json"#, r#"witness:2"#), Edit::Remove(r#"package.json"#, r#"witness:0"#), Edit::Remove(r#"witness.jsonl"#, r#"4"#), Edit::Remove(r#"witness.jsonl"#, r#"3"#), Edit::Remove(r#"witness.jsonl"#, r#"1"#)],
+        budgets: &[],
+        said: &[
+            (r#"refusal"#, r#"owned shards ['s3', 's1'] have no witness key"#),
         ],
     },
     Case {
@@ -1285,6 +1595,7 @@ const WRITE: &[Case] = &[
         said: &[
             (r#"facts["write"]"#, r#"{'s1': [{'time': 125, 'owner': 'h2', 'standby': None, 'generation': 7, 'volume': 'vol-s1', 'attempts': 2}], 's2': [], 's3': []}"#),
             (r#"shown(exact(seen["end"]))"#, r#"128"#),
+            (r#"seen["activations.jsonl"]"#, r#"[{'host': 'h1', 'activations': [{'shard': 's1', 'generation': 7, 'attempt': 2, 'time': 10}, {'shard': 's2', 'generation': 4, 'attempt': 4, 'time': 11}, {'shard': 's3', 'generation': 9, 'attempt': 2, 'time': 12}]}, {'host': 'h2', 'activations': [{'shard': 's4', 'generation': 3, 'attempt': 2, 'time': 5}, {'shard': 's1', 'generation': 7, 'attempt': 4, 'time': 125}]}, {'host': 'h3', 'activations': [{'shard': 's5', 'generation': 5, 'attempt': 2, 'time': 6}]}, {'host': 'h4', 'activations': []}]"#),
         ],
     },
     Case {
