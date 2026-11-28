@@ -91,6 +91,7 @@ fn reads() -> Vec<Read> {
                 "the manifest's eligible_types 7 lists no action",
             ),
         ),
+        // `fis-pause` passes because `1.0 == 1`; the run then stops at `fis-family-stop`.
         (
             "an action of 1.0 that a list of eligible_types holds as 1",
             &[
@@ -106,6 +107,7 @@ fn reads() -> Vec<Read> {
                 "manifest profile 'fis-family-stop' names action 'aws:ebs:pause-volume-io', which the manifest's eligible_types does not list",
             ),
         ),
+        // `fis-pause` passes because `true == 1`; the run then stops at `fis-family-stop`.
         (
             "an action of true that a list of eligible_types holds as 1",
             &[
@@ -378,6 +380,125 @@ fn reads() -> Vec<Read> {
                 &["profiles", "fis-read-latency", "case_seconds"],
                 Some("NaN"),
             )],
+            Ok(()),
+        ),
+        (
+            "a chosen name the profiles file does not declare",
+            &[(Names, &[], Some("[\"fis-nobody\"]"))],
+            stops(
+                Check::Profiles,
+                "the FIS profiles file declares no profile 'fis-nobody'",
+            ),
+        ),
+        (
+            "a string eligible_types that lacks the pause action",
+            &[(
+                Profiles,
+                &["eligible_types"],
+                Some("\"aws:ebs:volume-io-latency\""),
+            )],
+            stops(
+                Check::Manifest,
+                "manifest profile 'fis-pause' names action 'aws:ebs:pause-volume-io', which the manifest's eligible_types does not list",
+            ),
+        ),
+        (
+            "a string eligible_types that holds each action inside a longer word",
+            &[(
+                Profiles,
+                &["eligible_types"],
+                Some("\"xaws:ebs:pause-volume-iox yaws:ebs:volume-io-latencyy\""),
+            )],
+            Ok(()),
+        ),
+        (
+            "empty actions beside a string eligible_types that lacks the pause action",
+            &[
+                (
+                    Profiles,
+                    &["eligible_types"],
+                    Some("\"aws:ebs:volume-io-latency\""),
+                ),
+                (Profiles, &["profiles", "fis-pause", "action"], Some("\"\"")),
+                (
+                    Profiles,
+                    &["profiles", "fis-family-stop", "action"],
+                    Some("\"\""),
+                ),
+                (
+                    Profiles,
+                    &["profiles", "fis-family-stop-multi-attach", "action"],
+                    Some("\"\""),
+                ),
+            ],
+            Ok(()),
+        ),
+        (
+            "an action of 2**53 + 1 that a list of eligible_types holds as the float 2**53",
+            &[
+                (
+                    Profiles,
+                    &["eligible_types"],
+                    Some("[9007199254740992.0, \"aws:ebs:volume-io-latency\"]"),
+                ),
+                (
+                    Profiles,
+                    &["profiles", "fis-pause", "action"],
+                    Some("9007199254740993"),
+                ),
+            ],
+            stops(
+                Check::Manifest,
+                "manifest profile 'fis-pause' names action 9007199254740993, which the manifest's eligible_types does not list",
+            ),
+        ),
+        (
+            "actions of 2**53 that a list of eligible_types holds as the float 2**53",
+            &[
+                (
+                    Profiles,
+                    &["eligible_types"],
+                    Some("[9007199254740992.0, \"aws:ebs:volume-io-latency\"]"),
+                ),
+                (
+                    Profiles,
+                    &["profiles", "fis-pause", "action"],
+                    Some("9007199254740992"),
+                ),
+                (
+                    Profiles,
+                    &["profiles", "fis-family-stop", "action"],
+                    Some("9007199254740992"),
+                ),
+                (
+                    Profiles,
+                    &["profiles", "fis-family-stop-multi-attach", "action"],
+                    Some("9007199254740992"),
+                ),
+            ],
+            Ok(()),
+        ),
+        (
+            "a negative ready_seconds",
+            &[(
+                Profiles,
+                &["profiles", "fis-read-latency", "ready_seconds"],
+                Some("-100"),
+            )],
+            Ok(()),
+        ),
+        (
+            "a negative duration_seconds",
+            &[(
+                Profiles,
+                &["profiles", "fis-read-latency", "duration_seconds"],
+                Some("-100"),
+            )],
+            Ok(()),
+        ),
+        (
+            "a multi-attach-one profile whose volume declares one instance",
+            &[(Names, &[], Some("[\"fis-read-latency-multi-attach\"]"))],
             Ok(()),
         ),
         (

@@ -19,6 +19,8 @@ pub(crate) struct Row {
 /// The checked-in profile `fis-read-latency`, which a row declares under another name.
 const READ_LATENCY: &str = r#"{"action": "aws:ebs:volume-io-latency", "read": true, "write": false, "latency_ms": 2000, "timeout_io_us": 1000000, "duration_seconds": 120, "attachment": "single", "ready_seconds": 300, "case_seconds": 1800, "lane": {"profile": "fis-read", "role": "owner"}}"#;
 
+const SHARED_READ_LATENCY: &str = r#"{"action": "aws:ebs:volume-io-latency", "read": true, "write": false, "latency_ms": 2000, "timeout_io_us": 1000000, "duration_seconds": 120, "attachment": "shared", "ready_seconds": 300, "case_seconds": 1800, "lane": {"profile": "fis-read", "role": "owner"}}"#;
+
 /// An episode of 226 characters, one past what the template's tag holds beside the widest profile name.
 const PAST_TAG: &str = concat!(
     "\"",
@@ -518,6 +520,127 @@ pub(crate) const REJECTIONS: &[Row] = &[
         case: "a kill grace of 589.5 s",
         changes: &[(Grace, &[], Some("589.5"))],
         sentence: "profile fis-read-latency needs up to 590 s of cleanup and close-out after a signal, past the 589.5 s kill grace; lower effect_timeout_seconds or --aws-seconds",
+    },
+    Row {
+        case: "seven keys, one of them misnamed",
+        changes: &[
+            (Operator, &["stop_alarms"], None),
+            (Operator, &["extra"], Some("[]")),
+        ],
+        sentence: "operator contract keys ['account', 'attachments', 'effect_timeout_seconds', 'extra', 'region', 'role_arn', 'volumes']",
+    },
+    Row {
+        case: "a role_arn whose first field alone fails",
+        changes: &[(Operator, &["role_arn"], Some("\"urn:aws:iam::1:role/fis\""))],
+        sentence: "role_arn 'urn:aws:iam::1:role/fis' is not an IAM role ARN; the target ARNs take its partition",
+    },
+    Row {
+        case: "a role_arn of four fields with a valid prefix",
+        changes: &[(Operator, &["role_arn"], Some("\"arn:aws:iam::1\""))],
+        sentence: "role_arn 'arn:aws:iam::1' is not an IAM role ARN; the target ARNs take its partition",
+    },
+    Row {
+        case: "a role_arn of six fields whose resource is shorter than role/",
+        changes: &[(Operator, &["role_arn"], Some("\"arn:aws:iam::1:ro\""))],
+        sentence: "role_arn 'arn:aws:iam::1:ro' is not an IAM role ARN; the target ARNs take its partition",
+    },
+    Row {
+        case: "an account and a region that are no strings",
+        changes: &[
+            (Operator, &["account"], Some("null")),
+            (Operator, &["region"], Some("7")),
+        ],
+        sentence: "account None is not a string",
+    },
+    Row {
+        case: "a role_arn of a user beside volumes that is a string",
+        changes: &[
+            (Operator, &["role_arn"], Some("\"arn:aws:iam::1:user/fis\"")),
+            (Operator, &["volumes"], Some("\"x\"")),
+        ],
+        sentence: "role_arn 'arn:aws:iam::1:user/fis' is not an IAM role ARN; the target ARNs take its partition",
+    },
+    Row {
+        case: "volumes and stop_alarms that fail",
+        changes: &[
+            (Operator, &["volumes"], Some("[1]")),
+            (Operator, &["stop_alarms"], Some("\"alarm\"")),
+        ],
+        sentence: "volumes [1] is not a list of strings",
+    },
+    Row {
+        case: "stop_alarms and attachments that fail",
+        changes: &[
+            (Operator, &["stop_alarms"], Some("\"alarm\"")),
+            (Operator, &["attachments"], Some("null")),
+        ],
+        sentence: "stop_alarms 'alarm' is not a list of strings",
+    },
+    Row {
+        case: "a profile named ../x whose attachment mode is shared",
+        changes: &[(Profiles, &["profiles", "../x"], Some(SHARED_READ_LATENCY))],
+        sentence: "manifest profile '../x' is not an episode name of letters, digits, '.', '_' and '-' starting with a letter or digit",
+    },
+    Row {
+        case: "an attachment mode shared beside a file without eligible_types",
+        changes: &[
+            (
+                Profiles,
+                &["profiles", "fis-read-latency", "attachment"],
+                Some("\"shared\""),
+            ),
+            (Profiles, &["eligible_types"], None),
+        ],
+        sentence: "manifest profile 'fis-read-latency' declares attachment mode 'shared'; the controller implements ['single', 'multi-attach-one']",
+    },
+    Row {
+        case: "no direction beside a latency that is a string",
+        changes: &[
+            (
+                Profiles,
+                &["profiles", "fis-read-latency", "read"],
+                Some("false"),
+            ),
+            (
+                Profiles,
+                &["profiles", "fis-read-latency", "latency_ms"],
+                Some("\"10\""),
+            ),
+        ],
+        sentence: "manifest profile 'fis-read-latency' enables no direction; the template takes 100 percent of the direction under test",
+    },
+    Row {
+        case: "two chosen profiles out of document order whose phases both pass their cases",
+        changes: &[
+            (
+                Names,
+                &[],
+                Some("[\"fis-write-latency\", \"fis-read-latency\"]"),
+            ),
+            (Operator, &["effect_timeout_seconds"], Some("600")),
+        ],
+        sentence: "profile fis-write-latency needs up to 5075 s before its case ends, past its 1800 s case; lower effect_timeout_seconds",
+    },
+    Row {
+        case: "two chosen profiles out of document order whose cleanups both pass the grace",
+        changes: &[
+            (
+                Names,
+                &[],
+                Some("[\"fis-write-latency\", \"fis-read-latency\"]"),
+            ),
+            (Grace, &[], Some("589.0")),
+        ],
+        sentence: "profile fis-write-latency needs up to 590 s of cleanup and close-out after a signal, past the 589 s kill grace; lower effect_timeout_seconds or --aws-seconds",
+    },
+    Row {
+        case: "two volumes out of sorted order that both declare no instance",
+        changes: &[
+            (Names, &[], Some("[\"fis-read-latency-multi-attach\"]")),
+            (Operator, &["volumes"], Some("[\"vol-2\", \"vol-1\"]")),
+            (Operator, &["attachments"], Some("{}")),
+        ],
+        sentence: "attachments declares [] for vol-2; a multi-attach-one profile takes exactly one instance",
     },
     Row {
         case: "a poll of zero",

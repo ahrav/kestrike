@@ -7,13 +7,14 @@
 //! effect.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::error::{Error, Rejected};
 use super::profiles::member;
 use super::seconds::Seconds;
+use crate::fixtures::close;
 use crate::hardware_lane::{CONTROLLER_SECONDS, STOP_SECONDS};
 use crate::host_stop_controller::pure;
 use crate::json::{self, Value};
@@ -23,8 +24,10 @@ use crate::text::{Text, text};
 
 /// `close_seconds` is the seconds the lane's close takes for `profile`: the longest `grace` of the cases
 /// of the role its `lane` names, `{"profile": <profile>, "role": <role>}`, in the hardware manifest at
-/// `hardware_manifest`, plus [`STOP_SECONDS`] and [`CONTROLLER_SECONDS`]. The path is read in the form
-/// [`pure`] gives it, and the manifest's bytes as UTF-8. The lane's names read the manifest as Python's
+/// `hardware_manifest`, plus [`STOP_SECONDS`] and [`CONTROLLER_SECONDS`].
+/// The reader opens the path after it drops empty and `.` components, keeps `..` and a leading `//`,
+/// and folds three or more leading slashes to one; it reads the manifest's bytes as UTF-8.
+/// The lane's names read the manifest as Python's
 /// subscript does: a string names a member of an object, and a whole number or a boolean names an item
 /// of an array, a negative one counted from its end.
 ///
@@ -32,9 +35,11 @@ use crate::text::{Text, text};
 ///
 /// A profile that is no object or holds no `lane`, whatever the manifest holds; then a rejection that
 /// names the lane after `the hardware manifest names no lane role for `, for a read that fails, written
-/// as `[Errno N] <the system's text>: '<path>'`, bytes that are no JSON, and a manifest without that role,
+/// as `[Errno N] <the system's text>`, invalid JSON, and a missing role in the manifest,
 /// or whose role holds no list of cases each with a number under `grace`; [`Error::OutOfRange`] for a
 /// whole number or boolean that names no item of its list or string; and [`Error::Overflow`].
+/// A failed close takes the place of the read's outcome.
+/// Open errors and `IsADirectory` read errors append `: ` and the path's `repr()` to the system's text.
 pub fn close_seconds(profile: &Value, hardware_manifest: &Path) -> Result<f64, Error> {
     match longest_grace(profile, hardware_manifest) {
         Ok(grace) => Ok(grace.float()? + STOP_SECONDS + CONTROLLER_SECONDS),
@@ -91,18 +96,27 @@ fn read(path: &Path) -> Result<Value, Text> {
     let shown = || Text::from_os(path.as_os_str()).repr();
     let mut file = File::open(&path).map_err(|error| system(&error, Some(shown())))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|error| {
-        // The open of a directory stands and its read fails, so the read's error names the path.
-        let named = error.kind() == std::io::ErrorKind::IsADirectory;
-        system(&error, named.then(shown))
-    })?;
-    let text = String::from_utf8(bytes).map_err(|_| Text::from("the file is not UTF-8"))?;
+    let read = file
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            // The open of a directory stands and its read fails, so the read's error names the path.
+            let named = error.kind() == std::io::ErrorKind::IsADirectory;
+            system(&error, named.then(shown))
+        })
+        .and_then(|_| String::from_utf8(bytes).map_err(|_| Text::from("the file is not UTF-8")));
+    let text = closed(read, close(file))?;
     json::parse(&text).map_err(|error| Text::from(error.to_string()))
+}
+
+/// `closed` returns the read's outcome after the file's close; a failed close takes the read's place.
+fn closed<T>(read: Result<T, Text>, close: io::Result<()>) -> Result<T, Text> {
+    close.map_err(|error| system(&error, None))?;
+    read
 }
 
 /// A system error as `[Errno N] <the system's text>`, with `: <path>` after it where the error names the
 /// file.
-fn system(error: &std::io::Error, path: Option<String>) -> Text {
+fn system(error: &io::Error, path: Option<String>) -> Text {
     let mut written = match error.raw_os_error() {
         Some(code) => format!("[Errno {code}] {}", strerror(error)),
         None => error.to_string(),
@@ -127,7 +141,7 @@ fn index<'a>(value: &'a Value, name: &Value) -> Result<&'a Value, Miss> {
     match (value, name) {
         (Value::Object(object), Value::String(name)) => object
             .get_text(name)
-            .ok_or_else(|| Text::from(repr(&Value::String(name.clone()))).into()),
+            .ok_or_else(|| Text::from(name.repr()).into()),
         (Value::Object(_), _) => Err(Text::from(repr(name)).into()),
         (Value::Array(items), Value::Integer(_) | Value::Bool(_)) => {
             item(items.len(), name).map(|at| &items[at])
@@ -143,16 +157,19 @@ fn index<'a>(value: &'a Value, name: &Value) -> Result<&'a Value, Miss> {
 /// The place of the whole number or boolean `name` among `count` items, a negative one counted from the
 /// end.
 fn item(count: usize, name: &Value) -> Result<usize, Miss> {
-    let at: i128 = match name {
-        Value::Bool(flag) => i128::from(*flag),
+    let at: isize = match name {
+        Value::Bool(flag) => isize::from(*flag),
         Value::Integer(whole) => whole.to_string().parse().map_err(|_| Miss::OutOfRange)?,
         _ => unreachable!("an item is named by a whole number or a boolean"),
     };
-    let count = i128::try_from(count).map_err(|_| Miss::OutOfRange)?;
-    let at = if at < 0 { at + count } else { at };
-    if (0..count).contains(&at) {
-        usize::try_from(at).map_err(|_| Miss::OutOfRange)
+    let place = if at < 0 {
+        count.checked_add_signed(at)
     } else {
-        Err(Miss::OutOfRange)
-    }
+        usize::try_from(at).ok()
+    };
+    place.filter(|place| *place < count).ok_or(Miss::OutOfRange)
 }
+
+#[cfg(test)]
+#[path = "lane_role_tests.rs"]
+mod tests;

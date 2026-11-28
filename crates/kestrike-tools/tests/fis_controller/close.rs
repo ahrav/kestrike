@@ -5,10 +5,15 @@
 use std::fs;
 use std::path::Path;
 
-use kestrike_tools::fis_controller::{Error, close_seconds};
+use kestrike_tools::fis_controller::{
+    Error, check_operator, cleanup_bound, close_seconds, episode_bound,
+};
+use kestrike_tools::hardware_lane::read_manifest;
 use kestrike_tools::json::{self, Text, Value};
 
-use crate::fis_support::{Scratch, hardware_manifest, profile, value};
+use super::{Check, Stop, checks};
+use crate::fis_support::Input::Grace;
+use crate::fis_support::{Inputs, Scratch, hardware_manifest, operator, profile, value};
 
 const OWNER: &str = "{'profile': 'fis-read', 'role': 'owner'}";
 
@@ -44,6 +49,22 @@ fn hardware_with(change: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
         panic!("the role's cases are a list");
     };
     change(cases);
+    json::dump(&manifest).into_bytes()
+}
+
+fn with_role(change: impl FnOnce(&mut json::Object)) -> Vec<u8> {
+    let mut manifest = value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
+    let mut at = &mut manifest;
+    for key in ["profiles", "fis-read", "roles", "owner"] {
+        at = match at {
+            Value::Object(object) => object.get_mut(key).expect("the checked-in role stands"),
+            other => panic!("{other:?} holds no member {key}"),
+        };
+    }
+    let Value::Object(role) = at else {
+        panic!("the role is an object");
+    };
+    change(role);
     json::dump(&manifest).into_bytes()
 }
 
@@ -298,4 +319,147 @@ fn a_nan_grace_stands_first_and_is_passed_over_later() {
         }),
     );
     assert_eq!(close(&read, &last), Ok(100.0));
+    let contract = check_operator(&operator("2")).expect("the contract is admitted");
+    let episode = episode_bound(&read, &contract, 60.0, &first);
+    assert!(
+        episode.as_ref().is_ok_and(|seconds| seconds.is_nan()),
+        "{episode:?}"
+    );
+    let cleanup = cleanup_bound(&read, &contract, 60.0, &first);
+    assert!(
+        cleanup.as_ref().is_ok_and(|seconds| seconds.is_nan()),
+        "{cleanup:?}"
+    );
+    let short = Inputs::changed(&[(Grace, &[], Some("589.0"))]);
+    assert_eq!(checks(&short, &first), Ok(()));
+    assert_eq!(
+        checks(&short, &last),
+        Err((
+            Check::Grace,
+            Stop::Rejected(Text::from(
+                "profile fis-read-latency needs up to 590 s of cleanup and close-out after a signal, \
+                 past the 589 s kill grace; lower effect_timeout_seconds or --aws-seconds"
+            ))
+        ))
+    );
+}
+
+#[test]
+fn a_fractional_grace_above_a_whole_one_is_the_longest() {
+    let scratch = Scratch::new("close-fraction");
+    let fraction = scratch.file(
+        "fraction.json",
+        &hardware_with(|cases| {
+            let mut later = cases[0].clone();
+            if let Value::Object(fields) = &mut later {
+                fields.insert("grace", value("60.5"));
+            }
+            cases.push(later);
+        }),
+    );
+    assert_eq!(close(&profile("fis-read-latency"), &fraction), Ok(100.5));
+}
+
+/// With the checked-in 60 s hardware grace, `fis-read-latency` needs 590 s of kill grace for cleanup
+/// and close-out.
+#[test]
+fn a_changed_grace_reaches_the_bounds_and_the_kill_grace_check() {
+    let scratch = Scratch::new("close-bounds");
+    let read = profile("fis-read-latency");
+    let contract = check_operator(&operator("2")).expect("the contract is admitted");
+    let path = scratch.file("hardware-profiles.json", &hardware_with(|_| {}));
+    let at_grace = Inputs::changed(&[(Grace, &[], Some("590.0"))]);
+    assert_eq!(close(&read, &path), Ok(100.0));
+    assert_eq!(episode_bound(&read, &contract, 60.0, &path), Ok(2849.0));
+    assert_eq!(cleanup_bound(&read, &contract, 60.0, &path), Ok(530.0));
+    assert_eq!(checks(&at_grace, &path), Ok(()));
+    let longer = scratch.file(
+        "longer.json",
+        &hardware_with(|cases| {
+            if let Value::Object(fields) = &mut cases[0] {
+                fields.insert("grace", value("70"));
+            }
+        }),
+    );
+    fs::rename(&longer, &path).expect("the manifest is replaced");
+    assert_eq!(close(&read, &path), Ok(110.0));
+    assert_eq!(episode_bound(&read, &contract, 60.0, &path), Ok(2859.0));
+    assert_eq!(cleanup_bound(&read, &contract, 60.0, &path), Ok(540.0));
+    assert_eq!(
+        checks(&at_grace, &path),
+        Err((
+            Check::Grace,
+            Stop::Rejected(Text::from(
+                "profile fis-read-latency needs up to 600 s of cleanup and close-out after a signal, \
+                 past the 590 s kill grace; lower effect_timeout_seconds or --aws-seconds"
+            ))
+        ))
+    );
+}
+
+#[test]
+fn cases_that_are_no_list_are_rejected_and_a_grace_past_every_float_overflows() {
+    let scratch = Scratch::new("close-cases");
+    let read = profile("fis-read-latency");
+    for (at, cases) in ["{}", r#"{"a": 1}"#, r#""x""#, "7"].into_iter().enumerate() {
+        let path = scratch.file(
+            &format!("cases-{at}.json"),
+            &with_role(|role| role.insert("cases", value(cases))),
+        );
+        assert_eq!(
+            close(&read, &path),
+            rejected(OWNER, "the role's cases are not a list"),
+            "{cases}"
+        );
+    }
+    let past = format!("1{}", "0".repeat(400));
+    let path = scratch.file(
+        "past.json",
+        &hardware_with(|cases| {
+            if let Value::Object(fields) = &mut cases[0] {
+                fields.insert("grace", value(&past));
+            }
+        }),
+    );
+    assert_eq!(close_seconds(&read, &path), Err(Error::Overflow));
+}
+
+#[test]
+fn a_whole_number_of_4301_digits_is_rejected_in_a_member_the_close_does_not_read() {
+    let scratch = Scratch::new("close-digits");
+    let read = profile("fis-read-latency");
+    let wide = |digits: usize| {
+        let text = String::from_utf8(hardware_with(|_| {})).expect("a dump is UTF-8");
+        let open = text
+            .trim_end()
+            .strip_suffix('}')
+            .expect("the manifest is an object");
+        format!("{open}, \"wide\": {}}}", "9".repeat(digits)).into_bytes()
+    };
+    let at_limit = scratch.file("digits-4300.json", &wide(4300));
+    assert_eq!(close(&read, &at_limit), Ok(100.0));
+    let past_limit = scratch.file("digits-4301.json", &wide(4301));
+    let refused = close(&read, &past_limit).expect_err("4301 digits are refused");
+    assert!(
+        refused.starts_with(&format!(
+            "the hardware manifest names no lane role for {OWNER}: "
+        )),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_manifest_behind_a_byte_order_mark_passes_the_checked_read_and_fails_the_close() {
+    let scratch = Scratch::new("close-bom");
+    let mut marked = b"\xef\xbb\xbf".to_vec();
+    marked.extend(fs::read(hardware_manifest()).expect("the manifest reads"));
+    let path = scratch.file("marked.json", &marked);
+    assert!(read_manifest(&path).is_ok());
+    let refused = close(&profile("fis-read-latency"), &path).expect_err("the close refuses");
+    assert!(
+        refused.starts_with(&format!(
+            "the hardware manifest names no lane role for {OWNER}: "
+        )),
+        "{refused}"
+    );
 }

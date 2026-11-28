@@ -152,3 +152,46 @@ fn whole_seconds_that_cancel_sum_to_their_total_and_a_converted_one_past_every_f
         [Ok(900.0), Ok(1295.0), Err(Error::Overflow), Ok(820.0)]
     );
 }
+
+#[test]
+fn special_and_negative_seconds_reach_the_bounds_that_sum_them() {
+    let rows: [(&str, &str, [Option<f64>; 4]); 6] = [
+        (
+            "ready_seconds",
+            "true",
+            [Some(601.0), Some(996.0), Some(2956.0), Some(820.0)],
+        ),
+        ("ready_seconds", "NaN", [None, None, None, Some(820.0)]),
+        (
+            "case_seconds",
+            "NaN",
+            [Some(900.0), Some(1295.0), None, Some(820.0)],
+        ),
+        (
+            "ready_seconds",
+            "Infinity",
+            [
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+                Some(820.0),
+            ],
+        ),
+        (
+            "ready_seconds",
+            "-100",
+            [Some(500.0), Some(895.0), Some(2855.0), Some(820.0)],
+        ),
+        (
+            "duration_seconds",
+            "-100",
+            [Some(680.0), Some(1075.0), Some(3035.0), Some(820.0)],
+        ),
+    ];
+    for (key, new, expected) in rows {
+        let profile = changed("fis-read-latency", &[(key, new)]);
+        let found = bounds(&profile, &contract("60"), 60.0)
+            .map(|bound| bound.map(|seconds| (!seconds.is_nan()).then_some(seconds)));
+        assert_eq!(found, expected.map(Ok), "{key} {new}");
+    }
+}

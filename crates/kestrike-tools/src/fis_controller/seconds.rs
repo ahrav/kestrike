@@ -56,21 +56,6 @@ impl Seconds {
     }
 }
 
-/// `left + right`: exact for two whole numbers, else the sum of their floats.
-///
-/// # Errors
-///
-/// [`Error::Overflow`] where a whole number converts to a float past the largest, or where two whole
-/// numbers sum past [`crate::json::MAX_INTEGER_DIGITS`] digits, a value past every float.
-pub(super) fn plus(left: &Seconds, right: &Seconds) -> Result<Seconds, Error> {
-    match (left, right) {
-        (Seconds::Whole(left), Seconds::Whole(right)) => {
-            whole_sum(&[left, right]).map(Seconds::Whole)
-        }
-        _ => Ok(Seconds::Real(left.float()? + right.float()?)),
-    }
-}
-
 /// The exact sum of `terms`.
 ///
 /// The terms are added in an order that keeps each partial sum within the larger of the total and the
