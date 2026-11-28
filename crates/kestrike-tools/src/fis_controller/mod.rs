@@ -46,8 +46,9 @@
 //! and the files under them by name with the caller's authority and checks no owner.
 //!
 //! Callers must validate the episode with [`crate::hardware_lane::episode_name`] before passing it
-//! to this module: the observer log, the marker and the marks join it into their names as supplied,
-//! and the module checks no name itself.
+//! to [`Marker::new`], [`Marks::new`] and [`observer`]: the names of the observer log, the marker
+//! and the marks contain the episode bytes verbatim. The module validates profile names with
+//! `episode_name` in [`check_manifest`].
 
 mod arguments;
 mod bounds;
