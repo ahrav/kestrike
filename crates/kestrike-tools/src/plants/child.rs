@@ -235,22 +235,41 @@ fn unnamed(dir: &Path) -> io::Result<File> {
         .open(dir)
 }
 
+/// The most bytes the run reads of a stream the question wrote; an answer holds two verdict texts or
+/// one Boolean.
+pub(super) const QUESTION_BOUND: u64 = 16 << 20;
+
 /// `sampled` reads `file` from its start up to the length it has when `sampled` is called, by
 /// positioned reads that leave the file offset, which a descendant may share, as it stands.
+///
+/// # Errors
+///
+/// The status read fails, the length passes [`QUESTION_BOUND`], which is refused before any byte is
+/// reserved, or [`filled`] fails.
 fn sampled(file: &File) -> io::Result<Vec<u8>> {
-    let len = usize::try_from(file.metadata()?.len())
-        .map_err(|_| io::Error::from_raw_os_error(libc::EFBIG))?;
-    let mut bytes = vec![0; len];
-    let mut read = 0;
-    while read < len {
-        match file.read_at(&mut bytes[read..], read as u64) {
-            Ok(0) => break,
-            Ok(count) => read += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
+    let len = file.metadata()?.len();
+    if len > QUESTION_BOUND {
+        return Err(io::Error::other(format!(
+            "its output holds more than {QUESTION_BOUND} bytes"
+        )));
     }
-    bytes.truncate(read);
+    filled(file, len)
+}
+
+/// `filled` reads exactly the first `len` bytes of `file` by positioned reads.
+///
+/// # Errors
+///
+/// The bytes cannot be reserved, a read fails, or the file ends before `len` bytes, which is
+/// `UnexpectedEof`.
+fn filled(file: &File, len: u64) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(len).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    bytes.resize(len, 0);
+    file.read_exact_at(&mut bytes, 0)?;
     Ok(bytes)
 }
 
@@ -287,14 +306,15 @@ fn inherited(command: &mut Command, descriptors: [RawFd; 2]) {
 /// on two descriptors the child inherits, and the two output streams. Each input file holds one of the
 /// three alone, so the soft file size limit judges each on its own, and the wait ends at the child's
 /// exit even while a descendant holds a stream open. Each output stream is read
-/// from its start up to its length after the child's exit; standard error is read only when the child
-/// gives no accepted answer. An answer is accepted when the child exits 0 and its standard output is
+/// from its start up to its length after the child's exit, a length of at most [`QUESTION_BOUND`];
+/// standard error is read only when the child gives no accepted answer. An answer is accepted when the child exits 0 and its standard output is
 /// UTF-8 text that holds one JSON value of the shape `shape` takes. A signal recorded in `interrupt`
 /// just before the spawn starts no child.
 ///
 /// # Errors
 ///
-/// Setup, spawn, wait and output-read errors carry the prefix `` `python3` did not run: ``; a signal
+/// Setup, spawn, wait and output-read errors carry the prefix `` `python3` did not run: ``, an output
+/// stream longer than the bound or shorter than its measured length among them; a signal
 /// recorded before the spawn gives `` `python3` did not start: a signal was recorded ``. When the child
 /// gives no accepted answer, `asked` returns the last line of stripped stderr, or the message
 /// `` `python3` exited {exit} with no answer `` if stripped stderr is empty.

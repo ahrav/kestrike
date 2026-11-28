@@ -1395,3 +1395,33 @@ fn a_head_whose_selector_does_not_load_gives_no_verdict_check() {
          does not load",
     );
 }
+
+/// A helper that extends the question's error output past the bound the run reads leaves every plant
+/// with no verdict, by the length the run measured: the run removes its worktrees, writes its score
+/// and exits 3.
+#[test]
+fn a_question_whose_error_output_passes_the_bound_leaves_no_verdict_and_the_run_cleans_up() {
+    let mut fx = Fixture::new();
+    steered(&mut fx, super::standins::EXTENDS);
+    let done = fx.run(&["p-miss", "p-catch"], &[]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    for plant in ["p-miss", "p-catch"] {
+        fx.verdict(
+            plant,
+            "no verdict",
+            "the head's scripts/reproduce-test.py gives no verdict check: `python3` did not run: its \
+             output holds more than 16777216 bytes",
+        );
+    }
+    let listed = fx.git(&["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        listed.matches("worktree ").count(),
+        1,
+        "the run removed its worktrees: {listed}"
+    );
+    assert!(
+        done.stderr.ends_with("p-miss: no verdict\n"),
+        "{}",
+        done.stderr
+    );
+}

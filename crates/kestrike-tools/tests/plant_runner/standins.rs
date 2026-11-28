@@ -887,6 +887,9 @@ pub const HOLDS: &str = "# the question holds\n";
 pub const RAISES_PLANTED: &str = "# reported raises on a rerun that exited 1\n";
 /// A helper line that makes the question of a rerun that exited 1 wait for its release.
 pub const HOLDS_PLANTED: &str = "# the question of a rerun that exited 1 holds\n";
+/// A helper line that makes every question set the length of its error output to 4 TiB, or to 32 MiB
+/// where the file system refuses that, and fail.
+pub const EXTENDS: &str = "# the question extends its error output\n";
 /// A selector line that fails every question that loads it, as a selector that raises at its load does.
 pub const BROKEN_SELECTOR: &str = "raise RuntimeError('a selector that does not load')\n";
 
@@ -967,6 +970,16 @@ fn question(args: &[String], out: &mut File) -> i32 {
             std::thread::sleep(Duration::from_millis(50));
         }
         write(&place.join("question-answered"), "");
+    }
+    if steered(EXTENDS) {
+        // SAFETY: `ftruncate` takes a descriptor and a length and touches no memory of the caller.
+        let extended = [1 << 42, 1 << 25]
+            .iter()
+            .any(|length| unsafe { libc::ftruncate(2, *length) } == 0);
+        assert!(extended, "the error output takes a longer length");
+        eprintln!("Traceback (most recent call last):");
+        eprintln!("MemoryError: the helper ran out");
+        return 1;
     }
     if steered(BROKEN_SELECTOR) {
         eprintln!("Traceback (most recent call last):");

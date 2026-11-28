@@ -8,7 +8,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Halt, Logged, Staged, Stopped, counts, logged, verdict_texts};
+use super::{
+    Halt, Logged, QUESTION_BOUND, Staged, Stopped, counts, filled, logged, sampled, verdict_texts,
+};
 use crate::paths::tests::Scratch;
 use crate::plants::tests::Opens;
 use crate::process::Interrupt;
@@ -178,6 +180,57 @@ echo true
             names[0].display(),
             names[1].display()
         )
+    );
+}
+
+/// `stream` is a new file of `scratch` that holds `bytes`, opened for reading and writing.
+fn stream(scratch: &Scratch, bytes: &[u8]) -> File {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(scratch.0.join("stream"))
+        .expect("the stream is made");
+    file.write_all(bytes).expect("the stream is written");
+    file
+}
+
+/// A stream is read from its start to its length whatever its offset, which stays where it stands.
+/// One whose length passes the bound is refused by its measured length, before a byte of it is
+/// reserved: the file is sparse and holds no block.
+#[test]
+fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
+    use std::io::Seek;
+    let scratch = Scratch::new("question-stream");
+    let mut file = stream(&scratch, b"an answer");
+    assert_eq!(sampled(&file).expect("the stream reads"), b"an answer");
+    assert_eq!(file.stream_position().expect("an offset"), 9);
+    file.set_len(QUESTION_BOUND).expect("the length is set");
+    assert_eq!(
+        sampled(&file).expect("a stream at the bound reads").len() as u64,
+        QUESTION_BOUND
+    );
+    file.set_len(QUESTION_BOUND + 1).expect("the length is set");
+    assert_eq!(
+        sampled(&file).expect_err("past the bound").to_string(),
+        format!("its output holds more than {QUESTION_BOUND} bytes")
+    );
+    file.set_len(1 << 42).expect("the length is set");
+    assert_eq!(
+        sampled(&file).expect_err("past the bound").to_string(),
+        format!("its output holds more than {QUESTION_BOUND} bytes")
+    );
+}
+
+/// A stream that ends before the length measured for it is a read error, and its prefix is no answer.
+#[test]
+fn a_question_stream_shorter_than_its_measured_length_is_a_read_error() {
+    let scratch = Scratch::new("question-short");
+    let file = stream(&scratch, b"true");
+    assert_eq!(filled(&file, 4).expect("the stream reads"), b"true");
+    assert_eq!(
+        filled(&file, 5).expect_err("an early end").kind(),
+        std::io::ErrorKind::UnexpectedEof
     );
 }
 
