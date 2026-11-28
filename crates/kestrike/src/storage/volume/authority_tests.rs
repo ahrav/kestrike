@@ -3115,6 +3115,241 @@ fn poll_report_returns_no_report_a_serving_window_old() {
     assert_eq!(volume.poll_report(), Err(NotSole::Unreadable));
 }
 
+/// A serving clock the test sets, which reads `None` while the cell holds `None`.
+struct Faulty(Rc<Cell<Option<u64>>>);
+impl ServingClock for Faulty {
+    fn now_us(&self) -> Option<u64> {
+        self.0.get()
+    }
+}
+
+/// A clock fault, a failed reading or one below the latest deadline sample, retires every Report submitted before it
+/// from the owner's poll: the Report parsed before the fault, and the Report outstanding at the fault whose terminal
+/// lands after it. `poll_report` returns `Unreadable` while the clock stays failed and after it reads the fault's
+/// sample again, and the next Report, submitted past that sample, is the poll's evidence again.
+#[test]
+fn a_clock_fault_retires_the_parsed_and_the_outstanding_report_from_the_poll() {
+    use super::gate_fixture::{arena, attach_reserving};
+    use crate::failover::evidence::NotSole;
+    use crate::failover::serving::MetadataKind;
+    let mut stale = Vec::new();
+    for in_flight in [false, true] {
+        for fault in [None, Some(900)] {
+            for after in [None, Some(1_000)] {
+                let case = format!("in flight {in_flight}, fault {fault:?}, then {after:?}");
+                let arena = arena();
+                let storage = super::gate_fixture::storage();
+                let authority = super::ServingAuthority::fixture();
+                let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+                let time = Rc::new(Cell::new(Some(0)));
+                volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+                super::gate_fixture::ticks(&mut volume, &control, 64);
+                assert!(volume.poll_report().is_ok(), "{case}: the gate's Report");
+                if in_flight {
+                    registry.borrow_mut().budget = Some(0);
+                }
+                time.set(Some(1_000));
+                super::gate_fixture::ticks(&mut volume, &control, 8);
+                let submitted = volume.authority.report.map(|(_, _, at)| at);
+                if in_flight {
+                    assert_eq!(submitted, Some(1_000), "{case}: the Report is outstanding");
+                } else {
+                    assert_eq!(
+                        volume
+                            .poll_report()
+                            .map(|polled| polled.report().submitted_at),
+                        Ok(1_000),
+                        "{case}: the periodic Report parsed"
+                    );
+                }
+                time.set(fault);
+                super::gate_fixture::ticks(&mut volume, &control, 1);
+                assert_eq!(
+                    volume.authority_report().refusal,
+                    Some(AuthorityRefusal::Clock),
+                    "{case}"
+                );
+                registry.borrow_mut().budget = None;
+                time.set(after);
+                super::gate_fixture::ticks(&mut volume, &control, 8);
+                assert_eq!(
+                    volume.authority.report, None,
+                    "{case}: every terminal landed"
+                );
+                assert!(
+                    !volume.metadata_authorized(MetadataKind::CheckpointRoot),
+                    "{case}: premise, the fault closed the window"
+                );
+                let polled = volume
+                    .poll_report()
+                    .map(|polled| polled.report().submitted_at);
+                if polled != Err(NotSole::Unreadable) {
+                    stale.push((case.clone(), polled));
+                }
+                let due = 1_000 + volume.authority.bounds.report_period();
+                time.set(Some(due));
+                super::gate_fixture::ticks(&mut volume, &control, 8);
+                assert_eq!(
+                    volume
+                        .poll_report()
+                        .map(|polled| polled.report().submitted_at),
+                    Ok(due),
+                    "{case}: the Report submitted after the fault is the poll's evidence"
+                );
+                assert!(
+                    volume.metadata_authorized(MetadataKind::CheckpointRoot),
+                    "{case}: that Report renews the window"
+                );
+            }
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "a Report submitted before the fault is no evidence after it; the poll returned one in {stale:?}"
+    );
+}
+
+/// A deposing status withdraws the tenure and awaits its rejudge across a clock fault: while the clock stays failed
+/// the withdrawn tenure submits no Report and the poll has none, and the first Report submitted after the fault
+/// rejudges the status and is the poll's evidence.
+#[test]
+fn a_status_rejudge_across_a_clock_fault_takes_the_first_report_after_it() {
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving};
+    use crate::failover::evidence::{NotSole, RESERVATION_CONFLICT};
+    use crate::failover::serving::Deposing;
+    use crate::storage::device::DeviceStatus;
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, super::ServingAuthority::fixture());
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    super::gate_fixture::ticks(&mut volume, &control, 64);
+    registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1));
+    time.set(Some(1_000));
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    let report = volume.authority_report();
+    assert_eq!(
+        (report.state, report.withdrawal, report.hold),
+        (
+            State::Withdrawn,
+            Some(Cause::Status(Deposing::Conflict)),
+            HoldState::Pending
+        ),
+        "premise: the status withdrew the tenure and awaits a later Report"
+    );
+    time.set(None);
+    super::gate_fixture::ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.authority_report().refusal,
+        Some(AuthorityRefusal::Clock)
+    );
+    let reports = registry.borrow().log.len();
+    let due = 1_000 + volume.authority.bounds.report_period();
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (registry.borrow().log.len(), volume.poll_report().err()),
+        (reports, Some(NotSole::Unreadable)),
+        "a failed clock submits no Report and the Report before the fault is no evidence"
+    );
+    time.set(Some(due));
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    assert_eq!(
+        registry.borrow().log.len(),
+        reports + 1,
+        "the rejudge Report"
+    );
+    let report = volume.authority_report();
+    assert_eq!(
+        (report.state, report.withdrawal, report.hold),
+        (
+            State::Withdrawn,
+            Some(Cause::Status(Deposing::Conflict)),
+            HoldState::Clear
+        ),
+        "the Report after the fault rejudged the status"
+    );
+    assert_eq!(
+        volume
+            .poll_report()
+            .map(|polled| polled.report().submitted_at),
+        Ok(due),
+        "and is the poll's evidence"
+    );
+}
+
+/// A withdrawn tenure awaiting its rejudge submits no Report at a reading equal to the last clock fault's sample,
+/// which a Report submitted before the fault can carry: the Report due at the fault waits for the first reading past
+/// it, and that Report rejudges the status and is the poll's evidence.
+#[test]
+fn a_withdrawn_tenure_submits_its_report_only_past_the_fault_sample() {
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving};
+    use crate::failover::evidence::RESERVATION_CONFLICT;
+    use crate::storage::device::{DeviceStatus, ReportError};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, super::ServingAuthority::fixture());
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    super::gate_fixture::ticks(&mut volume, &control, 64);
+    registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1));
+    time.set(Some(1_000));
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    assert_eq!(volume.authority_report().hold, HoldState::Pending);
+    {
+        let mut registry = registry.borrow_mut();
+        registry.report_status = None;
+        registry.budget = Some(0);
+        registry.report_check = Some(ReportError::Truncated);
+    }
+    time.set(Some(1_100));
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    assert_eq!(
+        volume.authority.report.map(|(_, _, at)| at),
+        Some(1_100),
+        "premise: the rejudge Report is outstanding"
+    );
+    let reports = registry.borrow().log.len();
+    let due = 1_100 + volume.authority.bounds.report_period();
+    time.set(Some(due));
+    super::gate_fixture::ticks(&mut volume, &control, 2);
+    time.set(None);
+    super::gate_fixture::ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.authority_report().refusal,
+        Some(AuthorityRefusal::Clock),
+        "premise: the fault's sample is the due time"
+    );
+    registry.borrow_mut().budget = None;
+    time.set(Some(due));
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (volume.authority.report, registry.borrow().log.len()),
+        (None, reports),
+        "the held Report landed, unreadable, and no Report went out at the fault's sample"
+    );
+    assert_eq!(volume.authority_report().hold, HoldState::Pending);
+    registry.borrow_mut().report_check = None;
+    time.set(Some(due + 1));
+    super::gate_fixture::ticks(&mut volume, &control, 8);
+    assert_eq!(registry.borrow().log.len(), reports + 1);
+    assert_eq!(
+        volume.authority_report().hold,
+        HoldState::Clear,
+        "the Report past the fault's sample rejudged the status"
+    );
+    assert_eq!(
+        volume
+            .poll_report()
+            .map(|polled| polled.report().submitted_at),
+        Ok(due + 1),
+        "and is the poll's evidence"
+    );
+}
+
 /// STATUS-IS-DEPOSITION over the reused-key schedule: a recorded attachment's stale preempt aborts the owner's
 /// in-flight read (`0x1B`) and its later write fails with `0x83`. Each status withdraws the owner with no flip
 /// request, and the Report outstanding at the status then decides: a recorded holder beside recorded registrants

@@ -1404,6 +1404,94 @@ fn a_view_record_that_does_not_decode_ends_the_tenure() {
     }
 }
 
+/// A view whose snapshot holds the own pair's holding Report, taken before a deadline sample recorded a clock fault,
+/// and whose volume read ends the own attach: the poll withdraws on the record, and the withdrawal cause reads the
+/// snapshot as no Report, so the tenure withdraws with `Cause::Unheld` and the view returns no exit.
+#[test]
+fn a_view_across_a_clock_fault_takes_its_withdrawal_cause_from_no_report() {
+    viewed_across_a_fault(false);
+}
+
+#[test]
+#[should_panic(expected = "the view's copy taken before the fault chose no withdrawal cause")]
+fn negative_control_a_view_across_a_clock_fault_keeps_its_copy_for_the_cause() {
+    viewed_across_a_fault(true);
+}
+
+/// The history of a view submitted before a clock fault and adopted after it. `planted` sets the planted defect
+/// under which `Duties::viewed` keeps its snapshot's copy of the Report across the fault.
+fn viewed_across_a_fault(planted: bool) {
+    struct Backward(u64);
+    impl crate::storage::ServingClock for Backward {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0)
+        }
+    }
+    crate::storage::fault_plant::KEEP_COPY.set(planted);
+    staged(|mut stage| {
+        let (mut duties, _) = view_duties(&stage, None);
+        let shared = stage.store.clone();
+        let host = records().holder.host;
+        let (mut phase, mut adopted) = (0, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                match phase {
+                    0 if duties.open == Open::Opened && duties.viewing.is_none() => {
+                        rewrite_volume(&shared, |record| {
+                            let entry = (record.events.iter_mut())
+                                .rfind(|event| event.host == host)
+                                .unwrap();
+                            entry.kind = EventKind::Ended;
+                        });
+                        duties.lane.inline_mut().hold();
+                        phase = 1;
+                    }
+                    1 if duties.viewing.is_some() => {
+                        let (polled, ..) = duties.viewing.as_ref().unwrap();
+                        let polled = polled.as_ref().expect("the snapshot holds a parsed Report");
+                        assert!(
+                            polled.report().entries.iter().any(|entry| entry.holder),
+                            "the own pair holds in the snapshot's Report"
+                        );
+                        let sample = owner.serving_sample();
+                        assert!(polled.report().submitted_at <= sample && sample > 0);
+                        owner.set_serving_clock(Box::new(Backward(sample - 1)));
+                        phase = 2;
+                    }
+                    _ => {}
+                }
+                if phase == 2 {
+                    while duties.lane.inline_mut().release() {}
+                }
+                let exit = duties.turn(owner, now);
+                if phase == 2 && duties.viewing.is_none() {
+                    adopted = Some((exit.clone(), owner.authority_report()));
+                    return Some(Exit::Stopped);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (exit, report) = adopted.expect("the view over the snapshot was adopted");
+        assert_eq!(
+            report.refusal,
+            Some(crate::storage::AuthorityRefusal::Clock),
+            "a deadline sample recorded the clock fault before the view was adopted"
+        );
+        assert_eq!(
+            report.state,
+            State::Withdrawn,
+            "the ended own attach withdrew the tenure"
+        );
+        assert_eq!(
+            (report.withdrawal, exit),
+            (Some(Cause::Unheld), None),
+            "the view's copy taken before the fault chose no withdrawal cause"
+        );
+    });
+}
+
 #[test]
 fn a_recorded_holder_reruns_on_a_naming_view_whose_snapshot_holds_no_report() {
     staged(|mut stage| {

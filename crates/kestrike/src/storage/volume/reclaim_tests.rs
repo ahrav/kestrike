@@ -201,6 +201,111 @@ fn a_report_submitted_before_the_owner_saw_the_end_drops_nothing() {
     assert_eq!(commands_since(&registry, before), ["report"]);
 }
 
+/// A Report copied before a clock fault, as a view's snapshot holds it, is no evidence for a poll judged after the
+/// fault, even once a Report submitted after the fault renewed the window: the poll judges it as `Unreadable` and the
+/// reclaim step issues no command over it. The poll over the later Report preempts the ended key as before.
+#[test]
+fn a_report_copied_before_a_clock_fault_is_no_evidence_after_it() {
+    copied_across_a_fault(false);
+}
+
+#[test]
+#[should_panic(expected = "the copy taken before the fault judges as no Report")]
+fn negative_control_a_report_copied_before_a_clock_fault_stays_evidence() {
+    copied_across_a_fault(true);
+}
+
+/// The history of a Report copied before a clock fault and judged after it. `planted` sets the authority's planted
+/// defect before the history starts, under which a Report submitted before the fault stays evidence.
+fn copied_across_a_fault(planted: bool) {
+    super::authority::fault_plant::KEEP_EARLIER.set(planted);
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, control, registry, time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+    let copied = dev.poll_report().expect("a parsed Report");
+    assert!(
+        copied
+            .report()
+            .entries
+            .iter()
+            .any(|entry| entry.pair == ended_pair(1))
+    );
+    time.set(900);
+    ticks(&mut dev, &control, 1);
+    assert_eq!(
+        dev.authority_report().refusal,
+        Some(super::authority::AuthorityRefusal::Clock),
+        "premise: a reading below the latest sample is a clock fault"
+    );
+    time.set(1_100);
+    ticks(&mut dev, &control, 4);
+    assert_eq!(
+        dev.poll_report().map(|polled| polled.report().submitted_at),
+        Ok(1_100),
+        "premise: a Report submitted after the fault parsed"
+    );
+    assert!(
+        dev.admission().is_ok(),
+        "premise: that Report renewed the window"
+    );
+    let holder = owner();
+    let shard = serving();
+    let alone = listed(&[holder.instance.as_str()]);
+    let reads = Reads {
+        shard: Some(&shard),
+        volume: Some(&record),
+        listed: Some(&alone),
+        peers: &[],
+    };
+    let unread = dev.owner_poll(
+        &holder,
+        Target::of(&shard),
+        own(),
+        Err(crate::failover::evidence::NotSole::Unreadable),
+        &reads,
+        dev.serving_sample(),
+    );
+    let before = registry.borrow().log.len();
+    let report = copied.report();
+    let verdict = dev.owner_poll(
+        &holder,
+        Target::of(&shard),
+        own(),
+        Ok(&report),
+        &reads,
+        dev.serving_sample(),
+    );
+    let pairs = dev.owner_reclaim(
+        &StandbyGate::qualified(),
+        &holder,
+        &verdict,
+        Ok(&report),
+        &record,
+    );
+    assert_eq!(
+        (verdict, pairs, commands_since(&registry, before)),
+        (unread, Vec::new(), Vec::new()),
+        "the copy taken before the fault judges as no Report and moves no reservation"
+    );
+    assert_eq!(
+        dev.polled_since_fault(Ok(copied.clone())),
+        Err(crate::failover::evidence::NotSole::Unreadable),
+        "the view's copy is filtered before the poll, the reclaim step and the withdrawal cause read it"
+    );
+    assert_eq!(
+        dev.polled_since_fault(dev.poll_report())
+            .map(|polled| polled.report().submitted_at),
+        Ok(1_100),
+        "a copy of the Report submitted after the fault passes"
+    );
+    assert_eq!(
+        poll_and_reclaim(&mut dev, &record),
+        (Verdict::Continue, Vec::new()),
+        "the Report submitted after the fault lists the key"
+    );
+    assert_eq!(commands_since(&registry, before), ["ended"]);
+}
+
 /// The no-effect history. `planted` sets the authority's planted defect before the history starts, under which a
 /// preempt's success status counts as the receipt that its key left.
 fn no_effect(planted: bool) {

@@ -43,6 +43,8 @@ mod authority_tests;
 #[cfg(test)]
 mod reclaim_tests;
 #[cfg(test)]
+pub(crate) use authority::fault_plant;
+#[cfg(test)]
 pub(crate) use authority::lapse_plant;
 #[cfg(test)]
 pub(crate) use authority::reclaim_plant;

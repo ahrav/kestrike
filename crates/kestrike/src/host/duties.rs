@@ -901,6 +901,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let mut pairs = Vec::new();
         if let Some((polled, listed, stamp)) = snapshot {
+            // A deadline sample records a clock fault. The snapshot's Report is evidence for the poll, the reclaim
+            // step and the withdrawal cause when it was submitted after the last fault recorded before this filter;
+            // `act` applies the verdict and the cause judged here, also through an event whose own sample records a
+            // later fault.
+            let polled = owner.polled_since_fault(polled);
             // A view that read its volume record judges with the peers its lookup binds, since the record's entries
             // admit the instances they bind. The binding it leaves for a view without the record holds both.
             let lookup = volume.as_ref().and_then(|read| {
