@@ -328,8 +328,8 @@ impl<'a> Run<'a> {
                 return Err(could_not_run(&error));
             }
         };
-        let readers =
-            drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)));
+        let (out, err) = (child.stdout.take(), child.stderr.take());
+        let readers = drain(out).and_then(|out| Ok((out, drain(err)?)));
         let (out, err) = match readers {
             Ok(readers) => readers,
             Err(error) => {
