@@ -6057,7 +6057,8 @@ and makes its first request, and `request` makes each next one:
   current report and the reconciler's loss evidence: `Ineligible` for the
   owner or `E = 0`, the slot already listed for `h` at the record's tenure
   with no write, `Closed` for a host with no live attach of a volume at
-  `MAX_ATTACHED` live attaches, `Headroom` for such a host whose report
+  `MAX_ATTACHED` live attaches or of a volume on which the host keeps an
+  attachment whose attach ended, `Headroom` for such a host whose report
   shows no attachment slot left after the pending entries of other shards
   that name it, `Taken` while the incumbent (the entry's host unless the
   record names it owner, or else the record's standby) is another host the
@@ -6074,9 +6075,12 @@ and makes its first request, and `request` makes each next one:
   host role limit is excluded with no request. A host gains no role on a
   shard it owns or whose slot lists it, so the filter passes it there and
   the owner's reservation reads the records and refuses `Ineligible`.
-  `Closed` needs a volume at
-  `MAX_ATTACHED` live attaches and a candidate with none, which three hosts
-  cannot reach, so no case of S2, S2H or S2E reaches it.
+  `Closed` needs a candidate with no live attach and one of two states. The
+  first is a volume at `MAX_ATTACHED` live attaches, which three hosts
+  cannot reach, so no case of S2, S2H or S2E reaches it. The second is the
+  candidate's own attachment kept after its attach ended (`Closed::OwnEntry`
+  in the code), which the recipe `reservationClosedForDeposedOwner` reaches
+  in S2 for an owner that an end landed on and a takeover deposed.
 - `release(s)` reads the census and ends with no write when the census is
   absent. It then reads the shard record and the active volume's record. A
   census that lists no entry for the shard takes no write; a listed entry
@@ -6107,8 +6111,8 @@ and makes its first request, and `request` makes each next one:
   step: a standby registers at its takeover (D18). `enroll_standby` refuses
   `Enrollment(Unattached)` on the live attach event alone, as the model
   does; the model reaches the refusal only for an owner that an end left
-  its attachment and a takeover then deposed, a takeover Rust refuses at
-  this head (see the `takeover` abstraction). The order after the
+  its attachment and a takeover then deposed, a takeover
+  `Takeover::records` admits (see the `takeover` abstraction). The order after the
   completed attach is a caller obligation (below). In the code the standby
   host runs `enroll_standby`
   with its own store client; the model runs it on a reconciler process, so
@@ -6201,8 +6205,10 @@ instance evidence (D9). The host invariants range over live hosts, and S3
 starts with lost host 1 holding three roles.
 `E` is at most 3 and `MAX_ATTACHED` is 3, the owner's `N_reg` is at least 3
 and no volume record reaches `MAX_EVENTS`, so `Attach::of` closes a volume
-only at `MAX_ATTACHED` live attaches, and an ended attach frees its slot
-under that bound once the whole combined end step below has run: the model
+at `MAX_ATTACHED` live attaches or, for a host that keeps an attachment
+whose attach ended, on that host's own entry (`Closed::OwnEntry`), and an
+ended attach frees its slot
+under the live bound once the whole combined end step below has run: the model
 has no state for a Rust record whose end mark landed with the ended pair
 still recorded, where Rust's format-2 `Attach::of` still counts the pair and
 the event (slot reuse in Rust waits for U31 and U37).
@@ -6258,8 +6264,14 @@ admits these steps too. In the model, once another host takes the shard over,
 the former owner holds a completed attach and no live attach, and its
 enrollment refuses `Unattached` (`enrollRefusedUnattached`).
 `enroll-unattached`, which drops the refusal, lets it enroll with no attach
-record and be reserved and designated, and breaks `DesignatedIsEnrolled`.
-Both follow that second takeover. `enroll_standby` refuses
+record, and the volume record then enrolls a pair with no live attach
+(`EnrolledIsLive`). The former owner's ended entry stays in the volume
+record with its attachment, so a reservation or an attach record of that
+host refuses `Closed` (`reservationClosedForDeposedOwner`), as
+`Reconciler::reserve` refuses it in the replay: a host that still holds the
+volume is no standby candidate until it is detached. The model has no step
+that detaches it (see the abstractions).
+All three follow that second takeover. `enroll_standby` refuses
 `Enrollment(Unattached)` for a host whose volume record shows no live attach,
 the condition the model checks; the model checks that refusal and not the
 code's interleaving. The end
@@ -6317,6 +6329,19 @@ Abstractions:
   (`failover::takeover::tests::a_predecessor_recorded_for_an_ended_attach_is_preempted`).
   `enrollRefusedUnattached` and `enroll-unattached`, the model's one route
   to the `Unattached` refusal, follow that takeover.
+- An owner that an end landed on keeps its attachment (`endLandsOnOwner`),
+  and the model holds that attachment until a flip: `endRead` decides the
+  end of a live attach only, and no other step releases it. A host that a
+  takeover deposed after such an end therefore refuses `Closed` at every
+  reservation and attach record of that shard until the shard flips
+  (`reservationClosedForDeposedOwner`). In the code that attachment is
+  released: the new owner drops the ended pair after a Report shows its key
+  absent, a `Detachable` lets the caller detach, `Reconciler::release_attach`
+  marks the entry gone, and a gone entry's host may attach again
+  (DETACH-AFTER-DROP, GONE-AFTER-CLEAN-LISTINGS, ATTACH-AFTER-GONE). The
+  former owner's new attach after its detach and gone mark is outside the
+  model, so no search covers a history in which that host stands by again
+  on the same volume.
 - `transfer` reads the named standby's live, enrolled attach and writes the
   shard record in one step, as `takeover` does. The volume record and the
   shard record are separate records, and the planned transfer writer (#279)
@@ -6565,6 +6590,7 @@ these premises of the environment:
 | `EntryTargetAdvances` | No committed census entry names an earlier `(g, E)` of its shard than an entry the census listed for it before. |
 | `FeasibleSlot` | No census entry names its target's owner or `E = 0`, and no shard record names its owner standby. |
 | `DesignatedIsEnrolled` | Every standby a shard record names holds a live attach of the volume with an enrolled pair, or its attach ended in a race with its designation (`en.raced`): the end was decided while the shard record did not name the host standby and landed after a designation named the host (`designationBeforeEndLands`), or landed between the volume read, which showed the attach live and enrolled, and the shard write of the designation that named the host (`designationRacesEnd`, and `designationBehindRivalRacesEnd`, where another host's designation commits between the two). The second race is credited at the designation's own write: `designate-unenrolled-after-race`, a designation with no enrollment check that begins after the end, breaks the invariant though an earlier designation of the host was in flight when the end landed. The race ends at an enrollment of the host, a designation of another host or a flip. The end conditions on the volume record and the designation on the shard record, so the two commit in either order; the tenure model's `designationRacesEnd` shows such a standby refusing before any device command, and `designationRacesEndAfterCas` refusing at its reread after Register and Report #1 with no preempt. `moved-mutant-end-ignores-standby`, whose end decision ignores the record's standby, breaks it. |
+| `EnrolledIsLive` | Every pair a volume record enrolls belongs to a live attach of that volume, as `VolumeRecord::enrolled` gives a pair only for a live attach. `enroll-unattached`, an enrollment with no `Unattached` refusal by an owner that an end left its attachment and a takeover deposed, breaks it. |
 | `OwnerHoldsItsAttach` | Every owner at `E > 0` holds a live attach of its volume with an enrolled pair, or its attach ended after it became owner: a takeover makes owner only a standby with a live, enrolled attach, which the step reads and writes at once (see the abstractions). `takeover-ignores-end`, a takeover of a standby whose attach ended in a designation race, breaks it. |
 | `TransferLeavesBump` | Every planned transfer writes an `E` below `EMAX`, so the owner it names has an attempt for its own bump. `transfer-spends-last-attempt`, whose transfer issues at `E = EMAX - 1`, breaks it. |
 | `AttachFollowsReservation` | Every attach event a reconciler recorded is for a shard and host some census listed at some time, at any tenure; this is historical membership. The `record` guard checks the writer's listed slot when the record starts, and no check requires the entry to stay listed when the write commits. |
@@ -6572,7 +6598,7 @@ these premises of the environment:
 | `StandbyRolesWithinHostLimit` | For every live host, the shards it owns plus the census entries that name it on other shards stay within `ROLES`, given that loss evidence names only lost hosts (D9) and that no flip runs where the limits bind. A takeover turns the new owner's entry for the shard it took over into its owner role, so that entry counts once. |
 
 [standbys_check.py](standbys_check.py) checks `safety`, the conjunction of
-the thirteen. `standbys-safety` searches every history of `BOUND = 7` steps
+the fourteen. `standbys-safety` searches every history of `BOUND = 7` steps
 of S2 from the initial state, which reaches at most one reservation and
 part of a designation. The other searches start from prefix roots, each a
 legal history, in the `projection_cases` form, each with its own `safety`
@@ -6643,7 +6669,8 @@ after a takeover, the cap refusing the taken-over shard's re-reservation
 planned transfer. The
 closed-volume refusal of `record` has no witness. `Closed` is also reached
 by the `reopenedAfterEnd` recipe in instance S4, a fourth host on neither
-volume.
+volume, and by the `reservationClosedForDeposedOwner` recipe in S2, on the
+deposed owner's own ended attachment.
 
 Twenty-five directed runs check interleavings one store request per step, each
 with `BOUND` set to the recipe's length. A run's case holds `safety` at
@@ -6753,8 +6780,9 @@ a host the slot has since moved from (`SlotMovesOnlyOnEvidence`);
 `designate-skips-census`, `designate-reads-census-first` and
 `designate-write-ignores-version` (`NewerDesignationStands`);
 `volume-write-ignores-version`, an enrollment whose write lands on the new
-volume's record after a flip, `end-keeps-enrolled`, `enroll-unattached`
-and `designate-unenrolled-after-race` (`DesignatedIsEnrolled`);
+volume's record after a flip, `end-keeps-enrolled` and
+`designate-unenrolled-after-race` (`DesignatedIsEnrolled`);
+`enroll-unattached` (`EnrolledIsLive`);
 `takeover-ignores-end` (`OwnerHoldsItsAttach`);
 `attach-before-reservation`, an attach record by a reconciler that holds
 no slot (`AttachFollowsReservation`); `pending-uncounted` and
@@ -6787,7 +6815,7 @@ most two roles, so the role limit binds in S3 alone. The S2H cases check
 `HEADROOM` against `HostAttachmentsWithinLimit`; no S3 case checks a
 `Headroom` refusal.
 
-Nineteen recipe cases of the unmodified model each reach a named state at
+Twenty-three recipe cases of the unmodified model each reach a named state at
 their last action: `conflictBeforeDesignation`, reconciler 0's `Conflict` after
 the move with shard 1 unwritten; `designationOvertaken`, reconciler 0's
 pending designation losing its version condition to host 3's at the same
@@ -6810,16 +6838,27 @@ that lands after it, and a release that drops the entry whose host's attach
 ended, `reopenedAfterEnd` (`witnessReopenedAfterEnd`, in S4), a
 reservation that refuses `Closed` at `MAX_ATTACHED` live attaches and,
 after another host's attach ends, a reservation and attach record that take
-the freed slot, `designationRacesEnd` (`witnessNamedEnded`), a
+the freed slot, and `designationRacesEnd` (`witnessNamedEnded`), a
 designation that commits naming a host whose attach ended after its volume
-read; and four more over the end: `designationBeforeEndLands`, an end
+read; three in which that end evidence does not carry:
+`unrelatedReleaseUncredited`, a release whose dropped entry names a host
+whose attach did not end, after an earlier release that dropped an ended
+host's entry committed with no reply, `releaseAfterFlipUncredited`, a
+release after a flip that drops the entry of a host whose attach ended on
+the displaced volume, and `recordedAfterFlipNotReopened` (in S4), an attach
+record that completes on the new volume after a flip, where no reservation
+refused and no end landed, with the shard's closures and reopenings
+cleared; and five more over the end: `designationBeforeEndLands`, an end
 decided while the record named no standby that lands after the designation
 of its host committed; `endLandsOnOwner`, an end that lands on the host that
 took the shard over after the decision, which keeps its attach;
 `endRefusedOnMovedVolume`, an end that refuses after an attach record moved
-the volume record; and `enrollRefusedUnattached`, the enrollment of an
+the volume record; `enrollRefusedUnattached`, the enrollment of an
 owner that an end left its attachment and a takeover deposed, refusing
-`Unattached`. `standbys-safety` and every root's search run with `endRead` and
+`Unattached`; and `reservationClosedForDeposedOwner`, that owner's
+reservation refusing `Closed`. `releasedEnded` describes the census write
+that committed last, and a flip clears the shard's `ended`, `closed` and
+`reopenable` with the displaced volume. `standbys-safety` and every root's search run with `endRead` and
 `endWrite` in the scheduler, so `StandbyCovered` and `CensusUnderCap` hold when attaches end.
 Three roots search the end's races: `ending` (host 2's end decided, then its
 slot reserved, 6 steps), `endingDesignation` (the end decided before a
@@ -6934,10 +6973,10 @@ operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
 schedules of the committed traces alone.
 
-[standbys_fixtures.py](standbys_fixtures.py) declares the 93 traces
+[standbys_fixtures.py](standbys_fixtures.py) declares the 97 traces
 committed under `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [standbys_check.py](standbys_check.py)
-in that case's instance but `renewedEntryKeptWhileRecording` (43), eighteen
+in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
 recipes of its own (`REPLAY_RECIPES`) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
 and one stale by the generation alone, the candidate filter's exclusion by a

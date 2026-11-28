@@ -101,7 +101,7 @@ macro_rules! fixtures {
 
 /// The traces `quint/standbys_fixtures.py` writes: the directed recipes, then 32 seeded runs of 24 steps of the
 /// model's `step`, each named `step_` and its seed in hexadecimal.
-const FIXTURES: [(&str, &str); 93] = fixtures![
+const FIXTURES: [(&str, &str); 97] = fixtures![
     "recipe_conflictBeforeDesignation",
     "recipe_designationBeforeEndLands",
     "recipe_designationOvertaken",
@@ -114,12 +114,16 @@ const FIXTURES: [(&str, &str); 93] = fixtures![
     "recipe_heldDeliveryRefused",
     "recipe_recordRefusedAfterFlip",
     "recipe_recordRefusedAtFlip",
+    "recipe_recordedAfterFlipNotReopened",
+    "recipe_releaseAfterFlipUncredited",
     "recipe_releaseDropsOnLoss",
     "recipe_releasedAfterEnd",
     "recipe_reopenedAfterEnd",
+    "recipe_reservationClosedForDeposedOwner",
     "recipe_suspicionHeldAcrossLoss",
     "recipe_unenrolledKeepsLive",
     "recipe_unlistedKeepsCensus",
+    "recipe_unrelatedReleaseUncredited",
     "recipe_volumeConditionLost",
     "replay_designationAsIs",
     "replay_designationStale",

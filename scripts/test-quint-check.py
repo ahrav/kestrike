@@ -40,6 +40,12 @@ instance module has a mutant case that must violate it. The generator test
 checks that the grace, lookup, reclaim and register trace generators, given a
 relative `--output`, write one trace per committed fixture under it.
 
+The standbys slicer tests check that a definition keeps its dependencies, that
+a name defined twice, a mutation that changes no item of its case's instance, a
+mutation that a later mutation needs and a line outside every item's body,
+a line after an item's closing brace included, refuse, that a case that names its step enters the model by that step and not
+the free scheduler, and that the tenure typecheck reads the whole model.
+
 The tenure slicer tests check that a definition keeps its dependencies when a
 type shares its name, and that a line outside every item's body refuses, a
 line after an item's closing brace included.
@@ -1382,6 +1388,107 @@ with open(sys.argv[sys.argv.index("--out-itf") + 1], "w") as out:
                 self.assertEqual({step for _, step, _ in calls}, {"recipe", "rooted"})
                 self.assertTrue(all("action rooted" in text for _, step, text in calls if step == "rooted"))
 
+
+class StandbysSlicerChecks(unittest.TestCase):
+    """The standbys slicer keeps a definition's dependencies, refuses a name defined twice, whatever the kinds, a
+    mutation that changes no item of the case's instance, a mutation that a later mutation needs and a line outside
+    every item's body, a line after an item's closing brace included; a case that names its step enters by that step alone; and the tenure typecheck reads the whole
+    model."""
+
+    @staticmethod
+    def model(*lines):
+        return "module stray {\n" + "".join(f"{line}\n" for line in lines) + "}\n"
+
+    def test_a_definition_keeps_what_it_names_and_a_type_keeps_no_definition(self):
+        text = self.model("  pure def x(): int = helper()", "  type t = int", "  pure def helper(): int = 1",
+                          "  pure def unused(): int = 2")
+        kept = check.standbys_checks.prune(text, {"x"}, "stray")
+        self.assertIn("  pure def helper(): int = 1\n", kept)
+        self.assertIn("  type t = int\n", kept)
+        self.assertNotIn("unused", kept)
+
+    def test_a_name_defined_twice_refuses(self):
+        for name, lines in (("constant and value", ("  const x: int", "  val x = 1")),
+                            ("two types", ("  type x = int", "  type x = str")),
+                            ("type and definition", ("  type x = int", "  pure def x(): int = 1"))):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, r"stray: .*defines \['x'\] more than once"):
+                check.standbys_checks.prune(self.model(*lines, "  val safety = true"), {"safety"}, "stray")
+
+    def test_a_mutation_of_a_definition_that_only_a_type_of_its_name_would_keep_refuses(self):
+        model = self.model("  type x = int", "  pure def x(): int = 1", "  val safety = true", "  action init = true",
+                           "  action step = true")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "standbys.qnt").write_text(model)
+            case = check.Case("stray", command="tlc", invariant="safety", family="standbys",
+                              mutations=[("def x(): int = 1", "def x(): int = 2")])
+            with self.assertRaisesRegex(ValueError, r"stray: .*defines \['x'\] more than once"):
+                check.inputs(case, source)
+
+    def test_a_mutation_that_changes_no_item_of_the_instance_refuses(self):
+        mutant = CASES["standbys-mutant-admit-ignores-cap"]
+        self.assertIn("  pure def admit(", check.inputs(mutant, ROOT / "quint")["standbys.qnt"])
+        pruned = ("r.e + 1 < EMAX, targetReady,", "r.e < EMAX, targetReady,")
+        self.assertEqual((ROOT / "quint/standbys.qnt").read_text().count(pruned[0]), 1)
+        for at, mutations in ((2, [*mutant.mutations, pruned]), (1, [pruned])):
+            case = dataclasses.replace(mutant, mutations=mutations)
+            with self.subTest(mutations=len(mutations)), \
+                    self.assertRaisesRegex(ValueError, f"mutation {at} changes no item of the case's instance"):
+                check.inputs(case, ROOT / "quint")
+
+    def test_a_mutation_that_a_later_mutation_needs_refuses(self):
+        model = self.model("  const N: int", "  pure def used(): int = 1", "  pure def unused(): int = 1",
+                           "  val safety = used() > 0", "  action init = true", "  action step = true")
+        restored = [("def used(): int = 1", "def used(): int = 5"), ("def used(): int = 5", "def used(): int = 1")]
+        unique = [("pure def unused(): int = 1", "pure def unused(): int = 2"), ("int = 1", "int = 3")]
+        chained = [("def used(): int = 1", "def used(): int = 5"), ("int = 5", "int = 6")]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / "standbys.qnt").write_text(model)
+            for name, mutations in (("a value changed and put back", restored),
+                                    ("a pruned edit that makes the next target unique", unique),
+                                    ("a target the first replacement wrote", chained)):
+                case = check.Case("stray", command="tlc", invariant="safety", family="standbys", mutations=mutations)
+                with self.subTest(name=name), self.assertRaisesRegex(
+                        ValueError, "stray: mutation 1 cannot be left out: a later mutation needs it"):
+                    check.inputs(case, source)
+            alone = check.Case("stray", command="tlc", invariant="safety", family="standbys", mutations=chained[:1])
+            self.assertIn("  pure def used(): int = 5\n", check.inputs(alone, source)["standbys.qnt"])
+
+    def test_a_line_outside_every_items_body_refuses(self):
+        for name, lines in (("unindented", ("x = 1",)), ("one space", (" x = 1",)),
+                            ("closing brace after a doc comment", ("  /// A note.", "  }")),
+                            ("body line after a doc comment", ("  /// A note.", "    + 1"))):
+            text = self.model("  const N: int", "  pure def a(): int = 1", *lines, "  pure def b(): int = 2")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "stray: .*outside every item's body"):
+                check.standbys_checks.prune(text, {"b"}, "stray")
+        text = self.model("  const N: int", "  pure def a(): int = {", "    1", "  }", "", "  pure def b(): int = 2")
+        self.assertIn("    1\n  }\n", check.standbys_checks.prune(text, {"a"}, "stray"))
+
+    def test_a_line_after_an_items_closing_brace_refuses(self):
+        for name, lines in (("indented line", ("    bad",)), ("indented line after a blank line", ("", "    bad")),
+                            ("second closing brace", ("  }",))):
+            text = self.model("  const N: int", "  pure def a(): int = {", "    1", "  }", *lines,
+                              "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), \
+                        self.assertRaisesRegex(ValueError, "stray: .*outside every item's body"):
+                    check.standbys_checks.prune(text, {keep}, "stray")
+        text = self.model("  const N: int", "  pure def a(): int = 1", "    + 1", "  pure def b(): int = 2")
+        self.assertIn("  pure def a(): int = 1\n    + 1\n", check.standbys_checks.prune(text, {"a"}, "stray"))
+
+    def test_a_case_that_names_its_step_enters_by_that_step_alone(self):
+        case = check.Case("stray", command="tlc", invariant="safety", family="standbys", step="tenureStep", extra="")
+        names = check.standbys_checks.entries(case)
+        self.assertLessEqual({"tenureStep", "safety", "init"}, names)
+        self.assertNotIn("step", names)
+        text = check.inputs(case, ROOT / "quint")["standbys.qnt"]
+        self.assertIn("\n  action tenureStep = {\n", text)
+        self.assertNotIn("\n  action step = ", text)
+
+    def test_the_tenure_typecheck_reads_the_whole_model(self):
+        typecheck = check.inputs(CASES["tenure-typecheck"], ROOT / "quint")
+        self.assertEqual(typecheck["tenure.qnt"], (ROOT / "quint/tenure.qnt").read_text())
 
 
 class TenureSlicerChecks(unittest.TestCase):
