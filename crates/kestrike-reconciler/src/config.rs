@@ -19,7 +19,7 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
-use crate::directory::{self, DirectoryError, LayoutFile};
+use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
 
 pub const FORMAT: u32 = 1;
@@ -146,11 +146,11 @@ macro_rules! config_file {
             name: String,
             directory: PathBuf,
             report_period_us: u64,
-            owner: OwnerFile,
-            replacement: LayoutFile,
+            owner: Object<OwnerFile>,
+            replacement: Object<LayoutFile>,
             $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
             #[serde(default, deserialize_with = "present")]
-            host_hold: Option<FractionFile>,
+            host_hold: Option<Object<FractionFile>>,
         }
 
         impl ConfigFile {
@@ -168,7 +168,7 @@ macro_rules! config_file {
                 $(if let Some(value) = self.$field {
                     *$field = value;
                 })+
-                if let Some(hold) = &self.host_hold {
+                if let Some(Object(hold)) = &self.host_hold {
                     *host_hold = Fraction {
                         numerator: hold.numerator,
                         denominator: hold.denominator,
@@ -264,7 +264,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
             directory: directory.zone(),
         });
     }
-    let o = &parsed.owner;
+    let Object(o) = &parsed.owner;
     let owner = OwnerBounds {
         registrant_max: o.registrant_max,
         retry_max: o.retry_max,
@@ -273,7 +273,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         report_period: o.report_period,
         clock_error: o.clock_error,
     };
-    let replacement = parsed.replacement.layout();
+    let replacement = parsed.replacement.0.layout();
     let mut config = ZoneConfig::defaults(
         zone,
         parsed.name.clone(),

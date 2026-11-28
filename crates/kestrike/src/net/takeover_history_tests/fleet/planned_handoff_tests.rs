@@ -1,0 +1,780 @@
+//! The planned handoff on `small`: the production gate admits a planned handoff, the deploy phase hands the sealed
+//! transfer request to the outgoing owner, and that owner's planned-request driver writes the transfer.
+
+use super::hosts::{self, HANDED, HANDOFF_ADMITTED};
+use super::oracles::REFUSED;
+use super::volume_tests::passing;
+use super::*;
+use crate::failover::rollout::State;
+
+const H0: u64 = 1001;
+const H5: u64 = 1006;
+const S3: u32 = HANDED as u32 + 1;
+
+/// After boot, the zone loop's deploy phase admits the controller's `Handoff` of shard 3, one of H0's three shards,
+/// and delivers the sealed transfer request only to H0's tenure of shard 3. H0's serving duties drain, publish, seal,
+/// certify, withdraw, write the transfer to H5, the shard's named standby, and stop. H5's standby wait reads the
+/// record that names it owner and ends `Rerun(RoleChanged)`, and its next incarnation restarts the shard through the
+/// lineage arm with its own bump and serves every object its sweep asks for. The generation and volume stay, the
+/// loop enrolls a standby for the shard again, and the gate reads `Idle` once it graded the transfer healthy. H0's
+/// two other shards keep their boot tenures and serve every GET drawn for them during the handoff (fleet oracle F7
+/// over the planned exit).
+#[test]
+fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving()
+ {
+    a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving_on(1);
+}
+
+/// The standalone test runs these checks on root 1, and the scheduled zone case on root 2.
+pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_while_its_other_shards_keep_serving_on(
+    root: u64,
+) {
+    let report = passing(&Config::planned_handoff(root));
+    let log = &report.waves;
+    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+    assert_eq!(report.crashes, 0);
+    let admitted: Vec<(u16, u64, u32)> = (log.admitted.iter())
+        .map(|&(_, zone, host, shard)| (zone, host, shard))
+        .collect();
+    assert_eq!(admitted, [(1, H0, S3)]);
+    let [transfer] = log.transfers[..] else {
+        panic!("one admitted transfer: {log:?}");
+    };
+    assert_eq!((transfer.shard, transfer.from, transfer.to), (S3, H0, H5));
+    let (handed, (stopped, _)) = (transfer.handed.unwrap(), transfer.stopped.unwrap());
+    assert!(transfer.round < handed && handed < stopped, "{transfer:?}");
+    let requests: Vec<(u64, u32, bool)> = (log.handed.iter())
+        .map(|handed| (handed.host, handed.shard, handed.taken))
+        .collect();
+    assert_eq!(
+        requests,
+        [(H0, S3, true)],
+        "one request, to the outgoing owner"
+    );
+    let shard = &report.shards[HANDED];
+    let boot = shard.recoveries[0].tenure;
+    let exits: Vec<_> = (report.duties.exits.iter())
+        .map(|(of, tenure, exit, _)| (*of, *tenure, exit.clone()))
+        .collect();
+    assert_eq!(exits, [(S3, boot, crate::host::Exit::Stopped)]);
+    // The stop is scripted for the tenure the transfer stopped: the same exit by the target's tenure fails the
+    // duty-exit rule.
+    assert_eq!(hosts::unscripted_exit(&report), None);
+    let mut successor = report.clone();
+    successor.duties.exits[0].1 = shard.recoveries.last().unwrap().tenure;
+    assert_ne!(successor.duties.exits[0].1, boot);
+    let failed = hosts::unscripted_exit(&successor).expect("a failed verdict");
+    assert_eq!(failed.rule(), Some(hosts::DUTY_EXIT));
+    let (_, versions) = &report.evidence.histories[HANDED];
+    let at = (versions.iter())
+        .position(|record| record.owner.get() == H5)
+        .expect("a version naming the target owner");
+    let (outgoing, transferred, bumped) = (versions[at - 1], versions[at], versions[at + 1]);
+    assert_eq!(
+        (outgoing.owner.get(), outgoing.standby.map(|h| h.get())),
+        (H0, Some(H5))
+    );
+    assert_eq!(
+        (transferred.standby, transferred.attempts),
+        (None, outgoing.attempts + 1),
+        "the transfer writes the target owner one attempt higher"
+    );
+    assert_eq!(
+        (bumped.owner.get(), bumped.attempts),
+        (H5, transferred.attempts + 1),
+        "the target's own bump opens its tenure"
+    );
+    let last = versions.last().unwrap();
+    assert_eq!(last.owner.get(), H5);
+    assert!(
+        last.standby.is_some(),
+        "the loop enrolls a standby again: {last:?}"
+    );
+    for version in versions {
+        assert_eq!(
+            (version.generation, version.active),
+            (outgoing.generation, outgoing.active)
+        );
+    }
+    let own = crate::net::ownership::session_of(boot.g as u32, boot.a as u32);
+    assert!(
+        (versions[..at].iter()).any(|v| (v.checkpoint).is_some_and(|named| named.session == own)),
+        "the outgoing tenure publishes a checkpoint of its own session: {versions:?}"
+    );
+    let standby = reconcile::Repair::Need(crate::failover::standbys::Need::Standby);
+    let designated = (report.recon.designations.iter())
+        .find(|d| d.shard == S3 && d.repair == standby)
+        .map(|d| d.round);
+    assert!(designated.is_some(), "{:?}", report.recon.designations);
+    // The gate keeps the handoff's slot while the loop enrolls a standby again: it reads `Held`, `Enrolling` after
+    // the transfer, and `Idle` only after the designation.
+    let after = |wanted: State, label: Option<&str>| {
+        (log.states.iter())
+            .find(|(round, zone, state, reason)| {
+                *zone == 1
+                    && *round > transfer.round
+                    && *state == wanted
+                    && label.is_none_or(|label| reason.as_deref() == Some(label))
+            })
+            .map(|(round, ..)| *round)
+    };
+    let (enrolling, idle) = (
+        after(State::Held, Some("Enrolling")),
+        after(State::Idle, None),
+    );
+    assert!(
+        enrolling.is_some() && enrolling < idle && designated < idle,
+        "{:?} against the designation at {designated:?}",
+        log.states
+    );
+    assert_eq!(shard.wait_exits, ["Rerun(RoleChanged)"]);
+    assert!((report.hosts.role_changes.iter()).any(|&(_, of, host)| of == S3 && host == H5));
+    assert!((report.volumes.arm.iter()).any(|&(of, host, _)| of == S3 && host == H5));
+    let hosts: Vec<u64> = shard.activated.iter().map(|(_, host)| host.get()).collect();
+    assert_eq!(hosts, [H0, H5]);
+    let target = shard.recoveries.last().expect("H5's load");
+    assert_eq!(target.host.get(), H5);
+    assert!(
+        target
+            .sweep
+            .is_some_and(|(of, served)| of > 0 && of == served),
+        "{:?}",
+        target.sweep
+    );
+    for other in [0, 1] {
+        let neighbour = &report.shards[other];
+        assert_eq!(
+            neighbour.recoveries.len(),
+            1,
+            "shard {} keeps its boot tenure",
+            other + 1
+        );
+        let (offered, served) = (neighbour.neighbour.offered, neighbour.neighbour.served);
+        assert!(
+            offered > 0 && served == offered,
+            "shard {} serves the window's GETs",
+            other + 1
+        );
+    }
+    assert!(
+        (log.states.iter()).any(|&(round, zone, state, _)| {
+            zone == 1 && round > transfer.round && state == State::Idle
+        }),
+        "{log:?}"
+    );
+    assert!(report.hosts.takeovers.is_empty() && report.hosts.parks.is_empty());
+    assert!(report.hosts.handoffs.is_empty(), "the scripted episode ran");
+    let volumes = &report.volumes;
+    assert_eq!((volumes.calls, volumes.made, volumes.flipped), (0, 0, 0));
+    assert_eq!(
+        (
+            report.evidence.volumes.flips,
+            report.evidence.volumes.flip_requests
+        ),
+        (0, 0)
+    );
+    // The target recovers from the checkpoint the outgoing duties published, which the World records as a cut of
+    // its own, so F3 judges its retained set: the seeded objects outside the INVALIDATE, and the boot tenure's fill.
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    assert_eq!(shard.recoveries.last().unwrap().sweep, Some((8, 8)));
+}
+
+/// Control of fleet oracle F7 over the planned exit: under `Plant::NeighborRefusal` at H0 the neighbour that the
+/// window's first GET reaches refuses it, and the run fails the untouched-shard rule by name. The handoff itself
+/// completes.
+#[test]
+fn control_a_planned_handoff_whose_neighbour_refuses_a_request_fails_the_untouched_rule() {
+    let config = Config::planned_handoff(1).hostile(Plant::NeighborRefusal, 0);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        report.credit().rule(),
+        Some(REFUSED),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        REFUSED,
+        "an untouched shard did not serve a request its object's bytes"
+    );
+    let [transfer] = report.waves.transfers[..] else {
+        panic!("one admitted transfer: {:?}", report.waves);
+    };
+    assert!(transfer.stopped.is_some(), "{transfer:?}");
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+}
+
+/// Control of the handoff witness: under `Plant::RequestDropped` the sink drops the request and answers
+/// `Delivered`. The outgoing owner keeps serving, the gate halts at its progress bound, and the run reads `Unrun` by
+/// the handoff witness while every rule passes.
+pub(super) fn a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_by_its_witness() {
+    let config = Config::planned_handoff(1).hostile(Plant::RequestDropped, 0);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(HANDOFF_ADMITTED),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        HANDOFF_ADMITTED,
+        "witness planned-handoff-stopped-on-its-transfer missing"
+    );
+    assert!(report.waves.handed.is_empty() && report.duties.exits.is_empty());
+    assert_eq!(report.shards[HANDED].recoveries.len(), 1);
+    let last = report.waves.states.last().expect("the gate's states");
+    assert_eq!(
+        (last.2, last.3.as_deref()),
+        (State::Halted, Some("ProgressUnverified"))
+    );
+}
+
+/// Shard 3's transfer names H5 as owner while H5's attach entry is ended. H5 parks on `Local(Ended)`, the loop
+/// designates H0 for the fresh need because the planner ranks a host with a live attach first, and H0 takes the shard
+/// over warm. The gate halts with `Takeover`.
+#[test]
+fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm()
+ {
+    a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(1);
+}
+
+/// The standalone test runs these checks on root 1, and the scheduled zone case on root 2.
+pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(
+    root: u64,
+) {
+    let report = passing(&Config::planned_handoff_ended(root));
+    assert_eq!(report.verdicts.settles, Verdict::Pass);
+    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+    let [transfer] = report.waves.transfers[..] else {
+        panic!("one admitted transfer: {:?}", report.waves);
+    };
+    assert_eq!((transfer.shard, transfer.from, transfer.to), (S3, H0, H5));
+    assert!(transfer.stopped.is_some(), "{transfer:?}");
+    let shard = &report.shards[HANDED];
+    let exits: Vec<_> = (report.duties.exits.iter())
+        .map(|(of, tenure, exit, _)| (*of, *tenure, exit.clone()))
+        .collect();
+    assert_eq!(
+        exits,
+        [(S3, shard.recoveries[0].tenure, crate::host::Exit::Stopped)]
+    );
+    let (_, versions) = &report.evidence.histories[HANDED];
+    let at = (versions.iter())
+        .position(|record| record.owner.get() == H5)
+        .expect("a version naming the target owner");
+    assert_eq!(
+        versions[at].standby, None,
+        "the transfer names the ended target"
+    );
+    let taken = (versions[at..].iter())
+        .find(|record| record.owner.get() == H0)
+        .expect("a version naming the outgoing owner again");
+    assert!(taken.attempts > versions[at].attempts, "{versions:?}");
+    let last = versions.last().unwrap();
+    assert_eq!(
+        (last.owner.get(), last.generation),
+        (H0, versions[0].generation)
+    );
+    assert!(last.standby.is_some(), "{last:?}");
+    let parks = &report.hosts.parks;
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    let park = &parks[0];
+    assert_eq!((park.shard, park.host), (S3, H5));
+    assert_eq!(
+        park.exit,
+        crate::host::Exit::Refused(crate::host::Refusal::Restart(
+            crate::failover::restart::Check::Local(crate::failover::restart::Local::Ended)
+        ))
+    );
+    assert!(park.commands.is_empty(), "{park:?}");
+    let (_, left) = park.left.clone().expect("the park ends at the takeover");
+    assert_eq!(
+        left,
+        Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+    );
+    assert!(
+        !(report.hosts.held.iter()).any(|&(_, host, of)| host == H5 && of == S3),
+        "{:?}",
+        report.hosts.held
+    );
+    let fresh = reconcile::Repair::Need(crate::failover::standbys::Need::Fresh);
+    let designated = (report.recon.designations.iter())
+        .find(|d| d.shard == S3 && d.repair == fresh)
+        .expect("a fresh-host designation of shard 3");
+    assert_eq!(
+        (designated.host, designated.attached),
+        (H0, true),
+        "the fresh need prefers the host with a live attach, the outgoing owner"
+    );
+    assert!(report.hosts.nominations > 0);
+    let taken: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.refused.is_none())
+        .map(|attempt| (attempt.shard, attempt.host))
+        .collect();
+    assert_eq!(taken, [(S3, H0)]);
+    let recovered = shard.recoveries.last().expect("H0's load");
+    assert_eq!(recovered.host.get(), H0);
+    assert!(
+        recovered
+            .sweep
+            .is_some_and(|(of, served)| of > 0 && of == served),
+        "{:?}",
+        recovered.sweep
+    );
+    for other in [0, 1] {
+        assert_eq!(
+            report.shards[other].recoveries.len(),
+            1,
+            "shard {}",
+            other + 1
+        );
+    }
+    let (_, zone, state, reason) = report
+        .waves
+        .states
+        .last()
+        .expect("the gate's states")
+        .clone();
+    assert_eq!(
+        (zone, state, reason.as_deref()),
+        (1, State::Halted, Some("Takeover"))
+    );
+}
+
+#[test]
+fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leaves_its_shard_unsettled()
+ {
+    let config = Config::planned_handoff_ended(1).hostile(Plant::UnscaledGrace, HANDED as u32);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Fail(super::oracles::UNSETTLED, format!("shard {S3}")),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        super::oracles::UNSETTLED,
+        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+    );
+    assert!(report.hosts.takeovers.is_empty());
+    assert!((report.hosts.parks.iter()).all(|park| park.left.is_none()));
+}
+
+/// One fault cell of the planned handoff on `root`, and its outcome. In every cell the shard keeps its generation and
+/// volume, no volume flips, H0's two other shards keep their boot tenures and serve the window's GETs, and the run
+/// earns credit with the cell's witnesses. A cell stopped before the withdrawal resumes H0's tenure in place: it
+/// ends no tenure, runs no restart and leaves the attempt counter at the boot tenure's, and every status the reports
+/// show is a drain or a resume. A cell stopped after the withdrawal exits once the record names the target, and
+/// otherwise runs exactly one same-host restart and never resumes. A crash at a boundary before the transfer commits
+/// ends in H0's one same-host restart, and one after it in H5's restart through the lineage arm. When the target dies
+/// before its device steps, the loop designates H0 by the fresh-host path and H0 takes the shard over warm; every
+/// surviving host then keeps live hosts in two partitions other than H5's, the detector's premise.
+pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
+    root: u64,
+    fault: super::handoff_faults::HandoffFault,
+) {
+    use super::handoff_faults::{Answered, Boundary, HandoffFault, Reply, Step};
+    use crate::failover::planned::Binding;
+    use crate::failover::report::{ExitStatus, Resume};
+    let report = passing(&Config::handoff_fault(root, fault));
+    let name = fault.name();
+    assert_eq!(report.verdicts.untouched, Verdict::Pass, "{name}");
+    let (_, versions) = &report.evidence.histories[HANDED];
+    let first = versions[0];
+    for version in versions {
+        assert_eq!(
+            (version.generation, version.active),
+            (first.generation, first.active),
+            "{name}"
+        );
+    }
+    let volumes = &report.volumes;
+    assert_eq!((volumes.made, volumes.flipped), (0, 0), "{name}");
+    assert_eq!(report.evidence.volumes.flips, 0, "{name}");
+    for other in [0, 1] {
+        let neighbour = &report.shards[other];
+        assert_eq!(neighbour.recoveries.len(), 1, "{name}: shard {}", other + 1);
+    }
+    let shard = &report.shards[HANDED];
+    let hosts: Vec<u64> = (shard.recoveries.iter()).map(|r| r.host.get()).collect();
+    let boot = shard.recoveries[0].tenure;
+    let last = *versions.last().unwrap();
+    let statuses: Vec<ExitStatus> = (report.waves.exits.iter())
+        .filter(|(_, of, _)| *of == S3)
+        .map(|(.., status)| *status)
+        .collect();
+    let resumed = statuses
+        .iter()
+        .any(|status| matches!(status, ExitStatus::Resumed(_)));
+    // One sealed request for the admitted handoff: the deploy phase sends a delivered request once, however long the
+    // gate then waits for the handoff's evidence.
+    let requests: Vec<(u64, u32)> = (report.waves.handed.iter())
+        .map(|handed| (handed.host, handed.shard))
+        .collect();
+    assert_eq!(requests, [(H0, S3)], "{name}");
+    // The gate's last state. A drain that resumed is abandoned and the gate reads idle, as it does once it verified
+    // the transfer that committed with an unknown answer. A handoff that gives the gate no positive evidence halts
+    // it: at the progress bound for the refused request, the refused or lost transfer write and the crashed outgoing
+    // process, and on the takeover no transfer explains when the target dies.
+    let (_, _, state, reason) = (report.waves.states.last())
+        .expect("the gate's states")
+        .clone();
+    let gate = match fault {
+        HandoffFault::TargetDies => (State::Halted, "Takeover"),
+        HandoffFault::TransferUnknown => (State::Idle, "NoWave"),
+        HandoffFault::Refused => (State::Halted, "ProgressUnverified"),
+        fault if fault.before() => (State::Idle, "NoWave"),
+        _ => (State::Halted, "ProgressUnverified"),
+    };
+    assert_eq!((state, reason.as_deref()), (gate.0, Some(gate.1)), "{name}");
+    // The duty store's answer to the write that met the fault's step, and whether that write reached the store; the
+    // rounds the store-down cell's store was down; and the binding the tenure's ledger gave the one request.
+    let step = |step, reply, wrote| vec![Answered { step, reply, wrote }];
+    let answered = match fault {
+        HandoffFault::Unpublished
+        | HandoffFault::StoreDown
+        | HandoffFault::Crash(Boundary::FillsStopped) => step(Step::Publish, Reply::Unknown, false),
+        HandoffFault::TransferRefused => step(Step::Transfer, Reply::Refused, false),
+        HandoffFault::TransferLost | HandoffFault::Crash(Boundary::Withdrawn) => {
+            step(Step::Transfer, Reply::Unknown, false)
+        }
+        HandoffFault::TransferUnknown => step(Step::Transfer, Reply::Unknown, true),
+        HandoffFault::Crash(Boundary::Published) => step(Step::Publish, Reply::Committed, true),
+        HandoffFault::Crash(Boundary::Certified) => step(Step::Certify, Reply::Committed, true),
+        HandoffFault::Crash(Boundary::TransferSent) => step(Step::Transfer, Reply::Committed, true),
+        HandoffFault::Refused
+        | HandoffFault::Deadline
+        | HandoffFault::StandbyChanged
+        | HandoffFault::TargetDies => Vec::new(),
+    };
+    assert_eq!(report.waves.answered, answered, "{name}");
+    let down = match fault {
+        HandoffFault::StoreDown => super::handoff_faults::OUTAGE_ROUNDS,
+        _ => 0,
+    };
+    assert_eq!(report.waves.down_rounds, down, "{name}");
+    let binding = match fault {
+        HandoffFault::Refused => Binding::Stale,
+        _ => Binding::Accept,
+    };
+    assert_eq!(report.waves.bound, [binding], "{name}");
+    // The fault witness reads another answer at the step, a write that reached the store or not against the cell's
+    // statement, and a store-down cell whose store stayed up, as no fault met.
+    let unmet = |altered: &Report| {
+        let witnesses = super::waves::fault_witnesses(altered, fault);
+        assert_eq!(witnesses[0], (false, hosts::FAULT_MET), "{name}");
+    };
+    if let Some(first) = answered.first() {
+        let mut other = report.clone();
+        other.waves.answered[0].reply = match first.reply {
+            Reply::Unknown => Reply::Refused,
+            _ => Reply::Unknown,
+        };
+        unmet(&other);
+        let mut unwritten = report.clone();
+        unwritten.waves.answered[0].wrote = !first.wrote;
+        unmet(&unwritten);
+    }
+    if fault == HandoffFault::StoreDown {
+        let mut up = report.clone();
+        up.waves.down_rounds = 0;
+        unmet(&up);
+    }
+    // The refused cell's witness needs the ledger's `Stale`: a request that reached no ledger, as one dropped after
+    // its delivery, and a request the ledger accepted both read the witness missing.
+    if fault == HandoffFault::Refused {
+        for bound in [Vec::new(), vec![Binding::Accept]] {
+            let mut altered = report.clone();
+            altered.waves.bound = bound;
+            let witnesses = super::waves::fault_witnesses(&altered, fault);
+            assert_eq!(
+                witnesses,
+                [(true, hosts::FAULT_MET), (false, hosts::REQUEST_REFUSED)],
+                "{name}"
+            );
+        }
+    }
+    let exits: Vec<_> = (report.duties.exits.iter())
+        .filter(|(of, ..)| *of == S3)
+        .map(|(_, tenure, exit, _)| (*tenure, exit.clone()))
+        .collect();
+    let at_boot = versions[1].attempts;
+    match fault {
+        fault if fault.before() => {
+            assert_eq!(hosts, [H0], "{name}: no restart and no takeover");
+            assert!(
+                exits.is_empty(),
+                "{name}: the tenure keeps serving: {exits:?}"
+            );
+            assert_eq!(
+                (last.owner.get(), last.attempts),
+                (H0, at_boot),
+                "{name}: no attempt consumed"
+            );
+            let drained = statuses.iter().all(|status| {
+                matches!(
+                    status,
+                    ExitStatus::Received | ExitStatus::Draining | ExitStatus::Resumed(_)
+                )
+            });
+            assert!(drained, "{name}: {statuses:?}");
+            assert_eq!(
+                resumed,
+                fault != HandoffFault::Refused,
+                "{name}: {statuses:?}"
+            );
+            // Each resume names the stop its cell injects.
+            let reasons: Vec<Resume> = (statuses.iter())
+                .filter_map(|status| match status {
+                    ExitStatus::Resumed(reason) => Some(*reason),
+                    _ => None,
+                })
+                .collect();
+            let stop = super::waves::resume_of(fault);
+            assert_eq!(reasons, Vec::from_iter(stop), "{name}");
+            // The resume witness reads a resume for another reason as no resume of the cell.
+            if let Some(reason) = stop {
+                let other = match reason {
+                    Resume::Deadline => Resume::Store,
+                    _ => Resume::Deadline,
+                };
+                let mut relabeled = report.clone();
+                for (.., status) in &mut relabeled.waves.exits {
+                    if matches!(status, ExitStatus::Resumed(_)) {
+                        *status = ExitStatus::Resumed(other);
+                    }
+                }
+                let witnesses = super::waves::fault_witnesses(&relabeled, fault);
+                assert_eq!(
+                    witnesses,
+                    [(true, hosts::FAULT_MET), (false, hosts::HANDOFF_RESUMED)],
+                    "{name}: a resume for {other:?} is not the cell's"
+                );
+            }
+        }
+        HandoffFault::TransferRefused | HandoffFault::TransferLost => {
+            assert!(!resumed, "{name}: no resume after the withdrawal");
+            assert_eq!(hosts, [H0, H0], "{name}: one same-host restart");
+            assert_eq!(
+                exits,
+                [(boot, crate::host::Exit::Rerun(crate::host::Rerun::Planned))],
+                "{name}"
+            );
+            // The planned exit is scripted for the shard whose tenure took a request, and for no other: the same
+            // exit on a shard the sink handed nothing, or with the request not taken, fails the duty-exit rule.
+            assert_eq!(hosts::unscripted_exit(&report), None, "{name}");
+            let mut elsewhere = report.clone();
+            let exit = (elsewhere.duties.exits.iter_mut())
+                .find(|(of, ..)| *of == S3)
+                .unwrap();
+            exit.0 = 1;
+            let mut untaken = report.clone();
+            untaken.waves.handed[0].taken = false;
+            // The same exit by the successor tenure, which took no request.
+            let mut successor = report.clone();
+            let exit = (successor.duties.exits.iter_mut())
+                .find(|(of, ..)| *of == S3)
+                .unwrap();
+            exit.1 = shard.recoveries[1].tenure;
+            assert_ne!(exit.1, boot);
+            for altered in [elsewhere, untaken, successor] {
+                let failed = hosts::unscripted_exit(&altered).expect("a failed verdict");
+                assert_eq!(failed.rule(), Some(hosts::DUTY_EXIT), "{name}");
+            }
+            assert_eq!(
+                (last.owner.get(), last.attempts),
+                (H0, at_boot + 1),
+                "{name}"
+            );
+        }
+        HandoffFault::TransferUnknown => {
+            assert!(!resumed, "{name}: no resume after the withdrawal");
+            assert_eq!(hosts, [H0, H5], "{name}: H0 exits and H5 restarts");
+            assert_eq!(last.owner.get(), H5, "{name}");
+            // The outgoing tenure learns of the committed transfer from a later read, which deposes it.
+            assert_eq!(exits, [(boot, crate::host::Exit::Deposed)], "{name}");
+        }
+        HandoffFault::Crash(boundary) => {
+            assert_eq!(report.crashes, 1, "{name}");
+            assert!(!resumed, "{name}");
+            let committed = boundary == Boundary::TransferSent;
+            let successor = if committed { H5 } else { H0 };
+            assert_eq!(hosts, [H0, successor], "{name}");
+            assert_eq!(last.owner.get(), successor, "{name}");
+            // The crash takes the outgoing process alone: the successor tenure's duties open over the store, as the
+            // duties of every other tenure did.
+            let recoveries: usize = (report.shards.iter()).map(|s| s.recoveries.len()).sum();
+            assert_eq!(report.duties.opened as usize, recoveries, "{name}");
+            if !committed {
+                assert_eq!(last.attempts, at_boot + 1, "{name}: the own restart's bump");
+            }
+            // The cell's record versions up to its crash are the unfaulted handoff's on the same root, cut at the
+            // cell's boundary, and the successor's bump follows. In the unfaulted handoff one write lies between the
+            // Publish and the transfer, and the driver transfers only over its acknowledged certify, so the write
+            // the certify cell crashes after is the certify.
+            let unfaulted = passing(&Config::planned_handoff(root));
+            let (_, plain) = &unfaulted.evidence.histories[HANDED];
+            let publish = (plain.iter())
+                .position(|v| v.checkpoint != plain[0].checkpoint)
+                .unwrap();
+            let transfer = plain.iter().position(|v| v.owner.get() == H5).unwrap();
+            assert_eq!(transfer, publish + 2, "{name}: {plain:?}");
+            let kept = match boundary {
+                Boundary::FillsStopped => publish,
+                Boundary::Published => publish + 1,
+                Boundary::Certified | Boundary::Withdrawn => transfer,
+                Boundary::TransferSent => transfer + 1,
+            };
+            assert_eq!(versions[..kept], plain[..kept], "{name}");
+            assert_eq!(
+                (versions[kept].owner.get(), versions[kept].attempts),
+                (successor, versions[kept - 1].attempts + 1),
+                "{name}: the successor's bump follows the crash"
+            );
+            let checkpoint = |record: &crate::failover::records::ShardRecord| record.checkpoint;
+            let published = (versions.iter()).any(|v| checkpoint(v) != checkpoint(&versions[1]));
+            let after_publish = matches!(
+                boundary,
+                Boundary::Published
+                    | Boundary::Certified
+                    | Boundary::Withdrawn
+                    | Boundary::TransferSent
+            );
+            assert_eq!(
+                published, after_publish,
+                "{name}: the Publish committed or not"
+            );
+        }
+        HandoffFault::TargetDies => {
+            assert_eq!(report.crashes, 1, "{name}");
+            let at = (versions.iter()).position(|v| v.owner.get() == H5).unwrap();
+            assert_eq!(versions[at].standby, None, "{name}: no standby recorded");
+            let fresh = reconcile::Repair::Need(crate::failover::standbys::Need::Fresh);
+            let designated = (report.recon.designations.iter())
+                .find(|d| d.shard == S3 && d.repair == fresh)
+                .expect("a fresh-host designation");
+            assert_eq!((designated.host, designated.attached), (H0, true), "{name}");
+            let taken: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
+                .filter(|attempt| attempt.refused.is_none())
+                .map(|attempt| (attempt.shard, attempt.host))
+                .collect();
+            assert_eq!(taken, [(S3, H0)], "{name}");
+            assert_eq!(hosts, [H0, H0], "{name}: H5 never restarts");
+            assert_eq!(exits, [(boot, crate::host::Exit::Stopped)], "{name}");
+            let topology = super::topology::Topology::draw(
+                &report.config.shape,
+                &mut super::draws::Draws::record(root),
+            )
+            .expect("the run's layout");
+            let lost = (topology.members.iter())
+                .find(|m| m.host.get() == H5)
+                .unwrap()
+                .partition;
+            for survivor in topology.members.iter().filter(|m| m.host.get() != H5) {
+                let partitions: std::collections::BTreeSet<_> = (topology.members.iter())
+                    .filter(|m| {
+                        m.host != survivor.host && m.host.get() != H5 && m.partition != lost
+                    })
+                    .map(|m| m.partition.0)
+                    .collect();
+                assert!(partitions.len() >= 2, "{name}: {survivor:?}");
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Control of the checkpoint rule in a planned run, whose tenures name each checkpoint they publish: the passing
+/// handoff's histories pass the rule, a version of the seeded generation that names no checkpoint fails it, and so
+/// does a version that names a checkpoint of a session no tenure of the shard activated, or of a tenure later than
+/// the version's own.
+#[test]
+fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the_checkpoint_rule() {
+    let report = passing(&Config::planned_handoff(1));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let failed = Verdict::Fail(hosts::CHECKPOINT, format!("shard {S3}"));
+    let mut dropped = report.clone();
+    let last = dropped.evidence.histories[HANDED].1.last_mut().unwrap();
+    assert!(last.checkpoint.is_some());
+    last.checkpoint = None;
+    assert_eq!(hosts::expected(&dropped), failed);
+    let mut misnamed = report.clone();
+    let last = misnamed.evidence.histories[HANDED].1.last_mut().unwrap();
+    let named = last.checkpoint.as_mut().unwrap();
+    named.session += 1 << 20;
+    assert_eq!(hosts::expected(&misnamed), failed);
+    // The version that first names the outgoing tenure's checkpoint, renamed to the target's later tenure, which
+    // activated after that version was written.
+    let mut early = report.clone();
+    let later = report.shards[HANDED].activated.last().unwrap().0;
+    let versions = &mut early.evidence.histories[HANDED].1;
+    let seed = versions[0].checkpoint;
+    let published = (versions.iter_mut())
+        .find(|version| version.checkpoint != seed)
+        .unwrap();
+    assert!(u64::from(published.attempts) * 2 < later.a);
+    published.checkpoint.as_mut().unwrap().session = (later.g << 32) | later.a;
+    assert_eq!(hosts::expected(&early), failed);
+    assert_eq!(
+        hosts::CHECKPOINT,
+        "a shard record dropped or replaced its named checkpoint"
+    );
+}
+
+/// A fault cell's crash or store loss stops the duty store of the armed cell alone: the stores of the other cells its
+/// host serves, and a store that serves no cell, keep answering.
+#[test]
+fn a_fault_cell_s_dead_store_is_the_armed_cell_s_alone() {
+    use super::handoff_faults::{Boundary, FaultHook, HandoffFault, dead};
+    let shard = crate::net::ownership::Shard::new(S3).unwrap();
+    let host = |h| crate::failover::records::Host::new(h).unwrap();
+    let hook = FaultHook::default();
+    let fault = HandoffFault::Crash(Boundary::Published);
+    hook.borrow_mut().armed = Some((fault, HANDED, shard, host(H0), host(H5)));
+    assert!(!dead(&hook, Some(HANDED)), "no fault met yet");
+    hook.borrow_mut().crashed = true;
+    assert!(dead(&hook, Some(HANDED)));
+    assert!(!dead(&hook, Some(0)) && !dead(&hook, Some(1)));
+    assert!(!dead(&hook, None));
+}
+
+/// Control of the fault cells' witnesses: under `Plant::FaultUnarmed` the fault of each cell stays unarmed, the
+/// handoff runs unfaulted, and the run reads `Unrun` by the fault witness while every rule passes. The unarmed
+/// unpublished cell also reads its resume witness missing.
+#[test]
+fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun_by_its_fault_witness() {
+    use super::handoff_faults::HandoffFault;
+    use super::hosts::{FAULT_MET, HANDOFF_RESUMED};
+    let config =
+        Config::handoff_fault(1, HandoffFault::Unpublished).hostile(Plant::FaultUnarmed, 0);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(FAULT_MET),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(FAULT_MET, "witness handoff-fault-met missing");
+    let witnesses = super::waves::fault_witnesses(&report, HandoffFault::Unpublished);
+    assert_eq!(witnesses, [(false, FAULT_MET), (false, HANDOFF_RESUMED)]);
+}
+
+/// The control of one fault cell: unarmed, the cell reads `Unrun(FAULT_MET)` and every witness of the cell reads
+/// missing.
+pub(super) fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun_on(
+    fault: super::handoff_faults::HandoffFault,
+    unarmed: &str,
+) {
+    use super::hosts::FAULT_MET;
+    let config = Config::handoff_fault(1, fault).hostile(Plant::FaultUnarmed, 0);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(FAULT_MET),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(FAULT_MET, unarmed);
+    let witnesses = super::waves::fault_witnesses(&report, fault);
+    let missing = witnesses.iter().filter(|(held, _)| !*held).count();
+    assert!(missing >= 2, "{}: {witnesses:?}", fault.name());
+}

@@ -95,7 +95,7 @@ module detect {
     val t = cap(now + 1, 10)
     val merged = window(peer, t, observed)
     val reading = if (exhausted) "Unknown" else if (merged.empty >= 3 and merged.kind != "Alive") "Silent"
-      else if (merged.kind == "Declared" and not(declaring(peer))) "Gray" else merged.kind
+      else if (merged.kind == "Declared" and not(declaring(peer) and observed)) "Gray" else merged.kind
     all { commit(merged, reading, t, votes, nominated),
     ev' = { ...ev, act: "window", res: reading, observed: observed, exhausted: exhausted },
   }}
@@ -119,9 +119,10 @@ module detect {
     nondet progress = Set(0, 1, 2).oneOf()
     nondet healthy = Set(true, false).oneOf()
     beat(seq, progress, healthy), probe("a"), probe("b"),
-    // The local kind, the counted vote kinds and a second observer class vary independently.
+    // The local kind, the counted vote kinds and a second observer class vary independently. A declared vote varies
+    // where two votes stand, the count the verdict's quorum rule passes before it reads the vote kinds.
     nondet grayVotes = Set(true, false).oneOf()
-    nondet declaredVotes = Set(true, false).oneOf()
+    nondet declaredVotes = (if (votes.size() >= 2) Set(true, false) else Set(false)).oneOf()
     nondet second = Set(true, false).oneOf()
     nominate("a", { ...ready, dead: votes.size(), answers: votes.size(), grayVotes: grayVotes, declaredVotes: declaredVotes, second: second }),
     retrack,
@@ -146,8 +147,12 @@ module detect {
   /// healthy one since the last healthy heartbeat.
   val DeclaredNeedsOnsetCount = ev.act == "window" and peer.kind == "Declared" and prior.kind != "Declared"
     implies peer.declared >= 3 and declaring(prior)
-  /// A declared reading comes only from a window that admitted a heartbeat and no healthy one.
-  val DeclaredReadingIsFresh = ev.act == "window" and reported == "Declared" implies declaring(prior)
+  /// An observed window adds one to the declared count when it admitted a heartbeat and no healthy one, ends the count
+  /// when it admitted a healthy one and keeps the count when it admitted none.
+  val DeclaredCountFollowsWindows = ev.act == "window" and ev.observed implies peer.declared ==
+    (if (prior.affirmed) 0 else if (declaring(prior)) cap(prior.declared + 1, 3) else prior.declared)
+  /// A declared reading comes only from an observed close of a window that admitted a heartbeat and no healthy one.
+  val DeclaredReadingIsFresh = ev.act == "window" and reported == "Declared" implies declaring(prior) and ev.observed
   /// An observed window whose every heartbeat reports the sender unhealthy keeps a silent suspicion and its exit
   /// count, or relabels the suspicion declared at the onset count.
   val UnhealthyWindowKeepsSilentExit = ev.act == "window" and ev.observed and prior.kind == "Silent" and declaring(prior)
@@ -156,6 +161,7 @@ module detect {
   val GrayNominationHasSecondClass = ev.act == "nominate" and ev.res == "Nominate" and (reported == "Gray" or ev.evidence.grayVotes) implies ev.evidence.second
   val safety = GrayExitNeedsProgress and GrayPreserved and DuplicateChangesNothing and GapUnobserved and HealthyWindowNeverDeclares
     and DeclaredNeedsOnsetCount and DeclaredReadingIsFresh and GrayNominationHasSecondClass and UnhealthyWindowKeepsSilentExit
+    and DeclaredCountFollowsWindows
   /// Under `fixedStep`, which schedules only observed windows, both probes and nomination, a peer that sends no
   /// heartbeat is eventually nominated given weak fairness of each of those actions.
   temporal progress = and {

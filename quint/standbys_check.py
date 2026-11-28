@@ -665,10 +665,9 @@ MUTANTS = {
                            ["endRead(1, 2)"] + RESERVED + ["endWrite(1, 2)"] + designate(0, 1, 2),
                            [("enrolled: v.enrolled.exclude(Set(h)),", "enrolled: v.enrolled,")]),
     # The enrollment of a host with a completed attach and no live attach writes its pair: deposed owner 2, whose
-    # end left it its attachment, enrolls with no attach record and is reserved and designated.
-    "enroll-unattached": ("DesignatedIsEnrolled",
-                          DEPOSED + op(0, "enroll", 1, 2, 3) + reserve(0, 1, 2) + designate(0, 1, 2),
-                          [(UNATTACHED_LINE, "")]),
+    # end left it its attachment, enrolls with no attach record, and the volume record enrolls a pair with no live
+    # attach.
+    "enroll-unattached": ("EnrolledIsLive", DEPOSED + op(0, "enroll", 1, 2, 2), [(UNATTACHED_LINE, "")]),
     # The premise control of the attach call following its record: the control plane completes host 3's attach of
     # both volumes before any attach record or census entry names host 3.
     "attach-before-record": ("HostAttachmentsWithinLimit", ["attachEnds(1, 3, true)", "attachEnds(2, 3, true)"],
@@ -824,6 +823,32 @@ RECIPES = {
                                                         "request(0)", "request(1)", "request(0)", "request(1)"],
         'ev.act == "write" and ev.key == "volume" and ev.res == "condition" and ev.proc == 1 '
         "and st.volumes.get(2) == {live: Set(2, 3, 1), enrolled: Set(2, 3), ver: 2}"),
+    # Host 2's attach of shard 1's volume ends, and a release that commits with no reply drops its entry; host 3 is
+    # reserved for shard 2, and after the owner's bump a release drops that entry on host 3's learned loss. Host 3's
+    # attach did not end, so that release is not credited with host 2's end.
+    "unrelatedReleaseUncredited": (
+        ["endRead(1, 2)"] + RESERVED + ["endWrite(1, 2)", "bump(1)"] + op(1, "release", 1, 1, 2)
+        + ['unknown(1, "commit")'] + reserve(0, 2, 3) + ["bump(2)", "lose(3)", "learn(1, 3)"] + release(1, 2),
+        'ev.res == "released" and not(witnessReleasedAfterEnd) and en.ended == Set((1, 2)) '
+        "and not(st.census.get(1).slots.get(2).on)"),
+    # Host 2's attach of shard 1's volume ends, the shard flips to a new volume, and a release drops host 2's entry,
+    # which the new volume does not show live; the end stayed with the displaced volume.
+    "releaseAfterFlipUncredited": (
+        ["endRead(1, 2)"] + RESERVED + ["endWrite(1, 2)", "flip(1, 3)"] + release(0, 1),
+        'ev.res == "released" and not(en.releasedEnded) and en.ended == Set() and st.shards.get(1).g == 2'),
+    # Host 4's reservation refuses Closed at `VOLMAX` live attaches and host 3's attach ends; after a flip and a fresh
+    # acquisition host 4's attach record completes on the new volume, where no reservation refused and no end landed.
+    "recordedAfterFlipNotReopened": (
+        op(0, "reserve", 1, 4, 2) + ["endRead(1, 3)", "endWrite(1, 3)", "flip(1, 2)", "fresh(1)"] + reserve(0, 1, 4)
+        + op(0, "record", 1, 4, 3),
+        'ev.res == "recorded" and not(witnessReopenedAfterEnd) and en.closed == Set() and en.reopenable == Set() '
+        "and st.shards.get(1).g == 2", S4),
+    # Deposed owner 2 keeps its attachment after its end, and its ended entry blocks a new attach of host 2: a
+    # reservation of host 2 refuses Closed.
+    "reservationClosedForDeposedOwner": (
+        DEPOSED + op(0, "reserve", 1, 2, 2),
+        'ev.res == "closed" and st.attached.contains((1, 2)) and not(st.volumes.get(1).live.contains(2)) '
+        "and st.census.get(1).slots.get(1).host == 3"),
     # A release of shard 2, which the census does not list, leaves the census as it is.
     "unlistedKeepsCensus": (
         RESERVED + op(1, "release", 2, 1, 2),
@@ -888,44 +913,59 @@ def entries(case):
 def items(text, case_name):
     """The model's text as its lines before the module's first item, its module-level items in order, each a
     `(kind, name, lines)` triple that starts at its first doc-comment line and ends before the next item, and the
-    line that closes the module. A module-level line that is neither a doc comment, an item's opening line nor a
-    line that closes an item's block raises ValueError, as does a doc comment that no item follows."""
+    line that closes the module. Inside the module each nonblank line is a doc comment or an item's opening line at
+    two spaces of indentation, or, after an item's opening line, a line of that item's body: one indented past two
+    spaces or one that starts with `  }`, which closes the body, so no body line follows it. Any other nonblank line
+    raises ValueError, as does a doc comment that no item follows."""
     lines = text.split("\n")
     last = max(at for at, line in enumerate(lines) if line == "}")
     first = next(at for at, line in enumerate(lines) if line.startswith("module ")) + 1
-    found, block, opened = [], [], None
+    found, block, opened, closed = [], [], None, False
     for line in lines[first:last]:
         level = line.startswith("  ") and not line.startswith("   ")
         doc = level and line.startswith("  ///")
         opening = ITEM.match(line) if level and not doc else None
-        if level and not doc and not opening and not line.startswith("  }"):
+        body = line.startswith(("   ", "  }"))
+        if level and not doc and not opening and not body:
             raise ValueError(f"{case_name}: the model holds a module-level line that opens no item: {line!r}")
-        if (doc or opening) and opened and (opening or not block[-1].startswith("  ///")):
+        if line.strip() and not doc and not opening and not (opened and body and not closed):
+            raise ValueError(f"{case_name}: the model holds a line outside every item's body: {line!r}")
+        if (doc or opening) and opened:
             found.append((*opened, block))
             block, opened = [], None
         block.append(line)
         if opening:
-            opened = (opening[1], opening[2])
-    if not opened or block[-1].startswith("  ///"):
+            opened, closed = (opening[1], opening[2]), False
+        elif line.startswith("  }"):
+            closed = True
+    if not opened:
         raise ValueError(f"{case_name}: the model ends in a doc comment that no item follows")
     found.append((*opened, block))
     return lines[:first], found, lines[last:]
+
+
+def code(block):
+    """The words of an item's lines, its doc comment left out."""
+    return set(WORD.findall("\n".join(line for line in block if not line.startswith("  ///"))))
 
 
 def prune(text, keep, case_name):
     """The model text without the actions, definitions and values that nothing in `keep` reaches: an item is reached
     when `keep` names it or a reached item's code, or a constant's, type's or variable's, names it. Every action and
     definition a kept item names is part of the instance Apalache translates for TLC, whose size its server bounds,
-    so an instance holds only what its case checks. A prunable name defined twice raises ValueError."""
+    so an instance holds only what its case checks. A name that two items define, of whatever kinds, raises
+    ValueError, so a use of a type keeps no definition of its name. A word is matched as text: a record field or a
+    parameter that has a definition's name reaches that definition, and `count`, `ended`, `live` and `note`, each
+    also a field of a record type, are reached wherever those fields are used."""
     head, found, tail = items(text, case_name)
-    prunable = [name for kind, name, _ in found if kind in PRUNABLE]
-    repeated = sorted({name for name in prunable if prunable.count(name) > 1})
+    names = [name for _, name, _ in found]
+    repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         raise ValueError(f"{case_name}: the model defines {repeated} more than once")
-    words = {name: set(WORD.findall("\n".join(line for line in block if not line.startswith("  ///"))))
-             for _, name, block in found}
+    prunable = {name for kind, name, _ in found if kind in PRUNABLE}
+    words = {name: code(block) for kind, name, block in found if kind in PRUNABLE}
     reached = set()
-    frontier = set(keep) | {word for kind, name, _ in found if kind not in PRUNABLE for word in words[name]}
+    frontier = set(keep) | {word for kind, _, block in found if kind not in PRUNABLE for word in code(block)}
     while frontier:
         name = frontier.pop()
         if name in prunable and name not in reached:
@@ -935,14 +975,34 @@ def prune(text, keep, case_name):
     return "\n".join(head + kept + tail)
 
 
-def inputs(case, source):
-    text = (source / "standbys.qnt").read_text()
-    for old, new in case.mutations:
+def mutated(text, mutations, case_name):
+    """The model text after each of `mutations` in order replaces its target, which must occur once in the text the
+    earlier ones leave; a target absent or repeated raises ValueError."""
+    for old, new in mutations:
         if text.count(old) != 1:
-            raise ValueError(f"{case.name}: mutation target is not unique")
+            raise ValueError(f"{case_name}: mutation target is not unique")
         text = text.replace(old, new)
+    return text
+
+
+def inputs(case, source):
+    """The case's instance files. A search, run, mutant or recipe case's model is pruned to what the case reaches
+    (`prune`), and each of its mutations must change that instance: a mutation whose omission leaves the same instance
+    raises ValueError. So does a mutation whose omission leaves a later target absent or repeated: the instance the
+    omission would give is then unknown, and a pair that changes a value and puts it back gives the model unmutated."""
+    original = (source / "standbys.qnt").read_text()
+    text = mutated(original, case.mutations, case.name)
     if case.command not in ("typecheck", "replay"):
-        text = prune(text, entries(case), case.name)
+        keep = entries(case)
+        text = prune(text, keep, case.name)
+        for at in range(len(case.mutations)):
+            try:
+                others = mutated(original, case.mutations[:at] + case.mutations[at + 1:], case.name)
+            except ValueError:
+                needed = f"{case.name}: mutation {at + 1} cannot be left out: a later mutation needs it"
+                raise ValueError(needed) from None
+            if prune(others, keep, case.name) == text:
+                raise ValueError(f"{case.name}: mutation {at + 1} changes no item of the case's instance")
     extra = case.extra
     if case.recipe:
         picks = {}

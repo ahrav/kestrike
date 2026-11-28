@@ -40,6 +40,7 @@ pub use clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};
 pub(crate) use contract::CONTRACT_LEN;
 #[cfg(test)]
 pub(crate) use contract::Malformed;
+pub(crate) use contract::PROTOCOL_VERSION as CONTRACT_VERSION;
 pub use contract::{ClockContract, ContractError};
 pub use expiry::Absent;
 pub(crate) use pair::PortableExpiry;

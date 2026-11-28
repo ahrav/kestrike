@@ -23,6 +23,45 @@ pub(crate) fn gated(attributes: &[Attribute]) -> bool {
     })
 }
 
+/// The attributes that `attributes` apply to their item, each with whether
+/// it applies in a build without `test`: `Some(true)` for an attribute
+/// written directly, or under `cfg_attr` predicates that are all true there,
+/// `Some(false)` when one of those predicates is false there, and `None` when
+/// another option decides. A `cfg_attr` inside a `cfg_attr` applies under both
+/// predicates.
+pub(crate) fn applied(attributes: &[Attribute]) -> Vec<(Option<bool>, Meta)> {
+    let mut found = Vec::new();
+    for attribute in attributes {
+        unfold(Some(true), &attribute.meta, &mut found);
+    }
+    found
+}
+
+fn unfold(condition: Option<bool>, meta: &Meta, found: &mut Vec<(Option<bool>, Meta)>) {
+    let Meta::List(list) = meta else {
+        found.push((condition, meta.clone()));
+        return;
+    };
+    if !list.path.is_ident("cfg_attr") {
+        found.push((condition, meta.clone()));
+        return;
+    }
+    let mut parts = split(&trees(&list.tokens)).into_iter();
+    let Some(predicate) = parts.next() else {
+        return;
+    };
+    let condition = match (condition, evaluate(&predicate)) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    };
+    for part in parts {
+        if let Ok(inner) = syn::parse2::<Meta>(part.into_iter().collect()) {
+            unfold(condition, &inner, found);
+        }
+    }
+}
+
 fn names(path: &Path) -> Vec<String> {
     path.segments
         .iter()

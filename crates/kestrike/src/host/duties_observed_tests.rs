@@ -97,7 +97,7 @@ fn observed_duties<'w>(
     )
     .linked(Linked {
         link,
-        pid: 7,
+        run: crate::host::link::tests::run(7),
         status_us: super::tests::TEST_VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
     })

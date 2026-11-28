@@ -5,7 +5,8 @@
 //! batch.
 //!
 //! The scripted cases run on the fake kernel over an IPv6 address table
-//! holding the device's link-local address. Each plants one attribute,
+//! holding the device's link-local address, with the fixture's tree on a
+//! tmpfs where the host has one ([`scripted_fixture`]). Each plants one attribute,
 //! through the full output of one or two `ip` commands or one more line of
 //! that table, at the first capture or between the captures of a combined
 //! bind, and judges the driver write log, the fixture's drivers and the
@@ -51,7 +52,9 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
 use super::eni::{Eni, EniError, NetState};
-use super::fixture::{BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{
+    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, tmpfs_or_temp_dir,
+};
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::mappings::{EniBinding, Mappings};
 use crate::exact_child::{self, ExactChild};
@@ -81,6 +84,12 @@ enum Run {
 /// A scripted case finishes within 100 ms in an unoptimized build on a
 /// development host; ten seconds leaves a hundredfold margin.
 const SCRIPTED: Duration = Duration::from_secs(10);
+/// [`Fixture::new`] with its tree under [`tmpfs_or_temp_dir`], so the case's
+/// file steps wait on no disk that other work on the host writes to where
+/// `/dev/shm` is a writable tmpfs.
+fn scripted_fixture() -> Fixture {
+    Fixture::under(&tmpfs_or_temp_dir(), 4096)
+}
 /// A namespace case, its child's start included, finishes within one
 /// second on a development host; thirty seconds leaves room for a loaded
 /// runner or guest.
@@ -571,7 +580,7 @@ fn refused_with(attribute: &Attribute, result: &Result<Mappings, BindError>) -> 
 /// With `attribute` present at the first capture, a combined bind refuses
 /// naming it before any driver write, neighbor change or record.
 fn refused_at_first_capture(attribute: &'static Attribute) {
-    let fixture = Fixture::new(4096);
+    let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
     for (command, output) in attribute.outputs {
         binder
@@ -598,7 +607,7 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
 /// restores the controller and removes the record, and every driver write
 /// belongs to the controller.
 fn refused_between_captures(attribute: &'static Attribute) {
-    let fixture = Fixture::new(4096);
+    let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
     for (command, output) in attribute.outputs {
         let first = binder.kernel.outputs.borrow().get(*command).cloned();
@@ -652,7 +661,7 @@ fn refused_between_captures(attribute: &'static Attribute) {
 /// command naming the device by its interface index after the link listing
 /// that guards that word.
 fn supported_bind_and_release() {
-    let fixture = Fixture::new(4096);
+    let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
@@ -712,7 +721,7 @@ fn supported_bind_and_release() {
 /// route or rule; the one listing it runs is the link listing that guards
 /// the device's index word.
 fn release_restores_what_the_record_holds() {
-    let fixture = Fixture::new(4096);
+    let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
     let mut mappings = bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
     let net = &mut mappings.eni.as_mut().unwrap().net;
@@ -820,8 +829,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     }
     use std::os::unix::fs::PermissionsExt;
     let tools = ["ip", "unshare", "mount", "umount"];
-    let dir = std::env::temp_dir().join(format!("guest-tools-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "guest-tools", 0o777);
     for missing in tools {
         for tool in tools {
             let path = dir.join(tool);
@@ -887,8 +895,7 @@ struct Namespace {
 
 impl Namespace {
     fn enter() -> Self {
-        let sys = std::env::temp_dir().join(format!("bind-namespace-sys-{}", std::process::id()));
-        fs::create_dir_all(&sys).unwrap();
+        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o777);
         run("mount", &["-t", "sysfs", "sysfs", sys.to_str().unwrap()]);
         assert!(
             sys.join("class/net/lo").exists(),

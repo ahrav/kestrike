@@ -2,8 +2,8 @@
 //! volume of its own in one zone, an owner host and a named standby host of that zone. Under [`Placing::Drawn`],
 //! [`Topology::draw`] places the shards by the run's decisions: an owner among the zone's hosts that own the fewest
 //! shards, then a standby among the zone's other hosts that stand by for the fewest, outside the owner's partition
-//! when such a host exists. Under [`Placing::Small`], [`Placing::Tiny`], [`Placing::Az`] and [`Placing::Trio`] it
-//! builds the fixed `small`, `tiny`, `az` and `trio` layouts with no decision.
+//! when such a host exists. Under [`Placing::Small`], [`Placing::Tiny`], [`Placing::Az`], [`Placing::Trio`] and
+//! [`Placing::Large`] it builds the fixed `small`, `tiny`, `az`, `trio` and `large` layouts with no decision.
 
 use crate::failover::arbiter::Partition;
 use crate::failover::attachments::InstanceId;
@@ -60,9 +60,20 @@ pub(crate) enum Placing {
     /// and after its loss every survivor keeps probers in two partitions other than the lost one. H2 holds a standby
     /// role alone, so the designation that replaces s2's standby drops it from every record.
     Trio,
+    /// The `large` layout: two zones, each of six hosts in the partitions (H0, H1), (H2, H3), (H4) and (H5), and eight
+    /// shards placed owner to standby s0 H0 to H3, s1 H0 to H5, s2 H0 to H3, s3 H0 to H5, s4 H2 to H1, s5 H2 to H5,
+    /// s6 H4 to H1 and s7 H4 to H3, zone 2's hosts and shards following zone 1's. In each zone H0 owns four shards,
+    /// H2 and H4 two each, and H1, H3 and H5 none; each of those three stands by for shards of two owners, outside
+    /// each owner's partition.
+    Large,
 }
 
 impl Placing {
+    /// Whether the fixed layout holds two zones: `az` and `large`.
+    pub(crate) fn zoned(self) -> bool {
+        matches!(self, Self::Az | Self::Large)
+    }
+
     /// The `small` layout's partition of each host, and its placements as owner and standby host indices.
     pub(crate) const SMALL_PARTITIONS: [u32; 6] = [0, 0, 1, 1, 2, 3];
     pub(crate) const SMALL: [(usize, usize); 6] = [(0, 3), (0, 3), (0, 5), (3, 0), (2, 5), (4, 1)];
@@ -72,6 +83,16 @@ impl Placing {
     pub(crate) const TRIO: [(usize, usize); 6] = [(0, 3), (1, 5), (4, 2), (5, 7), (6, 4), (7, 3)];
     /// The hosts of the `trio` layout's largest partition, whose loss the at-threshold partition arms run.
     pub(crate) const TRIO_LOST: [usize; 3] = [0, 1, 2];
+    pub(crate) const LARGE: [(usize, usize); 8] = [
+        (0, 3),
+        (0, 5),
+        (0, 3),
+        (0, 5),
+        (2, 1),
+        (2, 5),
+        (4, 1),
+        (4, 3),
+    ];
 
     /// The zone, partition, host and shard counts a fixed layout places, or `None` for a drawn one.
     pub(crate) fn counts(self) -> Option<(u16, u32, u32, u32)> {
@@ -81,6 +102,7 @@ impl Placing {
             Self::Tiny => Some((1, 3, 4, 2)),
             Self::Az => Some((2, 4, 6, 8)),
             Self::Trio => Some((1, 4, 8, 6)),
+            Self::Large => Some((2, 4, 6, 16)),
         }
     }
 
@@ -92,6 +114,7 @@ impl Placing {
             Self::Tiny => 2,
             Self::Az => 3,
             Self::Trio => 4,
+            Self::Large => 5,
         }
     }
 
@@ -107,7 +130,7 @@ impl Placing {
     fn partition(self, zone: u16, j: u32, partitions: u32) -> u32 {
         match (self, zone) {
             (Self::Drawn, _) => j % partitions,
-            (Self::Small, _) | (Self::Az, 1) => Self::SMALL_PARTITIONS[j as usize],
+            (Self::Small | Self::Large, _) | (Self::Az, 1) => Self::SMALL_PARTITIONS[j as usize],
             (Self::Tiny, _) | (Self::Az, _) => Self::TINY_PARTITIONS[j as usize],
             (Self::Trio, _) => Self::TRIO_PARTITIONS[j as usize],
         }
@@ -123,6 +146,12 @@ impl Placing {
                 (Zone(2), (owner + small, standby + small))
             }
             Self::Tiny => (Zone(1), Self::TINY[i]),
+            Self::Large => {
+                let (zone, j) = (i / Self::LARGE.len(), i % Self::LARGE.len());
+                let hosts = Self::SMALL_PARTITIONS.len() * zone;
+                let (owner, standby) = Self::LARGE[j];
+                (Zone(zone as u16 + 1), (owner + hosts, standby + hosts))
+            }
             Self::Trio => (Zone(1), Self::TRIO[i]),
             _ => (Zone(1), Self::SMALL[i]),
         }
@@ -130,6 +159,39 @@ impl Placing {
 }
 
 impl Shape {
+    /// The placement a fixed layout gives shard `i`, as [`Topology::draw`] builds it: the shard's number and volume
+    /// by its index, and the zone and members the layout seeds as its owner and standby. `None` for a drawn layout
+    /// and past the shape's last shard.
+    pub(crate) fn seeded(&self, i: usize) -> Option<Placement> {
+        self.placing.counts()?;
+        if i >= self.shards as usize {
+            return None;
+        }
+        let (zone, (owner, standby)) = self.placing.fixed(i);
+        let number = i as u32 + 1;
+        Some(Placement {
+            shard: Shard::new(number)?,
+            zone,
+            volume: VolumeId::new(&format!("vol-0f{number:015x}"))?,
+            owner,
+            standby,
+        })
+    }
+
+    /// The host of member `member`, as [`Topology::draw`] numbers the members: zone by zone, each zone's hosts in
+    /// order from 1 above a thousand times the zone. `None` past the shape's last member.
+    pub(crate) fn host_of(&self, member: usize) -> Option<Host> {
+        let mut first = 0usize;
+        for zone in 1..=self.zones {
+            let hosts = self.placing.zone_hosts(self, zone) as usize;
+            if member < first + hosts {
+                return Host::new(u64::from(zone) * 1000 + (member - first) as u64 + 1);
+            }
+            first += hosts;
+        }
+        None
+    }
+
     /// The hosts of every zone together.
     pub(crate) fn members(&self) -> u32 {
         let hosts = (1..=self.zones).map(|zone| self.placing.zone_hosts(self, zone));

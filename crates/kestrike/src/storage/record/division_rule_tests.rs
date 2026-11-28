@@ -10,11 +10,26 @@
 //! `local_layout`, and both `payload_of` forms. The chunk lengths are 1 to 9 units of 4096 bytes and larger
 //! unit counts that are mostly not powers of two, 2^20 - 1 (the largest a `u32` admits) among them. The byte
 //! counts lie at and beside every boundary of a sample of windows (the first windows, powers of two and their
-//! neighbours, the last windows below 2^33): 0, 1, a window end minus one, exact and plus one, one unit past a
-//! window end and its neighbours, the payloads whose record ends exactly on a window end, the two largest sums
-//! of two `u32` lengths, and a fixed pseudo-random sample.
+//! neighbours, window 1000, the middle window, the last windows below 2^33): 0, 1, a window end minus one,
+//! exact and plus one, one unit past a window end and its neighbours, the payloads whose record ends exactly
+//! on a window end, the two largest sums of two `u32` lengths, and a fixed pseudo-random sample.
 //!
-//! Each test collects its disagreements into a list and asserts once that the list is empty.
+//! The multiply-shift scales by `arithmetic::reciprocal`, which is `ceil(2^42 / units)`. A unit count that is
+//! a power of two divides `2^42`, so there the ceiling and the floor of `2^42 / units` are one number and the
+//! window count cannot tell them apart; at any other unit count a reciprocal one below the ceiling loses a
+//! window beside a window multiple. The tests read the reciprocal itself at unit counts of both kinds, write
+//! out the window counts and headers of 3 units, and sweep the multiply-shift window count and header over
+//! every unit count from 1 to 4096 and the 4096 largest.
+//!
+//! Window `k` is record bytes `[k * chunk_len, (k + 1) * chunk_len)`, and chunk `i` covers the payload bytes
+//! of the `i`-th window that holds one. For fixed lists of payloads under 4096-byte and 65536-byte windows,
+//! some with the header inside window 0 and some with the header past it, the tests judge every chunk index
+//! against the rule: the chunks number what the rule counts, each is its window's payload bytes, lies in that
+//! one window, starts on a window multiple after the first, and starts where the chunk before it ends, and no
+//! index from the count on names a chunk.
+//!
+//! Each sweep collects its disagreements into a list and asserts once that the list is empty; the tests of
+//! fixed values assert each value.
 
 use super::arithmetic;
 use super::layout::{RecordConfig, RecordLayout, ValidRecordConfig};
@@ -27,6 +42,18 @@ const BOUND: u128 = 1 << 33;
 
 /// The largest sum of two `u32` lengths.
 const LARGEST: u128 = 2 * (u32::MAX as u128);
+
+/// `2^42`, the scale of the window count's reciprocal.
+const SCALE: u128 = 1 << 42;
+
+/// The largest unit count of a window: `chunk_len` is a `u32` multiple of 4096.
+const UNITS_MAX: u128 = (1 << 20) - 1;
+
+/// Unit counts that do not divide `2^42`.
+const ODD_UNITS: [u128; 6] = [3, 5, 7, 63, 4095, UNITS_MAX];
+
+/// Unit counts that are powers of two.
+const POWER_UNITS: [u128; 6] = [1, 2, 4, 64, 4096, 1 << 19];
 
 /// Window lengths in units: 1 to 9, then larger counts. Only 16, 1024 and 2^19 are powers of two; the last
 /// entry is the largest unit count whose byte length fits a `u32`.
@@ -118,11 +145,12 @@ fn config(units: u128) -> (ValidRecordConfig, u128) {
 }
 
 /// The window indexes whose boundaries a test visits under `chunk`-byte windows: the first windows, powers
-/// of two with their neighbours, and the last three windows that start below 2^33.
+/// of two with their neighbours, window 1000, the middle window, and the last three windows that start
+/// below 2^33.
 fn window_indexes(chunk: u128) -> Vec<u128> {
     let last = (BOUND - 1) / chunk;
     let mut indexes = vec![
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 100, 1023, 1024, 1025,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 100, 1000, 1023, 1024, 1025,
     ];
     indexes.extend([
         (1 << 20) - 1,
@@ -131,7 +159,12 @@ fn window_indexes(chunk: u128) -> Vec<u128> {
         (1 << 21) - 1,
         1 << 21,
     ]);
-    indexes.extend([last.saturating_sub(2), last.saturating_sub(1), last]);
+    indexes.extend([
+        last / 2,
+        last.saturating_sub(2),
+        last.saturating_sub(1),
+        last,
+    ]);
     indexes.retain(|index| *index <= last);
     indexes.sort_unstable();
     indexes.dedup();
@@ -247,14 +280,14 @@ fn the_multiply_shift_window_count_is_the_ceiling_quotient_at_every_boundary() {
 
 /// The header of a payload is `108 + 4 * (ceil(payload / chunk_len) + 1)` bytes by the multiply-shift
 /// `ValidRecordConfig::header_bytes` and by the dividing `arithmetic::header_bytes` alike, at every visited
-/// payload of two `u32` lengths.
+/// byte count below 2^33, which holds every payload of two `u32` lengths.
 #[test]
 fn both_header_lengths_are_the_fixed_fields_and_one_entry_past_the_ceiling_quotient() {
     let mut found = Disagreements::new();
     let mut compared = 0u64;
     for units in UNITS {
         let (valid, chunk) = config(units);
-        for payload in byte_counts(chunk, LARGEST) {
+        for payload in byte_counts(chunk, BOUND - 1) {
             let expected = 108 + 4 * (ceil_div(payload, chunk) + 1);
             let shifted = u128::from(valid.header_bytes(payload as u64));
             let divided = u128::from(arithmetic::header_bytes(payload as u64, chunk as u64));
@@ -271,6 +304,85 @@ fn both_header_lengths_are_the_fixed_fields_and_one_entry_past_the_ceiling_quoti
         "every window length was visited: {compared} comparisons"
     );
     found.assert_none("the header is 108 + 4 * (ceil(payload / chunk_len) + 1) bytes");
+}
+
+/// The reciprocal of a unit count that does not divide `2^42` is the ceiling of the quotient, one above the
+/// floor, and it is the least multiplier whose product with the unit count reaches `2^42`.
+#[test]
+fn the_reciprocal_of_an_odd_unit_count_is_the_ceiling_of_the_scale_quotient() {
+    for units in ODD_UNITS {
+        let reciprocal = u128::from(arithmetic::reciprocal(units as u64));
+        assert_eq!(
+            reciprocal,
+            SCALE / units + 1,
+            "units={units}: the ceiling of a quotient with a remainder is one above its floor"
+        );
+        assert!(
+            reciprocal * units >= SCALE && (reciprocal - 1) * units < SCALE,
+            "units={units}: reciprocal={reciprocal} is the least multiplier that reaches the scale"
+        );
+    }
+}
+
+/// The reciprocal of a unit count that is a power of two is the exact quotient: its product with the unit
+/// count is `2^42`.
+#[test]
+fn the_reciprocal_of_a_power_of_two_unit_count_is_the_exact_scale_quotient() {
+    for units in POWER_UNITS {
+        assert_eq!(
+            u128::from(arithmetic::reciprocal(units as u64)) * units,
+            SCALE,
+            "units={units}"
+        );
+    }
+}
+
+/// One byte fills one window at every window length: a reciprocal below the ceiling counts none, and the
+/// header then loses the entry of that window. These are the multiply-shift values at 3 units.
+#[test]
+fn one_byte_fills_one_window_and_takes_two_table_entries_at_three_units() {
+    let (valid, _) = config(3);
+    assert_eq!(valid.chunk_len(), 12288);
+    assert_eq!(valid.windows(1), 1);
+    assert_eq!(valid.header_bytes(1), 116);
+    assert_eq!(valid.windows(12288), 1);
+    assert_eq!(valid.windows(12289), 2);
+    assert_eq!(valid.header_bytes(12289), 120);
+    assert_eq!(valid.windows(0), 0);
+    assert_eq!(valid.header_bytes(0), 112);
+}
+
+/// At every unit count from 1 to 4096 and at the 4096 largest, the multiply-shift window count is
+/// `ceil(bytes / chunk_len)` and the multiply-shift header is 108 bytes plus one 4-byte entry per window and
+/// one more, at every visited byte count below 2^33.
+#[test]
+fn windows_and_header_follow_the_ceiling_across_small_and_largest_unit_counts() {
+    let mut found = Disagreements::new();
+    let mut compared = 0u64;
+    for units in (1..=4096).chain(UNITS_MAX - 4095..=UNITS_MAX) {
+        let (valid, chunk) = config(units);
+        for bytes in byte_counts(chunk, BOUND - 1) {
+            let expected = ceil_div(bytes, chunk);
+            let windows = u128::from(valid.windows(bytes as u64));
+            let header = u128::from(valid.header_bytes(bytes as u64));
+            compared += 1;
+            found.check(
+                windows == expected && header == 108 + 4 * (expected + 1),
+                || {
+                    format!(
+                        "units {units}, bytes {bytes}: windows {windows}, header {header}, ceil(bytes / chunk_len) {expected}"
+                    )
+                },
+            );
+        }
+    }
+    assert!(
+        compared > 8192 * 64,
+        "every window length was visited: {compared} comparisons"
+    );
+    found.assert_none(
+        "the window count is ceil(bytes / chunk_len) and the header holds one entry more",
+    );
 }
 
 /// What `layout` reports, as the rule's values, with its first, middle and last chunk and the absent chunk
@@ -372,6 +484,201 @@ fn layout_and_local_layout_place_every_part_where_division_places_it() {
         "layouts {compared}, local layouts {local}, layouts whose payload starts past window 0 {beyond_first_window}"
     );
     found.assert_none("layout and local_layout follow the division rule");
+}
+
+/// The layout of a record whose payload is `payload` bytes, split between metadata and body at a third: a
+/// layout's chunks depend on the sum alone, and the split keeps both lengths in use.
+fn layout_of(valid: &ValidRecordConfig, payload: u128) -> RecordLayout {
+    let metadata = payload / 3;
+    let layout = valid.layout(
+        u32::try_from(metadata).expect("premise: the metadata length fits u32"),
+        u32::try_from(payload - metadata).expect("premise: the body length fits u32"),
+    );
+    assert_eq!(
+        u128::from(layout.payload_len()),
+        payload,
+        "premise: an object of one extent has its whole payload in the record"
+    );
+    layout
+}
+
+/// Judges every chunk of `layout`, whose payload is `payload` bytes under `chunk`-byte windows, against the
+/// rule and returns the first disagreement: the layout's header, first window, chunk count and record
+/// length are the rule's, chunk `index` is the payload bytes of window `first + index`, lies inside that
+/// window, starts on a window multiple after the first chunk, and starts where the chunk before it ends, and
+/// the last chunk ends where the payload ends.
+fn every_chunk_is_its_windows_payload(
+    layout: &RecordLayout,
+    payload: u128,
+    chunk: u128,
+) -> Result<(), String> {
+    let expected = rule(payload, chunk);
+    let got = reported(layout).0;
+    if got != expected {
+        return Err(format!("the layout reports {got:?}, the rule {expected:?}"));
+    }
+    let mut covered = 0;
+    for index in 0..expected.count {
+        let window = expected.first + index;
+        let held = rule_chunk(&expected, chunk, index);
+        let got = layout
+            .chunk(index as u32)
+            .map(|range| (u128::from(range.start), u128::from(range.end)));
+        let Some((start, end)) = got.filter(|range| *range == held) else {
+            return Err(format!(
+                "chunk {index} is {got:?}; window {window}, the {index}-th that holds a payload byte, holds {held:?}"
+            ));
+        };
+        let (first, last) = (expected.header + start, expected.header + end - 1);
+        if first / chunk != window || last / chunk != window {
+            return Err(format!(
+                "chunk {index} spans record bytes {first}..={last}, outside window {window}"
+            ));
+        }
+        if index > 0 && !first.is_multiple_of(chunk) {
+            return Err(format!(
+                "chunk {index} starts at record byte {first}, off a multiple of {chunk}"
+            ));
+        }
+        if start != covered {
+            return Err(format!(
+                "chunk {index} starts at payload byte {start}, and the chunks before it end at {covered}"
+            ));
+        }
+        covered = end;
+    }
+    if covered != payload {
+        return Err(format!(
+            "the chunks cover {covered} of {payload} payload bytes"
+        ));
+    }
+    Ok(())
+}
+
+/// Judges every chunk of the layout of each of `payloads` under windows of `units` units. `past` states
+/// whether each layout's header must reach past window 0, which is the premise the list was chosen for.
+fn judge_every_chunk(found: &mut Disagreements, units: u128, payloads: &[u128], past: bool) {
+    let (valid, chunk) = config(units);
+    for &payload in payloads {
+        let layout = layout_of(&valid, payload);
+        let header = layout.header_bytes() as u128;
+        assert_eq!(
+            header >= chunk,
+            past,
+            "premise: a payload of {payload} bytes under {chunk}-byte windows has a {header}-byte header"
+        );
+        if let Err(disagreement) = every_chunk_is_its_windows_payload(&layout, payload, chunk) {
+            found.check(false, || {
+                format!("payload {payload}, chunk_len {chunk}: {disagreement}")
+            });
+        }
+    }
+}
+
+/// Payload lengths under 4096-byte windows with the header inside window 0. They run from 1 byte to
+/// `(c / 4 - 29) * c`, one byte below the first payload of `past_window_0`, and bracket two kinds of
+/// boundary: where the record reaches the end of window 0 or 2, and where the chunk table gains an entry.
+/// The cases cover each threshold and one byte on either side.
+fn inside_window_0() -> Vec<u128> {
+    let c = UNIT;
+    // Every payload of 1 to `c` bytes has one header length.
+    let to_window_end = c - rule(1, c).header;
+    // All payloads longer than `2 * c` and at most `3 * c` bytes share the same header length.
+    let to_window_2_end = 3 * c - rule(3 * c, c).header;
+    vec![
+        1,
+        2,
+        to_window_end - 1,
+        to_window_end,
+        to_window_end + 1,
+        c - 1,
+        c,
+        c + 1,
+        to_window_2_end - 1,
+        to_window_2_end,
+        to_window_2_end + 1,
+        3 * c - 1,
+        3 * c,
+        3 * c + 1,
+        (c / 4 - 29) * c,
+    ]
+}
+
+/// Payloads above `(c / 4 - 29) * c` bytes under 4096-byte windows, whose header reaches past window 0: the
+/// first such payload, whose header ends where window 1 starts, and longer ones whose headers end inside
+/// window 1 and window 2.
+fn past_window_0() -> Vec<u128> {
+    let c = UNIT;
+    vec![
+        (c / 4 - 29) * c + 1,
+        (c / 4 - 28) * c,
+        1500 * c + 123,
+        2100 * c + 7,
+        5_000_000,
+        6_000_000,
+    ]
+}
+
+/// With the header inside window 0, chunk 0 runs from the payload's first byte to the end of window 0 and
+/// every later chunk is one whole window, the last cut at the payload's end. The 65536-byte windows keep the
+/// judgment from resting on one chunk length.
+#[test]
+fn each_chunk_is_its_windows_payload_when_the_header_ends_inside_window_0() {
+    let (narrow, c) = config(1);
+    let payloads = inside_window_0();
+    let ends: Vec<u128> = payloads
+        .iter()
+        .map(|&payload| u128::from(layout_of(&narrow, payload).record_len()))
+        .collect();
+    let unreached: Vec<u128> = [c - 1, c, c + 1, 3 * c - 1, 3 * c, 3 * c + 1]
+        .into_iter()
+        .filter(|end| !ends.contains(end))
+        .collect();
+    assert_eq!(
+        unreached, [0u128; 0],
+        "premise: a record of the list ends one byte before, at and one byte after the end of window 0 and of \
+         window 2; the record lengths no payload reaches"
+    );
+    let mut found = Disagreements::new();
+    judge_every_chunk(&mut found, 1, &payloads, false);
+    judge_every_chunk(&mut found, 16, &[1, 65_535, 65_536, 65_537, 200_000], false);
+    found.assert_none("every chunk is the payload bytes of its window");
+}
+
+/// With the header past window 0, chunk 0 is the payload bytes of the window the header ends in, or the
+/// whole next window when the header ends at a window's end, and the chunks still follow the record's
+/// windows.
+#[test]
+fn each_chunk_is_its_windows_payload_when_the_header_reaches_past_window_0() {
+    let mut found = Disagreements::new();
+    judge_every_chunk(&mut found, 1, &past_window_0(), true);
+    judge_every_chunk(&mut found, 16, &[1_100_000_000], true);
+    found.assert_none("every chunk is the payload bytes of its window");
+}
+
+/// No chunk follows the last: `chunk(chunk_count())` and every later index name no payload bytes, for a
+/// header inside window 0, for one past it, and for the empty payload, which has no chunk at all.
+#[test]
+fn no_chunk_follows_the_last() {
+    let (narrow, _) = config(1);
+    let mut payloads = vec![0];
+    payloads.extend(inside_window_0());
+    payloads.extend(past_window_0());
+    let mut found = Disagreements::new();
+    for payload in payloads {
+        let layout = layout_of(&narrow, payload);
+        let count = layout.chunk_count();
+        found.check(payload != 0 || count == 0, || {
+            format!("the empty payload has {count} chunks")
+        });
+        for index in [count, count + 1, u32::MAX] {
+            let chunk = layout.chunk(index);
+            found.check(chunk.is_none(), || {
+                format!("payload {payload} has {count} chunks and chunk({index}) is {chunk:?}")
+            });
+        }
+    }
+    found.assert_none("no chunk follows the last");
 }
 
 /// A record length names the payload whose header plus payload it is, and no other length names a payload:

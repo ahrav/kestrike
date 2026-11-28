@@ -78,6 +78,7 @@ labels! {
     UNDECODABLE: Undecodable {
         Invalid => "root-invalid",
         Unsupported { .. } => "root-unsupported",
+        Foreign { .. } => "root-foreign",
         ForeignLayout => "root-format",
     }
 }
@@ -93,6 +94,7 @@ labels! {
         Open => OUTSIDE,
         SlotUnreadable { .. } => "root-slot-unreadable",
         Unsupported { .. } => "root-unsupported",
+        ForeignFormat { .. } => "root-foreign",
         FormatMismatch => "root-format",
         TiedRoots => "root-tied",
         StaleSession => "root-stale-session",

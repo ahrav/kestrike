@@ -497,7 +497,8 @@ fn a_warm_slot_read(arrival: Arrival, admitted: Admitted) {
         &control,
         "the warm load's second read",
         |volume| {
-            matches!(volume.metadata.phase, Phase::Warm) && volume.report.metadata_submitted == 1
+            // The root gate's two probes, then the slot's first read.
+            matches!(volume.metadata.phase, Phase::Warm) && volume.report.metadata_submitted == 3
         },
     );
     rechecks_its_own_reading(

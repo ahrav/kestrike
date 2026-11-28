@@ -24,7 +24,8 @@ use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Refusal as StoreRefusal, StoreError};
 
 use super::actuate::{
-    After, Cell, Hook, Loop, census_of, order_breaks, owner, reconciler_client, shard,
+    After, Cell, Hook, Loop, census_of, order_breaks, owner, plan_breaks, reconciler_client, shard,
+    snapshot_of,
 };
 use super::config::bounds;
 use super::directory::instance;
@@ -130,7 +131,7 @@ impl Second {
         let directory = Ok(cell.fixture.directory());
         let mut zone = self.zone.borrow_mut();
         let world = &mut cell.fixture.world;
-        let mut survey = match &self.blind {
+        match &self.blind {
             Some((named, frozen)) => {
                 let mut sources = Blind {
                     world,
@@ -140,22 +141,28 @@ impl Second {
                 zone.survey(directory, &mut sources, cell.now_us)
             }
             None => zone.survey(directory, world, cell.now_us),
-        };
-        if !self.slot_host {
-            restore_protected(&mut survey);
         }
-        survey
     }
 
     fn actuate(&self, cell: &mut Cell, survey: &Survey) -> Vec<Outcome> {
         let gate = StandbyGate::qualified();
         let before = cell.snapshot();
+        cell.breaks.extend(plan_breaks(survey));
+        let restored = (!self.slot_host).then(|| restored(survey));
+        let survey = restored.as_ref().unwrap_or(survey);
         let mut zone = self.zone.borrow_mut();
         let outcomes = zone.actuate(&gate, survey, cell.now_us, &mut cell.fixture.world);
         let after = cell.snapshot();
         cell.breaks.extend(order_breaks(&before, &after));
         outcomes.unwrap()
     }
+}
+
+/// The copy of `survey` a loop under the planted control of SLOT-HOST actuates.
+fn restored(survey: &Survey) -> Survey {
+    let mut restored = survey.clone();
+    restore_protected(&mut restored);
+    restored
 }
 
 fn verdict_of(survey: &Survey, named: Host) -> Option<HostEvidence> {
@@ -246,6 +253,7 @@ fn moved_inside_the_designation(cell: &mut Cell) -> (Host, Host) {
                 zone.bounds(),
                 ZONE,
                 shard(1),
+                crate::storage::store_tests::target_now(&store, shard(1)),
                 &report,
                 |_| None,
                 lost,
@@ -284,6 +292,8 @@ fn a_slot_moved_to_a_live_host_inside_a_designation_designates_that_host_over_th
             assert_eq!(tenure(&cell.shard(1)), tenure(&before));
             if slot_host_rule {
                 assert!(short_of_protected(&survey, next));
+            } else {
+                assert_eq!(state(&restored(&survey)), ShardState::Protected, "control");
             }
         }
         assert_eq!(census_commits(&cell), writes);
@@ -294,6 +304,7 @@ fn a_slot_moved_to_a_live_host_inside_a_designation_designates_that_host_over_th
                 Some(first),
                 "the restored Protected reading keeps the named standby beside the slot's host"
             );
+            cell.clean();
             continue;
         }
         assert_eq!(cell.shard(1).standby, Some(next));
@@ -325,20 +336,29 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
         match designating {
             Some(first) if verdict_of(&theirs, first) == Some(HostEvidence::Lost) => {
                 let (zone, now_us) = (second.zone.clone(), cell.now_us);
-                let outcomes = Rc::new(RefCell::new(Vec::new()));
+                let (store, shards) = (cell.store().clone(), cell.fixture.shards);
+                let outcomes = Rc::new(RefCell::new((Vec::new(), Vec::new())));
                 let seen = outcomes.clone();
                 *cell.hook.borrow_mut() = Some((
                     Key::Shard(shard(1)),
                     Box::new(move || {
                         let gate = StandbyGate::qualified();
                         let mut idle = World::new(ZONE);
+                        idle.store = Some(store.clone());
+                        let before = snapshot_of(&store, shards);
+                        let mut breaks = plan_breaks(&theirs);
                         let done = zone.borrow_mut().actuate(&gate, &theirs, now_us, &mut idle);
-                        *seen.borrow_mut() = done.unwrap();
+                        breaks.extend(order_breaks(&before, &snapshot_of(&store, shards)));
+                        breaks.extend(idle.breaks.iter().cloned());
+                        let calls = (idle.events(), idle.requests.len());
+                        assert_eq!(calls, (Vec::new(), 0), "B's End and Reserve make no call");
+                        *seen.borrow_mut() = (done.unwrap(), breaks);
                     }),
                 ));
                 let mine = cell.actuate(&mine);
                 assert!(cell.hook.borrow().is_none(), "the shard write ran");
-                let theirs = outcomes.borrow().clone();
+                let (theirs, breaks) = outcomes.borrow().clone();
+                cell.breaks.extend(breaks);
                 raced = Some((first, mine, theirs));
                 cell.enroll_listed();
                 cell.now_us += 10 * S;
@@ -357,12 +377,31 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
         .iter()
         .find(|o| matches!(o.step, Step::Designate { .. }));
     assert_eq!(designated.unwrap().verdict, Verdict::Advance);
-    let moved: Vec<Step> = theirs.iter().map(|o| o.step).collect();
-    let next = slot_host(&cell);
-    assert_eq!(reserves(&moved), [next], "{theirs:?}");
-    assert_ne!(next, first);
-    assert_eq!(cell.shard(1).standby, Some(first));
     let before = cell.shard(1);
+    let next = slot_host(&cell);
+    assert_ne!(next, first);
+    let end = Step::End {
+        shard: shard(1),
+        host: first,
+    };
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: next,
+        target: Target::of(&before),
+    };
+    let moved: Vec<_> = (theirs.iter())
+        .map(|o| (o.step, o.verdict, o.reclaim))
+        .collect();
+    let advanced = [
+        (end, Verdict::Advance, Some(Reclaim::Ended)),
+        (reserve, Verdict::Advance, None),
+    ];
+    assert_eq!(
+        moved, advanced,
+        "B ends S's attach and reserves its slot's host"
+    );
+    assert_eq!(before.standby, Some(first));
+    assert!(cell.volume(1).live(first).is_none());
     let writes = census_commits(&cell);
     let roles = [before.owner, first, next];
     let bystander = (1..=6).map(host).find(|h| !roles.contains(h)).unwrap();
@@ -391,6 +430,46 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
     cell.clean();
 }
 
+/// A designates S on shard 1; then B, blind to S, reads it lost and reserves S's slot for another host. Returns S
+/// and that host.
+fn reserved_by_a_blind_second(cell: &mut Cell, second: &mut Second) -> (Host, Host) {
+    for _ in 0..80 {
+        let mine = cell.survey();
+        cell.actuate(&mine);
+        second.survey(cell);
+        cell.enroll_listed();
+        cell.now_us += 10 * S;
+        if cell.designated() {
+            break;
+        }
+    }
+    let first = cell.shard(1).standby.expect("A designates S");
+    second.blind(cell, first);
+    let mut reserved = None;
+    for _ in 0..20 {
+        let mine = cell.survey();
+        cell.actuate(&mine);
+        let theirs = second.survey(cell);
+        if verdict_of(&theirs, first) == Some(HostEvidence::Lost) {
+            reserved = Some(second.actuate(cell, &theirs));
+        }
+        cell.enroll_listed();
+        cell.now_us += 10 * S;
+        if reserved.is_some() {
+            break;
+        }
+    }
+    let reserved = reserved.expect("B reads S lost");
+    let moved = reserved
+        .iter()
+        .find(|o| matches!(o.step, Step::Reserve { .. }));
+    assert_eq!(moved.unwrap().verdict, Verdict::Advance, "{reserved:?}");
+    let next = slot_host(cell);
+    assert_ne!(next, first);
+    assert_eq!(cell.shard(1).standby, Some(first));
+    (first, next)
+}
+
 #[test]
 fn a_second_loops_healed_loss_verdict_leaves_both_loops_converging_on_the_slots_host() {
     for slot_host_rule in [true, false] {
@@ -398,40 +477,7 @@ fn a_second_loops_healed_loss_verdict_leaves_both_loops_converging_on_the_slots_
         cell.slot_host = slot_host_rule;
         let mut second = Second::open(&cell);
         second.slot_host = slot_host_rule;
-        for _ in 0..80 {
-            let mine = cell.survey();
-            cell.actuate(&mine);
-            second.survey(&mut cell);
-            cell.enroll_listed();
-            cell.now_us += 10 * S;
-            if cell.designated() {
-                break;
-            }
-        }
-        let first = cell.shard(1).standby.expect("A designates S");
-        second.blind(&cell, first);
-        let mut reserved = None;
-        for _ in 0..20 {
-            let mine = cell.survey();
-            cell.actuate(&mine);
-            let theirs = second.survey(&mut cell);
-            if verdict_of(&theirs, first) == Some(HostEvidence::Lost) {
-                reserved = Some(second.actuate(&mut cell, &theirs));
-            }
-            cell.enroll_listed();
-            cell.now_us += 10 * S;
-            if reserved.is_some() {
-                break;
-            }
-        }
-        let reserved = reserved.expect("B reads S lost");
-        let moved = reserved
-            .iter()
-            .find(|o| matches!(o.step, Step::Reserve { .. }));
-        assert_eq!(moved.unwrap().verdict, Verdict::Advance, "{reserved:?}");
-        let next = slot_host(&cell);
-        assert_ne!(next, first);
-        assert_eq!(cell.shard(1).standby, Some(first));
+        let (first, next) = reserved_by_a_blind_second(&mut cell, &mut second);
         second.blind = None;
         let before = cell.shard(1);
         let writes = census_commits(&cell);
@@ -457,11 +503,16 @@ fn a_second_loops_healed_loss_verdict_leaves_both_loops_converging_on_the_slots_
             );
             if slot_host_rule {
                 assert!(short_of_protected(&mine, next) && short_of_protected(&theirs, next));
+            } else {
+                let protected = (ShardState::Protected, ShardState::Protected);
+                let read = (state(&restored(&mine)), state(&restored(&theirs)));
+                assert_eq!(read, protected, "control");
             }
         }
         assert_eq!((census_commits(&cell), slot_host(&cell)), (writes, next));
         if !slot_host_rule {
             assert_eq!(cell.shard(1).standby, Some(first), "control");
+            cell.clean();
             continue;
         }
         assert_eq!(enrolling, (true, true));
@@ -471,6 +522,39 @@ fn a_second_loops_healed_loss_verdict_leaves_both_loops_converging_on_the_slots_
         assert!(volume.live(first).is_some() && volume.enrolled(first).is_some());
         cell.clean();
     }
+}
+
+/// Two loops disagree after the designation: A reads the named standby S live, and B, blind to S for good, reads it
+/// lost and moves its slot to another host. Both loops converge on the slot's host, and S's attach stays live
+/// while the record names S.
+#[test]
+fn a_second_loop_reading_the_named_standby_lost_for_good_converges_with_its_attach_live() {
+    let mut cell = Cell::new(6, 1);
+    let mut second = Second::open(&cell);
+    let (first, next) = reserved_by_a_blind_second(&mut cell, &mut second);
+    let before = cell.shard(1);
+    let writes = census_commits(&cell);
+    let disagree = (Some(HostEvidence::Live), Some(HostEvidence::Lost));
+    for _ in 0..60 {
+        if cell.shard(1).standby == Some(next) {
+            break;
+        }
+        assert!(
+            cell.volume(1).live(first).is_some(),
+            "S's attach stays live"
+        );
+        let (mine, theirs) = both(&mut cell, &second);
+        assert_eq!(
+            (verdict_of(&mine, first), verdict_of(&theirs, first)),
+            disagree
+        );
+        assert!(reserves(&steps(&mine)).is_empty() && reserves(&steps(&theirs)).is_empty());
+        assert_eq!(tenure(&cell.shard(1)), tenure(&before));
+    }
+    assert_eq!(cell.shard(1).standby, Some(next));
+    assert!(cell.volume(1).enrolled(next).is_some());
+    assert_eq!((census_commits(&cell), slot_host(&cell)), (writes, next));
+    cell.clean();
 }
 
 #[test]
@@ -564,10 +648,13 @@ fn an_owner_bump_inside_the_displacement_retargets_the_slots_host_and_converges(
             assert_eq!(tenure(&cell.shard(1)), tenure(&bumped));
             if slot_host_rule {
                 assert!(short_of_protected(&survey, next));
+            } else {
+                assert_eq!(state(&restored(&survey)), ShardState::Protected, "control");
             }
         }
         if !slot_host_rule {
             assert_eq!(cell.shard(1).standby, Some(first), "control");
+            cell.clean();
             continue;
         }
         assert!(retargeted);
@@ -708,7 +795,8 @@ fn row(tick: &Tick) -> ((ShardState, Option<Blocker>), (Option<u64>, bool)) {
 
 /// EXPOSURE: a displaced shard's named standby is live and attached, so each tick that reads the shard short of
 /// `Protected` keeps its exposure clock closed and publishes it `named`, strictly past the standby target included.
-/// Once the named standby is lost, the clock opens at zero, and strictly past the target the shard publishes `past`.
+/// Once the named standby is lost, the clock opens at zero on the next tick; at the target the shard publishes
+/// `within`, and one microsecond past it `past`.
 #[test]
 fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
     let mut cell = Cell::new(6, 1);
@@ -738,26 +826,28 @@ fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
     assert_eq!(cell.shard(1).standby, Some(first));
     assert_eq!(slot_host(&cell), next);
     cell.lose(first.get());
-    let (mut opened, mut past) = (None, None);
-    for _ in 0..=(target / (10 * S) + 30) {
-        let tick = part_tick(&mut cell);
-        opened = opened.or(row(&tick).1.0);
-        if row(&tick).1.1 {
-            past = Some(tick);
-            break;
-        }
-        cell.now_us += 10 * S;
-    }
+    cell.now_us += 10 * S;
+    let opened_us = cell.now_us;
+    let mut tick = part_tick(&mut cell);
     assert_eq!(
-        opened,
-        Some(0),
+        row(&tick).1,
+        (Some(0), false),
         "the clock opens on the first tick with the standby short of live"
     );
-    let past = past.expect("the open clock passes the standby target");
-    assert_eq!(verdict_of(&past.survey, first), Some(HostEvidence::Lost));
-    assert_eq!(row(&past).0, unconfirmed);
+    while cell.now_us < opened_us + target {
+        cell.now_us += 10 * S;
+        tick = part_tick(&mut cell);
+        assert_eq!(row(&tick).1, (Some(cell.now_us - opened_us), false));
+    }
+    assert_eq!(verdict_of(&tick.survey, first), Some(HostEvidence::Lost));
+    assert_eq!(row(&tick), (unconfirmed, (Some(target), false)));
+    assert_eq!(tick.part.standby, [0, 0, 1, 0, 0], "within at the target");
+    cell.now_us += 1;
+    let past = part_tick(&mut cell);
+    assert_eq!(row(&past), (unconfirmed, (Some(target + 1), true)));
     assert_eq!(past.part.standby, [0, 0, 0, 1, 0]);
     assert_eq!(past.part.standby[3], alarm.fault);
+    cell.clean();
 }
 
 /// The displaced shard of `moved_inside_the_designation` once the loop has recorded the entry host's attach entry,
