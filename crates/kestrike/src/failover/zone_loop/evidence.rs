@@ -30,10 +30,11 @@
 //!   stopping or stopped clears its stopped dwell, as does one that shows it stopping after it showed it stopped;
 //!   one whose status checks read other than impaired clears its impaired dwell; one that leaves the instance out
 //!   clears both and counts an absence; one that lists it clears its absence count. A failed listing, a listing
-//!   with two differing rows for one tracked instance, and a listing later than [`LISTING_GAP_TICKS`] ticks of
-//!   elapsed time after the previous one clear all three. A dwell spans consecutive complete listings at most
-//!   [`LISTING_GAP_TICKS`] ticks apart. While listings keep failing or arrive more than [`LISTING_GAP_TICKS`] ticks
-//!   apart, loss based on a dwell or an absence count stays unknown. Retirement establishes loss, and an ended
+//!   with two differing rows for one tracked instance, and a listing outside the listing gap of the previous one
+//!   clear all three. A listing is inside the gap when its tick number is at most [`LISTING_GAP_TICKS`] above the
+//!   previous listing's and its loop time at most [`LISTING_GAP_TICKS`] tick periods after it, neither below; a
+//!   dwell spans consecutive complete listings inside the gap. While listings keep failing or arrive outside the
+//!   gap, loss based on a dwell or an absence count stays unknown. Retirement establishes loss, and an ended
 //!   instance establishes loss when the host meets the silence condition. A directory that names another instance
 //!   for the host restarts its dwells and its silence.
 //! - Each tick, the caller passes its tick number and loop time to every observation, and reads the memories with
@@ -65,7 +66,8 @@ use crate::failover::report::{BOOTS, BootAdmission, HostReport};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 
-/// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` ticks apart.
+/// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
+/// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
 pub const LISTING_GAP_TICKS: u64 = 2;
 
 /// `volume_health` requires at least `max(loss_ticks, LOSS_TICKS_MIN)` consecutive complete observations of
@@ -358,7 +360,10 @@ struct Sample {
 
 impl Sample {
     fn continued_by(self, tick: u64, now_us: u64, gap_us: u64) -> bool {
-        tick >= self.tick && now_us.saturating_sub(self.at_us) <= gap_us
+        let ticks = tick.checked_sub(self.tick);
+        let elapsed_us = now_us.checked_sub(self.at_us);
+        ticks.is_some_and(|ticks| ticks <= LISTING_GAP_TICKS)
+            && elapsed_us.is_some_and(|elapsed_us| elapsed_us <= gap_us)
     }
 }
 
@@ -699,8 +704,8 @@ pub struct VolumeJudgement {
     /// `ZoneLoop::observe` found the active volume lost on a complete judgement whose `streak` reached
     /// [`loss_run`], and lost on every judgement of the same active volume since, on consecutive ticks. A
     /// confirmation first earned on a tick lasts on that tick only through complete judgements; one carried from the
-    /// tick before lasts through the tick. A call that could not judge the shard and a call whose directory admission
-    /// failed end it. [`VolumeMemory::judge`] and [`VolumeMemory::judge_each`] return `false`.
+    /// tick before lasts through the tick's judgements while each reads the volume lost. A call that could not judge
+    /// the shard and a call whose directory admission failed end it. [`VolumeMemory::judge`] and [`VolumeMemory::judge_each`] return `false`.
     pub confirmed: bool,
 }
 
@@ -715,7 +720,8 @@ pub(crate) struct ViewRun {
     pub(crate) views: u32,
     /// [`VolumeJudgement::confirmed`] of the last judgement.
     pub(crate) confirmed: bool,
-    /// The confirmation the run carried into `tick` from the tick before.
+    /// The confirmation the run carried into `tick` from the tick before, while every judgement on `tick` since
+    /// read the volume lost; it implies `confirmed`.
     pub(crate) entered: bool,
 }
 
@@ -761,7 +767,7 @@ impl ViewRun {
             tick,
             views,
             confirmed: lost && ((complete && views >= needed) || entered),
-            entered,
+            entered: entered && lost,
         }
     }
 }

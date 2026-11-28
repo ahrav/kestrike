@@ -860,6 +860,62 @@ fn a_listing_gap_restarts_dwells_and_a_tick_without_a_listing_has_no_evidence() 
     assert_eq!(zone.verdict(START + 410 * S), HostEvidence::Unknown);
 }
 
+/// A complete listing continues the dwells and absence counts of the previous one only when it comes at most
+/// `LISTING_GAP_TICKS` numbered ticks and at most `LISTING_GAP_TICKS` tick periods of loop time after it. A listing
+/// three numbered ticks on restarts them however little loop time passed, and so does a listing whose loop time
+/// precedes the previous one's.
+#[test]
+fn a_listing_past_the_numbered_gap_or_back_in_time_restarts_dwells_and_counts() {
+    let first = START + 20 * S + S / 2;
+    let mut zone = Zone::new();
+    zone.list(Ok(&[]), first);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
+    zone.tick += LISTING_GAP_TICKS;
+    zone.list(Ok(&[]), START + 40 * S + S / 10);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
+
+    let mut zone = Zone::new();
+    zone.list(Ok(&[]), first);
+    zone.tick += LISTING_GAP_TICKS - 1;
+    zone.list(Ok(&[]), first + 2 * TICK);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 2 });
+
+    let stopped_us = |zone: &Zone| match zone.evidence(1) {
+        InstanceEvidence::Listed { stopped_us, .. } => stopped_us,
+        other => panic!("{other:?}"),
+    };
+    let mut zone = Zone::new();
+    zone.list(Ok(&[stopped(1)]), START + 100 * S);
+    zone.list(Ok(&[stopped(1)]), START + 95 * S);
+    zone.list(Ok(&[stopped(1)]), START + 115 * S);
+    assert_eq!(stopped_us(&zone), 20 * S);
+    zone.list(Ok(&[]), START + 120 * S);
+    zone.list(Ok(&[]), START + 110 * S);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
+
+    let error = [(
+        volume(1),
+        condition(ListedVolumeState::Error, VolumeStatus::Impaired),
+    )];
+    let mut memory = VolumeMemory::new(&bounds());
+    memory.observe(Ok(&error), 1, first).unwrap();
+    let late = START + 40 * S + S / 10;
+    memory
+        .observe(Ok(&error), 1 + LISTING_GAP_TICKS + 1, late)
+        .unwrap();
+    assert_eq!(memory.health(volume(1), 4), Some(Health::Impaired));
+    let mut memory = VolumeMemory::new(&bounds());
+    memory.observe(Ok(&error), 1, first).unwrap();
+    memory
+        .observe(Ok(&error), 1 + LISTING_GAP_TICKS, late)
+        .unwrap();
+    assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
+    let mut memory = VolumeMemory::new(&bounds());
+    memory.observe(Ok(&error), 1, first).unwrap();
+    memory.observe(Ok(&error), 2, first - S).unwrap();
+    assert_eq!(memory.health(volume(1), 2), Some(Health::Impaired));
+}
+
 #[test]
 fn a_second_listing_in_one_tick_counts_no_further_absence() {
     let mut zone = Zone::new();
@@ -1748,6 +1804,85 @@ fn an_adverse_relist_in_one_tick_starts_no_count() {
     assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
 }
 
+/// A second listing inside a tick keeps an absence count or an error run above one as it stands, a contrary
+/// second listing ends it, and the next tick's listing counts from there.
+#[test]
+fn a_repeat_inside_a_tick_keeps_a_count_above_one_and_a_contrary_repeat_ends_it() {
+    let mut zone = Zone::new();
+    let now = START + 100 * S;
+    zone.list(Ok(&[]), now);
+    zone.list(Ok(&[]), now + TICK);
+    zone.relist(&[], now + TICK + S);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 2 });
+    zone.relist(&[running(1)], now + TICK + 2 * S);
+    zone.list(Ok(&[]), now + 2 * TICK);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
+
+    let error = [(
+        volume(1),
+        condition(ListedVolumeState::Error, VolumeStatus::Impaired),
+    )];
+    let serving = [(
+        volume(1),
+        condition(ListedVolumeState::InUse, VolumeStatus::Ok),
+    )];
+    let mut memory = VolumeMemory::new(&custom_bounds());
+    for tick in 0..4 {
+        observe(&mut memory, &error, tick);
+    }
+    assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
+    memory.observe(Ok(&error), 3, at(3) + S).unwrap();
+    assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
+    memory.observe(Ok(&serving), 3, at(3) + 2 * S).unwrap();
+    observe(&mut memory, &error, 4);
+    assert!(memory.erring(volume(1), 4));
+    assert_eq!(memory.health(volume(1), 4), Some(Health::Impaired));
+}
+
+/// A failed listing and a listing with two differing rows for one volume leave their own tick without a complete
+/// listing at once: a judgement on that tick reads no health and an incomplete view, even with the judged volume
+/// the only one named.
+#[test]
+fn a_failed_or_conflicting_listing_leaves_its_own_tick_incomplete_at_once() {
+    let error = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
+    let serving = condition(ListedVolumeState::InUse, VolumeStatus::Ok);
+    let conflicting = [(volume(1), error), (volume(1), serving)];
+    for listing in [Err(Unlisted), Ok(&conflicting[..])] {
+        let mut memory = VolumeMemory::new(&bounds());
+        observe(&mut memory, &[(volume(1), error)], 0);
+        assert!(memory.judge(volume(1), &named(&[1]), 0).complete);
+        assert_eq!(memory.observe(listing, 0, at(0) + S), Err(Unlisted));
+        let judged = memory.judge(volume(1), &named(&[1]), 0);
+        assert_eq!(
+            (judged.health, judged.complete),
+            (None, false),
+            "{listing:?}"
+        );
+        assert_eq!(memory.unavailable(0).count(), 0);
+    }
+}
+
+/// A listing whose tick number precedes the previous listing's restarts the dwells, the absence counts and the
+/// error runs.
+#[test]
+fn a_listing_of_an_earlier_tick_restarts_dwells_and_counts() {
+    let mut zone = Zone::new();
+    zone.tick = 3;
+    zone.relist(&[], START + 100 * S);
+    zone.tick = 2;
+    zone.relist(&[], START + 100 * S + TICK);
+    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
+
+    let error = [(
+        volume(1),
+        condition(ListedVolumeState::Error, VolumeStatus::Impaired),
+    )];
+    let mut memory = VolumeMemory::new(&bounds());
+    observe(&mut memory, &error, 3);
+    memory.observe(Ok(&error), 2, at(4)).unwrap();
+    assert_eq!(memory.health(volume(1), 2), Some(Health::Impaired));
+}
+
 /// Only the first complete listing in a tick can count toward an instance absence or a volume error run. A later
 /// `Err(Unlisted)` in that tick leaves the tick spent.
 #[test]
@@ -1843,7 +1978,8 @@ fn the_answered_window_holds_loss_to_its_configured_bound() {
 
 /// The run of complete views keeps a repeat's value within a tick, extends on the next tick, restarts after a gap
 /// or a change of active volume, and confirms a loss after `needed` views. A confirmation carries to the next tick
-/// of the same lost volume; one first earned on a tick does not survive an incomplete repeat of that tick.
+/// of the same lost volume while each judgement reads it lost; one first earned on a tick does not survive an
+/// incomplete repeat of that tick, and a judgement that reads the volume not lost ends a carried one for the tick.
 #[test]
 fn a_view_run_counts_numbered_ticks_of_one_active_volume() {
     let a = VolumeId::new("vol-0a").unwrap();
@@ -1939,6 +2075,21 @@ fn a_view_run_counts_numbered_ticks_of_one_active_volume() {
     assert!(
         !next(Some(two), b, 7, false, true).confirmed,
         "another volume"
+    );
+    let broken = next(Some(two), a, 7, true, false);
+    assert_eq!(
+        broken,
+        run(Some(a), 7, 3, false, false),
+        "not lost ends the carried confirmation"
+    );
+    assert_eq!(
+        next(Some(broken), a, 7, false, true),
+        run(Some(a), 7, 0, false, false),
+        "lost again on the tick, incomplete"
+    );
+    assert!(
+        next(Some(broken), a, 7, true, true).confirmed,
+        "lost again on the tick, complete past the run"
     );
     let saturated = run(Some(a), 5, u32::MAX, true, false);
     assert_eq!(next(Some(saturated), a, 6, true, true).views, u32::MAX);
