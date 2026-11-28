@@ -704,6 +704,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         requested.chain(sighted).chain(attached).collect()
     }
 
+    /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old at
+    /// `now_us`. The attach step requests a named standby's attach past that bound, so its last request stays
+    /// recent and [`Self::stuck`] leaves the entry out. The plan reads this set in `Zone::holds_slot` alone, where it
+    /// returns the in-flight unit of the standby's census slot to the tick's other starts.
+    pub(super) fn overdue(
+        &self,
+        observation: &Observation,
+        now_us: u64,
+    ) -> BTreeSet<(VolumeId, u32)> {
+        let Ok(view) = &observation.zone else {
+            return BTreeSet::new();
+        };
+        let stuck_us = self.bounds.config().attach_stuck_us;
+        let read = (view.shards.iter()).filter_map(|held| held.records.as_ref().ok()?.as_ref());
+        read.filter_map(|records| {
+            let volume = &records.active;
+            let standby = records.record.standby?;
+            let enrolled = volume.enrolled(standby).is_some();
+            let entry = (volume.volume, volume.live(standby).filter(|_| !enrolled)?);
+            let first_us = self.requests.get(&entry)?.first_us;
+            (now_us.saturating_sub(first_us) >= stuck_us).then_some(entry)
+        })
+        .collect()
+    }
+
     fn admits(&self, survey: &Survey, now_us: u64) -> Result<(u64, u64), Discard> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);

@@ -167,7 +167,9 @@ pub struct ZoneConfig {
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
     /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: at most that many enrollments
-    /// hold an attach entry, so their requests leave a call of every tick to the detaches and to a replacement.
+    /// hold an in-flight unit, so their requests leave a call of every tick to the detaches and to a replacement.
+    /// A named standby whose first attach request is `attach_stuck_us` old holds no unit and still takes one request
+    /// each settle time.
     pub calls_per_tick: u32,
 }
 

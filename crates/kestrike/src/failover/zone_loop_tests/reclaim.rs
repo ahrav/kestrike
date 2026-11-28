@@ -2493,14 +2493,9 @@ fn a_refused_end_whose_reread_withdraws_the_client_raises_its_alarm() {
     assert!(cell.volume(1).live(third).is_some());
 }
 
-#[test]
-fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_bound() {
-    let mut config = config_of(8);
-    config.attach_stuck_us = 120 * S;
-    let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
-    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
-    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
-    let standby = cell.shard(1).standby.unwrap();
+/// Ends the live attach of shard 1's named `standby`, drops its pair, detaches its instance and releases the entry,
+/// so the record names a standby whose entry of the active volume reads gone.
+fn release_named(cell: &mut Cell, standby: Host) {
     let mut client = owner(cell.store());
     let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
     let mut ended = read.value().clone();
@@ -2529,7 +2524,18 @@ fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_
         settle,
     };
     other.release_attach(&gate, &witness, &two, timing).unwrap();
-    assert!(gone(&cell, 1, standby));
+    assert!(gone(cell, 1, standby));
+}
+
+#[test]
+fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_bound() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let standby = cell.shard(1).standby.unwrap();
+    release_named(&mut cell, standby);
 
     let unlanded = [AttachFault::Unlanded; 6];
     cell.fixture.world.faults.attach.extend(unlanded);
@@ -2563,6 +2569,65 @@ fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_
     assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
     assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
     assert!(cell.fixture.world.breaks.is_empty());
+}
+
+/// A named standby whose new attach does not land holds its slot's in-flight unit until its first attach request is
+/// `attach_stuck_us` old. From then on its entry is in the overdue set and the survey counts no unit for it, while
+/// the entry stays outside the stuck set and the loop goes on requesting its attach, ends nothing and enrolls it
+/// once a request lands.
+#[test]
+fn a_named_standby_whose_new_attach_does_not_land_returns_its_inflight_unit_at_the_stuck_bound() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let standby = cell.shard(1).standby.unwrap();
+    release_named(&mut cell, standby);
+
+    let unlanded = [AttachFault::Unlanded; 9];
+    cell.fixture.world.faults.attach.extend(unlanded);
+    let mut requests = Vec::new();
+    let mut units = Vec::new();
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let entry = cell.volume(1).live(standby).map(|seq| (volume(1), seq));
+        let overdue = cell.zone.overdue(&survey.observation, at);
+        let stuck = cell.zone.stuck(&survey.observation, at);
+        assert!(entry.is_none_or(|entry| !stuck.contains(&entry)), "{at}");
+        let waits = entry.is_some_and(|entry| overdue.contains(&entry));
+        units.push((at, survey.plan.inflight, waits));
+        let sent = outcomes.iter().filter(|outcome| outcome.reply.is_some());
+        requests.extend(sent.map(|_| at));
+        seen.extend(outcomes);
+        if cell.volume(1).enrolled(standby).is_some() {
+            break;
+        }
+    }
+    assert!(cell.volume(1).enrolled(standby).is_some(), "{requests:?}");
+    assert_eq!(requests.len(), 10, "{requests:?}");
+    let bound = requests[0] + stuck_us;
+    assert!(requests[9] > bound, "{requests:?}");
+    let requested = units.iter().filter(|&&(at, ..)| at > requests[0]);
+    let (after, before): (Vec<_>, Vec<_>) = requested.partition(|&&(at, ..)| at >= bound);
+    assert!(before.len() > 1 && after.len() > 1, "{units:?}");
+    assert!(
+        before.iter().all(|&&(_, unit, waits)| unit == 1 && !waits),
+        "{units:?}"
+    );
+    assert!(
+        after.iter().all(|&&(_, unit, waits)| unit == 0 && waits),
+        "{units:?}"
+    );
+    assert!(
+        !seen.iter().any(|outcome| outcome.reclaim.is_some()),
+        "{seen:?}"
+    );
+    assert_eq!(cell.shard(1).standby, Some(standby));
+    assert_eq!(slot_host(&cell), standby);
+    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
 }
 
 #[test]

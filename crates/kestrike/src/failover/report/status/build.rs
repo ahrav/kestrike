@@ -164,8 +164,10 @@ fn entry_class(entry: &VolumeEntry) -> Class {
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0` or an `Initial` shard; `Unknown`
 /// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
 /// in phase `Unreserved` whose reservation the tick's plan admitted (`reserved`); `Unknown` for a named standby
-/// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict, whatever
-/// earlier survey state the shard takes; then `Named` with no exposure, `Past` when overdue and `Within` otherwise.
+/// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict and
+/// `standbys::need_of` gives the shard no need, whatever earlier survey state the shard takes; then `Named` with no
+/// exposure, `Past` when overdue and `Within` otherwise. A lost owner whose named standby's live attach holds no
+/// enrolled pair has a need, so its shard reads by its exposure.
 /// `verdict` gives the tick's host verdicts, a host the tick did not feed reading unknown, as the planner reads them.
 fn standby(
     status: &ShardStatus,

@@ -73,7 +73,8 @@ pub enum EnrollPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
-    /// The shard record names a standby whose host reads live and has a live attach of the active volume.
+    /// The shard record names a standby whose host reads live and has a live attach of the active volume, and
+    /// `standbys::need_of` gives the shard no need.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -88,9 +89,11 @@ pub enum ShardState {
     /// `Closed` applies when either condition holds:
     /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
     ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
-    ///   the slot's host, or the lowest-numbered such candidate, names the cause. Each host classified as `Closed`
-    ///   needs a new attach that the active volume blocks, or holds an unpaired live attach whose derived key is
-    ///   absent or held by a recorded pair.
+    ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
+    ///   that has not failed is the one candidate, so its bound names the cause on the tick the release pass drops
+    ///   that slot. Each host classified as `Closed`
+    ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
+    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,

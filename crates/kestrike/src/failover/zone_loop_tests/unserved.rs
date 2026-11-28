@@ -10,6 +10,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client, Key};
 
+use super::deploy::enroll_standbys;
 use super::directory::{instance, listing};
 use super::observe::{Fixture, S, START, entry, id, owner_of, volume};
 use super::survey::{designate_all, warm};
@@ -85,6 +86,7 @@ impl Stopped {
         let mut fixture = Fixture::new(6, 1);
         warm(&mut fixture, 12);
         designate_all(&fixture);
+        enroll_standbys(&fixture);
         let record = record(&fixture);
         assert_eq!(
             (record.owner, record.standby),
@@ -328,6 +330,7 @@ fn a_lost_owner_s_last_device_hold_yields_to_quorum_unreachable() {
     let mut fixture = Fixture::new(6, 1);
     warm(&mut fixture, 12);
     designate_all(&fixture);
+    enroll_standbys(&fixture);
     let held = at_tenure(&record(&fixture), RecordedRole::Owner, Phase::Held);
     let fault = stop(&[2, 6], &[], &[held]);
     let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));

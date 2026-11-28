@@ -100,10 +100,11 @@ too, since it needs the entry ended with no pair.
 - **Target proof:** the shard record's owner and its entry.
 - **Action:** read why the owner does not serve past its fencing boundary, and recover it by its runbook
   ([RB-blocker](RB-blocker.md), [RB-hold-device](RB-hold-device.md)); or, once the gate opens, a host that already
-  holds a live attach of the volume that `Closed::of` admits (its pair enrolled or its key free) is designated and
-  takes over (`TBD - BLOCKS EXECUTION` on this tree). At `PairCap` the record refuses a new attach, fresh or
-  standby, for every other host; with no such host and no way to recover the owner, escalate to
-  `{escalation_owner}`.
+  holds a live attach of the volume with its pair enrolled is designated and takes over
+  (`TBD - BLOCKS EXECUTION` on this tree). At `PairCap` the record refuses a new attach, fresh or standby, for
+  every other host, and a live attach with no enrolled pair reads `PairCap` too, since its enrollment would be
+  refused at the full pair set (`Closed::of`); with no host whose pair is enrolled and no way to recover the
+  owner, escalate to `{escalation_owner}`.
 - **Expected invariant:** once an owner serves past its fencing boundary, its Reports drop the ended pairs and the
   loop's detach follows.
 - **Timeout:** `{recovery_wait}`.
@@ -188,7 +189,9 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
 
 When the shard record names a live, attached standby and the census entry names another host, the shard is
 displaced (SLOT-HOST in `failover/zone_loop/plan.rs`). Its exposure clock stays closed while the standby is live and
-attached, so its status reads `named` or `enrolling`, never `past`, and no row of its own fires. A slot host whose
+attached, so its status reads `named` or `enrolling`, never `past`, and no row of its own fires. The one exception:
+once the owner reads lost and the standby's live attach holds no enrolled pair, the shard needs a fresh host, its
+clock runs and it reads `within`, then `past`, where `no-standby-past-target` counts it. A slot host whose
 live, unenrolled entry the loop never requested is stuck after `attach_stuck_us` (900 s) of surveys that read the
 shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard that
 stays so shows only as its blocker.

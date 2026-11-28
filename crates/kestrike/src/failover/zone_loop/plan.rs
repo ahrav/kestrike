@@ -237,6 +237,9 @@ pub struct Context<'a> {
     pub starts: &'a BTreeMap<(Shard, Host, VolumeId), u64>,
     pub exposure: &'a Exposure,
     pub stuck: &'a BTreeSet<(VolumeId, u32)>,
+    /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
+    /// (`ZoneLoop::overdue`).
+    pub overdue: &'a BTreeSet<(VolumeId, u32)>,
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
 }
@@ -427,6 +430,7 @@ struct Zone<'a> {
     designations: BTreeSet<(Shard, Host)>,
     unread: usize,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
+    overdue: &'a BTreeSet<(VolumeId, u32)>,
     withheld: &'a BTreeSet<Shard>,
 }
 
@@ -467,6 +471,7 @@ impl<'a> Zone<'a> {
             designations,
             unread,
             stuck: context.stuck,
+            overdue: context.overdue,
             withheld: context.withheld,
         }
     }
@@ -554,12 +559,17 @@ impl<'a> Zone<'a> {
         era.is_none_or(|era| era >= MIN_ERA) && unlisted
     }
 
+    /// Whether the record names a standby that reads live, holds a live attach of the active volume and leaves the
+    /// shard no need: `standbys::need_of` counts a standby with no enrolled pair lost once the owner reads lost.
     fn protected(&self, records: &ShardRecords) -> bool {
-        let standby = records.record.standby;
+        let record = &records.record;
+        let standby = record.standby;
+        let need = standbys::need_of(record, &records.active, |host| self.lost(host));
         standby.is_some_and(|standby| {
             self.verdict(standby) == HostEvidence::Live
-                && !standbys::standby_ended(&records.record, &records.active, standby)
-        }) && !self.reenrolling(records)
+                && !standbys::standby_ended(record, &records.active, standby)
+        }) && need.is_none()
+            && !self.reenrolling(records)
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
@@ -595,12 +605,30 @@ impl<'a> Zone<'a> {
             || (volume.live(host).is_none() && self.retiring(host))
     }
 
+    /// Whether the shard's census slot holds an in-flight unit of `enroll_inflight_max`: the slot is at the record's
+    /// target, its host has not failed and the shard is not `stalled`, and a host the record names standby still
+    /// needs enrollment, its live attach or the attach it records next holding no enrolled pair and no `Closed`
+    /// bound on a volume that accepts census reservations, and its live attach standing outside the context's stuck
+    /// and overdue sets. A named standby's attach is
+    /// never ended as stuck and takes requests past the stuck bound, so its entry in either set is what returns its
+    /// unit to the tick's other starts.
     fn holds_slot(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
+        let volume = &records.active;
+        let waited = |host| {
+            let entry = volume.live(host).map(|seq| (volume.volume, seq));
+            entry.is_some_and(|entry| self.stuck.contains(&entry) || self.overdue.contains(&entry))
+        };
+        let enrolling = |host| {
+            volume.enrolled(host).is_none()
+                && reservable(volume)
+                && Closed::of(volume, host, self.bounds.bounds()).is_none()
+                && !waited(host)
+        };
         self.census.slot(record.shard).is_some_and(|slot| {
             slot.target == Target::of(record)
-                && !self.slot_failed(&records.active, slot.host)
-                && record.standby != Some(slot.host)
+                && !self.slot_failed(volume, slot.host)
+                && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
         })
     }
@@ -855,6 +883,24 @@ impl<'a> Zone<'a> {
         (plan, work)
     }
 
+    /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
+    /// entry's host is the incumbent unless it is the owner, has failed or is in `ends`; a failed entry host yields
+    /// its entry to the named standby alone. With no entry, a named standby that holds a live attach and does not
+    /// read lost is the incumbent `Population::admit` judges, as when its pair is not enrolled.
+    fn incumbent(&self, records: &ShardRecords, ends: &[Host]) -> Option<Host> {
+        let record = &records.record;
+        let volume = &records.active;
+        let slot = self.census.slot(record.shard);
+        let failed = |host| self.slot_failed(volume, host) || ends.contains(&host);
+        let named = (record.standby).filter(|&standby| {
+            slot.is_none() && volume.live(standby).is_some() && !self.lost(standby)
+        });
+        (slot.map(|slot| slot.host))
+            .filter(|&host| host != record.owner && !failed(host))
+            .or_else(|| self.displaced(records).and(record.standby))
+            .or(named)
+    }
+
     fn enroll(
         &self,
         records: &'a ShardRecords,
@@ -869,10 +915,7 @@ impl<'a> Zone<'a> {
         let slot = self.census.slot(shard);
         let failed = |host| self.slot_failed(volume, host) || ends.contains(&host);
         let displaced = self.displaced(records);
-        // SLOT-HOST: a failed entry host yields its entry to the named standby alone.
-        let incumbent = (slot.map(|slot| slot.host))
-            .filter(|&host| host != record.owner && !failed(host))
-            .or_else(|| displaced.and(record.standby));
+        let incumbent = self.incumbent(records, ends);
         if incumbent.is_some_and(|host| self.unconfirmed(record, host)) {
             return blocked(ShardState::NoCandidate, Blocker::LossUnconfirmed);
         }
@@ -1114,9 +1157,7 @@ impl<'a> Zone<'a> {
         let failed = |host| self.slot_failed(volume, host);
         let slot = self.census.slot(record.shard);
         let displaced = self.displaced(records);
-        let incumbent = (slot.map(|slot| slot.host))
-            .filter(|&host| host != record.owner && !failed(host))
-            .or_else(|| displaced.and(record.standby));
+        let incumbent = self.incumbent(records, ends);
         let current = slot.filter(|slot| slot.target == Target::of(record) && !failed(slot.host));
         let listing = self.view.listing(record.active);
         let open = match current {
@@ -1836,6 +1877,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let observation = self.observe(directory, sources, now_us);
         self.forget_sighted(&observation);
         let stuck = self.stuck(&observation, now_us);
+        let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let config = self.bounds.config();
         let memory = &mut self.survey;
@@ -1876,6 +1918,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             starts: &memory.starts,
             exposure: &memory.exposure,
             stuck: &stuck,
+            overdue: &overdue,
             withheld: &withheld,
         };
         let mut plan = plan(&observation, &context);

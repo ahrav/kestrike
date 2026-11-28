@@ -222,7 +222,8 @@ impl Zone {
     }
 }
 
-fn enroll_standbys(fixture: &Fixture) {
+/// Enrolls a pair for each shard's named standby in its active volume's record.
+pub(super) fn enroll_standbys(fixture: &Fixture) {
     let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
     for number in 1..=fixture.shards {
         let shard = crate::net::ownership::Shard::new(number).unwrap();

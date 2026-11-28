@@ -103,7 +103,8 @@ fn a_shard_with_no_live_standby_needs_a_designation() {
 
 /// ENDED-GRANTS-NOTHING in the need: over the volume record of the active volume, an owner or a named standby whose
 /// entry is ended or gone counts as lost, so an ended standby asks for a standby and an ended owner beside an ended
-/// standby for a fresh host; with both entries live, `need_of` answers as `need`.
+/// standby for a fresh host; with both entries live and the standby's pair enrolled, `need_of` answers as `need`. A
+/// named standby whose live attach holds no enrolled pair counts as lost once the owner does.
 #[test]
 fn an_ended_owner_or_standby_counts_as_lost() {
     use crate::failover::records::{EventKind, VolumeRecord};
@@ -117,7 +118,17 @@ fn an_ended_owner_or_standby_counts_as_lost() {
         )
     };
     volume.push(EventKind::Attach, host(11), crate::failover::records::ERA);
-    volume.push(EventKind::Attach, host(12), crate::failover::records::ERA);
+    let pairless = volume.clone();
+    let seq = volume.push(EventKind::Attach, host(12), crate::failover::records::ERA);
+    let seq = seq.unwrap();
+    volume.pairs.push(crate::failover::records::RecordedPair {
+        host: host(12),
+        pair: crate::failover::evidence::Pair {
+            key: crate::failover::records::attachment_key(seq).unwrap(),
+            ..crate::failover::evidence_tests::pair(9, 9, 9)
+        },
+        attach: seq,
+    });
     let none = |_: Host| false;
     assert_eq!(need_of(&record, &volume, none), need(&record, none));
     assert_eq!(need_of(&record, &volume, none), None);
@@ -142,6 +153,25 @@ fn an_ended_owner_or_standby_counts_as_lost() {
         need_of(&record, &owner_gone, none),
         None,
         "a live named standby covers an ended owner: its takeover runs"
+    );
+    let mut pairless = pairless;
+    pairless.push(EventKind::Attach, host(12), crate::failover::records::ERA);
+    assert_eq!(
+        need_of(&record, &pairless, none),
+        None,
+        "a live owner keeps a named standby whose pair is not enrolled"
+    );
+    let mut pairless_gone = pairless.clone();
+    pairless_gone.events[0].kind = EventKind::Gone;
+    assert_eq!(
+        need_of(&record, &pairless_gone, none),
+        Some(Need::Fresh),
+        "a named standby with no enrolled pair cannot take over from an ended owner"
+    );
+    assert_eq!(
+        need_of(&record, &pairless, |h: Host| h == host(11)),
+        Some(Need::Fresh),
+        "nor from an owner the caller's evidence shows lost"
     );
     let lost =
         |dead: &'static [u64]| move |candidate: Host| dead.iter().any(|&h| host(h) == candidate);
