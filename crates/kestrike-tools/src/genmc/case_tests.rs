@@ -663,6 +663,64 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
             "{intrinsics}"
         );
     }
+    // 81 numbers in an order no run covers, a third of them floats, with eleven values written as an
+    // integer and a float side by side: the sorted list is the members by ascending value, equal values
+    // in their declared order. With the float of one such pair made `[49.0, "x"]` beside `[49, 10]`,
+    // the pair has no order.
+    let mut members: Vec<String> = Vec::new();
+    for at in 0..70 {
+        let value = (at * 37) % 71;
+        let (whole, float) = (format!("{value}"), format!("{value}.0"));
+        let float_first = value % 3 == 0;
+        members.push(if float_first {
+            float.clone()
+        } else {
+            whole.clone()
+        });
+        if value % 7 == 0 {
+            members.push(if float_first { whole } else { float });
+        }
+    }
+    assert_eq!(members.len(), 81);
+    let mut ascending: Vec<(usize, &String)> = members
+        .iter()
+        .map(|member| {
+            let whole = member.trim_end_matches(".0");
+            (whole.parse().expect("a member is a whole number"), member)
+        })
+        .collect();
+    ascending.sort_by_key(|&(value, _)| value);
+    let ascending: Vec<&str> = ascending
+        .iter()
+        .map(|(_, member)| member.as_str())
+        .collect();
+    assert_eq!(
+        refusal(judge(&format!("[{}]", members.join(", ")))),
+        (
+            2,
+            format!(
+                "join-production's bitcode calls [], declared [{}]",
+                ascending.join(", ")
+            ),
+            "tool failure"
+        ),
+        "the list of 81 members"
+    );
+    let pairs: Vec<String> = members
+        .iter()
+        .enumerate()
+        .map(|(at, member)| match member.as_str() {
+            "49.0" => format!(r#"[{member}, "x"]"#),
+            _ => format!("[{member}, {at}]"),
+        })
+        .collect();
+    assert!(
+        matches!(
+            judge(&format!("[{}]", pairs.join(", "))),
+            Err(Error::Type(_))
+        ),
+        "the list of 81 pairs"
+    );
     for intrinsics in [
         r#"["a", 7]"#,
         "[null, null]",
