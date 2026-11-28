@@ -12,8 +12,8 @@ use crate::python;
 use crate::shell;
 use crate::text::{self, Text, text};
 
-/// The tool's word in the repeat command.
-const TOOL: &str = "red-green";
+/// The tool's name: its word in the repeat command and in its lines.
+pub const TOOL: &str = "red-green";
 
 pub const DEFAULT_WATCHDOG: f64 = 1500.0;
 

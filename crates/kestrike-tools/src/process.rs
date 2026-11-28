@@ -173,6 +173,28 @@ pub(crate) fn child_defaults(handled: &libc::sigset_t) -> io::Result<()> {
     Ok(())
 }
 
+/// `ignore_signals` sets each of [`SIGNALS`] to be ignored, so the children started after it inherit that
+/// disposition.
+///
+/// # Errors
+///
+/// Setting a disposition fails.
+pub fn ignore_signals() -> io::Result<()> {
+    for signal in SIGNALS {
+        // SAFETY: all-zero bytes are a valid `sigaction`; with `SIG_IGN` as its handler and an empty mask
+        // it is a disposition that ignores the signal, and the old action is not read.
+        let status = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_IGN;
+            libc::sigaction(signal, &action, std::ptr::null_mut())
+        };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// `ignore_file_size_signal` sets SIGXFSZ to be ignored in this process, so a write past the soft
 /// file size limit returns `EFBIG` to its caller and ends no process.
 ///

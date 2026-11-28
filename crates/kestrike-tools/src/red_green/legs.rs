@@ -7,16 +7,16 @@
 //! what it made first, so the cleanup finds it. A Git step outside them is killed on a signal. The waits
 //! for the lock and for a runner have no deadline: the lock's ends at the holder's release or a signal,
 //! a runner's at its exit and the end of both its pipes. A signal while a runner runs sends it SIGTERM,
-//! by its process ID while it is held unreaped, and waits for its exit and its pipes; from a runner's
-//! exit and the end of both its pipes on, a signal waits until that leg is judged and stops the run
-//! only before a head leg starts.
-//! Each runner leads a session of its own, with the handled signals at their default actions, and reads
-//! the held lock file as its standard input.
+//! by its process ID while `try_wait` reports it running, and waits for its exit and its pipes; a signal
+//! after the runner's exit while a pipe is still open ends the wait at once and signals no process. From
+//! the runner's exit and the end of both its pipes on, no check runs until the one before a head leg, so
+//! a signal then waits until that leg is judged and stops the run only before a head leg starts.
+//! Each runner leads a session of its own, with the handled signals and SIGXFSZ at their default
+//! actions, and reads the held lock file as its standard input.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -29,8 +29,8 @@ use super::evidence::{self, Evidence};
 use super::reasons;
 use super::record::Leg;
 use super::run::{
-    Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, lock_problem, os, say,
-    short, words,
+    Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, lock_problem, os, short,
+    warn, words,
 };
 use super::runner;
 use super::tree::{self, Entries};
@@ -92,7 +92,7 @@ impl<'a> Run<'a> {
         &self.legs
     }
 
-    /// `check` is the recorded signal, unless a step that runs whole or a judged leg holds it back.
+    /// `check` is the recorded signal, unless a step that runs whole holds it back.
     fn check(&self) -> Result<(), Halt> {
         if self.holding {
             return Ok(());
@@ -160,7 +160,7 @@ impl<'a> Run<'a> {
         }
         if !locked(&file).map_err(|error| could_not_run(&error))? {
             let line = text!(TOOL, ": waiting for another run that builds in ", target);
-            say(true, &line).map_err(|error| could_not_run(&error))?;
+            warn(&line).map_err(|error| could_not_run(&error))?;
             let mut pause = FIRST_PAUSE;
             loop {
                 self.check()?;
@@ -228,7 +228,9 @@ impl<'a> Run<'a> {
     }
 
     /// `write_runner` writes the runner and selector bytes read at startup into `temp/scripts/`, each as a
-    /// new file in the place of any entry there, and returns the runner's path.
+    /// new file in the place of any entry there, and returns the runner's path. An existing `scripts`
+    /// directory, the one the base leg's copy made, takes the head leg's copy; a link or a read-only file
+    /// at a copy's name is replaced, and a copy whose write or close fails refuses the leg.
     fn write_runner(&self, temp: &Path) -> Result<PathBuf, Halt> {
         let scripts = temp.join("scripts");
         let failed = |path: &Path, error: io::Error| {
@@ -252,7 +254,11 @@ impl<'a> Run<'a> {
                 .write(true)
                 .create_new(true)
                 .open(&path)
-                .and_then(|mut file| file.write_all(data))
+                .and_then(|mut file| {
+                    let wrote = file.write_all(data);
+                    let closed = crate::fixtures::close(file);
+                    wrote.and(closed)
+                })
                 .map_err(|error| failed(&path, error))?;
         }
         Ok(scripts.join(self.sources[0].0))
@@ -270,7 +276,8 @@ impl<'a> Run<'a> {
     }
 
     /// `run_leg` runs the runner in `tree` as leg `name` and returns its entry once the runner has exited
-    /// and both its pipes have ended. From the runner's exit on, a signal waits for the judgment.
+    /// and both its pipes have ended. From then on it reads no signal, so a signal waits for the judgment;
+    /// one that lands after the runner's exit while a pipe is still open ends the run.
     fn run_leg(&mut self, name: &'static str, tree: &Path, runner: &Path) -> Result<Leg, Halt> {
         let options = &self.checked.options;
         let flag = |name: &str, value: &OsStr| {
@@ -319,9 +326,7 @@ impl<'a> Run<'a> {
         session(&mut command);
         let started = Instant::now();
         self.check()?;
-        self.holding = true;
         let spawned = (self.facts.spawn)(&mut command);
-        self.holding = false;
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
@@ -343,7 +348,6 @@ impl<'a> Run<'a> {
             return Err(stop);
         }
         let (status, stdout, stderr) = self.wait(&mut child, out, err)?;
-        self.holding = true;
         let seconds = started.elapsed().as_secs_f64();
         let attempt = std::env::var_os("GITHUB_RUN_ATTEMPT").unwrap_or_else(|| OsString::from("1"));
         let announced = runner::announcement(&stderr);
@@ -438,7 +442,6 @@ impl<'a> Run<'a> {
         if reason.is_some() {
             return Ok(reason);
         }
-        self.holding = false;
         self.check()?;
         let head_tree = self.add_worktree("head", &checked.head)?;
         let runner = self.write_runner(&temp)?;
@@ -451,13 +454,24 @@ impl<'a> Run<'a> {
 
     /// `remove_trees` removes each worktree the run added by its path, then the temporary directory, then
     /// once more each worktree whose first removal failed, and names on standard error each one that
-    /// stays registered or present. Its Git steps run whole.
+    /// stays registered or present. Its Git steps run whole. A Git step that cannot run counts as a
+    /// failed removal, and the removals after it still run.
     ///
     /// # Errors
     ///
-    /// A Git step cannot start, or a line cannot be written.
-    pub fn remove_trees(&mut self) -> Result<(), Text> {
-        self.holding = true;
+    /// The first Git step that cannot start or be read, once every removal has been tried, or a line that
+    /// cannot be written.
+    pub fn remove_trees(&self) -> Result<(), Text> {
+        let mut first = None;
+        let mut keep = |done: Result<Done, Text>| {
+            done.map_err(|error| {
+                first.get_or_insert(error);
+            })
+            .ok()
+        };
+        // The second `--force` removes a locked worktree. Git also drops a registration whose directory
+        // is gone, so a removal by path that failed while the directory stood is tried again once the
+        // temporary directory is gone.
         let remove = |tree: &Path| -> Result<Done, Text> {
             let mut args = ["worktree", "remove", "--force", "--force"]
                 .map(OsString::from)
@@ -467,16 +481,20 @@ impl<'a> Run<'a> {
         };
         let mut failed = Vec::new();
         for tree in &self.worktrees {
-            if remove(tree)?.code != 0 {
+            if keep(remove(tree)).is_none_or(|done| done.code != 0) {
                 failed.push(tree.clone());
             }
         }
         if let Some(temp) = &self.temp {
-            remove_tree(temp);
+            crate::plants::remove(temp);
         }
         for tree in failed {
-            let removed = remove(&tree)?;
-            let listed = self.whole_git(&["worktree", "list", "--porcelain"])?;
+            let Some(removed) = keep(remove(&tree)) else {
+                continue;
+            };
+            let Some(listed) = keep(self.whole_git(&["worktree", "list", "--porcelain"])) else {
+                continue;
+            };
             let entry = [b"worktree ", tree.as_os_str().as_bytes(), b"\n"].concat();
             let registered = listed
                 .stdout
@@ -490,10 +508,10 @@ impl<'a> Run<'a> {
                     ": ",
                     removed.error()
                 );
-                say(true, &line).map_err(|error| text!(error.to_string()))?;
+                warn(&line).map_err(|error| text!(error.to_string()))?;
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     fn whole_git<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Done, Text> {
@@ -507,69 +525,54 @@ impl<'a> Run<'a> {
 
 /// `locked` takes the exclusive lock on `file` without waiting and tells whether it holds it.
 fn locked(file: &File) -> io::Result<bool> {
-    // SAFETY: `flock` takes the open descriptor `file` owns and two flags, and touches no memory.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(true);
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
     }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        return Ok(false);
-    }
-    Err(error)
 }
 
 /// `session` makes the child lead a session of its own and start with SIGINT, SIGTERM and SIGHUP at
-/// their default actions and unblocked.
+/// their default actions and unblocked, and SIGXFSZ at its default action.
 fn session(command: &mut std::process::Command) {
     let handled = process::handled_set();
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid` and
-    // `child_defaults`, whose contract states that it calls only async-signal-safe functions; the error
-    // path reads `errno` alone. The closure owns its initialized `handled` set.
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`,
+    // `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
+    // async-signal-safe functions; the error path reads `errno` alone. The closure owns its initialized
+    // `handled` set.
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            process::child_defaults(&handled)
+            process::child_defaults(&handled)?;
+            process::file_size_signal_default()
         });
     }
 }
 
-/// `terminate` sends SIGTERM to the runner, which the caller holds unreaped, and waits with no deadline
-/// for its exit and, where `readers` stand, for both its pipes to end.
+/// `terminate` sends SIGTERM to the runner where `try_wait` reports it running, and waits with no
+/// deadline for its exit and, where `readers` stand, for both its pipes to end.
 ///
 /// # Errors
 ///
-/// The signal cannot be sent, which leaves the runner unwaited, or the wait or a read fails.
+/// The exit cannot be read, the signal cannot be sent, which leaves the runner unwaited, or the wait or
+/// a read fails.
 fn terminate(child: &mut Child, readers: Option<(Reader, Reader)>) -> Result<(), Halt> {
     let failed =
         |error: io::Error| Halt::Failed(text!("the runner cannot be stopped: ", error.to_string()));
-    let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-    // SAFETY: `kill` takes two integers and touches no memory of the caller. Every caller holds
-    // `child` unreaped, so `pid` names the runner or its zombie.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        return Err(failed(io::Error::last_os_error()));
+    if child.try_wait().map_err(failed)?.is_none() {
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes two integers and touches no memory of the caller. `try_wait` through
+        // this `Child` has just found the runner unreaped, and the run is its only waiter, as
+        // `Facts::spawn` requires, so `pid` names the runner or its zombie.
+        if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+            return Err(failed(io::Error::last_os_error()));
+        }
+        child.wait().map_err(failed)?;
     }
-    child.wait().map_err(failed)?;
     if let Some((out, err)) = readers {
         joined(out).and_then(|_| joined(err)).map_err(failed)?;
     }
     Ok(())
-}
-
-/// `remove_tree` removes `path` and everything under it as far as it can, passing over each entry it
-/// cannot remove; it follows no link.
-fn remove_tree(path: &Path) {
-    if let Ok(entries) = fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let inner = entry.path();
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => remove_tree(&inner),
-                _ => {
-                    let _ = fs::remove_file(&inner);
-                }
-            }
-        }
-    }
-    let _ = fs::remove_dir(path);
 }

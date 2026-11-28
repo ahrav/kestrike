@@ -3,18 +3,26 @@
 //!
 //! [`run_with`] reads `scripts/reproduce-test.py` and `scripts/select-tests.py` under the checkout's top
 //! before it reads its arguments; the receipt's `scripts` digests those bytes, and each leg runs a fresh
-//! copy of them. Every Git child starts in the invoking directory with the environment of
-//! [`git::push_environ`], and the run changes no variable of its own process. The handlers of SIGINT,
+//! copy of them. Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
+//! default action, in the invoking directory except the overlay's checkout, which starts in the base
+//! worktree; the run changes no variable of its own process. The run ignores SIGXFSZ, so a write past
+//! the soft file size limit fails with `EFBIG` and reaches the run's refusals. The handlers of SIGINT,
 //! SIGTERM and SIGHUP record into the facts' record whatever disposition the process inherited. Until
 //! the run directory stands, a recorded signal ends the run at the next check with 128 plus its number
-//! and no output, and a Git child that runs then is killed. [`Facts`] holds what a caller may set in the
-//! place of the host's own: the user ID the ownership checks judge by, the run directory's name, the
-//! maker of the temporary directory, the start of a runner and the signal record.
+//! and no output, and a Git child that runs then is killed. Once the legs end, the three signals are
+//! ignored, and the cleanup's Git children start with them ignored. [`Facts`] holds what a caller may
+//! set in the place of the host's own: the user ID the ownership checks judge by, the run directory's
+//! name, the maker of the temporary directory, the start of a runner and the signal record.
+//!
+//! [`run`] and [`run_with`] each serve one call per process: the handlers they register stay, the three
+//! signals stay unblocked in the calling thread and ignored after the legs, and the record is never
+//! cleared, so a second call in the same process reads the first call's signal.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,6 +34,7 @@ use super::tree;
 use crate::args::Parsed;
 use crate::environ::Environ;
 use crate::git;
+pub(super) use crate::hook::argument as os;
 pub(super) use crate::hook::short;
 use crate::ownership::{self, PathError};
 use crate::paths;
@@ -34,8 +43,7 @@ use crate::python;
 use crate::temp_dir::{self, TempDirError};
 use crate::text::{Text, text};
 
-/// The tool's name in its lines.
-pub const TOOL: &str = "red-green";
+pub use super::options::TOOL;
 
 const USAGE: &str =
     "usage: red-green [-h] --package PACKAGE --target TARGET --test TEST --expect EXPECT
@@ -80,7 +88,8 @@ pub struct Facts<'a> {
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
-    /// directory, environment, streams and session.
+    /// directory, environment, streams and session. The child it returns is unwaited, and the run is its
+    /// only waiter: the run sends it SIGTERM by its process ID only while `try_wait` reports it running.
     pub spawn: &'a dyn Fn(&mut Command) -> io::Result<Child>,
     /// The record into which the handlers write the first of the handled signals.
     pub interrupt: &'static Interrupt,
@@ -124,26 +133,26 @@ pub(super) fn could_not_run(error: &impl std::fmt::Display) -> Halt {
     Halt::Refused(text!("a leg could not run: ", error.to_string()))
 }
 
-/// `os` is the bytes of `text`, which a text read from an argument or a path always encodes to.
-pub(super) fn os(text: &Text) -> OsString {
-    text.to_os()
-        .expect("a text read from bytes encodes back to them")
-}
-
 pub(super) fn shown(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
 }
 
-/// `say` writes `line` escaped as one line on standard error where `err` holds, else on standard output.
-pub(super) fn say(err: bool, line: &Text) -> io::Result<()> {
-    fn on(mut stream: impl Write, line: &Text) -> io::Result<()> {
-        python::say(&mut stream, line).and_then(|()| stream.flush())
-    }
-    if err {
-        on(io::stderr().lock(), line)
-    } else {
-        on(io::stdout().lock(), line)
-    }
+/// The exit code of a run whose line on standard output could not be written.
+const STREAM_FAILED: u8 = 120;
+
+/// `warn` writes `line` escaped as one line on standard error.
+pub(super) fn warn(line: &Text) -> io::Result<()> {
+    let mut stream = io::stderr().lock();
+    python::say(&mut stream, line).and_then(|()| stream.flush())
+}
+
+/// `announce` writes `line` escaped as one line on a duplicate of standard output, so a write error such
+/// as `EBADF` on a descriptor opened read-only reaches the caller.
+fn announce(line: &Text) -> io::Result<()> {
+    use std::os::fd::AsFd;
+    let mut bytes = Vec::new();
+    python::say(&mut bytes, line)?;
+    crate::stream::emit(io::stdout().as_fd(), &String::from_utf8_lossy(&bytes))
 }
 
 /// A finished Git child: its exit code, or the negated signal that ended it, and both streams.
@@ -164,8 +173,9 @@ impl Done {
     }
 }
 
-/// `git_step` runs `git ARGS` in `cwd`, or the invoking directory, with `env`, through
-/// [`process::capture`]: a signal recorded in `interrupt` while Git runs kills it.
+/// `git_step` runs `git ARGS` in `cwd`, or the invoking directory, with `env` and SIGXFSZ at its default
+/// action, through [`process::capture`]: a signal recorded in `interrupt` while Git runs kills it, and
+/// one recorded by the time Git's result is read ends the step ahead of that result.
 ///
 /// # Errors
 ///
@@ -181,7 +191,11 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    // SAFETY: the hook runs in the forked child before `exec` and calls only
+    // `file_size_signal_default`, whose contract states that it calls only async-signal-safe functions.
+    unsafe { command.pre_exec(process::file_size_signal_default) };
     let output = process::capture(&mut command, interrupt)?;
+    interrupt.check()?;
     Ok(output.map(|output| Done {
         code: process::exit_code(output.status),
         stdout: output.stdout,
@@ -474,7 +488,8 @@ impl Checks<'_> {
 ///
 /// # Errors
 ///
-/// A mask change or a registration fails; the mask is restored either way.
+/// A mask change or a registration fails. Once the block succeeds, the unblock is attempted whether the
+/// registrations succeed or fail.
 fn install(interrupt: &'static Interrupt) -> io::Result<()> {
     let handled = process::handled_set();
     process::mask(libc::SIG_BLOCK, &handled)?;
@@ -502,14 +517,26 @@ pub fn lock_problem(status: &fs::Metadata, uid: u32) -> Option<&'static str> {
 
 /// `failed` prints `red-green: MESSAGE` on standard error and returns exit 1.
 fn failed(message: &Text) -> u8 {
-    let _ = say(true, &text!(TOOL, ": ", message));
+    let _ = warn(&text!(TOOL, ": ", message));
     1
 }
 
-/// `refused` prints the refusal on standard output and returns exit 1.
+/// `refused` prints the refusal on standard output and returns exit 1, or 120 where the line cannot be
+/// written, after it names the failure on standard error.
 fn refused(reason: &Text) -> u8 {
-    let _ = say(false, &text!(TOOL, " refused: ", reason));
-    1
+    said(&text!(TOOL, " refused: ", reason), 1)
+}
+
+/// `said` prints `line` on standard output and returns `code`, or 120 where the line cannot be written,
+/// after it names the failure on standard error.
+fn said(line: &Text, code: u8) -> u8 {
+    match announce(line) {
+        Ok(()) => code,
+        Err(error) => {
+            let _ = warn(&text!(TOOL, ": standard output: ", error.to_string()));
+            STREAM_FAILED
+        }
+    }
 }
 
 /// `interrupted` is the exit of a recorded signal.
@@ -530,8 +557,8 @@ fn read_sources(top: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, PathError> {
         .collect()
 }
 
-/// `executable` is the SHA-256 of the running image, read once through `/proc/self/exe`, or `None`
-/// where that read fails.
+/// `executable` is the SHA-256 of the running image, read once and whole through `/proc/self/exe`, or
+/// `None` where that read fails. The image is the tool the starter built.
 fn executable() -> Option<String> {
     let mut data = Vec::new();
     fs::File::open("/proc/self/exe")
@@ -549,6 +576,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// returns its exit code. It installs the signal handlers once the arguments read, so the caller holds
 /// no thread of its own then.
 pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
+    if let Err(error) = process::ignore_file_size_signal() {
+        return failed(&text!("SIGXFSZ cannot be ignored: ", error.to_string()));
+    }
     let sources = match read_sources(top) {
         Ok(sources) => sources,
         Err(error) => return failed(&text!(error.to_string())),
@@ -575,7 +605,7 @@ pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     let checks = Checks { facts, env: &env };
     match checks.checked(options) {
         Ok(checked) => finish(&checked, &sources, facts, &env),
-        Err(Halt::Rejected(reason)) => match say(true, &text!(TOOL, " rejected: ", reason)) {
+        Err(Halt::Rejected(reason)) => match warn(&text!(TOOL, " rejected: ", reason)) {
             Ok(()) => 2,
             Err(_) => 1,
         },
@@ -638,6 +668,8 @@ fn finish(
     if let Some(code) = stopped() {
         return code;
     }
+    // The build directory comes first: in the default layout the receipt directory's parent is one of its
+    // ancestors, so it takes the build directory's mode 0700.
     let exists = |path: &Path| Ok(ownership::status(path)?.is_some());
     if let Err(error) = ownership::make_private_with(target_dir, facts.uid, &exists) {
         return refused(&text!(
@@ -663,6 +695,9 @@ fn finish(
     }
     let mut run = Run::new(facts, env, checked, &directory, sources);
     let outcome = run.legs();
+    if let Err(error) = process::ignore_signals() {
+        return failed(&text!("the signal handlers: ", error.to_string()));
+    }
     if let Err(message) = run.remove_trees() {
         return failed(&message);
     }
@@ -712,15 +747,17 @@ fn receipt(
             )));
         }
     };
-    let result = reason
-        .as_ref()
-        .map_or_else(|| Text::from("proven"), |reason| text!("refused: ", reason));
+    let result = record::result(reason.as_ref());
     let path = directory.join("receipt.json");
     let wrote = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(written.as_bytes()));
+        .and_then(|mut file| {
+            let wrote = file.write_all(written.as_bytes());
+            let closed = crate::fixtures::close(file);
+            wrote.and(closed)
+        });
     let reason = match wrote {
         Err(error) => Some(text!(
             "the receipt ",
@@ -731,7 +768,7 @@ fn receipt(
             result
         )),
         Ok(()) => {
-            if say(true, &text!("receipt: ", &path)).is_err() {
+            if warn(&text!("receipt: ", &path)).is_err() {
                 return 1;
             }
             reason
@@ -751,8 +788,5 @@ fn receipt(
         "\" and passed on ",
         short(&checked.head)
     );
-    match say(false, &line) {
-        Ok(()) => 0,
-        Err(_) => 1,
-    }
+    said(&line, 0)
 }

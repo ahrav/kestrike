@@ -1,6 +1,6 @@
 #![doc = include_str!("../red_green/help.md")]
 
-pub const NAME: &str = "red-green";
+pub const NAME: &str = crate::red_green::options::TOOL;
 
 #[cfg(target_os = "linux")]
 pub use crate::red_green::run::run;

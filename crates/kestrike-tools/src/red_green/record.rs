@@ -93,6 +93,11 @@ fn leg(leg: &Leg) -> Value {
     object(entry)
 }
 
+/// `result` is the receipt's `result`: `proven`, or `refused: REASON`.
+pub fn result(reason: Option<&Text>) -> Text {
+    reason.map_or_else(|| Text::from("proven"), |reason| text!("refused: ", reason))
+}
+
 /// # Errors
 ///
 /// `record` returns [`NonFinite`] if the watchdog value or any leg's `seconds` is NaN or infinite.
@@ -110,10 +115,7 @@ pub fn record(record: &Record) -> Result<String, NonFinite> {
         .executable
         .map_or(Value::Null, |digest| Value::String(Text::from(digest)));
     let legs = record.legs.iter().map(|(name, entry)| (*name, leg(entry)));
-    let result = match record.reason {
-        None => Text::from("proven"),
-        Some(reason) => text!("refused: ", reason),
-    };
+    let result = result(record.reason);
     let target_dir = Text::from_os(record.cargo_target_dir.as_os_str());
     let value = object([
         ("package", string(&options.package)),

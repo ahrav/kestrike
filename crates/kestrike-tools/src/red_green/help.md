@@ -1,5 +1,10 @@
 Record that a regression test fails on a base commit and passes on a head commit.
 
+Usage:
+  bash scripts/tool.sh red-green --package NAME --target lib|INTEGRATION --test ID
+      --expect TEXT --carry PATH [PATH...] [--base REV] [--head REV]
+      [--watchdog SECONDS] [--release] [--artifacts DIR] [--cargo PATH]
+
 The base defaults to the merge base of the head with `origin/main` and the
 head to `HEAD`. Each `--carry` path names a regular file from the repository
 root that the head holds; together they are the test files laid over the base.
@@ -15,8 +20,10 @@ leg's worktree by the `python3` that `PATH` names, with `--attempts 1`, an
 absolute `--artifacts` path and the same package, target, test ID, profile,
 watchdog and cargo, each value joined to its flag. The legs run a copy, in the
 temporary directory, of the runner and its selector as read from the
-checkout's `scripts/` at startup, written afresh before each leg, and the
-command judges the legs with the same bytes. A `--cargo` path that holds a
+checkout's `scripts/` at startup, written afresh before each leg. The command
+judges the legs by its own rules for the runner's exit codes, verdict and
+`artifact:` line: the receipt's `tool` digests the executable that judges, and
+its `scripts` the bytes the legs ran. A `--cargo` path that holds a
 directory part is made absolute against the invoking directory. Git runs with
 replace objects disabled and with inherited pathspec modes removed, and the
 worktree and overlay steps run with Git hooks disabled. Before each leg runs,
@@ -46,7 +53,8 @@ DIR` once and tries again at pauses of at most 20 ms. Each runner gets the lock
 file as its standard input, and the builds, listings and tests it starts
 inherit that and read end-of-file from it, so two runs build into the
 directory one at a time while the command, a runner or a leg process that kept
-that standard input is alive. A leg's result is the runner's last stdout line,
+that standard input is alive. A leg process that unlocks that standard input
+releases the lock for every holder. A leg's result is the runner's last stdout line,
 its verdict, and its stderr line `artifact: PATH` names the `artifact.json` of
 the leg's own directory under the receipt. Both of the runner's streams are
 read to their end as UTF-8, each invalid sequence replaced by U+FFFD, with
@@ -83,7 +91,8 @@ runner and its selector as read at startup under `scripts`, the SHA-256 of the
 tool's executable under `tool`, or null where `/proc/self/exe` cannot be read,
 each leg's `artifact.json` path and the SHA-256 of it and of each attempt
 output file taken after the leg ends, the leg's exit, verdict and wall time on
-the monotonic clock, the base streams that held the text, the result, and the
+the monotonic clock, read at the first pause of at most 20 ms that finds the
+runner exited and both its streams ended, the base streams that held the text, the result, and the
 command that repeats the run from the repository root with both revisions as
 full commit IDs. The base verdict reads the same attempt bytes that the
 receipt hashes. A refused run writes its receipt with the legs that ran; the
@@ -123,8 +132,9 @@ whose changes from the base all lie in carried paths or in base paths the
 overlay of those replaces, since both legs would then run the same tree; an
 empty or whitespace-only `--expect`, which every output holds, or one that is
 part of the test ID, which framing lines print; a watchdog that is not a
-positive number of seconds up to 9223372036; a receipt or build directory
-whose symlinks loop; and a receipt directory the runner's one-line UTF-8
+positive number of seconds up to 9223372036; a receipt, build or temporary
+directory whose symlinks loop, the temporary directory's rejection reading as
+that of a receipt or build directory; and a receipt directory the runner's one-line UTF-8
 `artifact:` announcement cannot name. Argument syntax errors exit 2 with the
 usage message.
 
@@ -135,7 +145,9 @@ the Cargo home and the rustup home, and the command examines those locations
 only where they are entries of the temporary directory's ancestors.
 
 The invoking checkout keeps its index and working tree. The worktrees are
-removed on exit by their own paths. SIGTERM, SIGHUP and SIGINT are recorded
+removed on exit by their own paths, and the temporary directory by a walk by
+directory descriptors that follows no link and leaves a directory more than 512
+levels below it in place. SIGTERM, SIGHUP and SIGINT are recorded
 whatever disposition the command inherited, the first of them counting, and
 the command reads the record between its steps and at pauses of at most 20 ms
 while it waits. On a signal before the legs end, the command sends a running
@@ -145,8 +157,10 @@ exits 128 plus the signal number with no result line and no `receipt.json`. A
 Git step outside the steps named below is killed on a signal. A signal that
 lands while the temporary directory, a worktree or the overlay is being
 created, or while the runner is being started, takes effect once that step
-returns. A signal that lands after a runner exits waits until the command has
-judged that leg: it takes effect before a head leg starts, and a run whose
-last leg has ended finishes. The waits for the lock and for a runner have no
+returns. A signal that lands once a runner has exited and both its streams
+have ended waits until the command has judged that leg: it takes effect before
+a head leg starts, and a run whose last leg has ended finishes. One that lands
+after a runner's exit while a stream is still open ends the run at once and
+signals no process. The waits for the lock and for a runner have no
 deadline: the lock's ends at the holder's release or a signal, and a runner's
 at its exit and the end of both its streams.
