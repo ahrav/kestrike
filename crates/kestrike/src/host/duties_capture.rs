@@ -360,7 +360,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.planned_pass(None, Published::Refused);
             return Pass::Idle;
         }
-        if self.roll_active() && !planned {
+        // A planned exit under way and an accepted restart each hold the elective starts.
+        if (self.roll_active() || self.restart_accepted()) && !planned {
             return Pass::Idle;
         }
         let (planned_restart, fill_stopped) = (planned, planned);
