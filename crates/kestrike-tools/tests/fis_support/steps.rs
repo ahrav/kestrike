@@ -44,8 +44,11 @@ pub(crate) struct Steps {
     pub(crate) probed: RefCell<Option<bool>>,
     /// `exists` reads no entry at this path.
     pub(crate) unseen: Option<PathBuf>,
-    /// The path whose bytes each sync of its parent directory records, before the sync's result.
+    /// Each parent-directory sync samples entry presence and readable bytes at `at_sync` before
+    /// returning its result.
     pub(crate) at_sync: Option<PathBuf>,
+    /// Whether an entry, a link included, stood at [`Steps::at_sync`] at each sync of its directory.
+    pub(crate) stood_at_sync: RefCell<Vec<bool>>,
     /// The bytes at [`Steps::at_sync`] at each sync of its directory, or none where no file stood.
     pub(crate) seen_at_sync: RefCell<Vec<Option<Vec<u8>>>>,
     /// Each step, in order: `mkdir <path>`, `write <count>`, `fsync`, `open <path>` and
@@ -144,6 +147,12 @@ impl Files for Steps {
         if let Some(watched) = &self.at_sync
             && watched.parent() == Some(named.as_path())
         {
+            let stood = match fs::symlink_metadata(watched) {
+                Ok(_) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => panic!("the entry at {} reads: {error}", watched.display()),
+            };
+            self.stood_at_sync.borrow_mut().push(stood);
             self.seen_at_sync.borrow_mut().push(fs::read(watched).ok());
         }
         if self.directory_sync.as_deref() == Some(named.as_path()) {
