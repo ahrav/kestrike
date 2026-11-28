@@ -445,7 +445,7 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     };
     let text = |message: &str| Value::String(message.into());
     let (_, rows) = check_lines();
-    assert_eq!(rows.len(), 28, "the recorded rows are read");
+    assert_eq!(rows.len(), 29, "the recorded rows are read");
     assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 12);
     for (message, wanted) in rows {
         let message = message.as_str();

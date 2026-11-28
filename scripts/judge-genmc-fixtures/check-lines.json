@@ -1,5 +1,5 @@
 {
-  "kernel": "fn f() {\n    check!(a, c\"first\");\n    // c\"first\"\n    \f\n    check!(b, c\"second\");\r\n    check!(\n        // check!(\n        x,\n        c\"third\"\n    );\n    \u2028check!(d, c\"fourth\");\n    let m = c\"detached\";\n    check! (e, c\"spaced\");\n    // check!(g, c\"commented\");\n    check!(h, c\"twice\");\r    check!(i, c\"twice\");\n    check!(c\"leading\", j);\n    let s = \"check!(k, c\\\"quoted\\\")\";\n    check!(l, c\"trailing\",);\n    /* check!(m,\n    */ check!(n, c\"after a comment\");\n    xcheck!(o, c\"another macro\");\n    check!(p, bc\"another prefix\");\n    check!                                        (q, c\"padded\");\n    xcheck!                                  (r, c\"another padded macro\");\n    \u00e9check!(s, c\"a letter before the name\");\n    check!(t, \u00b2c\"a number before the prefix\");\n    check!\n    (u, c\"split\");\n    check![v, c\"square\"];\n    check!{w, c\"curly\"};\n    check!(c\"cond\" == c\"hidden\", \"z\");\n    check!(y, c\"before a char\", 'x');\n    check!(c\"long\"                                                                                                                                                                                                        == z, c\"after long trivia\");\n    check! /* a comment */ (aa, c\"after a comment in the call\");\n    check!(ab, c\"commented tail\" /* \"x\" */);\n}\n",
+  "kernel": "fn f() {\n    check!(a, c\"first\");\n    // c\"first\"\n    \f\n    check!(b, c\"second\");\r\n    check!(\n        // check!(\n        x,\n        c\"third\"\n    );\n    \u2028check!(d, c\"fourth\");\n    let m = c\"detached\";\n    check! (e, c\"spaced\");\n    // check!(g, c\"commented\");\n    check!(h, c\"twice\");\r    check!(i, c\"twice\");\n    check!(c\"leading\", j);\n    let s = \"check!(k, c\\\"quoted\\\")\";\n    check!(l, c\"trailing\",);\n    /* check!(m,\n    */ check!(n, c\"after a comment\");\n    xcheck!(o, c\"another macro\");\n    check!(p, bc\"another prefix\");\n    check!                                        (q, c\"padded\");\n    xcheck!                                  (r, c\"another padded macro\");\n    \u00e9check!(s, c\"a letter before the name\");\n    check!(t, \u00b2c\"a number before the prefix\");\n    check!\n    (u, c\"split\");\n    check![v, c\"square\"];\n    check!{w, c\"curly\"};\n    check!(c\"cond\" == c\"hidden\", \"z\");\n    check!(y, c\"before a char\", 'x');\n    check!(c\"long\"                                                                                                                                                                                                        == z, c\"after long trivia\");\n    check! /* a comment */ (aa, c\"after a comment in the call\");\n    check!(ab, c\"commented tail\" /* \"x\" */);\n    \ud807\udf04check!(ac, c\"a later letter before the name\");\n}\n",
   "lines": {
     "first": 2,
     "second": 5,
@@ -30,6 +30,7 @@
     "cond": 0,
     "hidden": 0,
     "before a char": 0,
-    "long": 0
+    "long": 0,
+    "a later letter before the name": 0
   }
 }
