@@ -62,7 +62,7 @@ pub enum ObserverError {
     Interrupted(Interrupted),
     /// Reading the monotonic clock failed.
     Clock(io::Error),
-    /// Reading the opened log failed.
+    /// Reading the opened log, or closing it after a read, failed.
     Read(io::Error),
     /// The log's bytes are no UTF-8.
     Undecodable { log: Text },
@@ -189,11 +189,15 @@ impl Observer {
 
     /// Every event of the log, in order, from one read under the shared lock: the nonempty lines, split
     /// at Python's line boundaries once `\r\n` and `\r` read as `\n`. No log and an absent file give none.
+    /// This function closes the log once even if reading fails, and parses lines only after a
+    /// successful close; a close error takes precedence over a read error.
     ///
     /// # Errors
     ///
-    /// A failed open, the lock's errors, a failed read, bytes that are no
-    /// UTF-8, and [`ObserverError::Malformed`] for the first line that is no JSON value.
+    /// [`ObserverError::Open`], the shared lock's [`ObserverError::Lock`], [`ObserverError::Held`],
+    /// [`ObserverError::Interrupted`] and [`ObserverError::Clock`], [`ObserverError::Read`] for a failed
+    /// read or close, [`ObserverError::Undecodable`] for invalid UTF-8, and
+    /// [`ObserverError::Malformed`] for the first nonempty line that fails to parse as JSON.
     pub fn events(
         &self,
         clocks: &mut impl Clocks,
@@ -208,8 +212,9 @@ impl Observer {
             Err(error) => return Err(ObserverError::Open(error)),
         };
         self.lock(&file, Share::Shared, log, clocks, record)?;
-        let text = read_text(&mut file, log)?;
-        drop(file);
+        let read = read_text(&mut file, log);
+        close(file).map_err(ObserverError::Read)?;
+        let text = read?;
         let mut events = Vec::new();
         for line in Text::from(text).splitlines() {
             let Some(line) = line.to_str().filter(|line| !line.is_empty()) else {
