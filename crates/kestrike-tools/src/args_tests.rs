@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::text::Text;
 
 fn given(value: &Text) -> Result<(), String> {
@@ -547,4 +547,231 @@ fn a_many_option_that_is_not_required_may_be_left_out() {
         read(&["--plant", "a", ""]),
         refused("argument --plant: a value")
     );
+}
+
+/// `parse_known` returns the leftover arguments in command-line order beside the values, and
+/// `parse` refuses the same leftovers with the text of [`unrecognized`] after the missing-option
+/// check.
+#[test]
+fn parse_known_keeps_the_leftovers_in_order_and_parse_refuses_them() {
+    let reader = Reader::new(
+        "tool",
+        "usage: tool [options]",
+        "help\n",
+        Prefixes::Refuse,
+        &OPTIONS,
+    );
+    let args: Vec<OsString> = ["x", "--base", "b", "--nope", "y", "--head=h", "-z"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    let Parsed::Run((values, extras)) = reader.parse_known(&args) else {
+        panic!("the reader takes the values")
+    };
+    assert_eq!(values.get("--base"), Some(OsStr::new("b")));
+    assert_eq!(values.get("--head"), Some(OsStr::new("h")));
+    let expected: Vec<OsString> = ["x", "--nope", "y", "-z"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(extras, expected);
+    assert_eq!(reader.parse(&args), refused(&unrecognized(&expected)));
+}
+
+/// `reads` sorts one argument as `parse` does: a value, an option of a row, an unknown option, or
+/// the refusal of an ambiguous prefix.
+#[test]
+fn reads_sorts_an_argument_as_parse_does() {
+    let reader = Reader::new(
+        "tool",
+        "usage: tool [options]",
+        "help\n",
+        Prefixes::Select,
+        &OPTIONS,
+    );
+    for (arg, expected) in [
+        ("--", Ok(Reads::End)),
+        ("x", Ok(Reads::Value)),
+        ("-", Ok(Reads::Value)),
+        ("-1", Ok(Reads::Value)),
+        ("-a b", Ok(Reads::Value)),
+        ("--base", Ok(Reads::Option)),
+        ("--ba=x", Ok(Reads::Option)),
+        ("-hx=y", Ok(Reads::Option)),
+        ("--nope", Ok(Reads::Unknown)),
+        (
+            "--=x",
+            Err(
+                "ambiguous option: --=x could match --help, --base, --head, --max-mutants, \
+                 --shard, --tests, --artifacts, --cargo"
+                    .to_owned(),
+            ),
+        ),
+    ] {
+        assert_eq!(reader.reads(OsStr::new(arg)), expected, "{arg}");
+    }
+}
+
+/// The rows' texts after `error: ` were recorded from Python 3.9's `argparse` with a required subparser
+/// action `command` holding `check` and `run --work WORK [--row ROW]...`; the usage lines and program
+/// names are this reader's own.
+#[test]
+fn a_command_word_selects_its_reader_as_argparse_reads_subparsers() {
+    use crate::args::{Commands, Word};
+    const CHECK: [Opt; 1] = [Opt {
+        names: &["-h", "--help"],
+        kind: Kind::Help,
+    }];
+    const RUN: [Opt; 3] = [
+        Opt {
+            names: &["-h", "--help"],
+            kind: Kind::Help,
+        },
+        Opt {
+            names: &["--work"],
+            kind: Kind::Value {
+                required: true,
+                check: any,
+            },
+        },
+        Opt {
+            names: &["--row"],
+            kind: Kind::Repeated { check: any },
+        },
+    ];
+    let words = [
+        Word {
+            word: "check",
+            reader: Reader::new(
+                "t check",
+                "usage: t check",
+                "check help",
+                Prefixes::Select,
+                &CHECK,
+            ),
+        },
+        Word {
+            word: "run",
+            reader: Reader::new("t run", "usage: t run", "run help", Prefixes::Select, &RUN),
+        },
+    ];
+    let commands = Commands::new("t", "usage: t", "top help", &words);
+    let parse = |line: &str| {
+        let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
+        commands.parse(&args)
+    };
+    let refused = |prefix: &str, message: &str| Parsed::<()>::Refused {
+        code: 2,
+        text: format!("usage: {prefix}\n{prefix}: error: {message}\n"),
+    };
+    let rows = [
+        (
+            "",
+            refused("t", "the following arguments are required: command"),
+        ),
+        (
+            "bogus",
+            refused(
+                "t",
+                "argument command: invalid choice: 'bogus' (choose from 'check', 'run')",
+            ),
+        ),
+        (
+            "bogus -h",
+            refused(
+                "t",
+                "argument command: invalid choice: 'bogus' (choose from 'check', 'run')",
+            ),
+        ),
+        (
+            "--",
+            refused("t", "the following arguments are required: command"),
+        ),
+        (
+            "-x --",
+            refused("t", "the following arguments are required: command"),
+        ),
+        (
+            "-- check",
+            refused(
+                "t",
+                "argument command: invalid choice: '--' (choose from 'check', 'run')",
+            ),
+        ),
+        (
+            "-1 check",
+            refused(
+                "t",
+                "argument command: invalid choice: '-1' (choose from 'check', 'run')",
+            ),
+        ),
+        (
+            "--work x check",
+            refused(
+                "t",
+                "argument command: invalid choice: 'x' (choose from 'check', 'run')",
+            ),
+        ),
+        ("check extra", refused("t", "unrecognized arguments: extra")),
+        (
+            "--work=x check",
+            refused("t", "unrecognized arguments: --work=x"),
+        ),
+        ("-x check", refused("t", "unrecognized arguments: -x")),
+        ("check -- x", refused("t", "unrecognized arguments: -- x")),
+        (
+            "run --work d x y",
+            refused("t", "unrecognized arguments: x y"),
+        ),
+        (
+            "run --work d -x",
+            refused("t", "unrecognized arguments: -x"),
+        ),
+        (
+            "run",
+            refused("t run", "the following arguments are required: --work"),
+        ),
+        (
+            "run -x",
+            refused("t run", "the following arguments are required: --work"),
+        ),
+        (
+            "-x run",
+            refused("t run", "the following arguments are required: --work"),
+        ),
+        (
+            "run --work",
+            refused("t run", "argument --work: expected one argument"),
+        ),
+        (
+            "run --work d --row",
+            refused("t run", "argument --row: expected one argument"),
+        ),
+        ("--he", Parsed::Help("top help".to_owned())),
+        ("-x -h check", Parsed::Help("top help".to_owned())),
+        ("check -h x", Parsed::Help("check help".to_owned())),
+        ("run -h", Parsed::Help("run help".to_owned())),
+    ];
+    for (line, expected) in rows {
+        let parsed = parse(line).map(|_| ());
+        assert_eq!(parsed, expected, "{line:?}");
+    }
+    let Parsed::Run((index, values)) = parse("run --wo d --ro a --row b") else {
+        panic!("a run parses");
+    };
+    assert_eq!(index, 1);
+    assert_eq!(values.get("--work"), Some(OsStr::new("d")));
+    assert_eq!(
+        values.all("--row"),
+        [OsString::from("a"), OsString::from("b")]
+    );
+    let Parsed::Run((index, _)) = parse("check") else {
+        panic!("a check parses");
+    };
+    assert_eq!(index, 0);
+    let Parsed::Run((_, values)) = parse("run --work=-- --row=--") else {
+        panic!("an attached -- is a value");
+    };
+    assert_eq!(values.get("--work"), Some(OsStr::new("--")));
+    assert_eq!(values.all("--row"), [OsString::from("--")]);
 }

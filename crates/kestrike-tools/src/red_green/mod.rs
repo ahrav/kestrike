@@ -14,5 +14,3 @@ pub mod record;
 pub mod run;
 pub mod runner;
 pub mod tree;
-
-pub use evidence::STREAMS;
