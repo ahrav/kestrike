@@ -65,6 +65,7 @@ mod run;
 mod seal;
 
 pub use context::{Command, Context};
+pub(crate) use context::{list_repr, pure};
 pub use controller::{Controller, Preflight};
 pub use fault::{Aborted, Fault, Halt};
 pub use run::entry;
