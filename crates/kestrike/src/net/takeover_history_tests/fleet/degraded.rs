@@ -38,7 +38,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::failover::records::VolumeId;
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::tests::world::Event;
@@ -77,10 +77,11 @@ pub(crate) struct Reading {
 /// One control-plane outage of a zone, in rounds since the hosts started. `during` holds the zone double's requests
 /// from the firing to the heal, or to the end of the run for an outage that never healed, and `first` those of the
 /// [`RECOVERY_ROUNDS`] rounds from the heal, once they passed; `ticks` counts the loop ticks of the zone while the
-/// plane was down, `refused` the attach, detach and create calls the outage failed, `enrolls` the volumes whose
-/// attachments a host's enrollment check listed, and `complete` whether each tick's status read its instance and
-/// its volume listing complete. `at_close` is the reading at the heal, or at the end of the run for an outage that
-/// never healed, and `None` while the plane is down and the run lasts.
+/// plane was down, `refused` the attach, detach and create calls the outage failed, `enrolls` the host and the
+/// volume of each enrollment check the driver counted, `checks` the host and the volume of each attachment listing
+/// the zone double logged under a host's enrollment check over the same span as `during`, and `complete` whether
+/// each tick's status read its instance and its volume listing complete. `at_close` is the reading at the heal, or
+/// at the end of the run for an outage that never healed, and `None` while the plane is down and the run lasts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plane {
     pub(crate) zone: u16,
@@ -90,7 +91,8 @@ pub(crate) struct Plane {
     pub(crate) first: Option<Vec<Event>>,
     pub(crate) ticks: u32,
     pub(crate) refused: u32,
-    pub(crate) enrolls: Vec<VolumeId>,
+    pub(crate) enrolls: Vec<(Host, VolumeId)>,
+    pub(crate) checks: Vec<(Host, VolumeId)>,
     pub(crate) complete: Vec<(bool, bool)>,
     pub(crate) at_fire: Reading,
     pub(crate) at_close: Option<Reading>,
@@ -598,6 +600,7 @@ impl Fleet<'_> {
                 ticks: 0,
                 refused: 0,
                 enrolls: Vec::new(),
+                checks: Vec::new(),
                 complete: Vec::new(),
                 at_fire: reading,
                 at_close: None,
@@ -609,11 +612,15 @@ impl Fleet<'_> {
         }
         self.degraded.down.remove(&zone);
         let events = self.events(at);
+        let from = self.plane_of(zone).map(|plane| plane.from);
+        let checks = from.map(|from| self.enrollment_checks(at, from, Some(logged)));
+        let checks = checks.unwrap_or_default();
         if let Some(plane) = self.plane_of(zone) {
             plane.healed = Some(since);
             plane.to = Some(logged);
             plane.at_close = Some(reading);
             plane.during = events[plane.from..logged].to_vec();
+            plane.checks = checks;
         }
     }
 
@@ -636,15 +643,27 @@ impl Fleet<'_> {
         }
     }
 
-    /// Counts a host's enrollment check that listed `volume`'s attachments while zone `zone`'s control plane is
+    /// Counts host `host`'s enrollment check that listed `volume`'s attachments while zone `zone`'s control plane is
     /// down.
-    pub(super) fn plane_enroll(&mut self, zone: Zone, volume: VolumeId) {
+    pub(super) fn plane_enroll(&mut self, zone: Zone, host: Host, volume: VolumeId) {
         if !self.plane_down(zone) {
             return;
         }
         if let Some(plane) = self.plane_of(zone.0) {
-            plane.enrolls.push(volume);
+            plane.enrolls.push((host, volume));
         }
+    }
+
+    /// The enrollment-check listings zone `zone`'s double logged from position `from` of its log to `to`, or to the
+    /// end.
+    fn enrollment_checks(
+        &self,
+        zone: Zone,
+        from: usize,
+        to: Option<usize>,
+    ) -> Vec<(Host, VolumeId)> {
+        let double = self.zones.iter().find(|double| double.zone == zone);
+        double.map_or_else(Vec::new, |double| double.enrollment_checks(from, to))
     }
 
     /// Whether the run logs its reconcilers' ticks: every drawn-cycles run, and any other run whose script holds a
@@ -722,6 +741,7 @@ impl Fleet<'_> {
         for plane in planes.iter_mut().filter(|plane| plane.healed.is_none()) {
             let zone = Zone(plane.zone);
             plane.during = self.events(zone)[plane.from..].to_vec();
+            plane.checks = self.enrollment_checks(zone, plane.from, None);
             plane.at_close = Some(self.reading(zone));
         }
         planes

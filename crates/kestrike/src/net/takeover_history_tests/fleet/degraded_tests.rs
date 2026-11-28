@@ -434,7 +434,7 @@ pub(super) fn reconciler_store_latency_defers_its_ticks_and_the_repair_completes
 /// Control of the control-plane request bound: two more instance listings a tick while zone 1's plane is down fail
 /// by its rule text, the run without the plant passes the dependency-fault judgments with one instance listing a
 /// tick, and one more instance listing in its outage fails the rule. A host's enrollment check of a volume allows
-/// one more attachment listing of that volume and no other listing: with one check counted, the attachment
+/// one more attachment listing of that volume and no other listing: with one check counted and logged, the attachment
 /// listings of its volume pass up to one a tick and one more, a further one fails, and the check allows no further
 /// instance listing and no attachment listing of another volume.
 #[test]
@@ -463,7 +463,9 @@ fn extra_listings_during_a_control_plane_outage_fail_the_listing_bound() {
     let listed = |volume, count: usize, instances: usize| {
         let mut altered = legal.clone();
         let plane = &mut altered.degraded.planes[0];
-        plane.enrolls.push(checked);
+        let host = Host::new(1).expect("a host");
+        plane.enrolls.push((host, checked));
+        plane.checks.push((host, checked));
         let attachments = (0..count).map(|_| Event::Attachments(volume));
         let instances = (0..instances).map(|_| Event::Instances);
         plane.during.extend(attachments.chain(instances));
@@ -2229,4 +2231,99 @@ fn a_logged_firing_holds_the_read_its_episodes_trigger_gives() {
     for read in [Read::Held, Read::At(at + 1)] {
         assert_eq!(misread(&drawn, read), Some(oracles::UNFIRED), "{read:?}");
     }
+}
+
+/// Control of the enrollment allowances of the control-plane listing bound. With zone 1's outage holding its
+/// volume's attachment listings at one a tick, one more listing of that volume fails the bound. An added enrollment
+/// row of a host and that volume with that listing fails [`oracles::UNCHECKED_ENROLLMENT`], since the zone double
+/// logged no enrollment check of the volume by the host in the outage; so does the row with the double's logged
+/// check of another host or another volume, or two rows on one logged check. The row with the double's logged
+/// check of its host and volume passes.
+#[test]
+fn an_enrollment_allowance_with_no_logged_enrollment_check_fails_the_listing_bound() {
+    use crate::failover::records::VolumeId;
+    let legal = run_shared(&Config::plane_outage(1)).expect("a run inside the limits");
+    assert_eq!(judged(&legal), None);
+    let ticks = legal.degraded.planes[0].ticks as usize;
+    let (volume, other) = (
+        legal.shards[0].placement.volume,
+        legal.shards[1].placement.volume,
+    );
+    let (host, another) = (Host::new(1).expect("a host"), Host::new(2).expect("a host"));
+    let mut full = legal.clone();
+    let plane = &mut full.degraded.planes[0];
+    let listed = (plane.during.iter()).filter(|event| **event == Event::Attachments(volume));
+    let missing = ticks - listed.count();
+    plane
+        .during
+        .extend((0..missing).map(|_| Event::Attachments(volume)));
+    assert_eq!(judged(&full), None);
+    let mut one_more = full.clone();
+    one_more.degraded.planes[0]
+        .during
+        .push(Event::Attachments(volume));
+    assert_eq!(judged(&one_more), Some(oracles::PLANE_BOUND));
+    let allowed = |rows: &[(Host, VolumeId)], checks: &[(Host, VolumeId)]| {
+        let mut altered = one_more.clone();
+        let plane = &mut altered.degraded.planes[0];
+        plane.enrolls.extend_from_slice(rows);
+        plane.checks.extend_from_slice(checks);
+        (judged(&altered), altered.credit().rule())
+    };
+    let rule = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
+    assert_eq!(rule, oracles::UNCHECKED_ENROLLMENT);
+    let unchecked = Some(rule);
+    assert_eq!(allowed(&[(host, volume)], &[]), (unchecked, unchecked));
+    assert_eq!(
+        allowed(&[(host, volume)], &[(another, volume)]).0,
+        unchecked
+    );
+    assert_eq!(allowed(&[(host, volume)], &[(host, other)]).0, unchecked);
+    let twice = [(host, volume), (host, volume)];
+    assert_eq!(allowed(&twice, &[(host, volume)]).0, unchecked);
+    assert_eq!(allowed(&[(host, volume)], &[(host, volume)]), (None, None));
+}
+
+/// A control-plane window's enrollment checks are those the zone double logged between the window's firing and its
+/// close. The fleet counts a host's check, and the window takes the double's listing of it, only while the zone's
+/// plane is down: a check before the firing and one after the heal enter neither record, and a listing through
+/// the double's own source trait enters the window's requests alone. A window that has not healed takes its
+/// requests and its logged checks to the end of the run.
+#[test]
+fn a_control_plane_window_holds_the_enrollment_checks_the_zone_double_logged_inside_it() {
+    use crate::failover::attachments::ControlPlane;
+    let config = Config::plane_outage(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    let zone = Zone(1);
+    let volume = fleet.cells[fleet.zone_cells(zone)[0]].placement.volume;
+    let host = |number| Host::new(number).expect("a host");
+    let check = |fleet: &mut Fleet<'_>, host: Host| {
+        let double = fleet.double(zone).expect("zone 1's double");
+        let _ = double.enrollment_check(host).attachments(&volume);
+        fleet.plane_enroll(zone, host, volume);
+    };
+    check(&mut fleet, host(1));
+    fleet.plane(zone.0, true);
+    check(&mut fleet, host(2));
+    let double = fleet.double(zone).expect("zone 1's double");
+    assert!(ControlPlane::attachments(double, &volume).is_err());
+    let inside = [(host(2), volume)];
+    let listed = [Event::Attachments(volume); 2];
+    let held = |fleet: &Fleet<'_>| {
+        let planes = fleet.planes();
+        let [plane] = planes.as_slice() else {
+            panic!("one control-plane window, not {planes:?}")
+        };
+        assert_eq!(plane.enrolls, inside);
+        assert_eq!(plane.checks, inside);
+        assert_eq!(plane.during, listed);
+        plane.healed
+    };
+    assert_eq!(held(&fleet), None);
+    fleet.plane(zone.0, false);
+    check(&mut fleet, host(3));
+    assert!(held(&fleet).is_some());
 }

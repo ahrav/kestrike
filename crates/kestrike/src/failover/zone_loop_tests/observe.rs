@@ -809,6 +809,33 @@ fn the_zone_double_serves_one_listing_to_both_volume_sources() {
 }
 
 #[test]
+fn the_zone_double_logs_an_enrollment_check_s_listings_by_host_and_position() {
+    let mut world = World::new(ZONE);
+    world.volume(volume(1), in_use());
+    world.attach(volume(1), instance(1));
+    let listed = world.attachments(&volume(1));
+    assert_eq!(
+        world.enrollment_check(host(1)).attachments(&volume(1)),
+        listed
+    );
+    let from = world.events().len();
+    world.faults.attachments = true;
+    let refused = world.enrollment_check(host(2)).attachments(&volume(2));
+    assert_eq!(refused, Err(Unlisted));
+    assert_eq!(world.attachments(&volume(2)), Err(Unlisted));
+
+    // A listing through the double's own source trait is no enrollment check, a refused listing of a check is
+    // one, and a span of the log holds the checks logged at its positions alone.
+    let (first, second) = ((host(1), volume(1)), (host(2), volume(2)));
+    assert_eq!(world.enrollment_checks(0, Some(from)), [first]);
+    assert_eq!(world.enrollment_checks(from, None), [second]);
+    assert_eq!(world.enrollment_checks(0, None), [first, second]);
+    assert_eq!(world.enrollment_checks(from + 1, None), []);
+    let (one, two) = (Event::Attachments(volume(1)), Event::Attachments(volume(2)));
+    assert_eq!(world.events(), [one, one, two, two]);
+}
+
+#[test]
 fn a_refused_report_keeps_the_report_held_before_it() {
     let mut fixture = Fixture::new(1, 1);
     fixture.publish(1, &[]);

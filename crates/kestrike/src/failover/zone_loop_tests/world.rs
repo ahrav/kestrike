@@ -34,6 +34,21 @@ pub(crate) enum Event {
 /// `Log` records `World` and store requests in arrival order.
 pub(crate) type Log = Rc<RefCell<Vec<Event>>>;
 
+/// A host's enrollment check of one zone double: its attachment listings reach the double, which logs each in
+/// [`World::enrollments`] under the check's host.
+pub(crate) struct EnrollmentCheck<'a> {
+    world: &'a mut World,
+    host: Host,
+}
+
+impl ControlPlane for EnrollmentCheck<'_> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let at = self.world.log.borrow().len();
+        self.world.enrollments.push((at, self.host, *volume));
+        self.world.listing(*volume)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Faults {
     pub(crate) reports: BTreeSet<Host>,
@@ -74,6 +89,9 @@ pub(crate) struct World {
     pub(crate) reports: BTreeMap<Host, Vec<u8>>,
     pub(crate) faults: Faults,
     pub(crate) log: Log,
+    /// Each attachment listing that reached the double through [`World::enrollment_check`], in arrival order: the
+    /// request's position in `log`, the check's host and the listed volume.
+    pub(crate) enrollments: Vec<(usize, Host, VolumeId)>,
     /// The store an attach request's STANDBY-WRITE-ORDER check reads, when the test sets one.
     pub(crate) store: Option<Shared>,
     /// Each attach request whose volume record held no live, unenrolled entry bound to its instance, and each detach
@@ -103,6 +121,7 @@ impl World {
             reports: BTreeMap::new(),
             faults: Faults::default(),
             log: Log::default(),
+            enrollments: Vec::new(),
             store: None,
             breaks: Vec::new(),
             provider: Provisioner::default(),
@@ -117,6 +136,35 @@ impl World {
 
     fn record(&self, event: Event) {
         self.log.borrow_mut().push(event);
+    }
+
+    /// A handle through which host `host`'s enrollment check lists attachments, each listing logged as its call.
+    pub(crate) fn enrollment_check(&mut self, host: Host) -> EnrollmentCheck<'_> {
+        EnrollmentCheck { world: self, host }
+    }
+
+    /// The enrollment-check listings of `log`'s positions `from..to`, as the listing host and volume.
+    pub(crate) fn enrollment_checks(
+        &self,
+        from: usize,
+        to: Option<usize>,
+    ) -> Vec<(Host, VolumeId)> {
+        let to = to.unwrap_or(self.log.borrow().len());
+        let inside = |(at, _, _): &&(usize, Host, VolumeId)| (from..to).contains(at);
+        let checks = self.enrollments.iter().filter(inside);
+        checks.map(|(_, host, volume)| (*host, *volume)).collect()
+    }
+
+    /// One attachment listing of `volume`, logged at the end of `log`.
+    fn listing(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.record(Event::Attachments(volume));
+        if self.faults.attachments {
+            return Err(Unlisted);
+        }
+        let listed = self.volumes.iter().find(|listed| listed.volume == volume);
+        listed
+            .map(|listed| listed.attachments.clone())
+            .ok_or(Unlisted)
     }
 
     /// New listings start with an empty attachment list; condition updates preserve existing attachments.
@@ -191,14 +239,7 @@ impl VolumeSource for World {
 
 impl ControlPlane for World {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        self.record(Event::Attachments(*volume));
-        if self.faults.attachments {
-            return Err(Unlisted);
-        }
-        let listed = self.volumes.iter().find(|listed| listed.volume == *volume);
-        listed
-            .map(|listed| listed.attachments.clone())
-            .ok_or(Unlisted)
+        self.listing(*volume)
     }
 }
 

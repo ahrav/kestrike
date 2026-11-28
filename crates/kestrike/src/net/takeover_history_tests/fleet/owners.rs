@@ -1271,11 +1271,15 @@ impl Fleet<'_> {
             if unenrolled.is_empty() {
                 continue;
             }
+            // The cell's first unenrolled host checks the volume's attachments, and the others read its listing.
+            let checking = self.topology.members[unenrolled[0].0].host;
             let double = self
                 .double(placement.zone)
                 .expect("a repairing fleet's zone double");
-            let listed = ControlPlane::attachments(double, &placement.volume).unwrap_or_default();
-            self.plane_enroll(placement.zone, placement.volume);
+            let mut check = double.enrollment_check(checking);
+            let listed =
+                ControlPlane::attachments(&mut check, &placement.volume).unwrap_or_default();
+            self.plane_enroll(placement.zone, checking, placement.volume);
             for (member, instance) in unenrolled {
                 if listed.iter().any(|attached| attached == instance.as_str()) {
                     due.push((at, member));

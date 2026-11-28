@@ -1330,7 +1330,10 @@ type Listing = (u8, Option<crate::failover::records::VolumeId>);
 /// the outage whose status read
 /// its instance or its volume listing complete, or a tick with no status, fails [`PLANE_STATUS`]; more instance
 /// listings or more volume listings than the outage's loop ticks, or more attachment listings of one volume than
-/// those ticks and the hosts' enrollment checks of that volume, fail [`PLANE_BOUND`]; a window with no closing
+/// those ticks and the hosts' enrollment checks of that volume, fail [`PLANE_BOUND`], where each counted check of a
+/// host and a volume (`Plane::enrolls`) must match one distinct attachment listing the zone double logged under
+/// that host's enrollment check of that volume in the window (`Plane::checks`), or it fails
+/// [`UNCHECKED_ENROLLMENT`]; a window with no closing
 /// reading fails [`UNCOUNTED`], and so does a closing reading of provider calls below the firing's; a provider call
 /// between the firing and the closing reading fails [`PLANE_CALL`];
 /// and a census entry of the firing that the closing census lacks, whose host does not own the shard then, fails
@@ -1378,8 +1381,24 @@ fn plane_verdict(
         };
         *listed.entry(listing).or_default() += 1;
     }
+    // Each enrollment allowance stands on one enrollment-check listing the zone double logged of its volume by its
+    // host in the window, and no two allowances on the same listing.
+    let mut logged = plane.checks.clone();
+    for row in &plane.enrolls {
+        let Some(found) = logged.iter().position(|check| check == row) else {
+            let of = |rows: &[_]| rows.iter().filter(|other| *other == row).count();
+            let (allowed, checks) = (of(&plane.enrolls), of(&plane.checks));
+            let (host, volume) = (row.0.get(), row.1);
+            let over = format!("{at}: host {host} volume {volume:?}: {allowed} over {checks}");
+            return Some(fail(UNCHECKED_ENROLLMENT, over));
+        };
+        logged.swap_remove(found);
+    }
     let bound = |listing: &Listing| {
-        let checks = plane.enrolls.iter().filter(|of| Some(**of) == listing.1);
+        let checks = plane
+            .enrolls
+            .iter()
+            .filter(|(_, of)| Some(*of) == listing.1);
         (ticks + checks.count()) as u64
     };
     if let Some((kind, count)) = listed.iter().find(|(kind, count)| **count > bound(kind)) {
@@ -4854,6 +4873,7 @@ pub(crate) fn successive_witnesses(
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
 pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended before the store window healed, or in a cell with no store window";
 pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands, or its takeover incarnations, were other than the refused one and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
+pub(crate) const UNCHECKED_ENROLLMENT: &str = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
 
 /// Whether a failed record read ended `incarnation`: the fleet's role read failed (`Ending::Unread`), which ends the
 /// incarnation `Exit::Rerun(Rerun::Records)` as production's `restart_exit` ends one whose record read failed, or
