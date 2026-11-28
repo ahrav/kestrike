@@ -829,6 +829,97 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     );
 }
 
+/// A log name that holds the byte 0xff keeps it in the observer's failure texts as the code point
+/// U+DCFF: the held lock's text writes it as `\udcff` once, and a malformed log's text, written as
+/// JSON, holds the one escape `\udcff` for it. Control: the UTF-8 name `e1`, whose texts name it as
+/// it is.
+#[test]
+fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let scratch = Scratch::new("marks-observer-name");
+    let names: [(&str, &[u8], &str); 2] = [("utf8", b"e1", "e1"), ("byte", b"e\xff1", "e\\udcff1")];
+    for (label, episode, shown) in names {
+        let episode = OsStr::from_bytes(episode);
+        let directory = scratch.path().join(label);
+        fs::create_dir_all(directory.join("obs")).expect("the directory is made");
+        let mut name = episode.to_os_string();
+        name.push(".jsonl");
+        let path = directory.join("obs").join(&name);
+        let holder = fs::File::create(&path).expect("the log is made");
+        holder.lock().expect("the lock is held");
+        let log = observer(directory.join("obs").as_os_str(), episode, text("p"));
+        let marks = Marks::new(&directory.join("art"), episode).expect("resolves");
+        let mut clock = Clock::at(100.0);
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let mut section = section();
+        let marked = marks.start(
+            &Disk,
+            &log,
+            &mut clock,
+            &mut record,
+            &mut section,
+            &text("EXP1"),
+        );
+        let Err(Failure::System(error)) = marked else {
+            panic!("{marked:?} is a system error");
+        };
+        assert_eq!(
+            scratch.norm(&error.to_string()),
+            format!(
+                "[Errno 11] the observer log <d>/{label}/obs/{shown}.jsonl stayed locked for 5.0 s"
+            ),
+            "{label}"
+        );
+        drop(holder);
+
+        fs::write(&path, "not json\n").expect("the log is written");
+        let mut clock = Clock::at(100.0).patient();
+        let marked = marks.start(
+            &Disk,
+            &log,
+            &mut clock,
+            &mut record,
+            &mut section,
+            &text("EXP1"),
+        );
+        let Err(Failure::Unreadable(words)) = marked else {
+            panic!("{marked:?} is unreadable");
+        };
+        let written = json::line(&Value::String(words));
+        let read = event(
+            &log,
+            &mut clock,
+            &mut record,
+            "t",
+            &Value::Integer(Integer::from(0u64)),
+            &text("p"),
+            &text("r"),
+        );
+        let Err(Failure::Unreadable(words)) = read else {
+            panic!("{read:?} is unreadable");
+        };
+        let read = json::line(&Value::String(words));
+        let at = format!("<d>/{label}/obs/{shown}.jsonl");
+        assert_eq!(
+            scratch.norm(&written),
+            format!("\"a line of the observer log {at} is no JSON: expected a value at byte 0\""),
+            "{label}"
+        );
+        assert_eq!(
+            scratch.norm(&read),
+            format!("\"the observer log {at} is malformed: expected a value at byte 0\""),
+            "{label}"
+        );
+        let escapes = usize::from(label == "byte");
+        for json in [&written, &read] {
+            assert_eq!(json.matches("\\udcff").count(), escapes, "{label}: {json}");
+            assert_eq!(json.matches("\\u").count(), escapes, "{label}: {json}");
+        }
+    }
+}
+
 /// The clock's readings less one for each sleep: a lock attempt that a child another case forked
 /// refuses for a moment adds one reading and one sleep, so this is the count an uncontended run reads.
 fn uncontended(clock: &Clock) -> usize {
