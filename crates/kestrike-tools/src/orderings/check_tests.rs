@@ -4546,6 +4546,9 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
     accepted(planted(format!(
         "    fn inner() -> Ret<{{ 1 }}> {{}}\n    {inner}\n"
     )));
+    accepted(planted(format!(
+        "    if simple < 3 {{\n    }} else {{\n        {inner}\n    }}\n"
+    )));
     let scoped = |scope: &str| {
         let function = format!(
             "fn extra(state: &AtomicU64) {{\n    {outer}\n}}\n\nfn other(state: &AtomicU64) {{\n    {inner}\n    let _ = state;\n}}"
