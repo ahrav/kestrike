@@ -461,7 +461,9 @@ impl Planned {
             }
             (State::Sealed, Input::Certified(certified)) => {
                 #[cfg(test)]
-                if tests::planted(tests::Plant::WaitOnBlockers) && tests::blockers().is_some() {
+                if tests::planted(tests::Plant::WaitOnBlockers)
+                    && tests::blockers().is_some_and(|count| count > 0)
+                {
                     return Step::Wait;
                 }
                 match (self.certifying.take(), self.suffix) {
@@ -617,13 +619,11 @@ impl Planned {
         if let Some(reason) = self.refusal(&record) {
             return self.resume(reason);
         }
-        #[cfg(test)]
-        if tests::planted(tests::Plant::OwnSuffixRequired) {
-            return self.resume(Resume::Cut);
-        }
         let named = (self.received)
             .is_some_and(|(named, cut)| record.checkpoint == Some(named) && record.cut == cut);
         let own = (record.ancestry.as_slice().iter()).any(|suffix| suffix.session == self.session);
+        #[cfg(test)]
+        let own = own != tests::planted(tests::Plant::OwnSuffixRequired);
         if floor.is_some() && named && !own && !self.acknowledgeable {
             self.withdraw()
         } else {
