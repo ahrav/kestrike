@@ -2941,12 +2941,12 @@ class Runbooks(unittest.TestCase):
                         "crates/kestrike/src/storage/store/mod.rs: the lister did not run",
                         cited(b"See `storage/store/dynamo.rs`.\n"))
         # A tail that more than one production source ends in names no one file, whatever the entry anchors.
-        net = {"path": "crates/kestrike/src/net/mod.rs", "symbol": "pub mod activation", "sha256": None}
-        for actions in ((one,), (one, net)):
-            self.refuse(f"runbook {SLUG} cites ['src/net/mod.rs'], each of which names more than one production "
-                        "source", cited(b"The wire types are in `src/net/mod.rs`.\n", *actions))
-        self.assertEqual(self.check(cited(b"The wire types are in `kestrike/src/net/mod.rs`.\n", one, net))
-                         ["runbooks"], {SLUG: "DRAFT"})
+        config = {"path": "crates/kestrike-reconciler/src/config.rs", "symbol": "pub fn load", "sha256": None}
+        for actions in ((one,), (one, config)):
+            self.refuse(f"runbook {SLUG} cites ['src/config.rs'], each of which names more than one production "
+                        "source", cited(b"The service file is read in `src/config.rs`.\n", *actions))
+        self.assertEqual(self.check(cited(b"The service file is read in `kestrike-reconciler/src/config.rs`.\n", one,
+                                          config))["runbooks"], {SLUG: "DRAFT"})
         # Entries of one file hold one list of actions, and the first of them is refused by its name.
         (self.root / RUNBOOK).write_bytes(self.body + b"See scripts/hit-gate.py.\n")
         self.refuse(loose("scripts/hit-gate.py"), entry(), entry("RB-hold-store"))
