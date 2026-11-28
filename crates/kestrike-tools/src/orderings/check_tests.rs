@@ -4189,7 +4189,7 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
                     async await dyn abstract become box do final macro override priv typeof unsized \
                     virtual yield try gen";
     assert_eq!(keywords.split(' ').count(), 48);
-    for word in keywords.split(' ').chain(["#return"]) {
+    for word in keywords.split(' ').chain(["#return", "_"]) {
         let text = format!("fn extra() {{\n    {word} {fence}\n}}\n");
         assert_eq!(
             read_sites(FILL, &text),
@@ -4204,6 +4204,7 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         ("super ", format!("super {fence}")),
         ("Self ", format!("Self {fence}")),
         ("union ", format!("union {fence}")),
+        ("_x ", format!("_x {fence}")),
         ("r#return ", format!("return {fence}")),
         (&format!("r#return{far}"), format!("return{far}{fence}")),
         (&format!("xreturn{far}"), format!("return{far}{fence}")),
@@ -4216,7 +4217,7 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             "{word}"
         );
     }
-    for (gap, line) in [("return", 2), ("return\n", 3), ("$return ", 2)] {
+    for (gap, line) in [("return", 2), ("return\n", 3), ("$return ", 2), ("_", 2)] {
         let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
         let (sites, defects) = read_sites(FILL, &text);
         assert_eq!(
@@ -4527,16 +4528,24 @@ fn a_nested_site_after_a_normalized_lookalike_is_refused() {
             .to_vec();
         with_extra(&function, rows)
     };
-    let (report, code) = checked(planted(format!(
-        "    fn inner(state: &AtomicU64) {{\n        {inner}\n    }}\n"
-    )));
-    assert_eq!(code, 1, "{report:?}");
-    assert_eq!(*member(&report, "credited"), Value::Bool(false));
-    assert_eq!(
-        messages_of(&report, "enclosing item"),
-        ["planted-inner: its site lies in an item nested in fn extra"]
-    );
+    for header in [
+        "fn inner(state: &AtomicU64) {",
+        "fn inner(state: &AtomicU64) -> Ret<{ 1 }> {",
+        "fn inner(state: &AtomicU64) where Ret<{ 1 }>: Sized {",
+    ] {
+        let (report, code) = checked(planted(format!("    {header}\n        {inner}\n    }}\n")));
+        assert_eq!(code, 1, "{header}: {report:?}");
+        assert_eq!(*member(&report, "credited"), Value::Bool(false));
+        assert_eq!(
+            messages_of(&report, "enclosing item"),
+            ["planted-inner: its site lies in an item nested in fn extra"],
+            "{header}"
+        );
+    }
     accepted(planted(format!("    {inner}\n")));
+    accepted(planted(format!(
+        "    fn inner() -> Ret<{{ 1 }}> {{}}\n    {inner}\n"
+    )));
     let scoped = |scope: &str| {
         let function = format!(
             "fn extra(state: &AtomicU64) {{\n    {outer}\n}}\n\nfn other(state: &AtomicU64) {{\n    {inner}\n    let _ = state;\n}}"

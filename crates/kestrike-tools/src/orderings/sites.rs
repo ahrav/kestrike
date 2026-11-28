@@ -515,7 +515,8 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     };
     let keyword = LEADING.captures(&before[start..end]).filter(|found| {
         let prior = &scanned[..window + start];
-        KEYWORDS.contains(&found.get(1).expect("LEADING has group 1").as_str())
+        let word = found.get(1).expect("LEADING has group 1").as_str();
+        (word == "_" || KEYWORDS.contains(&word))
             && !prior.ends_with("r#")
             && !prior.ends_with('$')
             && !prior.chars().next_back().is_some_and(is_word)

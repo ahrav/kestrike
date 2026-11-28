@@ -836,11 +836,26 @@ fn check_references(
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 
 /// Whether `position` of `body` lies in the body of an `fn` or `impl` nested in it.
+/// `nested` treats a brace block preceded by an unmatched `<` in the item's header as a const argument.
+/// `nested` counts positions strictly inside the block as nested; for other positions, it searches past
+/// the block for the item's body.
 fn nested(body: &str, position: usize) -> bool {
     bounded_iter(&ITEM, body).any(|item| {
-        body_open(body, item.get_match().end()).is_some_and(|brace| {
-            brace < position && position < closing(body, brace).unwrap_or(body.len())
-        })
+        let header = item.get_match().end();
+        let mut from = header;
+        while let Some(brace) = body_open(body, from) {
+            let close = closing(body, brace).unwrap_or(body.len());
+            if brace < position && position < close {
+                return true;
+            }
+            let text = &body[header..brace];
+            let closes = text.matches('>').count() - text.matches("->").count();
+            if text.matches('<').count() <= closes {
+                break;
+            }
+            from = close;
+        }
+        false
     })
 }
 
