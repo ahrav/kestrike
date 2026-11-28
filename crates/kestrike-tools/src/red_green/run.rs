@@ -25,7 +25,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::legs::Run;
@@ -233,14 +233,14 @@ pub(super) fn git_whole<S: AsRef<OsStr>>(
     collected(&mut git_command(env, args, cwd)).map(done)
 }
 
-/// `collected` inherits standard input and polls both output pipes in the calling thread until each
-/// ends, then reaps the child. If `read_both` returns an error, `collected` attempts to kill the child
-/// and waits for it if the kill succeeds.
+/// `collected` inherits standard input, reads both output pipes in the calling thread until each ends
+/// and reaps the child with [`read_both`]. If `read_both` returns an error, `collected` attempts to kill
+/// the child and waits for it if the kill succeeds; a child that `read_both` has reaped gets no signal.
 ///
 /// # Errors
 ///
-/// `collected` retries interrupted polls and reads. It returns other poll or read errors and reports
-/// spawn, kill, or wait failures.
+/// `collected` retries interrupted polls and reads. It returns other poll or read errors, a buffer that
+/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and spawn, kill, or wait failures.
 pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
     let mut child = command
         .stdin(Stdio::inherit())
@@ -258,13 +258,17 @@ pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
             .map(|pipe| File::from(OwnedFd::from(pipe))),
     ];
     let mut read = [Vec::new(), Vec::new()];
-    if let Err(error) = read_both(pipes, &mut read) {
-        return Err(match child.kill().and_then(|()| child.wait()) {
-            Ok(_) => error,
-            Err(stop) => io::Error::other(format!("{error}; the child cannot be stopped: {stop}")),
-        });
-    }
-    let status = child.wait()?;
+    let status = match read_both(&mut child, pipes, &mut read) {
+        Ok(status) => status,
+        Err(error) => {
+            return Err(match child.kill().and_then(|()| child.wait()) {
+                Ok(_) => error,
+                Err(stop) => {
+                    io::Error::other(format!("{error}; the child cannot be stopped: {stop}"))
+                }
+            });
+        }
+    };
     let [stdout, stderr] = read;
     Ok(Output {
         status,
@@ -273,15 +277,35 @@ pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
     })
 }
 
-/// Polling both pipes lets the child write to either stream while the other stays open and idle.
-fn read_both(mut pipes: [Option<File>; 2], read: &mut [Vec<u8>; 2]) -> io::Result<()> {
+/// `read_both` reads both pipes to their end and returns the child's exit status. Polling both pipes
+/// lets the child write to either stream while the other stays open and idle. While the child's exit
+/// is unread, each poll lasts at most [`process::POLL`] and `try_wait` runs between polls, so the child
+/// is reaped once it exits even while another process holds a pipe open. Once the exit is read, the
+/// polls have no timeout. The read ends are nonblocking, so a pipe that polls readable and holds no
+/// byte makes no progress and leaves the other pipe read.
+fn read_both(
+    child: &mut Child,
+    mut pipes: [Option<File>; 2],
+    read: &mut [Vec<u8>; 2],
+) -> io::Result<ExitStatus> {
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe)?;
+    }
+    let pause = libc::c_int::try_from(process::POLL.as_millis()).expect("the pause fits c_int");
     let mut chunk = vec![0u8; 65536];
+    let mut status = None;
     loop {
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
         let open: Vec<usize> = (0..pipes.len())
             .filter(|&index| pipes[index].is_some())
             .collect();
         if open.is_empty() {
-            return Ok(());
+            return match status {
+                Some(status) => Ok(status),
+                None => child.wait(),
+            };
         }
         let mut fds: Vec<libc::pollfd> = open
             .iter()
@@ -292,9 +316,10 @@ fn read_both(mut pipes: [Option<File>; 2], read: &mut [Vec<u8>; 2]) -> io::Resul
             })
             .collect();
         let count = libc::nfds_t::try_from(fds.len()).expect("two descriptors fit nfds_t");
+        let timeout = if status.is_some() { -1 } else { pause };
         // SAFETY: `fds` holds `count` initialized `pollfd` values that outlive the call, each naming a
         // descriptor that `pipes` owns.
-        if unsafe { libc::poll(fds.as_mut_ptr(), count, -1) } == -1 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), count, timeout) } == -1 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -310,12 +335,35 @@ fn read_both(mut pipes: [Option<File>; 2], read: &mut [Vec<u8>; 2]) -> io::Resul
             };
             match pipe.read(&mut chunk) {
                 Ok(0) => pipes[index] = None,
-                Ok(count) => read[index].extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(count) => {
+                    read[index].try_reserve(count)?;
+                    read[index].extend_from_slice(&chunk[..count]);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }
     }
+}
+
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `pipe`, the run's read end. The
+/// child's write end is another description and stays blocking.
+fn nonblocking(pipe: &File) -> io::Result<()> {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: `fcntl` with `F_GETFL` takes a descriptor that `pipe` owns and touches no memory.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` with `F_SETFL` takes the same descriptor and an integer.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `words` is the text of `args` joined by single spaces.
