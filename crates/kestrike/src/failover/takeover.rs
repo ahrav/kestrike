@@ -330,6 +330,11 @@ impl<'a> Takeover<'a> {
         };
         let own = bound(&self.restart.holder, local, volume.value())
             .map_err(|local| before(Check::Local(local)))?;
+        // The attach entry step 2's record enrolls the own pair for, which every later volume read judges.
+        let pin = (
+            own,
+            volume.value().pinned_attach(self.restart.holder.host, own),
+        );
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
@@ -368,7 +373,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
         let report = parse(self.restart.limits, &first, &mut entries)
             .map_err(|refusal| refuse(Check::Unparsed(refusal)))?;
-        let volume = self.reread(client, own, shard.value()).map_err(refuse)?;
+        let volume = self.reread(client, pin, shard.value()).map_err(refuse)?;
         let admitted: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let preempt = LineagePreempt::resolve(
             &report,
@@ -392,7 +397,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::SecondReport(failed)))?;
         let report = parse(self.restart.limits, &second, &mut entries)
             .map_err(|refusal| refuse(Check::SecondUnparsed(refusal)))?;
-        let volume = self.reread(client, own, shard.value()).map_err(refuse)?;
+        let volume = self.reread(client, pin, shard.value()).map_err(refuse)?;
         let recorded: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
@@ -400,7 +405,7 @@ impl<'a> Takeover<'a> {
         Restarted::complete(
             client,
             (&current, volume.value()),
-            (session, fenced, recorded),
+            (session, fenced, recorded, pin.1),
             self.restart.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))
@@ -469,7 +474,7 @@ impl<'a> Takeover<'a> {
         if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
             return Err(Check::SuffixOnly);
         }
-        self.judge(record, volume.value())?;
+        self.judge(record, volume.value(), None)?;
         if !volume.value().records_pair_of(self.target.owner) {
             return Err(Check::Predecessor);
         }
@@ -478,10 +483,16 @@ impl<'a> Takeover<'a> {
 
     /// The poll's OWNER-EVENTS rule for this host over `self.restart.peers`, so the predecessor and each other live
     /// host is enrolled or bound.
-    fn judge(&self, shard: &ShardRecord, volume: &VolumeRecord) -> Result<(), Check> {
+    fn judge(
+        &self,
+        shard: &ShardRecord,
+        volume: &VolumeRecord,
+        own: Option<(Pair, Option<u32>)>,
+    ) -> Result<(), Check> {
         match contradiction(
             Role::Active,
             Some(self.restart.peers),
+            own,
             &self.restart.holder,
             shard,
             volume,
@@ -497,13 +508,13 @@ impl<'a> Takeover<'a> {
     fn reread<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-        own: Pair,
+        (own, attach): (Pair, Option<u32>),
         shard: &ShardRecord,
     ) -> Result<Read<VolumeRecord>, Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
-        self.judge(shard, volume.value())?;
+        self.judge(shard, volume.value(), Some((own, attach)))?;
         enrolled(&self.restart.holder, volume.value(), own).map_err(Check::Local)?;
         Ok(volume)
     }

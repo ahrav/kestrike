@@ -153,6 +153,10 @@ pub struct ServingAuthority {
     pub(super) ended_admitted: usize,
     /// The subset of `recorded` that the volume-record read associated with an ended attach.
     pub(super) ended_pairs: Box<[Pair]>,
+    /// The number of the attach entry for which the admission's volume record enrolled the token's pair, which
+    /// [`Volume::owner_poll`] passes to [`poll::poll`]; `None` for an authority no restart, takeover or fresh
+    /// activation built.
+    pub(super) attach: Option<u32>,
     /// Each pair outside `recorded` that a deferred Report, a Report withdrawn under RECORDED-HOLDER-HOLD or
     /// NO-HOLDER-HOLD, or a Report that withdrew or kept withdrawn the machine under LAPSE-UNVERIFIED, the periodic
     /// Reports of a machine withdrawn with `Cause::Unverified` included, listed as a registrant, with the submission
@@ -410,6 +414,7 @@ impl ServingAuthority {
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
+            attach: None,
             pending: Vec::new(),
             rejudge: None,
             polled: Err(NotSole::Unreadable),
@@ -426,9 +431,11 @@ impl ServingAuthority {
         clock: Box<dyn ServingClock>,
         restarted: crate::failover::restart::Restarted,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
+        let attach = restarted.attach();
         let (session, fenced, (recorded, ended), fencing, warm, ended_pairs) =
             restarted.into_parts();
         let mut authority = Self::crossed(bounds, clock, session, fenced, (recorded, ended_pairs));
+        authority.attach = attach;
         authority.ended_admitted = ended;
         authority.warm = warm.map(Box::new);
         (authority, fencing)
@@ -441,11 +448,13 @@ impl ServingAuthority {
         clock: Box<dyn ServingClock>,
         activated: crate::failover::fresh::Activated,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
+        let attach = activated.attach();
         let (session, fenced, fencing, recorded, ended) = activated.into_parts();
-        (
-            Self::crossed(bounds, clock, session, fenced, (recorded, ended)),
-            fencing,
-        )
+        let authority = Self {
+            attach,
+            ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
+        };
+        (authority, fencing)
     }
 
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
@@ -1334,7 +1343,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         if self.authority.machine.superseded() {
             return Verdict::Deposed;
         }
-        let verdict = match poll::poll(holder, target, own, report, reads, &self.authority.bounds) {
+        let verdict = match poll::poll(
+            holder,
+            target,
+            own,
+            self.authority.attach,
+            report,
+            reads,
+            &self.authority.bounds,
+        ) {
             Verdict::Retire(_) if self.authority.machine.planned() => Verdict::Withdraw,
             verdict => verdict,
         };

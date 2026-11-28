@@ -6600,6 +6600,9 @@ fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
             &holder,
             Target::of(&shard),
             crate::failover::evidence_tests::pair(1, 1, 1),
+            crate::failover::records::attachment_seq(
+                crate::failover::evidence_tests::pair(1, 1, 1).key,
+            ),
             Ok(&report),
             &Reads {
                 shard: Some(&shard),
@@ -8690,6 +8693,9 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
             &holder,
             Target::of(&shard),
             crate::failover::evidence_tests::pair(1, 1, 1),
+            crate::failover::records::attachment_seq(
+                crate::failover::evidence_tests::pair(1, 1, 1).key
+            ),
             Ok(&crate::failover::evidence_tests::report(&entries)),
             &Reads {
                 shard: Some(&shard),
@@ -8767,6 +8773,7 @@ fn owners_poll(
         },
         Target::of(&shard),
         own,
+        crate::failover::records::attachment_seq(own.key),
         Ok(&report(&entries)),
         &Reads {
             shard: Some(&shard),

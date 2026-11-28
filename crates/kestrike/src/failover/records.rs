@@ -1298,12 +1298,6 @@ impl VolumeRecord {
         self.events.iter().find(|event| event.seq == seq)
     }
 
-    /// True if `seq` identifies a removed event in a record that requires format 3. In a format 2-compatible
-    /// record, a missing `seq` below `next` identifies a compacted leading event that could belong to any host.
-    pub(crate) fn removed(&self, seq: u32) -> bool {
-        seq < self.next && self.event(seq).is_none() && self.legacy_first().is_none()
-    }
-
     /// `legacy_first` returns `Some(first)` when the retained sequence numbers equal `first..next` in order and
     /// every event has `instance == None` and a kind in `KINDS`. An empty record yields `Some(next)`.
     fn legacy_first(&self) -> Option<u32> {
@@ -1693,6 +1687,14 @@ impl VolumeRecord {
     /// The pair recorded for `host`'s live attach.
     pub fn enrolled(&self, host: Host) -> Option<Pair> {
         self.pinned(host, self.live(host)?)
+    }
+
+    /// The number of the entry the record pins `pair` to for `host`, when the record holds that pair for `host`.
+    pub(crate) fn pinned_attach(&self, host: Host, pair: Pair) -> Option<u32> {
+        self.pairs
+            .iter()
+            .find(|recorded| recorded.pair == pair && recorded.host == host)
+            .map(|recorded| recorded.attach)
     }
 
     pub(crate) fn pinned(&self, host: Host, attach: u32) -> Option<Pair> {

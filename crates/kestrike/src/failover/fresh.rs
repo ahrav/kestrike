@@ -292,6 +292,8 @@ pub struct Activated {
     recorded: Vec<Pair>,
     /// The subset of `recorded` that the enrollment's volume record associates with an ended attach.
     ended: Vec<Pair>,
+    /// The number of the attach entry for which the enrollment's volume record enrolls the own pair.
+    attach: Option<u32>,
 }
 
 impl Activated {
@@ -301,6 +303,12 @@ impl Activated {
 
     pub fn fencing(&self) -> &Fencing {
         &self.fencing
+    }
+
+    /// The number of the attach entry for which the enrollment's volume record enrolls the own pair, the entry the
+    /// serving poll judges the own pair's provenance by.
+    pub(crate) fn attach(&self) -> Option<u32> {
+        self.attach
     }
 
     pub(crate) fn into_parts(self) -> (Session, Fenced, Fencing, Vec<Pair>, Vec<Pair>) {
@@ -512,6 +520,7 @@ impl Fresh {
             fencing,
             recorded: enrolled.value().recorded_pairs(),
             ended: enrolled.value().ended_attach_pairs().copied().collect(),
+            attach: enrolled.value().pinned_attach(self.holder.host, own),
         })
     }
 

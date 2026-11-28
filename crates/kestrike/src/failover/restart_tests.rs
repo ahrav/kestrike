@@ -3645,3 +3645,301 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
         reached.result
     );
 }
+
+/// The record `volume_record` becomes once the own entry 0 ended, its pair dropped, the entry went gone and another
+/// host attached at entry 1 with its instance bound, the history a successor's tenure writes; with `shed` the gone
+/// entry has also left the record. Each step is a successor of the one before.
+fn own_entry_gone(shed: bool) -> VolumeRecord {
+    let mut record = volume_record();
+    let mut steps: Vec<VolumeRecord> = vec![record.clone()];
+    record.events[0].kind = EventKind::Ended;
+    steps.push(record.clone());
+    record.pairs.clear();
+    steps.push(record.clone());
+    record.events[0].kind = EventKind::Gone;
+    steps.push(record.clone());
+    record.push(EventKind::Attach, standby_host(), ERA);
+    record.events[1].instance = Some(InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap());
+    steps.push(record.clone());
+    if shed {
+        record.events.remove(0);
+        steps.push(record.clone());
+    }
+    for pair in steps.windows(2) {
+        assert_eq!(
+            crate::failover::records::Record::succeeds(&pair[1], &pair[0]),
+            Ok(()),
+            "{:?}",
+            pair[1]
+        );
+    }
+    record
+}
+
+/// Writes each step of [`own_entry_gone`] from `volume_record` to `store` in order.
+fn write_own_entry_gone(store: &Shared, shed: bool) {
+    let mut writer = client(store);
+    let last = own_entry_gone(shed);
+    let mut record = volume_record();
+    let mut apply = |next: VolumeRecord| {
+        let read = writer
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        writer.replace(&read, next).unwrap();
+    };
+    record.events[0].kind = EventKind::Ended;
+    apply(record.clone());
+    record.pairs.clear();
+    apply(record.clone());
+    record.events[0].kind = EventKind::Gone;
+    apply(record.clone());
+    apply(VolumeRecord {
+        events: last.events.clone(),
+        next: last.next,
+        ..record.clone()
+    });
+    if shed {
+        apply(last);
+    }
+}
+
+/// ENDED-GRANTS-NOTHING on a volume reread after the own entry left the record: an end of the own entry committed
+/// after Report #1's bytes, followed by the pair drop, the gone mark and the gone entry's removal beside another
+/// host's bound attach, refuses `Local::Ended` with no flip at the Report #1 reread, as the retained gone entry does.
+/// The restart judges the reread by the entry step 1's record enrolled the own pair for, so the removal leaves no
+/// `Volume(Events)` refusal with the flip.
+#[test]
+fn a_removed_own_entry_seen_at_a_report_reread_refuses_with_no_flip() {
+    for shed in [false, true] {
+        let store = store(shard_record(4), volume_record());
+        let mut card = Card::new();
+        card.on_report_at = 1;
+        let writer = store.clone();
+        card.on_report = Some(Box::new(move || write_own_entry_gone(&writer, shed)));
+        let refused = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Local(Local::Ended), None, None),
+            "gone entry removed: {shed}"
+        );
+        assert_eq!(card.log, FULL[..4], "gone entry removed: {shed}");
+        assert_eq!(shard_now(&store).attempts, 4, "gone entry removed: {shed}");
+    }
+}
+
+/// ENDED-GRANTS-NOTHING on a volume reread that enrolls the own pair for a later attach of its host.
+#[test]
+fn an_own_pair_enrolled_again_seen_at_a_report_reread_refuses_with_no_flip() {
+    let store = store(shard_record(4), volume_record());
+    let mut card = Card::new();
+    card.on_report_at = 1;
+    let st = store.clone();
+    card.on_report = Some(Box::new(move || {
+        let mut writer = client(&st);
+        let mut step = |edit: &dyn Fn(&VolumeRecord) -> VolumeRecord| {
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = edit(read.value());
+            writer.replace(&read, next).unwrap();
+        };
+        step(&|prior| {
+            let mut next = prior.clone();
+            next.events[0].kind = EventKind::Ended;
+            next
+        });
+        step(&|prior| {
+            let mut next = prior.clone();
+            next.pairs.clear();
+            next
+        });
+        step(&|prior| {
+            let mut next = prior.clone();
+            next.push(EventKind::Attach, host(), ERA).unwrap();
+            next
+        });
+        step(&|prior| {
+            (prior.enroll(host(), own(), &restart().bounds))
+                .unwrap()
+                .unwrap()
+        });
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Local(Local::Ended), None, None)
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4);
+}
+
+/// The owner's poll by the serving authority a restart over `admitted` built: at the restart's target, with an
+/// unreadable Report, no listing, the volume record `record` and the shard record `shard` when one was read.
+fn served_poll(
+    admitted: VolumeRecord,
+    record: &VolumeRecord,
+    shard: Option<&ShardRecord>,
+) -> crate::failover::poll::Verdict {
+    use crate::storage::gate_fixture::{arena, attach_reserving};
+    let store = store(shard_record(2), admitted);
+    let restarted = reach_fb(&store, &mut Card::new(), &sample());
+    let target = restarted.session().target();
+    let (authority, _) = crate::storage::ServingAuthority::restarted(
+        restart().bounds,
+        Box::new(ZeroClock),
+        restarted,
+    );
+    let arena = arena();
+    let storage = crate::storage::owner_fixture::storage(8);
+    let (mut volume, _control, _registry) = attach_reserving(&storage, &arena, authority);
+    let reads = crate::failover::poll::Reads {
+        shard,
+        volume: Some(record),
+        listed: None,
+        peers: &[],
+    };
+    let sent_at = volume.serving_sample();
+    volume.owner_poll(
+        &restart_holder(),
+        target,
+        own(),
+        Err(NotSole::Unreadable),
+        &reads,
+        sent_at,
+    )
+}
+
+/// ENDED-GRANTS-NOTHING at the serving poll after the own entry left the record: a tenure the restart admitted at
+/// entry 0 withdraws with no request on a record whose gone entry 0 left beside another host's bound attach, as on
+/// the record that retains the gone entry. The poll judges the entry the admission's record enrolled the own pair
+/// for, so the removal leaves no `Retire(Events)` at the deposed target.
+#[test]
+fn a_served_poll_withdraws_once_the_own_gone_entry_left_the_record() {
+    use crate::failover::poll::Verdict;
+    for shed in [false, true] {
+        assert_eq!(
+            served_poll(volume_record(), &own_entry_gone(shed), None),
+            Verdict::Withdraw,
+            "gone entry removed: {shed}"
+        );
+    }
+}
+
+/// ENDED-GRANTS-NOTHING at the serving poll for an own pair whose key no entry of its host derives: a tenure the
+/// restart admitted at entry 0 under the key of entry 1, as `volume_record` enrolls it, withdraws on a record that
+/// ended entry 0, dropped the own pair and enrolls another pair for the host's later live attach at entry 1, with or
+/// without the shard read that names its target.
+#[test]
+fn a_served_poll_withdraws_an_underived_own_pair_beside_a_later_attach() {
+    use crate::failover::poll::Verdict;
+    let admitted = volume_record();
+    assert_eq!(admitted.pairs[0].attach, 0);
+    assert_eq!(crate::failover::records::attachment_seq(own().key), Some(1));
+    let mut later = admitted.clone();
+    later.events[0].kind = EventKind::Ended;
+    later.pairs.clear();
+    let at = later.push(EventKind::Attach, host(), ERA).unwrap();
+    later.pairs = vec![RecordedPair {
+        host: host(),
+        pair: Pair {
+            exhid: Exhid::new([0x33; 16]).unwrap(),
+            key: crate::failover::records::attachment_key(at).unwrap(),
+        },
+        attach: at,
+    }];
+    let named = shard_record(3);
+    for shard in [Some(&named), None] {
+        assert_eq!(
+            served_poll(admitted.clone(), &later, shard),
+            Verdict::Withdraw,
+            "shard read {}",
+            shard.is_some()
+        );
+    }
+}
+
+/// ENDED-GRANTS-NOTHING applies to the entry that admitted the tenure.
+#[test]
+fn a_served_poll_withdraws_an_own_pair_enrolled_again_for_a_later_attach() {
+    use crate::failover::poll::Verdict;
+    use crate::failover::records::Record;
+    let admitted = volume_record();
+    assert_eq!(admitted.pinned_attach(host(), own()), Some(0));
+    let mut ended = admitted.clone();
+    ended.events[0].kind = EventKind::Ended;
+    let mut dropped = ended.clone();
+    dropped.pairs.clear();
+    let mut attached = dropped.clone();
+    let at = attached.push(EventKind::Attach, host(), ERA).unwrap();
+    let later = attached
+        .enroll(host(), own(), &restart().bounds)
+        .unwrap()
+        .unwrap();
+    for (next, prior) in [
+        (&ended, &admitted),
+        (&dropped, &ended),
+        (&attached, &dropped),
+        (&later, &attached),
+    ] {
+        assert_eq!(next.succeeds(prior), Ok(()));
+    }
+    assert_eq!(
+        (later.pinned_attach(host(), own()), later.live(host())),
+        (Some(at), Some(at))
+    );
+    let named = shard_record(3);
+    for shard in [Some(&named), None] {
+        assert_eq!(
+            served_poll(admitted.clone(), &later, shard),
+            Verdict::Withdraw,
+            "shard read {}",
+            shard.is_some()
+        );
+    }
+    assert_eq!(
+        served_poll(later.clone(), &later, None),
+        Verdict::Unobserved,
+        "admitted at the live entry"
+    );
+}
+
+/// The owner's poll infers no own entry from the own pair's key: a tenure the restart admitted at its live entry 4
+/// of a format-2 record, under the key of entry 1, another host's attach, is not withdrawn once entries 0 to 3 left
+/// as a legacy prefix, a fence dropped the own pair and another host's bound attach made the record format 3. With
+/// entry 4 still live, the volume record shows no end of the own attach, and the poll without the shard read is
+/// unobserved.
+#[test]
+fn a_served_poll_reads_no_own_entry_from_a_key_after_a_legacy_prefix_left() {
+    use crate::failover::poll::Verdict;
+    let third = Host::new(host().get() + 9).unwrap();
+    let fourth = Host::new(host().get() + 10).unwrap();
+    let mut admitted = volume_record();
+    admitted.events.clear();
+    admitted.next = 0;
+    admitted.push(EventKind::Attach, third, ERA);
+    admitted.push(EventKind::Attach, fourth, ERA);
+    admitted.push(EventKind::Detach, fourth, ERA);
+    admitted.push(EventKind::Detach, third, ERA);
+    let live = admitted.push(EventKind::Attach, host(), ERA).unwrap();
+    admitted.pairs = vec![RecordedPair {
+        host: host(),
+        pair: own(),
+        attach: live,
+    }];
+    assert_eq!(crate::failover::records::attachment_seq(own().key), Some(1));
+    let mut later = admitted.clone();
+    later.events.drain(..4);
+    later.pairs.clear();
+    later.fence = (u64::from(shard_record(3).generation.get() as u32) << 32) | 2;
+    later.push(EventKind::Attach, standby_host(), ERA);
+    later.events[1].instance = Some(InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap());
+    assert_eq!(
+        crate::failover::records::Record::succeeds(&later, &admitted),
+        Ok(())
+    );
+    assert_eq!(served_poll(admitted, &later, None), Verdict::Unobserved);
+}

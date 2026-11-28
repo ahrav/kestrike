@@ -83,6 +83,7 @@ fn below_floor_refuses_and_retires() {
             &holder,
             target,
             own_pair(),
+            crate::failover::records::attachment_seq(own_pair().key),
             Ok(&held),
             &poll_reads(&kept),
             &wide()
@@ -94,6 +95,7 @@ fn below_floor_refuses_and_retires() {
             &holder,
             target,
             own_pair(),
+            crate::failover::records::attachment_seq(own_pair().key),
             Ok(&held),
             &poll_reads(&refused),
             &wide()

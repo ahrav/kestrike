@@ -152,6 +152,8 @@ pub(crate) struct Owner {
     target: Target,
     session: u64,
     pair: Pair,
+    /// The number of the attach entry for which the admission's volume record enrolled `pair`.
+    attach: Option<u32>,
     client: Client<Shared, MemLog>,
     index: BTreeMap<u32, u64>,
     pub(crate) withdrawn: bool,
@@ -460,6 +462,7 @@ impl World {
                 target: session.target(),
                 session: session.get(),
                 pair,
+                attach: activated.attach(),
                 client: Client::open(self.store.clone(), log).unwrap(),
                 index: BTreeMap::new(),
                 withdrawn: false,
@@ -587,6 +590,7 @@ impl World {
             &owner.holder,
             owner.target,
             owner.pair,
+            owner.attach,
             Ok(&report),
             &Reads {
                 shard: read.as_ref().map(Read::value),
@@ -1384,6 +1388,7 @@ fn delayed_retirement_never_retires_the_successor() {
         &holder,
         Target::of(&before),
         own[0].pair,
+        world.owner.as_ref().unwrap().attach,
         Ok(&crate::failover::evidence_tests::report(&own)),
         &Reads {
             shard: Some(&before),
@@ -1935,9 +1940,9 @@ fn a_shard_read_outage_keeps_the_attach_events() {
 fn a_flip_between_the_record_reads_deposes() {
     let mut world = World::new(Checks::Listing);
     assert!(world.activate(1));
-    let (holder, target, pair) = {
+    let (holder, target, pair, attach) = {
         let owner = world.owner.as_ref().unwrap();
-        (owner.holder, owner.target, owner.pair)
+        (owner.holder, owner.target, owner.pair, owner.attach)
     };
     let own = vec![holder.instance.as_str().to_owned()];
     let held = [crate::failover::evidence_tests::entry(1, pair, true)];
@@ -1953,6 +1958,7 @@ fn a_flip_between_the_record_reads_deposes() {
             &holder,
             target,
             pair,
+            attach,
             Ok(&held),
             &Reads {
                 shard: Some(shard.value()),
@@ -2172,6 +2178,7 @@ impl World {
         self.owner = Some(Owner {
             target: restarted.session().target(),
             session,
+            attach: restarted.attach(),
             client: store,
             index: BTreeMap::new(),
             withdrawn: false,

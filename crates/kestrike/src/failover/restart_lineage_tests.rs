@@ -257,6 +257,74 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
     assert_eq!(shard_now(&store).attempts, 6, "the bump committed");
 }
 
+/// ENDED-GRANTS-NOTHING at the arm's volume read applies to the entry that step 1 enrolled the own pair for.
+#[test]
+fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
+    use crate::failover::records::{ERA, EventKind};
+    for enrolled_again in [false, true] {
+        let store = seeded(shard_record(5), handed());
+        let mut card = predecessor_holds();
+        let st = store.clone();
+        card.after_register = Some(Box::new(move |_| {
+            let mut writer = client(&st);
+            let mut step = |edit: &dyn Fn(&mut VolumeRecord)| {
+                let read = writer
+                    .read::<VolumeRecord>(Key::Volume(volume_id()))
+                    .unwrap();
+                let mut next = read.value().clone();
+                edit(&mut next);
+                writer.replace(&read, next).unwrap();
+            };
+            let own_entry = |next: &VolumeRecord| {
+                (next.events.iter())
+                    .rposition(|event| event.host == host())
+                    .unwrap()
+            };
+            step(&|next| {
+                let at = own_entry(next);
+                next.events[at].kind = EventKind::Ended;
+            });
+            step(&|next| next.pairs.retain(|recorded| recorded.host != host()));
+            if enrolled_again {
+                step(&|next| {
+                    next.push(EventKind::Attach, host(), ERA).unwrap();
+                });
+                step(&|next| {
+                    let attach = next.live(host()).unwrap();
+                    next.pairs.push(RecordedPair {
+                        host: host(),
+                        pair: own(),
+                        attach,
+                    });
+                });
+            } else {
+                step(&|next| {
+                    let at = own_entry(next);
+                    next.events[at].kind = EventKind::Gone;
+                });
+                step(&|next| {
+                    let at = own_entry(next);
+                    next.events.remove(at);
+                });
+            }
+        }));
+        let refused = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Local(Local::Ended), None, None),
+            "enrolled again: {enrolled_again}"
+        );
+        assert_eq!(card.log, UNLISTED[..5], "enrolled again: {enrolled_again}");
+        assert!(
+            card.preempted.is_empty(),
+            "enrolled again: {enrolled_again}"
+        );
+        assert_eq!(shard_now(&store).attempts, 6, "the bump committed");
+    }
+}
+
 /// A target Report #1 already lists as a registrant takes the arm with no Register, and its reread before the
 /// preempt still runs: a record another writer moves after the bump commits, and before its reply reaches the
 /// restart, refuses `Lineage::Superseded` at the bumped target with no Register and no preempt.

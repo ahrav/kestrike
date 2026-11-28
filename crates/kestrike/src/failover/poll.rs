@@ -81,7 +81,7 @@ use crate::failover::evidence::{Census, NotSole, Pair, Report, find_from};
 use crate::failover::flip::volume_state;
 use crate::failover::identity::Key;
 use crate::failover::records::{
-    Host, MAX_ATTACHED, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_seq,
+    EventKind, Host, MAX_ATTACHED, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::storage::EndedPreempt;
@@ -152,7 +152,7 @@ pub enum Verdict {
 /// Which check runs.
 #[derive(Debug, Clone, Copy)]
 enum Check {
-    Owner(Target, Pair),
+    Owner(Target, Pair, Option<u32>),
     Spare,
     Fresh,
 }
@@ -226,12 +226,15 @@ enum Seen {
 /// [`Report::registrants`] over the recorded pairs of the volume record in `reads`, and a refused parse with [`NotSole::unparsed`] over the same
 /// pairs, then judges `reads` under the module's rules. The caller follows READ-ORDER, passes
 /// [`ReportError::refusal`] for a refused Report parse and [`NotSole::Unreadable`] when the Report returns no value.
+/// `attach` identifies the admission entry for `own`.
 ///
 /// [`ReportError::refusal`]: crate::storage::ReportError::refusal
+/// [`Registration::Ended`]: crate::failover::records::Registration::Ended
 pub fn poll(
     holder: &Holder,
     target: Target,
     own: Pair,
+    attach: Option<u32>,
     report: Result<&Report<'_>, NotSole>,
     reads: &Reads<'_>,
     bounds: &Bounds,
@@ -272,7 +275,7 @@ pub fn poll(
         Err(refusal) => (Err(refusal.unparsed(recorded(), bounds)), false),
     };
     let judged = if hold { Ok(()) } else { judged };
-    match judge(holder, Check::Owner(target, own), judged, reads) {
+    match judge(holder, Check::Owner(target, own, attach), judged, reads) {
         Verdict::Continue | Verdict::Unobserved if hold => Verdict::Withdraw,
         verdict => verdict,
     }
@@ -286,6 +289,8 @@ pub(crate) struct Reclaim {
     /// record: no registrant under it holds, no recorded pair that pins no ended entry carries it, and the record
     /// ties every registrant under it to an ended entry, a recorded pair of an ended entry or a pair classed
     /// [`Registration::Ended`].
+    ///
+    /// [`Registration::Ended`]: crate::failover::records::Registration::Ended
     pub(crate) preempt: Option<Key>,
     /// The recorded pairs of ended entries whose keys no registrant of the Report carries, in record order.
     /// Each pair is a candidate: the caller drops the pair once the ordering condition of [`reclaim`] holds.
@@ -340,7 +345,7 @@ pub fn fresh(holder: &Holder, reads: &Reads<'_>) -> Verdict {
 #[inline(always)]
 fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Reads<'_>) -> Verdict {
     let target = match (kind, reads.shard) {
-        (Check::Owner(target, _), _) => target,
+        (Check::Owner(target, ..), _) => target,
         (_, Some(shard)) => Target::of(shard),
         (_, None) => return Verdict::Unobserved,
     };
@@ -385,7 +390,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
     }
     let standbys = kind.standbys(reads);
     let own = match kind {
-        Check::Owner(_, own) => Some(own),
+        Check::Owner(_, own, attach) => Some((own, attach)),
         Check::Spare | Check::Fresh => None,
     };
     let seen = |found: Option<Contradiction>, none: Seen| match found {
@@ -423,7 +428,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
 fn names(kind: Check, holder: &Holder, shard: &ShardRecord) -> bool {
     let active = || shard.active == holder.volume && shard.owner == holder.host;
     match kind {
-        Check::Owner(target, _) => Target::of(shard) == target && active(),
+        Check::Owner(target, ..) => Target::of(shard) == target && active(),
         Check::Spare => shard
             .spare
             .is_some_and(|(volume, host)| volume == holder.volume && host == holder.host),
@@ -444,20 +449,23 @@ pub(crate) enum Contradiction {
 /// The first contradiction `volume` shows under `shard`: a state other than the one the role requires, then those
 /// of [`recorded`]. `standbys` is `Some` for the owner, whose events [`owner_events`] judges at `E > 0`; at `E = 0`
 /// and for `None` the holder's one attach of [`VolumeRecord::attached_once`] applies.
+/// `own` is the holder's own pair with the number of the attach entry the admission's volume record enrolled it
+/// for, which the owner's ENDED-GRANTS-NOTHING rule of [`poll`] judges; `None` before the admission read one.
 pub(crate) fn contradiction(
     role: Role,
     standbys: Option<&[Peer]>,
+    own: Option<(Pair, Option<u32>)>,
     holder: &Holder,
     shard: &ShardRecord,
     volume: &VolumeRecord,
 ) -> Option<Contradiction> {
-    judged_volume(role, standbys, None, holder, shard, volume)
+    judged_volume(role, standbys, own, holder, shard, volume)
 }
 
 fn judged_volume(
     role: Role,
     standbys: Option<&[Peer]>,
-    own: Option<Pair>,
+    own: Option<(Pair, Option<u32>)>,
     holder: &Holder,
     shard: &ShardRecord,
     volume: &VolumeRecord,
@@ -470,6 +478,29 @@ fn judged_volume(
         recorded(holder, volume, standbys.filter(|_| shard.attempts > 0), own)
     } else {
         Some(Contradiction::Retire(Trigger::VolumeState))
+    }
+}
+
+/// Whether `volume` shows that the holder's host left the attach entry numbered `attach`, the entry the admission's
+/// volume record enrolled the own pair for, where `live` is the host's live attach in `volume`: the entry is ended or
+/// gone, the host attached again after it, or the entry left the record while the host's newest retained event, if
+/// any, has a sequence number below `attach` or has kind `Attach`, `Ended`, or `Gone`.
+/// `left` returns false while `attach` is the host's live attach.
+/// The events rule judges a format-2 detach or force detach of the host that follows the entry.
+fn left(holder: &Holder, volume: &VolumeRecord, attach: u32, live: Option<u32>) -> bool {
+    let attachment =
+        |kind: EventKind| matches!(kind, EventKind::Attach | EventKind::Ended | EventKind::Gone);
+    match volume.event(attach) {
+        Some(entry) => {
+            entry.host == holder.host
+                && (matches!(entry.kind, EventKind::Ended | EventKind::Gone)
+                    || live.is_some_and(|live| live != attach))
+        }
+        None => {
+            attach < volume.next
+                && (volume.latest(holder.host))
+                    .is_none_or(|(seq, newest)| seq < attach || attachment(newest.kind))
+        }
     }
 }
 
@@ -497,26 +528,16 @@ fn recorded(
     holder: &Holder,
     volume: &VolumeRecord,
     owner_peers: Option<&[Peer]>,
-    own: Option<Pair>,
+    own: Option<(Pair, Option<u32>)>,
 ) -> Option<Contradiction> {
     let superseded = || {
-        let Some((own, live)) = own.zip(volume.live(holder.host)) else {
+        let Some((own, admitted)) = own else {
             return false;
         };
-        let pinned = volume
-            .pairs
-            .iter()
-            .find(|recorded| recorded.pair == own && recorded.host == holder.host)
-            .map(|recorded| recorded.attach);
-        let earlier = pinned.or_else(|| {
-            attachment_seq(own.key)
-                .filter(|_| volume.recorded().all(|recorded| *recorded != own))
-                .filter(|&seq| match volume.event(seq) {
-                    Some(event) => event.host == holder.host,
-                    None => volume.removed(seq),
-                })
-        });
-        earlier.is_some_and(|attach| attach != live)
+        let live = volume.live(holder.host);
+        let pinned_behind = (volume.pinned_attach(holder.host, own))
+            .is_some_and(|recorded| live.is_some_and(|live| live != recorded));
+        pinned_behind || admitted.is_some_and(|attach| left(holder, volume, attach, live))
     };
     let attached = match owner_peers {
         Some(_) if volume.ended(holder.host) || superseded() => {

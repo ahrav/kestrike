@@ -425,6 +425,8 @@ pub struct Restarted {
     pub(super) warm: Option<WarmSource>,
     /// The restart reached FB through its lineage arm.
     pub(super) lineage: bool,
+    /// The number of the attach entry for which the admission's volume reads enroll the own pair.
+    pub(super) attach: Option<u32>,
 }
 
 impl Restarted {
@@ -448,6 +450,12 @@ impl Restarted {
         self.warm.as_ref()
     }
 
+    /// The number of the attach entry for which the admission's volume reads enroll the own pair, the entry the
+    /// serving poll judges the own pair's provenance by.
+    pub(crate) fn attach(&self) -> Option<u32> {
+        self.attach
+    }
+
     pub(crate) fn into_parts(self) -> Parts {
         (
             self.session,
@@ -464,7 +472,7 @@ impl Restarted {
     pub(super) fn complete<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         (record, volume): (&ShardRecord, &VolumeRecord),
-        (session, fenced, recorded): (Session, Fenced, Vec<Pair>),
+        (session, fenced, recorded, attach): (Session, Fenced, Vec<Pair>, Option<u32>),
         intervals: usize,
     ) -> Result<Self, FenceRefused> {
         let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
@@ -482,6 +490,7 @@ impl Restarted {
             fencing,
             warm,
             lineage: false,
+            attach,
         })
     }
 
@@ -528,9 +537,11 @@ impl Restart<'_> {
         let read = Target::of(shard.value());
         let refuse = |check: Check| Refused::at(check, read);
 
-        self.judge(shard.value(), &volume).map_err(refuse)?;
+        self.judge(shard.value(), &volume, None).map_err(refuse)?;
         let own =
             bound(&self.holder, local, &volume).map_err(|local| refuse(Check::Local(local)))?;
+        // The attach entry step 1's record enrolls the own pair for, which every later volume read judges.
+        let pin = (own, volume.pinned_attach(self.holder.host, own));
         device
             .start()
             .map_err(|driver| refuse(Check::Driver(driver)))?;
@@ -557,7 +568,7 @@ impl Restart<'_> {
             return Err(refuse(self.above(
                 client,
                 &report,
-                own,
+                pin,
                 &mut volume,
                 (shard.value(), read),
             )));
@@ -566,7 +577,7 @@ impl Restart<'_> {
             .admit(
                 client,
                 &report,
-                own,
+                pin,
                 &mut volume,
                 (shard.value(), read),
                 Check::NotHolding,
@@ -642,7 +653,7 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
-                self.attached(client).map_err(refuse)?;
+                self.attached(client, pin, shard.value()).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
@@ -658,7 +669,7 @@ impl Restart<'_> {
             .admit(
                 client,
                 &report,
-                own,
+                pin,
                 &mut volume,
                 (shard.value(), bumped_target),
                 Check::NotSole,
@@ -685,7 +696,7 @@ impl Restart<'_> {
         let restarted = Restarted::complete(
             client,
             (&record, &volume),
-            (session, fenced, recorded),
+            (session, fenced, recorded, pin.1),
             self.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
@@ -700,11 +711,25 @@ impl Restart<'_> {
     /// The lineage arm rereads the volume before the shard to detect a local attachment that ended after Report #1's
     /// volume reread. If the attachment ended, `attached` returns `Check::Local(Local::Ended)` before the preempt
     /// (ENDED-GRANTS-NOTHING).
-    fn attached<S: Store, L: WatermarkLog>(&self, client: &mut Client<S, L>) -> Result<(), Check> {
+    fn attached<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        own: (Pair, Option<u32>),
+        shard: &ShardRecord,
+    ) -> Result<(), Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        match volume.value().ended(self.holder.host) {
+        let volume = volume.value();
+        let judged = contradiction(
+            Role::Active,
+            Some(self.peers),
+            Some(own),
+            &self.holder,
+            shard,
+            volume,
+        );
+        match volume.ended(self.holder.host) || judged == Some(Contradiction::Ended) {
             true => Err(Check::Local(Local::Ended)),
             false => Ok(()),
         }
@@ -746,8 +771,20 @@ impl Restart<'_> {
     /// Step 1's checks of the volume record under the shard record that names this host and volume.
     /// PENDING-ENROLLMENT: the poll's OWNER-EVENTS rule over `self.peers`, so a bound standby's live attach passes
     /// before its enrollment and every other live host must be enrolled.
-    fn judge(&self, shard: &ShardRecord, volume: &VolumeRecord) -> Result<(), Check> {
-        match contradiction(Role::Active, Some(self.peers), &self.holder, shard, volume) {
+    fn judge(
+        &self,
+        shard: &ShardRecord,
+        volume: &VolumeRecord,
+        own: Option<(Pair, Option<u32>)>,
+    ) -> Result<(), Check> {
+        match contradiction(
+            Role::Active,
+            Some(self.peers),
+            own,
+            &self.holder,
+            shard,
+            volume,
+        ) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
@@ -783,7 +820,7 @@ impl Restart<'_> {
         &self,
         client: &mut Client<S, L>,
         report: &Report<'_>,
-        own: Pair,
+        (own, attach): (Pair, Option<u32>),
         volume: &mut VolumeRecord,
         (shard, tenure): (&ShardRecord, Target),
         refused: fn(NotSole) -> Check,
@@ -829,7 +866,7 @@ impl Restart<'_> {
             }
             _ => {}
         }
-        self.judge(shard, volume)?;
+        self.judge(shard, volume, Some((own, attach)))?;
         enrolled(&self.holder, volume, own).map_err(Check::Local)?;
         let census = census(volume);
         if refusal == Some(NotSole::ForeignHolder)
@@ -882,7 +919,7 @@ impl Restart<'_> {
         &self,
         client: &mut Client<S, L>,
         report: &Report<'_>,
-        own: Pair,
+        own: (Pair, Option<u32>),
         volume: &mut VolumeRecord,
         tenure: (&ShardRecord, Target),
     ) -> Check {

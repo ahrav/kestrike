@@ -1672,6 +1672,7 @@ fn a_reused_key_can_be_preempted_after_the_record_check_but_grants_no_capability
         &holder_of(owner_host()),
         Target::of(&current),
         owner_pair(),
+        crate::failover::records::attachment_seq(owner_pair().key),
         Ok(&report),
         &reads,
         &crate::storage::gate_fixture::bounds_of(limits()),
@@ -1876,6 +1877,60 @@ fn a_takeover_value_passes_the_attach_gate_without_a_gate_command() {
     assert_eq!((token.generation, token.epoch), expected);
     let r = registry.borrow();
     assert!(!r.log.is_empty() && r.log.iter().all(|c| c.is_report()));
+}
+
+/// ENDED-GRANTS-NOTHING at the serving poll of a takeover's authority.
+#[test]
+fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record() {
+    use crate::failover::poll::{Reads, Verdict};
+    use crate::storage::gate_fixture::{ZeroClock, arena, attach_reserving};
+    let store = restart_tests::store(shard_record(), with_c());
+    let path = takeover_of(&store, c_host());
+    let taken = path
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    let target = taken.session().target();
+    let (mut authority, _) = crate::storage::ServingAuthority::restarted(
+        path.restart.bounds,
+        Box::new(ZeroClock),
+        taken,
+    );
+    // The named slot's layout exceeds this fixture's prefix.
+    authority.take_warm();
+    let mut record = client(&store)
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap()
+        .value()
+        .clone();
+    let admitted = record.pinned_attach(c_host(), c_pair()).unwrap();
+    assert_eq!(record.live(c_host()), Some(admitted));
+    record.pairs.retain(|recorded| recorded.host != c_host());
+    record.events.retain(|event| event.seq != admitted);
+    let arena = arena();
+    let storage = crate::storage::owner_fixture::storage(8);
+    let (mut volume, _control, _registry) = attach_reserving(&storage, &arena, authority);
+    let reads = Reads {
+        shard: None,
+        volume: Some(&record),
+        listed: None,
+        peers: &[],
+    };
+    let sent_at = volume.serving_sample();
+    assert_eq!(
+        volume.owner_poll(
+            &holder_of(c_host()),
+            target,
+            c_pair(),
+            Err(NotSole::Unreadable),
+            &reads,
+            sent_at
+        ),
+        Verdict::Withdraw
+    );
 }
 
 #[test]
@@ -3783,6 +3838,97 @@ fn an_end_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
     assert_eq!(card.log, FULL, "no command after Report #2");
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
     assert!(matches!(path.next(&refused), Next::Restart(_)));
+}
+
+/// ENDED-GRANTS-NOTHING at the takeover's Report #2 reread after C's entry left the record: an end of C's entry
+/// committed after Report #2, followed by the drop of C's pair, the gone mark and the gone entry's removal, refuses
+/// `Local(Ended)` after the preempt with no capability, as the retained gone entry does. The takeover judges the
+/// reread by the entry its step-2 record enrolled C's pair for, so the removal leaves no `Volume(Events)` refusal.
+#[test]
+fn a_removed_entry_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
+    let store = restart_tests::store(shard_record(), with_c());
+    let reservation = a_holds_c_registered();
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    let st = store.clone();
+    card.on_second = Some(Box::new(move || {
+        let mut writer = client(&st);
+        let mut step = |edit: &dyn Fn(&mut VolumeRecord)| {
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let mut next = read.value().clone();
+            edit(&mut next);
+            writer.replace(&read, next).unwrap();
+        };
+        step(&|next| c_entry_as(next, EventKind::Ended));
+        step(&|next| next.pairs.retain(|recorded| recorded.host != c_host()));
+        let at = |next: &VolumeRecord| {
+            (next.events.iter())
+                .rposition(|event| event.host == c_host())
+                .unwrap()
+        };
+        step(&|next| {
+            let at = at(next);
+            next.events[at].kind = EventKind::Gone;
+        });
+        step(&|next| {
+            let at = at(next);
+            next.events.remove(at);
+        });
+    }));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Local(Local::Ended), Some(own_target()))
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// ENDED-GRANTS-NOTHING at the takeover's Report #2 reread that enrolls C's pair for a later attach of C's host.
+#[test]
+fn a_pair_enrolled_again_seen_at_the_second_takeover_reread_refuses_with_no_capability() {
+    let store = restart_tests::store(shard_record(), with_c());
+    let reservation = a_holds_c_registered();
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    let st = store.clone();
+    card.on_second = Some(Box::new(move || {
+        let mut writer = client(&st);
+        let mut step = |edit: &dyn Fn(&mut VolumeRecord)| {
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let mut next = read.value().clone();
+            edit(&mut next);
+            writer.replace(&read, next).unwrap();
+        };
+        step(&|next| c_entry_as(next, EventKind::Ended));
+        step(&|next| next.pairs.retain(|recorded| recorded.host != c_host()));
+        step(&|next| {
+            next.push(EventKind::Attach, c_host(), ERA).unwrap();
+        });
+        step(&|next| {
+            let attach = next.live(c_host()).unwrap();
+            next.pairs.push(RecordedPair {
+                host: c_host(),
+                pair: c_pair(),
+                attach,
+            });
+        });
+    }));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Local(Local::Ended), Some(own_target()))
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 
 /// Where [`Interleaved`] runs its race inside the takeover's step-1 reads.

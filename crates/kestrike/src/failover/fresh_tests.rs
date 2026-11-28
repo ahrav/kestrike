@@ -2331,6 +2331,57 @@ fn the_monitored_entry_records_each_refusal_once() {
     );
 }
 
+/// ENDED-GRANTS-NOTHING at the serving poll of a fresh activation's authority.
+#[test]
+fn a_served_poll_after_a_fresh_activation_withdraws_once_the_own_entry_left_the_record() {
+    use crate::failover::poll::{Reads, Verdict};
+    use crate::storage::gate_fixture::{ZeroClock, arena, attach_reserving};
+    let log = Log::default();
+    let store = store(shard_record(0), volume_record());
+    let activated = run(
+        &store,
+        &mut plane(),
+        &mut records(&log),
+        &mut Card::new(&log),
+    )
+    .unwrap();
+    let target = activated.session().target();
+    let (authority, _) = crate::storage::ServingAuthority::activated(
+        bounds_of(limits()),
+        Box::new(ZeroClock),
+        activated,
+    );
+    let mut record = client(&store)
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap()
+        .value()
+        .clone();
+    assert_eq!(record.pinned_attach(host(), own()), Some(0));
+    record.pairs.clear();
+    record.events.clear();
+    let arena = arena();
+    let storage = crate::storage::owner_fixture::storage(8);
+    let (mut volume, _control, _registry) = attach_reserving(&storage, &arena, authority);
+    let reads = Reads {
+        shard: None,
+        volume: Some(&record),
+        listed: None,
+        peers: &[],
+    };
+    let sent_at = volume.serving_sample();
+    assert_eq!(
+        volume.owner_poll(
+            &holder(),
+            target,
+            own(),
+            Err(NotSole::Unreadable),
+            &reads,
+            sent_at
+        ),
+        Verdict::Withdraw
+    );
+}
+
 pub(crate) fn activate(log: &Log) -> (Activated, Pair) {
     let store = store(shard_record(0), volume_record());
     let activated = run(&store, &mut plane(), &mut records(log), &mut Card::new(log)).unwrap();
