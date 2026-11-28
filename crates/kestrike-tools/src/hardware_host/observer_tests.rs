@@ -16,7 +16,7 @@ use std::time::Duration;
 use super::{EventError, Observer, ObserverError};
 use crate::hardware_host::within::within;
 use crate::hardware_host::{Clocks, System, reserve_host};
-use crate::host_stop::{Delivered, Interrupted, Record, Signal};
+use crate::host_stop::{self, Delivered, Interrupted, Record, Signal};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -482,47 +482,65 @@ fn an_append_after_an_unterminated_line_joins_it() {
     }
 }
 
-/// A field that nests one level short of the reader's limit, the event's own object counted, is
-/// written and read back; one level more refuses the append before any write, and a shallow append
-/// then succeeds.
+/// The event object consumes one level of `json::MAX_DEPTH`, leaving `json::MAX_DEPTH - 1` levels for
+/// each field value.
 #[test]
-fn an_append_refuses_a_field_nested_past_the_reader_limit() {
-    let nested = |depth: usize| {
-        let mut value = Value::Null;
-        for _ in 0..depth {
-            value = Value::Array(vec![value]);
-        }
-        value
+fn an_append_refuses_a_field_that_would_nest_the_line_past_the_reader_limit() {
+    let array = |value| Value::Array(vec![Value::Null, value]);
+    let object = |value| {
+        let mut members = Object::new();
+        members.insert("k", value);
+        Value::Object(members)
     };
     let scratch = Scratch::new("observer-depth");
-    let log = scratch.0.join("e.jsonl");
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut clocks = Scripted::constant(READING);
-    let observer = observer(scratch.0.as_os_str(), "e");
-    let mut fields = Object::new();
-    fields.insert("deep", nested(json::MAX_DEPTH - 1));
-    observer
-        .append(&mut clocks, &mut record, "x", fields)
-        .expect("the deepest field is written");
-    assert_eq!(
+    let deep = |wrap: fn(Value) -> Value, depth: usize| {
+        let mut fields = Object::new();
+        fields.insert("a", Value::Integer(Integer::from(1u64)));
+        fields.insert("deep", (0..depth).fold(Value::Null, |value, _| wrap(value)));
+        fields
+    };
+    for (episode, wrap) in [("array", array as fn(Value) -> Value), ("object", object)] {
+        let log = scratch.0.join(format!("{episode}.jsonl"));
+        let observer = observer(scratch.0.as_os_str(), episode);
         observer
-            .events(&mut clocks, &mut record)
-            .expect("reads")
-            .len(),
-        1
-    );
-    let before = fs::read(&log).expect("reads");
-    let mut fields = Object::new();
-    fields.insert("deep", nested(json::MAX_DEPTH));
-    match observer.append(&mut clocks, &mut record, "x", fields) {
-        Err(ObserverError::Depth { key }) => assert_eq!(key, Text::from("deep")),
-        other => panic!("the field is refused: {other:?}"),
+            .append(&mut clocks, &mut record, "x", deep(wrap, json::MAX_DEPTH - 1))
+            .expect("the deepest field is written");
+        assert_eq!(
+            observer
+                .events(&mut clocks, &mut record)
+                .expect("reads")
+                .len(),
+            1
+        );
+        let before = fs::read(&log).expect("reads");
+        match observer.append(&mut clocks, &mut record, "x", deep(wrap, json::MAX_DEPTH)) {
+            Err(ObserverError::Depth { key }) => assert_eq!(key, Text::from("deep")),
+            other => panic!("the field is refused: {other:?}"),
+        }
+        assert_eq!(fs::read(&log).expect("reads"), before);
+        observer
+            .append(&mut clocks, &mut record, "x", Object::new())
+            .expect("a shallow append succeeds");
     }
-    assert_eq!(fs::read(&log).expect("reads"), before);
-    observer
+    let fresh = scratch.0.join("fresh");
+    let refused = limited(fresh.as_os_str(), "e", LIMIT).append(
+        &mut Scripted::new(&[]),
+        &mut record,
+        "x",
+        deep(array, json::MAX_DEPTH),
+    );
+    assert!(
+        matches!(refused, Err(ObserverError::Depth { .. })),
+        "{refused:?}"
+    );
+    assert!(!fresh.exists());
+    limited(fresh.as_os_str(), "e", LIMIT)
         .append(&mut clocks, &mut record, "x", Object::new())
-        .expect("a shallow append succeeds");
+        .expect("the control append succeeds");
+    assert!(fresh.join("e.jsonl").exists());
 }
 
 /// A FIFO at the log's name refuses the append with the seek's `ESPIPE` before the lock, so the append
@@ -541,12 +559,7 @@ fn an_append_refuses_a_fifo_at_the_log_name() {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         observer(directory.as_os_str(), "e")
-            .append(
-                &mut Scripted::constant(READING),
-                &mut record,
-                "x",
-                Object::new(),
-            )
+            .append(&mut Scripted::new(&[]), &mut record, "x", Object::new())
             .map(drop)
     });
     match refused {
@@ -1054,30 +1067,67 @@ fn a_deadline_past_the_range_of_a_reading_stands_whole() {
     assert!(sleeps >= 1);
 }
 
-/// A signal stored before the wait raises at the sleep's first read of an armed record, and the wait
-/// ends with it; the same wait with the record unarmed runs to its limit.
+/// `Late` delivers `Signal::Terminate` between the refused lock attempt and the record check in
+/// [`host_stop::sleep`].
+struct Late<'a> {
+    readings: Scripted,
+    delivered: &'a Delivered,
+    sleeps: usize,
+}
+
+impl Clocks for Late<'_> {
+    fn monotonic_ns(&self) -> io::Result<u64> {
+        self.readings.monotonic_ns()
+    }
+
+    fn wall(&self) -> f64 {
+        self.readings.wall()
+    }
+
+    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        self.sleeps += 1;
+        self.delivered.deliver(Signal::Terminate);
+        host_stop::sleep(record, length)
+    }
+}
+
+/// After the first refused lock attempt, the sleep's armed record check consumes `Signal::Terminate`
+/// and ends the wait with `ObserverError::Interrupted`. With the record unarmed, the wait ends `Held`
+/// at its scripted deadline and the signal stays stored.
 #[test]
 fn a_signal_during_the_wait_ends_it() {
     let scratch = Scratch::new("observer-signal");
     let _held = holder(&scratch.0.join("e.jsonl"));
     let directory = scratch.0.clone();
     let (armed, unarmed) = within("a wait under a signal", move || {
-        let observer = limited(directory.as_os_str(), "e", Duration::from_millis(200));
+        let limit = Duration::from_millis(200);
+        let nanoseconds = u64::try_from(limit.as_nanos()).expect("the limit fits");
+        let observer = limited(directory.as_os_str(), "e", limit);
         let delivered = Delivered::new();
-        delivered.deliver(Signal::Terminate);
         let mut record = Record::new(&delivered);
         record.arm();
+        let mut clocks = Late {
+            readings: Scripted::new(&[0, 1]),
+            delivered: &delivered,
+            sleeps: 0,
+        };
         let armed = matches!(
-            observer.events(&mut System, &mut record),
+            observer.events(&mut clocks, &mut record),
             Err(ObserverError::Interrupted(Interrupted(Signal::Terminate)))
-        );
+        ) && clocks.sleeps == 1
+            && delivered.stored().is_none();
         let quiet = Delivered::new();
-        quiet.deliver(Signal::Terminate);
         let mut unarmed = Record::new(&quiet);
+        let mut clocks = Late {
+            readings: Scripted::new(&[0, 1, nanoseconds]),
+            delivered: &quiet,
+            sleeps: 0,
+        };
         let unarmed = matches!(
-            observer.events(&mut System, &mut unarmed),
+            observer.events(&mut clocks, &mut unarmed),
             Err(ObserverError::Held { .. })
-        );
+        ) && clocks.sleeps == 1
+            && quiet.stored() == Some(Signal::Terminate);
         (armed, unarmed)
     });
     assert!(armed, "the signal ends the wait");
