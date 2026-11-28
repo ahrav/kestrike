@@ -514,21 +514,10 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
     let error = super::stop_with(&mut child, &stop, &mut send).expect_err("the signal fails");
-    let ended = || {
-        std::fs::read(format!("/proc/{member}/stat")).map_or(true, |stat| {
-            let state = stat
-                .iter()
-                .rposition(|&byte| byte == b')')
-                .map(|at| stat.get(at + 2));
-            state == Some(Some(&b'Z'))
-        })
-    };
-    let start = Instant::now();
-    while !ended() && start.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let killed = ended();
-    if !killed {
+    let killed = gone_within(Duration::from_secs(5), || {
+        left(&pid.to_string(), &member.to_string())
+    });
+    if killed.is_err() {
         // SAFETY: `kill` takes two integers and touches no memory of the caller.
         unsafe { libc::kill(member, libc::SIGKILL) };
     }
@@ -540,7 +529,7 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
             (libc::SIGKILL, super::Leader::Exited)
         ]
     );
-    assert!(killed, "the member {member} is killed");
+    assert_eq!(killed, Ok(()), "the member {member} is killed");
     assert!(
         matches!(child.try_wait(), Ok(Some(status)) if status.code() == Some(0)),
         "the stop reaped the leader"
@@ -624,13 +613,86 @@ fn a_failed_read_of_the_state_kills_and_reaps_the_child_itself() {
     assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
 
-/// `running` holds while `pid` names a live process that is no zombie.
-fn running(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .is_some_and(|state| state != "Z")
-    })
+/// Why a read of a process record leaves its process counted as present.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Stays {
+    /// The record's fields from the state on: a process of the group that has not exited.
+    Runs(String),
+    /// The read shows neither a process that runs nor one that exited: it failed with an error other than
+    /// `ENOENT` and `ESRCH`, or its record holds no state, process group or thread count.
+    Unread(String),
+}
+
+/// `exited` judges `stat`, one read of the `/proc/<pid>/stat` record of a member of the process group
+/// `group`. The member has exited where no such process is left; where the state is `X`, a process its
+/// reaper is releasing; where the state is `Z` with at most one thread, a process that waits for its
+/// reaper; or where the record names another process group, since the member's id then names another
+/// process. A `Z` with further threads is a main thread that ended while the others run. The state
+/// follows the last `)`, because a command name can hold spaces and parentheses; the process group and
+/// the thread count are the second and the seventeenth field after it. A record read while its process
+/// is released can hold `X` with no process group and no thread left, so the state is judged first.
+///
+/// # Errors
+///
+/// [`Stays`], with what the read showed.
+fn exited(stat: std::io::Result<String>, group: &str) -> Result<(), Stays> {
+    let stat = match stat {
+        Ok(stat) => stat,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+            return Ok(());
+        }
+        Err(error) => return Err(Stays::Unread(error.to_string())),
+    };
+    let fields: Vec<&str> = stat
+        .rsplit_once(')')
+        .map_or_else(Vec::new, |(_, rest)| rest.split_whitespace().collect());
+    if fields.first() == Some(&"X") {
+        return Ok(());
+    }
+    let (Some(&state), Some(&named), Some(threads)) = (
+        fields.first(),
+        fields.get(2),
+        fields.get(17).and_then(|count| count.parse::<u64>().ok()),
+    ) else {
+        return Err(Stays::Unread(format!("the record {stat:?}")));
+    };
+    if (state == "Z" && threads <= 1) || named != group.trim() {
+        return Ok(());
+    }
+    Err(Stays::Runs(fields[..=17].join(" ")))
+}
+
+/// `left` is [`exited`] over one read of the record of `pid`. Each id may end in white space, as the line
+/// of a marker file does.
+pub(crate) fn left(group: &str, pid: &str) -> Result<(), Stays> {
+    exited(
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())),
+        group,
+    )
+}
+
+/// The time a member of a stopped group is given to exit: a margin over the moment SIGKILL ends a process
+/// on a loaded host.
+const GONE: Duration = Duration::from_secs(30);
+
+/// `gone_within` calls `probe` every 10 ms until one call returns `Ok` or `limit` has passed, and returns
+/// that call's result, so the read that ends the poll is the read that decides.
+fn gone_within(limit: Duration, mut probe: impl FnMut() -> Result<(), Stays>) -> Result<(), Stays> {
+    let start = Instant::now();
+    loop {
+        match probe() {
+            Err(_) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            seen => return seen,
+        }
+    }
+}
+
+/// `assert_gone` asserts that the member `pid` of the process group `group`, named `what`, has exited
+/// within [`GONE`], with the last read in the failure.
+pub(crate) fn assert_gone(group: &str, pid: &str, what: &str) {
+    if let Err(seen) = gone_within(GONE, || left(group, pid)) {
+        panic!("{what} {} stays: {seen:?}", pid.trim());
+    }
 }
 
 /// `worker_group` starts a group leader that writes `leader` once a worker of its group, which ignores
@@ -701,15 +763,10 @@ fn a_signal_during_the_stop_still_ends_the_whole_group() {
             matches!(stopped, super::GroupStopped::Reaped(_)),
             "{at}: {stopped:?}"
         );
-        let start = Instant::now();
-        while running(&worker) && start.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            !running(&worker),
-            "{at}, {spent}: the worker {} stays: {:?}",
-            worker.trim(),
-            std::fs::read_to_string(format!("/proc/{}/status", worker.trim()))
+        assert_gone(
+            &child.id().to_string(),
+            &worker,
+            &format!("{at}, {spent}: the worker"),
         );
     }
 }
@@ -932,4 +989,142 @@ fn a_wait_to_a_passed_cutoff_calls_its_step_once() {
     });
     assert!(matches!(got, Ok(None)), "{got:?}");
     assert_eq!(calls.get(), 1);
+}
+
+/// A read that returns the stat line of the command `name` in `state`, a child of process 1 in the
+/// process group `group` with `threads` threads.
+fn record(name: &str, state: &str, group: u32, threads: u32) -> std::io::Result<String> {
+    let line = stat_line(name, &stat_fields(state, 1, group, threads));
+    Ok(String::from_utf8(line).expect("the line is ASCII"))
+}
+
+fn failed(code: i32) -> std::io::Result<String> {
+    Err(std::io::Error::from_raw_os_error(code))
+}
+
+/// One read shows an exit where the record is gone, reads `X`, reads `Z` with one thread or names another
+/// group. A state of a process that runs, a `Z` whose other threads run, a read that fails for another
+/// reason and a record with no state or too few fields each leave the member present.
+#[test]
+fn a_read_counts_as_an_exit_only_where_it_shows_one() {
+    let released = "12 (sh) X 0 -1 -1 0 -1 4228356 0 0 0 0 0 0 0 0 20 0 0 0 91 0 0\n";
+    let exits = [
+        ("no record", failed(libc::ENOENT)),
+        ("a record gone after its open", failed(libc::ESRCH)),
+        ("a zombie", record("sh", "Z", 40, 1)),
+        ("a task being released", record("sh", "X", 40, 1)),
+        (
+            "a task whose release took its group",
+            Ok(released.to_owned()),
+        ),
+        (
+            "a cut record of a task being released",
+            Ok("12 (sh) X".to_owned()),
+        ),
+        (
+            "another group's process under the id",
+            record("sh", "S", 41, 1),
+        ),
+    ];
+    for (name, stat) in exits {
+        assert_eq!(exited(stat, "40\n"), Ok(()), "{name}");
+    }
+    for state in ["R", "S", "D", "T", "t", "I"] {
+        let seen = exited(record("sh", state, 40, 1), "40");
+        assert!(
+            matches!(&seen, Err(Stays::Runs(fields)) if fields.starts_with(state)),
+            "{state}: {seen:?}"
+        );
+    }
+    let runs = [
+        (
+            "a main thread that ended while another runs",
+            record("sh", "Z", 40, 2),
+        ),
+        ("a name that holds a state", record("a) Z (b", "S", 40, 1)),
+    ];
+    for (name, stat) in runs {
+        let seen = exited(stat, "40");
+        assert!(matches!(seen, Err(Stays::Runs(_))), "{name}: {seen:?}");
+    }
+    let unread = [
+        ("too many open files", failed(libc::EMFILE)),
+        ("a refused read", failed(libc::EACCES)),
+        ("an empty record", Ok(String::new())),
+        (
+            "a record with no command name",
+            Ok("12 S 1 40 40".to_owned()),
+        ),
+        (
+            "a record cut after its parent",
+            Ok("12 (sh) S 1".to_owned()),
+        ),
+        (
+            "a thread count that is no number",
+            Ok(released
+                .replace(" X 0 -1 -1 ", " Z 1 40 40 ")
+                .replace(" 20 0 0 ", " 20 0 one ")),
+        ),
+    ];
+    for (name, stat) in unread {
+        let seen = exited(stat, "40");
+        assert!(matches!(seen, Err(Stays::Unread(_))), "{name}: {seen:?}");
+    }
+}
+
+/// The read that first shows an exit ends the poll and decides it, and no further read is made: a member
+/// whose record reads `Z`, then `X`, then is gone counts as gone at whichever of the three a poll meets
+/// first. A member that runs at the limit is reported with the read made then.
+#[test]
+fn the_first_read_that_shows_an_exit_ends_the_poll_and_decides_it() {
+    let stat = |state: &str| match state {
+        "" => failed(libc::ENOENT),
+        state => record("sh", state, 40, 1),
+    };
+    let rows: [(&[&str], usize); 6] = [
+        (&["Z", "X", ""], 1),
+        (&["X", ""], 1),
+        (&[""], 1),
+        (&["S", "Z", "X"], 2),
+        (&["S", "X", ""], 2),
+        (&["R", "S", "", "S"], 3),
+    ];
+    for (states, reads) in rows {
+        let mut made = 0;
+        let seen = gone_within(GONE, || {
+            made += 1;
+            exited(stat(states[made - 1]), "40")
+        });
+        assert_eq!((seen, made), (Ok(()), reads), "{states:?}");
+    }
+    let mut made = 0;
+    let seen = gone_within(Duration::ZERO, || {
+        made += 1;
+        exited(stat("S"), "40")
+    });
+    assert!(
+        matches!(&seen, Err(Stays::Runs(fields)) if fields.starts_with("S 1 40 ")),
+        "{seen:?}"
+    );
+    assert_eq!(made, 1, "a limit that has passed leaves one read");
+}
+
+/// The check reports a worker that outlives a signal to its group and passes one that SIGKILL ended: a
+/// worker that ignores SIGTERM still runs 200 ms after SIGTERM reached its group, and has exited once
+/// SIGKILL has.
+#[test]
+fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
+    let scratch = crate::paths::tests::Scratch::new("outlives");
+    let (mut child, worker) = worker_group(&scratch.0, true);
+    let group = pid_of(&child);
+    // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGTERM) }, 0);
+    let seen = gone_within(Duration::from_millis(200), || {
+        left(&group.to_string(), &worker)
+    });
+    assert!(matches!(seen, Err(Stays::Runs(_))), "{seen:?}");
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGKILL) }, 0);
+    child.wait().expect("the leader is reaped");
+    assert_gone(&group.to_string(), &worker, "the worker");
 }

@@ -6,35 +6,17 @@ use std::time::{Duration, Instant};
 use super::{Launch, execute, stop};
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
+use crate::process::tests::{assert_gone, left};
 use crate::process::{GroupStopped, INTERRUPT, Interrupt, install_handlers};
 use crate::tools::weaken_orderings::halt::Halt;
 
-/// `running` holds while `pid` names a live process that is no zombie.
-fn running(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .is_some_and(|state| state != "Z")
-    })
-}
-
-/// `gone` holds once `pid` stops running within 30 seconds, a margin over the moment SIGKILL reaches a
-/// process on a loaded host.
-fn gone(pid: &str) -> bool {
-    let start = Instant::now();
-    while running(pid) && start.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    !running(pid)
-}
-
-/// `assert_gone` asserts that the process `pid`, named `what`, is [`gone`], with its status in the failure.
-fn assert_gone(pid: &str, what: &str) {
-    assert!(
-        gone(pid),
-        "{what} {} stays: {:?}",
-        pid.trim(),
-        std::fs::read_to_string(format!("/proc/{}/status", pid.trim()))
+/// `assert_worker_gone` is [`assert_gone`] for the worker of the [`group`] whose marker directory is
+/// `marker`.
+fn assert_worker_gone(marker: &Path, what: &str) {
+    assert_gone(
+        &read(&marker.join("leader")),
+        &read(&marker.join("worker")),
+        what,
     );
 }
 
@@ -146,8 +128,8 @@ fn an_interrupted_command_leaves_no_process_behind() {
         Some(0),
         "the run ended by its signal's interruption"
     );
-    assert_gone(&pid, "the test's leader");
-    assert_gone(&worker, "the test's worker, which ignores SIGTERM,");
+    assert_gone(&pid, &pid, "the test's leader");
+    assert_gone(&pid, &worker, "the test's worker, which ignores SIGTERM,");
 }
 
 /// A deadline ends the wait with no exit code, the stop ends the worker that ignores SIGTERM, and the
@@ -174,7 +156,7 @@ fn a_deadline_ends_the_whole_process_group() {
     assert!(scratch.0.join("leader").is_file());
     assert_eq!(code, None);
     assert!(seconds < 30.0, "{seconds}");
-    assert_gone(&read(&scratch.0.join("worker")), "the worker");
+    assert_worker_gone(&scratch.0, "the worker");
     assert_eq!(
         loom_result(
             "",
@@ -226,7 +208,7 @@ fn a_second_signal_during_the_grace_still_kills_the_group() {
     );
     assert!(matches!(stopped, GroupStopped::Reaped(_)), "{stopped:?}");
     assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
-    assert_gone(&read(&scratch.0.join("worker")), "the worker");
+    assert_worker_gone(&scratch.0, "the worker");
 }
 
 /// A signal recorded just after the child starts ends the wait at once: the child is stopped and reaped,
@@ -264,7 +246,7 @@ fn a_signal_while_a_child_starts_stops_that_child() {
     );
     assert!(!interrupt.held());
     let pid = started.borrow().expect("the child started").to_string();
-    assert!(!running(&pid), "the child {pid} is gone");
+    assert_eq!(left(&pid, &pid), Ok(()), "the child {pid} is gone");
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a
@@ -406,10 +388,7 @@ fn a_further_signal_ends_the_grace_and_the_one_that_ended_the_wait_keeps_it() {
             assert!(matches!(ran, Err(Halt::Interrupted(_))), "{name}: {ran:?}");
             assert!(least <= took && took < most, "{name}: {took}");
         });
-        assert_gone(
-            &read(&scratch.0.join("worker")),
-            &format!("{name}: the worker"),
-        );
+        assert_worker_gone(&scratch.0, &format!("{name}: the worker"));
         assert!(!interrupt.held(), "{name}");
     }
 }
@@ -448,8 +427,9 @@ fn an_exit_first_seen_after_the_deadline_counts_as_an_exit() {
     let interrupt = Interrupt::new();
     let on_start = |child: &Child| {
         let stat = format!("/proc/{}/stat", child.id());
+        let pid = child.id().to_string();
         let start = Instant::now();
-        while running(&child.id().to_string()) && start.elapsed() < Duration::from_secs(30) {
+        while left(&pid, &pid).is_err() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(
@@ -510,7 +490,7 @@ fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
         took >= Duration::from_millis(4500) && took < Duration::from_secs(15),
         "the 3 s grace ran to its end after the 1.5 s start: {took:?}"
     );
-    assert_gone(&read(&scratch.0.join("worker")), "the worker");
+    assert_worker_gone(&scratch.0, "the worker");
 }
 
 /// A test whose leader ends by its own signal gives the negated signal number as its exit code.
