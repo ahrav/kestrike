@@ -1104,6 +1104,43 @@ fn a_read_only_standard_output_refuses_the_score_s_lines_and_exits_120() {
     assert_eq!(std::fs::read_to_string(&sink).expect("reads"), "");
 }
 
+/// A standard error that is closed when the tool starts takes the run's lines and discards them: the
+/// run goes on, writes its score, prints the score's lines on standard output and keeps its own exit.
+/// The help with standard output closed exits 0.
+#[test]
+fn a_standard_stream_closed_at_the_start_discards_its_lines_and_the_run_keeps_its_exit() {
+    use std::os::unix::process::CommandExt;
+    let closed = |command: &mut std::process::Command, descriptor: i32| {
+        // SAFETY: the hook runs in the forked child before `exec` and calls only `close`, which is
+        // async-signal-safe, on a standard descriptor of that child.
+        unsafe {
+            command.pre_exec(move || {
+                libc::close(descriptor);
+                Ok(())
+            });
+        }
+    };
+    let mut fx = Fixture::new();
+    let args = fx.args(&["p-miss"], &[], None);
+    let env = fx.environment(&[]);
+    let repo = fx.repo.clone();
+    let mut run = fx.command(&args, &env, &repo);
+    run.stdout(std::process::Stdio::piped());
+    closed(&mut run, libc::STDERR_FILENO);
+    let output = run.output().expect("the tool starts");
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.status);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        printed.lines().next(),
+        Some(fx.sentence().as_str()),
+        "{printed}"
+    );
+    assert!(printed.contains("p-miss: missed"), "{printed}");
+    let mut help = fx.command(&["--help".into()], &env, &repo);
+    closed(&mut help, libc::STDOUT_FILENO);
+    assert_eq!(help.status().expect("the tool starts").code(), Some(0));
+}
+
 /// A standard output past the soft file size limit refuses the score's lines with `EFBIG`, which ends
 /// no process: the score stands and the tool exits 120.
 #[test]

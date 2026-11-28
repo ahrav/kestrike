@@ -19,13 +19,17 @@ use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
 
 /// A standard stream written through a duplicate of its descriptor, so a write the descriptor refuses
-/// returns its error, `EBADF` of a stream opened read-only or closed included.
+/// returns its error: `EBADF` of a stream opened read-only, `EFBIG` past the file size limit. A
+/// standard descriptor that is closed when the tool starts is opened on the null device by the Rust
+/// runtime before `run`, so its stream takes each write and discards it. A duplicate that cannot be
+/// made keeps its error, which every write and flush of the stream returns.
 struct Stream(Result<File, i32>);
 
 impl Stream {
     fn of(descriptor: RawFd) -> Self {
         // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer minimum and touches
-        // no memory; a closed `descriptor` gives -1.
+        // no memory; it returns -1 for an integer that names no open descriptor, which the branch
+        // below reads.
         let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3) };
         if copy < 0 {
             return Self(Err(io::Error::last_os_error()

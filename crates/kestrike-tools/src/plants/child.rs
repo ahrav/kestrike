@@ -152,7 +152,7 @@ fn did_not_run(what: &str, error: &io::Error) -> Stopped {
 /// number, with the child's standard output as UTF-8 text, `\r\n` and `\r` read as `\n`.
 /// SIGTERM goes to the child by its process id, which is sound only while `logged` holds the child
 /// unreaped and is its one waiter: no other code of the process waits for any child, and SIGCHLD is
-/// not ignored.
+/// neither ignored nor set with `SA_NOCLDWAIT`.
 ///
 /// # Errors
 ///
