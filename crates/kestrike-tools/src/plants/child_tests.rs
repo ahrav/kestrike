@@ -450,6 +450,65 @@ fn a_descendant_holding_the_question_s_streams_does_not_hold_the_answer() {
     );
 }
 
+/// The command writes a line to its standard output, appends a second line to the log by its name,
+/// and leaves a descendant that holds the standard output it was given. The run rewinds that
+/// description and reads the log through it, so it returns both lines and leaves the description's
+/// offset at the end of what it read: the descendant's later write lands after the second line, where
+/// an offset left as the command had it would put it over that line.
+const SHARED: &str = r#"at=$1
+echo first
+echo more >> "$2.out"
+(
+    exec 4< "$at/release" 3> "$at/done" || exit 1
+    echo ready > "$at/ready" || exit 1
+    read -r go <&4 || exit 1
+    echo late
+    echo done >&3
+) &
+read -r ready < "$at/ready" && [ "$ready" = ready ] || exit 1
+"#;
+
+#[test]
+fn a_logged_command_s_output_is_read_through_the_description_its_descendant_holds() {
+    let scratch = Scratch::new("logged-shared");
+    let turns = Turns::at(&scratch.0);
+    let log = scratch.0.join("command");
+    let argv: Vec<OsString> = [
+        OsString::from("sh"),
+        OsString::from("-c"),
+        OsString::from(SHARED),
+        OsString::from("sh"),
+        scratch.0.clone().into_os_string(),
+        log.clone().into_os_string(),
+    ]
+    .to_vec();
+    let env = host_env();
+    let (sent, answered) = std::sync::mpsc::channel();
+    let answer = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = started(&log, &argv, &env, &scratch.0);
+            let _ = sent.send(logged(&started, &Interrupt::new()));
+        });
+        let answer = answered.recv_timeout(BOUND);
+        if answer.is_err() {
+            turns.stop();
+        }
+        answer
+    });
+    let read = match answer {
+        Ok(Ok(read)) => read,
+        other => panic!("the command's output is returned at its exit: {other:?}"),
+    };
+    assert_eq!(read, (0, String::from("first\nmore\n")));
+    turns.release();
+    assert_eq!(turns.ended(), b"done\n", "the descendant wrote and ended");
+    assert_eq!(
+        std::fs::read_to_string(super::suffixed(&log, ".out")).expect("the log reads"),
+        "first\nmore\nlate\n",
+        "the descendant's write lands at the offset the run's read left"
+    );
+}
+
 /// A logged command with no program creates neither log, so its names stay free for the next.
 #[test]
 fn an_empty_command_creates_no_log() {

@@ -118,6 +118,35 @@ fn a_root_substituted_after_its_status_read_stays() {
     );
 }
 
+/// A link at an ancestor of the root is followed: the status read of the root and the open of its
+/// parent both resolve the path by name, so the removal empties and removes the directory the path
+/// reaches through the link, outside the directory that holds the link, and the link stays.
+#[test]
+fn a_link_at_an_ancestor_of_the_root_sends_the_removal_to_its_target() {
+    let scratch = Scratch::new("remove-ancestor-link");
+    let (work, outside) = (scratch.0.join("work"), scratch.0.join("outside"));
+    fs::create_dir_all(outside.join("target/inner")).expect("made");
+    fs::write(outside.join("target/inner/file"), "outside").expect("written");
+    fs::write(outside.join("beside"), "kept").expect("written");
+    fs::create_dir(&work).expect("made");
+    symlink(&outside, work.join("proof")).expect("linked");
+    remove(&work.join("proof/target"));
+    assert!(
+        !outside.join("target").exists(),
+        "the directory behind the linked ancestor is removed"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("beside")).expect("reads"),
+        "kept"
+    );
+    assert!(
+        fs::symlink_metadata(work.join("proof"))
+            .expect("the link stands")
+            .file_type()
+            .is_symlink()
+    );
+}
+
 /// A directory below the root that is put at its name between that name's status read and its open
 /// has another inode, so the removal leaves it and its entries as they are, and with it the levels
 /// above it; the directory the status named, moved aside, keeps its entry too.
