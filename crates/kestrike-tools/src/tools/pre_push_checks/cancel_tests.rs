@@ -303,18 +303,29 @@ fn only_an_exit_or_a_death_by_signal_ends_a_leader() {
     }
 }
 
-/// `pipe` returns the read and write ends of a new pipe.
 fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-    let mut ends = [0; 2];
-    // SAFETY: `pipe` writes two descriptors into `ends`, which outlives the call.
-    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
-    // SAFETY: each descriptor is open and owned by nothing else.
-    unsafe {
-        use std::os::fd::FromRawFd;
-        (
-            std::os::fd::OwnedFd::from_raw_fd(ends[0]),
-            std::os::fd::OwnedFd::from_raw_fd(ends[1]),
-        )
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    (reader.into(), writer.into())
+}
+
+fn unread(write: &std::os::fd::OwnedFd) -> bool {
+    use std::os::fd::AsRawFd;
+    let start = Instant::now();
+    loop {
+        let mut polled = libc::pollfd {
+            fd: write.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let ready = unsafe { libc::poll(&mut polled, 1, 0) };
+        if ready > 0 && polled.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            return true;
+        }
+        if start.elapsed() >= LIMIT {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -410,6 +421,7 @@ fn a_stream_without_a_reader_fails_the_line_with_120() {
     let _serial = serial();
     let (read, write) = pipe();
     drop(read);
+    assert!(unread(&write), "the pipe has no reader");
     assert_eq!(super::super::said(write.as_fd(), "line\n"), Err(120));
 }
 
@@ -496,10 +508,12 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
         .expect("the mode is restored");
 }
 
-/// The scratch check judges the parent's owner and each link on the way for the user it is given. Read
+/// The scratch check judges the parent's owner and each entry on the way for the user it is given. Read
 /// for the user who made them, a private directory and a link to it in a sticky directory that others
-/// can write both pass. Read for another user, the directory is refused as another user's, and the link
-/// is refused first, by its own path.
+/// can write both pass. Read for another user to whom the maker's id is the unmapped overflow id, the
+/// directory is refused as another user's, the link is refused first, by its own path, and a
+/// directory below is refused for the directory on the way. Read for another user with no unmapped
+/// id, the first directory below the trusted one is refused.
 #[test]
 fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() {
     use std::os::unix::fs::PermissionsExt;
@@ -516,15 +530,22 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         .expect("the mode is set");
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
-    for path in [&private, &link] {
-        assert_eq!(judged(path.as_os_str(), me), Ok(path.clone()));
+    let below = private.join("below");
+    std::fs::create_dir(&below).expect("the directory is made");
+    std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    for path in [&private, &link, &below] {
+        assert_eq!(
+            judged(&scratch.0, path.as_os_str(), me, None),
+            Ok(path.clone())
+        );
     }
     if me == 0 {
         return;
     }
     for (path, exposure) in [(&private, Exposure::Owned), (&link, Exposure::Linked)] {
         assert_eq!(
-            judged(path.as_os_str(), me + 1),
+            judged(&scratch.0, path.as_os_str(), me + 1, Some(me)),
             Err(Unusable::Exposed {
                 parent: path.clone(),
                 at: path.clone(),
@@ -532,4 +553,20 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
             })
         );
     }
+    assert_eq!(
+        judged(&scratch.0, below.as_os_str(), me + 1, Some(me)),
+        Err(Unusable::Exposed {
+            parent: below.clone(),
+            at: private.clone(),
+            exposure: Exposure::Planted
+        })
+    );
+    assert_eq!(
+        judged(&scratch.0, below.as_os_str(), me + 1, None),
+        Err(Unusable::Exposed {
+            parent: below.clone(),
+            at: shared.clone(),
+            exposure: Exposure::Planted
+        })
+    );
 }

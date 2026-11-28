@@ -325,11 +325,23 @@ fn sub_whole(left: &[u8], right: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `nearest_double` is the double nearest the JSON number `token` with a fraction or an exponent, rounded
-/// half to even, with a negative zero for a negative token that rounds to zero. The token's written
-/// exponent, its digits' position and the leading zeros fold into one exponent before the conversion, so a
-/// long run of digits and an exponent that cancel it read as the value they spell.
+/// Rust's float parser reads a written exponent below 655,360 exactly and a larger one as a value of at
+/// least 65,536, which fewer than 64 digits cannot bring into the finite range.
+const SHORT_NUMBER: usize = 64;
+
+/// `nearest_double` is the double nearest the decimal number `token`, rounded half to even, with a negative
+/// zero for a negative token that rounds to zero. The caller has checked the token's syntax: an optional
+/// `-`, ASCII digits with at most one `.` and a digit on at least one side of it, and an optional exponent
+/// after `e` or `E` with an optional sign. A token of at most [`SHORT_NUMBER`] bytes holds too few digits
+/// to cancel an exponent that Rust's float parser cuts short, and that parser reads it. In a longer token
+/// the written exponent, the digits' position and the leading zeros fold into one exponent before the
+/// conversion, so a long run of digits and an exponent that cancel it read as the value they spell.
 pub(crate) fn nearest_double(token: &str) -> f64 {
+    if token.len() <= SHORT_NUMBER {
+        return token
+            .parse()
+            .expect("a checked decimal number parses as an f64");
+    }
     let (negative, rest) = match token.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, token),

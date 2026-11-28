@@ -7,11 +7,16 @@ pub mod args;
 pub mod classes;
 pub mod decimal;
 pub mod environ;
+#[cfg(target_os = "linux")]
+pub mod fis_controller;
 pub mod fixtures;
 #[cfg(target_os = "linux")]
 pub mod gameday;
 pub mod genmc;
 pub mod git;
+#[cfg(target_os = "linux")]
+pub mod hardware_host;
+pub mod hardware_lane;
 pub mod hook;
 #[cfg(target_os = "linux")]
 pub mod host_stop;
