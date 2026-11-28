@@ -16,7 +16,7 @@ fail() {
 
 prepare() {
   local +x source directory top workflow line value at pin='' pins=0 rustup entry rest shown host='' hosts=0
-  local +x installed toolchain found cargo rustc wrapper name log extra cache built
+  local +x installed toolchain found cargo rustc wrapper log extra cache built
   local +x chunks=() fields=() lines=()
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
@@ -178,8 +178,11 @@ prepare() {
     wrapper=/usr/bin/env
   fi
 
-  for name in "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"; do
-    [[ $name == CARGO_BUILD_JOBS ]] || unset "$name"
+  # The loop takes each name from the positional parameters by its number, as the attribute check does,
+  # so the name it unsets is the name bash listed.
+  set -- "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"
+  for ((at = 1; at <= $#; at++)); do
+    [[ ${!at} == CARGO_BUILD_JOBS ]] || unset "${!at}"
   done
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads

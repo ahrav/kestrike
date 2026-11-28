@@ -1539,7 +1539,7 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
 /// other names, where each name is exported and empty, set and not exported, exported with no value or
 /// declared with no value, where `CARGO_BUILD_JOBS`, which the launcher neither clears nor sets, is
 /// readonly or an array, where a working variable of the check inherits the integer attribute, and in
-/// posix mode.
+/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way.
 #[test]
 fn a_writable_variable_passes_the_attribute_check() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
@@ -1631,6 +1631,41 @@ fn a_writable_variable_passes_the_attribute_check() {
         built_with(&tree, &caller, &rustc, WRAPPER);
     }
 
+    // The clearing loop holds no name in a working variable either: with a caller's variable `name` that
+    // is lower case under `localvar_inherit`, or readonly, each of the caller's prefix-class variables is
+    // cleared.
+    let rows = [
+        (
+            "a lower case name inherited",
+            "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\n",
+        ),
+        ("a readonly name", "readonly name\n"),
+    ];
+    for (build, (row, startup)) in (9..).zip(rows) {
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let caller = [
+            ("BASH_ENV", file.as_str()),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+            ("CARGO_BUILD_TARGET", "caller's value"),
+            ("CARGO_TARGET_DIR", "caller's value"),
+            ("CARGO_BUILD_JOBS", "3"),
+        ];
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["x"],
+        );
+        ran(row, &output, build);
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), build),
+            "{row}"
+        );
+        built_with(&tree, &caller, &rustc, WRAPPER);
+    }
+
     let caller = [("POSIXLY_CORRECT", "y"), ("RUSTFLAGS", "caller's value")];
     let output = tree.start(
         &tree.launcher(),
@@ -1639,8 +1674,8 @@ fn a_writable_variable_passes_the_attribute_check() {
         &caller,
         &["x"],
     );
-    ran("posix mode", &output, 9);
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 9));
+    ran("posix mode", &output, 11);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 11));
     built_with(&tree, &caller, &rustc, WRAPPER);
 }
 
