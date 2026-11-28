@@ -2692,11 +2692,13 @@ fn report_grants_no_authority() {
         let mut writer = fixed(host(1), BOOT, 1);
         let mut foreign = fixed(host(2), BOOT, 1);
         let mut reader = Reader::default();
-        // A filled driver part on alternate cycles, beside the empty one.
+        // A filled driver part on alternate cycles, beside the empty one: every part present, the recovery status
+        // before any attempt included.
         let filled = Observed {
             enumeration: Enumeration::Matches,
             alarm: Some(crate::storage::store::Alarm::Clear),
             store: Some(crate::storage::store::Tally::default()),
+            recovery: Some(RecoveryStatus::NO_ATTEMPT),
             captures: Captures {
                 refused: Some(0),
                 abandoned: Some(0),
@@ -2705,7 +2707,6 @@ fn report_grants_no_authority() {
             suffix_due: Some(crate::storage::checkpoint::SuffixDue::default()),
             roll_due: Some(false),
             roll_active: Some(false),
-            ..Observed::UNAVAILABLE
         };
         for cycle in 0..64 {
             let at = cycle * PERIOD.get();
