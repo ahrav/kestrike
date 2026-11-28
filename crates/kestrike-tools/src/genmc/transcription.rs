@@ -1,6 +1,8 @@
 //! The transcription check holds each binding of the GenMC declaration to its production and kernel
-//! sources: each side's operation stands once in its scope with the bound operands and orderings and on
-//! the declared side of its anchors, and each constant of a declared strength is bound. The sources are
+//! sources: each side's callee stands in its scope as often as the site's `among` says, as many of
+//! those calls as its `matching` says carry the bound operands, each count 1 where the site names none,
+//! and the first such call has the bound orderings and stands on the declared side of its anchors;
+//! each constant of a declared strength is bound. The sources are
 //! read as text with comments removed and literals emptied; a call is found by its callee's spelling.
 
 use std::borrow::Cow;

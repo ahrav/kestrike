@@ -220,7 +220,8 @@ fn the_sources_are_read_under_the_given_root() {
 
 /// A callee is found as literal text at each start that no word character, `.` or `$` precedes, with an
 /// optional `::<...>` before its `(`; each offset is the byte offset of that `(`. A rejected start moves
-/// one code point on, so an overlapping occurrence is still found, and a callee of any length is text.
+/// one code point on, so an overlapping occurrence is still found, and a callee of any length is text:
+/// one of a million characters, past the size a pattern compiled from it may take, is found 0 times.
 #[test]
 fn a_callee_is_found_as_literal_text_at_its_boundaries() {
     #[rustfmt::skip]
@@ -235,9 +236,12 @@ fn a_callee_is_found_as_literal_text_at_its_boundaries() {
     for (scope, call, wanted) in rows {
         assert_eq!(calls(scope, call), wanted, "{scope} {call}");
     }
-    assert_eq!(calls("call(a)", &"x".repeat(200_000)), Vec::<usize>::new());
+    assert_eq!(
+        calls("call(a)", &"x".repeat(1_000_000)),
+        Vec::<usize>::new()
+    );
     let scratch = planted();
-    let long = "x".repeat(200_000);
+    let long = "x".repeat(1_000_000);
     let binding = production(
         "long",
         "call",
@@ -617,4 +621,97 @@ fn empty_scope_headers_expand_to_every_nested_block_before_the_count_is_read() {
         assert_eq!(weakened(scope), [wanted], "{scope}");
     }
     assert_eq!(weakened(r#"["fn weakened", ""]"#), Vec::<String>::new());
+}
+
+/// The method rule of each binding kind reads the last segment of the callee, after its last `.` and
+/// then its last `::`: a row holds where the kind takes the method and the binding goes on to its
+/// scope, and fails with the drift `is no <kind>`. `rmw` takes `swap` and every `fetch_` method,
+/// `fetch_update` included, which `cas` takes too.
+#[test]
+fn each_binding_kind_takes_the_methods_its_rule_names() {
+    let scratch = planted();
+    let methods = [
+        "load",
+        "store",
+        "swap",
+        "fetch_add",
+        "fetch_update",
+        "fetch_",
+        "compare_exchange",
+        "compare_exchange_weak",
+        "try_update",
+        "fence",
+        "$fence",
+        "fence_release",
+        "compiler_fence",
+        "Load",
+        "loads",
+    ];
+    let drift = |kind: &str, call: &str| {
+        let site = format!(r#""scope": ["fn weakened"], "call": "{call}""#);
+        drift_of(&scratch.0, &production("k", kind, "[]", "[]", &site), false)
+    };
+    #[rustfmt::skip]
+    let rows: [(&str, &[&str]); 6] = [
+        ("load", &["load"]),
+        ("store", &["store"]),
+        ("rmw", &["swap", "fetch_add", "fetch_update", "fetch_"]),
+        ("cas", &["fetch_update", "compare_exchange", "compare_exchange_weak", "try_update"]),
+        ("fence", &["fence", "$fence", "fence_release"]),
+        ("call", &methods),
+    ];
+    for (kind, taken) in rows {
+        for method in methods {
+            let call = format!("x.{method}");
+            let wanted = if taken.contains(&method) {
+                format!("k: the production {call} appears 0 times in fn weakened")
+            } else {
+                format!("k: the production {call} is no {kind}")
+            };
+            assert_eq!(drift(kind, &call), [wanted], "{kind} {method}");
+        }
+    }
+    #[rustfmt::skip]
+    let rows = [
+        ("a::b.c::load", "k: the production a::b.c::load appears 0 times in fn weakened"),
+        ("load", "k: the production load appears 0 times in fn weakened"),
+        ("x.y::store", "k: the production x.y::store is no load"),
+        ("a.load.b", "k: the production a.load.b is no load"),
+    ];
+    for (call, wanted) in rows {
+        assert_eq!(drift("load", call), [wanted], "{call}");
+    }
+}
+
+/// Where several calls of one callee stand in a scope, the first whose operands are the bound ones gives
+/// the orderings: here the first call has other operands and the second and third have the bound one,
+/// so the binding holds with the second call's ordering and drifts with the first's or the third's.
+#[test]
+fn the_first_call_with_the_bound_operands_gives_the_orderings() {
+    let scratch = planted();
+    fs::write(
+        scratch.0.join("src/m.rs"),
+        "fn mixed() {\n    cell.store(a, Ordering::Relaxed);\n    cell.store(b, Ordering::Release);\n    \
+         cell.store(b, Ordering::SeqCst);\n}\n",
+    )
+    .expect("the source writes");
+    let drift = |orderings: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/m.rs"], "strengths": [], "bindings": [
+                {{"id": "second", "kind": "store", "operands": ["b"], "orderings": {orderings},
+                  "production": {{"file": "src/m.rs", "scope": ["fn mixed"], "call": "cell.store",
+                                  "among": 3, "matching": 2}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    assert_eq!(drift(r#"["Release"]"#), Vec::<String>::new());
+    assert_eq!(
+        drift(r#"["Relaxed"]"#),
+        ["second: the production orderings are ['Release'], bound ['Relaxed']"]
+    );
+    assert_eq!(
+        drift(r#"["SeqCst"]"#),
+        ["second: the production orderings are ['Release'], bound ['SeqCst']"]
+    );
 }

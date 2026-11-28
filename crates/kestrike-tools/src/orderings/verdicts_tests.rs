@@ -344,6 +344,16 @@ fn a_loom_result_follows_the_order_of_its_rules() {
         (result(&ignored, Some(0), true), (Verdict::NoVerdict, "the test is ignored")),
         (result(&absent, Some(0), true), (Verdict::NoVerdict, "the test is absent: no test matched its name")),
         (result("error[E0425]: cannot find value\n", Some(101), true), (Verdict::NoVerdict, "a build failure")),
+        (result(&format!("{absent}{ignored}"), Some(0), true), (Verdict::NoVerdict, "the test is ignored")),
+        (result(&format!("{ignored}{absent}"), Some(0), true), (Verdict::NoVerdict, "the test is ignored")),
+        (result(&format!("{failed}{ignored}"), Some(101), true), (Verdict::NoVerdict, "failed with another text or at another assertion")),
+        (result(&format!("{ignored}{failed}"), Some(101), true), (Verdict::NoVerdict, "failed with another text or at another assertion")),
+        (result(&format!("{ignored}{pass}"), Some(0), true), (Verdict::Survived, "one executed test passed")),
+        (result(&format!("{pass}{failed}"), Some(101), true), (Verdict::NoVerdict, "failed with another text or at another assertion")),
+        (result(&format!("{failed}{pass}"), Some(0), true), (Verdict::Survived, "one executed test passed")),
+        (result(&ignored, Some(101), true), (Verdict::NoVerdict, "the test is ignored")),
+        (result("test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n", Some(0), true),
+         (Verdict::NoVerdict, "the test is absent: no test matched its name")),
     ];
     for (found, (verdict, reason)) in rows {
         assert_eq!(found, (verdict, reason.to_owned()));
@@ -597,7 +607,8 @@ RUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n";
 /// Each row changes the lane's files and gives the verdict, reason and count the rules read from them:
 /// the rebuild line names the package and no checkout, the environment file keeps its lines with `=`
 /// and the last of a repeated name, the identity record is checked for the fields the command reads,
-/// the output and check log read with ill-formed bytes replaced and any line end, the checks stand in
+/// the output and check log read with each ill-formed byte as U+FFFD, which keeps a line from matching
+/// where the byte's removal would let it match, and with any line end, the checks stand in
 /// their order, the kill attempt needs both its failure and its kernel, and an exit written in a digit
 /// that Unicode assigned after 13.0 is no exit code.
 #[test]
@@ -608,6 +619,12 @@ fn a_genmc_verdict_reads_each_lane_file_as_its_rules_read_it() {
     let crlf = format!("{}\u{fffd}\r\n", POSITIVE.replace('\n', "\r\n"));
     let mut crlf = crlf.into_bytes();
     crlf.splice(crlf.len() - 5..crlf.len() - 2, [0xff]);
+    let mut counted_byte = POSITIVE.replace("explored: 3", "explored: 3?").into_bytes();
+    let at = counted_byte
+        .iter()
+        .position(|&byte| byte == b'?')
+        .expect("the mark stands after the count");
+    counted_byte[at] = 0xff;
     let repeated = format!("junk line\nRUSTC=/other\n{ENV}");
     let equals = ENV.replace("RUSTC=/toolchain/bin/rustc", "RUSTC=/toolchain/bin/rustc=x");
     let record = r#"{"upstream": "other", "binary": {"path": "/genmc/build/bin/genmc", "x": 1}, "rustc": {"name": "nightly-2026-07-27", "toolchain": "/toolchain"}}"#;
@@ -653,6 +670,9 @@ not {'CASE': 'join-production', 'RUSTUP_TOOLCHAIN': 'nightly-2026-07-27', 'RUSTC
          survived.clone()),
         ("replaced bytes and CRLF", judge(&positive, kill, &[(txt, &crlf), (log, b"\xfe\r\n    Checking genmc-kernels v0.0.0\r\n")], &[]),
          survived.clone()),
+        ("a replaced byte before the version", judge(&positive, kill, &[(log, b"    Checking genmc-kernels \xffv0.0.0\n")], &[]), unbuilt.clone()),
+        ("a replaced byte after the count", judge(&positive, kill, &[(txt, &counted_byte)], &[]),
+         (Verdict::NoVerdict, "join-production prints 0 execution count lines; join-production prints 0 execution count lines".to_owned(), None)),
         ("lone CR", judge(&positive, kill, &[(txt, POSITIVE.replace('\n', "\r").as_bytes()), (log, b"x\r    Checking genmc-kernels v0.0.0\r")], &[]),
          survived.clone()),
         ("no rebuild before no exit", judge(&Lane { check: false, ..Lane::new(POSITIVE, POSITIVE_GRAPH, "x") }, kill, &[], &[]), unbuilt.clone()),

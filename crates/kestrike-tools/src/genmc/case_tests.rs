@@ -132,12 +132,21 @@ fn a_positive_run_is_judged_by_its_lines_and_its_exit() {
     let errored = format!("{POSITIVE}Error: something\n");
     let zero = POSITIVE.replace("explored: 3", "explored: 0");
     let missing = POSITIVE.replace("No errors were detected.\n", "");
+    let evented = format!("{POSITIVE}(0, 4): ERROR join_kernel.rs:1\n");
+    let incomplete = POSITIVE.replace("*** Verification complete.\n", "");
+    let completed_twice = format!("{POSITIVE}*** Verification complete.\n");
+    let untransformed = POSITIVE.replace("*** Transformation complete.\n", "");
+    let uncounted = POSITIVE.replace("Number of complete executions explored: 3\n", "");
     #[rustfmt::skip]
     let rows: Vec<(Refused, (u8, &str, &str))> = vec![
         (judge(POSITIVE, 130, &[], &positive), (3, "join-production was interrupted (exit 130)", "timeout")),
         (judge(POSITIVE, 143, &[], &positive), (3, "join-production was interrupted (exit 143)", "timeout")),
         (judge(POSITIVE, 0, &["llvm.a"], &pinned),
          (2, "join-production's bitcode calls ['llvm.a'], declared ['llvm.a', 'llvm.b']", "tool failure")),
+        (judge(POSITIVE, 0, &["llvm.a", "llvm.c"], &pinned),
+         (2, "join-production's bitcode calls ['llvm.a', 'llvm.c'], declared ['llvm.a', 'llvm.b']", "tool failure")),
+        (judge(POSITIVE, 0, &["llvm.b", "llvm.a"], &pinned),
+         (2, "join-production's bitcode calls ['llvm.b', 'llvm.a'], declared ['llvm.a', 'llvm.b']", "tool failure")),
         (judge(&aborted, 0, &[], &positive), (2, "join-production aborted: 'Segmentation fault (core dumped)'", "tool failure")),
         (judge(&twice, 0, &[], &positive), (2, "join-production prints 2 compilation lines", "tool failure")),
         (judge(&missing, 0, &[], &positive), (2, "join-production prints 0 No errors lines", "tool failure")),
@@ -147,10 +156,27 @@ fn a_positive_run_is_judged_by_its_lines_and_its_exit() {
         (judge(POSITIVE, 42, &[], &positive), (1, "join-production exited 42, declared positive", "completed")),
         (judge(POSITIVE, 1, &[], &positive), (2, "join-production exited 1, declared positive", "tool failure")),
         (judge(&errored, 0, &[], &positive), (2, "join-production reports an error beside exit 0", "tool failure")),
+        (judge(&evented, 0, &[], &positive), (2, "join-production reports an error beside exit 0", "tool failure")),
+        (judge(&incomplete, 0, &[], &positive), (2, "join-production prints 0 Verification complete lines", "tool failure")),
+        (judge(&completed_twice, 0, &[], &positive), (2, "join-production prints 2 Verification complete lines", "tool failure")),
+        (judge(&untransformed, 0, &[], &positive), (2, "join-production prints 0 transformation lines", "tool failure")),
+        (judge(&uncounted, 0, &[], &positive), (2, "join-production prints 0 execution count lines", "tool failure")),
     ];
     for (found, (code, reason, completion)) in rows {
         assert_eq!(found, (code, reason.to_owned(), completion));
     }
+    assert!(
+        judged(
+            "join-production",
+            &pinned,
+            POSITIVE,
+            0,
+            POSITIVE_GRAPH,
+            &["llvm.a", "llvm.b"]
+        )
+        .is_ok(),
+        "the called intrinsics are the declared ones in sorted order"
+    );
     let accepted = judged(
         "join-production",
         &positive,
@@ -192,6 +218,12 @@ fn a_violation_needs_its_one_event_at_a_declared_check_and_its_own_graph() {
     let other_events = graph.replace("}\n", "\t\"(1, 2)\" [label=<W x>]\n}\n");
     let other_error = graph.replace("(0, 4)", "(0, 5)");
     let freed_line = line_of(FREED);
+    let unsafe_line = |count: usize| {
+        text.replace(
+            "Error: Safety violation!\n",
+            &"Error: Safety violation!\n".repeat(count),
+        )
+    };
     #[rustfmt::skip]
     let rows: Vec<(Refused, Refused)> = vec![
         (judge(&text, 0, &graph), (1, "join-relaxeddepart exited 0, declared a violation".into(), "completed")),
@@ -206,6 +238,17 @@ fn a_violation_needs_its_one_event_at_a_declared_check_and_its_own_graph() {
          (2, format!("join-relaxeddepart's graph marks errors [('0', '5', 'join_kernel.rs', '{line}')], \
 the run reported ('0', '4') at join_kernel.rs:{line}"), "tool failure")),
         (judge(&text, 42, ""), (2, "join-relaxeddepart left no error graph".into(), "tool failure")),
+        (judge(&unsafe_line(0), 42, &graph), (2, "join-relaxeddepart prints 0 Safety violation lines".into(), "tool failure")),
+        (judge(&unsafe_line(2), 42, &graph), (2, "join-relaxeddepart prints 2 Safety violation lines".into(), "tool failure")),
+        (judge(&text.replace("*** Verification unsuccesful.\n", ""), 42, &graph),
+         (2, "join-relaxeddepart prints 0 Verification unsuccesful lines".into(), "tool failure")),
+        (judge(&format!("{text}*** Verification complete.\n"), 42, &graph),
+         (2, "join-relaxeddepart prints 1 Verification complete lines beside a violation".into(), "tool failure")),
+        (judge(&format!("{text}No errors were detected.\nNo errors were detected.\n"), 42, &graph),
+         (2, "join-relaxeddepart prints 2 No errors lines beside a violation".into(), "tool failure")),
+        (judge(&text.replace(&format!("\t(0, 4): ERROR join_kernel.rs:{line}\n"), ""), 42, &graph),
+         (2, "join-relaxeddepart reports 0 ERROR events".into(), "tool failure")),
+        (judge(&text, 124, &graph), (3, "join-relaxeddepart was interrupted (exit 124)".into(), "timeout")),
     ];
     for (found, (code, reason, completion)) in rows {
         assert_eq!(found, (code, reason, completion));
@@ -494,6 +537,8 @@ fn a_case_is_judged_by_the_lines_its_rules_read() {
          (1, format!("join-relaxeddepart failed at other_kernel.rs:{line}, declared join_kernel.rs:{line}"), "completed")),
         (refusal(judged("join-production", &surrogate, POSITIVE, 0, POSITIVE_GRAPH, &[])),
          (2, "join-production's bitcode calls [], declared ['\\ud800']".into(), "tool failure")),
+        (refusal(judged("join-production", &surrogate, POSITIVE, 0, POSITIVE_GRAPH, &["\\ud800"])),
+         (2, "join-production's bitcode calls ['\\\\ud800'], declared ['\\ud800']".into(), "tool failure")),
     ];
     for (found, wanted) in refused {
         assert_eq!(found, wanted);
@@ -740,4 +785,29 @@ fn a_list_failure_with_an_unassigned_code_point_is_searched_as_the_library_write
     let text = Value::String("\u{378}".into());
     let plain = "fn f() {\n    check!(a, c\"\u{378}\");\n}\n";
     assert_eq!(line(plain, &text).ok(), Some(2));
+}
+
+/// A message that is a lone surrogate stands in no kernel text, the kernel that spells the six ASCII
+/// characters `\ud800` included; the message of those six characters stands in that kernel.
+#[test]
+fn a_surrogate_message_is_not_the_ascii_spelling_of_its_escape() {
+    let scratch = Scratch::new("check-line-surrogate");
+    let package = scratch.0.join("verification/genmc/packages/kernels/src");
+    fs::create_dir_all(&package).expect("the package is made");
+    fs::write(
+        scratch.0.join("verification/genmc/expected.json"),
+        r#"{"package": "verification/genmc/packages/kernels"}"#,
+    )
+    .expect("the declaration writes");
+    fs::write(
+        package.join("k.rs"),
+        "fn f() {\n    check!(a, c\"\\ud800\");\n}\n",
+    )
+    .expect("the kernel writes");
+    let file = parse(r#"{"file": "src/k.rs"}"#).expect("JSON");
+    let surrogate = Value::String(Text::from_code_points([0xd800]).expect("a code point"));
+    let found = check_line(&scratch.0, &file, &surrogate);
+    assert!(matches!(found, Err(Error::Refusal(_))), "{found:?}");
+    let spelled = Value::String("\\ud800".into());
+    assert_eq!(check_line(&scratch.0, &file, &spelled).ok(), Some(2));
 }
