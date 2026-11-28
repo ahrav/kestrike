@@ -9,8 +9,6 @@
 //! part or all of the event's line. A failed write leaves the ordinal recorded. The start's mark is the one step that makes `effect_window`. The abandon mark
 //! holds the text `abandoned`.
 
-use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -19,11 +17,10 @@ use std::time::Duration;
 use super::failure::{Failure, SystemError, observer_failure};
 use super::section::Section;
 use super::whole::{episode_file, write_file};
-use crate::hardware_host::{Clocks, EventError, Observer};
+use crate::hardware_host::{Clocks, EventError, Observer, ObserverError, past};
 use crate::host_stop::{Files, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths;
-use crate::python;
 use crate::text::Text;
 
 /// The role under which the controller appends to the observer log.
@@ -207,7 +204,7 @@ pub fn event(
     profile: &Text,
     role: &Text,
 ) -> Result<Option<Object>, Failure> {
-    let refused = |error: EventError| Failure::Unreadable(Text::from(error.to_string()));
+    let refused = |error: EventError| observer_failure(ObserverError::Event(error), observer);
     record.read()?;
     let events = observer
         .events(clocks, record)
@@ -222,7 +219,7 @@ pub fn event(
         let Some(ordinal) = event.get("ordinal") else {
             return Err(refused(EventError::Missing("ordinal")));
         };
-        if !past(ordinal, after).map_err(refused)? {
+        if !past(ordinal, after).map_err(|error| observer_failure(error, observer))? {
             continue;
         }
         let ours = |key: &str, want: &Text| matches!(event.get(key), Some(Value::String(found)) if found == want);
@@ -231,75 +228,4 @@ pub fn event(
         }
     }
     Ok(None)
-}
-
-/// A number of the log: an integer, borrowed, a boolean as 0 or 1, or a float.
-enum Number<'a> {
-    Whole(Cow<'a, Integer>),
-    Float(f64),
-}
-
-fn number(value: &Value) -> Option<Number<'_>> {
-    match value {
-        Value::Integer(whole) => Some(Number::Whole(Cow::Borrowed(whole))),
-        Value::Bool(flag) => Some(Number::Whole(Cow::Owned(Integer::from(u64::from(*flag))))),
-        Value::Float(float) => Some(Number::Float(*float)),
-        _ => None,
-    }
-}
-
-/// Whether `ordinal` is greater than `after`: two strings by code point, two numbers by exact value.
-fn past(ordinal: &Value, after: &Value) -> Result<bool, EventError> {
-    if let (Value::String(ordinal), Value::String(after)) = (ordinal, after) {
-        return Ok(ordinal > after);
-    }
-    let (Some(left), Some(right)) = (number(ordinal), number(after)) else {
-        return Err(EventError::Unordered {
-            ordinal: kind(ordinal),
-            frontier: kind(after),
-        });
-    };
-    Ok(match (left, right) {
-        (Number::Whole(ordinal), Number::Whole(after)) => ordinal > after,
-        (Number::Float(ordinal), Number::Float(after)) => ordinal > after,
-        (Number::Float(ordinal), Number::Whole(after)) => {
-            against(ordinal, &after) == Some(Ordering::Greater)
-        }
-        (Number::Whole(ordinal), Number::Float(after)) => {
-            against(after, &ordinal) == Some(Ordering::Less)
-        }
-    })
-}
-
-/// The JSON type of `value`, as a refusal names it.
-fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Object(_) => "object",
-        Value::Array(_) => "array",
-        Value::String(_) => "string",
-        Value::Integer(_) => "integer",
-        Value::Float(_) => "float",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
-    }
-}
-
-/// The order of `float` beside `whole` by exact value, or none for a NaN.
-fn against(float: f64, whole: &Integer) -> Option<Ordering> {
-    if float.is_nan() {
-        return None;
-    }
-    if float.is_infinite() {
-        return Some(if float > 0.0 {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        });
-    }
-    let truncated = python::int(&Value::Float(float)).ok()?;
-    Some(
-        truncated
-            .cmp(whole)
-            .then(float.partial_cmp(&float.trunc())?),
-    )
 }

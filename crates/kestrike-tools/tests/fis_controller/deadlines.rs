@@ -634,3 +634,35 @@ fn a_cut_call_takes_its_teardown_before_the_retry() {
         );
     }
 }
+
+/// A call's limit is the time left rounded up to a whole nanosecond: on a clock at 100 s a cut at
+/// 100.2 s hands the seam 200000001 ns. A reply of 200000001 ns is credited; one of 200000002 ns is
+/// cut and gives no reply.
+#[test]
+fn a_call_s_limit_is_rounded_up_to_a_whole_nanosecond() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for (takes, credited) in [(200_000_001, true), (200_000_002, false)] {
+        let mut plane = Plane::new(
+            Clock::at(100.0),
+            vec![Reply::to(
+                GET,
+                Some(Value::Bool(true)),
+                Duration::from_nanos(takes),
+            )],
+        );
+        let got = call(
+            &mut plane,
+            &rules(2.0, 60.0, None),
+            &mut record,
+            &words(),
+            Some(100.2),
+        );
+        assert_eq!(
+            plane.calls.log[0].limit,
+            Duration::from_nanos(200_000_001),
+            "{takes}"
+        );
+        assert_eq!(got, Ok(credited.then_some(Value::Bool(true))), "{takes}");
+    }
+}
