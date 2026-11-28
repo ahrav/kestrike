@@ -13,7 +13,7 @@ use crate::failover::report::{
     Withdrawal,
 };
 use crate::failover::retire::Target;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, layout};
 use crate::failover::standbys::tests::{report_of, roomy};
 use crate::failover::standbys::{Attach, Census, Closed, Need, Population};
 use crate::failover::takeover::tests::{c_host, c_pair};
@@ -30,10 +30,10 @@ use crate::failover::zone_loop::observe::{
 use crate::failover::zone_loop::plan::{Context, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, plan};
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Exposure, ShardState, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Exposure, Holds, ShardState, VerdictCounts, ZoneStatus,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
-use crate::storage::store::sim::{Arm, AsReconciler, MemLog};
+use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::{OWNER, record};
 
@@ -2742,6 +2742,36 @@ fn the_zone_host_hold_needs_more_bad_hosts_than_the_largest_partition_holds() {
     assert_eq!(scene(4, DirectoryState::Draining), (true, 4));
 }
 
+/// With hosts 12, 13, 14, 15 and 17 draining, eleven hosts active and a largest partition of three: three active
+/// unknown hosts and one draining unknown host set the hold, because the partition test counts the draining host;
+/// five draining unknown hosts with every active host live leave it off, because the fraction counts active hosts.
+#[test]
+fn the_zone_host_hold_counts_draining_hosts_in_its_partition_test_and_active_hosts_in_its_fraction()
+{
+    let held = |draining_bad: &[u64], active_bad: usize| {
+        let mut scene = hold_scene(active_bad);
+        for n in [12, 13, 14, 15, 17] {
+            let entry = scene.listing.hosts.iter_mut().find(|e| e.host.get() == n);
+            entry.unwrap().state = DirectoryState::Draining;
+        }
+        for &n in draining_bad {
+            scene.verdicts.insert(n, HostEvidence::Unknown);
+        }
+        let observation = scene.observation();
+        let zone = observation.zone.as_ref().unwrap();
+        assert_eq!(zone.directory.largest_partition(), 3);
+        let active = (zone.hosts.iter())
+            .filter(|view| view.entry.state == DirectoryState::Active)
+            .count();
+        assert_eq!(active, 11);
+        let counts = VerdictCounts::of(&zone.hosts);
+        (scene.plan().holds.zone_host, counts.unknown)
+    };
+    assert_eq!(held(&[], 3), (false, 3));
+    assert_eq!(held(&[12], 3), (true, 4));
+    assert_eq!(held(&[12, 13, 14, 15, 17], 0), (false, 5));
+}
+
 #[test]
 fn a_slot_or_volume_that_admits_no_reservation_reads_closed() {
     let full = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
@@ -3538,6 +3568,44 @@ fn the_exposure_clock_follows_the_survey_and_the_directory() {
     assert_eq!(exposure(&fixture, 1, START + 100 * S), Some(0));
 }
 
+/// A survey at +10 s that reads the shard `Protected` closes its clock, so the survey at +20 s after the standby
+/// retires reads `Some(0)`; a call of `observe` alone at +10 s that reads the standby live leaves the clock open, and
+/// the survey at +20 s reads the age from the clock's first survey.
+#[test]
+fn only_a_survey_closes_an_open_exposure_clock() {
+    for sampled in [true, false] {
+        let mut fixture = roomy_fixture(4, 1);
+        warm(&mut fixture, 1);
+        let standby = host(3);
+        designate_attached(&fixture, 1, standby);
+        if sampled {
+            let protected = surveyed(&mut fixture, START + 10 * S).status;
+            assert_eq!(protected.shards[0].state, ShardState::Protected);
+            assert_eq!(protected.shards[0].exposure_us, None);
+        } else {
+            for number in 1..=fixture.hosts {
+                fixture.publish(number, &[]);
+            }
+            let observation = fixture.observe(START + 10 * S);
+            let hosts = &observation.zone.as_ref().unwrap().hosts;
+            let named = hosts.iter().find(|view| view.entry.host == standby);
+            assert_eq!(named.unwrap().verdict, HostEvidence::Live);
+        }
+        let mut retired = fixture.listing.clone().unwrap();
+        retired.version = 2;
+        let entry = retired.hosts.iter_mut().find(|entry| entry.host == standby);
+        entry.unwrap().state = DirectoryState::Retired;
+        fixture.listing = Some(retired);
+        let exposed = surveyed(&mut fixture, START + 20 * S).status;
+        let age = if sampled { 0 } else { 20 * S };
+        assert_eq!(
+            exposed.shards[0].exposure_us,
+            Some(age),
+            "sampled by a survey: {sampled}"
+        );
+    }
+}
+
 /// Warm-up needs one complete observation of each source: while any one source stays incomplete past the settle
 /// time the plan stays empty, and the first tick that completes it ends warm-up.
 #[test]
@@ -3744,6 +3812,129 @@ fn a_cap_below_the_shard_count_is_reported_and_a_slotless_shard_reads_census_ful
         store: true,
     };
     assert_eq!(held.complete, complete);
+}
+
+/// A shard at `E = 0` whose active volume reads impaired reads `VolumeImpaired` and opens a clock; once the volume
+/// reads available the shard reads `Initial` and its clock is removed, so the next survey that leaves it unread
+/// reports no exposure.
+#[test]
+fn an_initial_read_removes_the_clock_its_impaired_volume_opened() {
+    let mut fixture = roomy_fixture(4, 1);
+    let owner = host(1);
+    let created = ShardRecord {
+        shard: shard(2),
+        active: volume(2),
+        owner,
+        spare: None,
+        ..record()
+    };
+    let provisioner = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
+    Reconciler::new(provisioner.unwrap())
+        .create_shard(created)
+        .unwrap();
+    let open = Client::open(AsReconciler(fixture.store.clone()), MemLog::default());
+    let mut reconciler = Reconciler::new(open.unwrap());
+    reconciler.provision(volume(2), layout()).unwrap();
+    reconciler.record_attach(volume(2), owner, ERA).unwrap();
+    let impaired = VolumeCondition {
+        state: ListedVolumeState::InUse,
+        status: VolumeStatus::Impaired,
+    };
+    fixture.world.volume(volume(2), impaired);
+    fixture.world.attach(volume(2), instance(1));
+    let mut listing = fixture.listing.clone().unwrap();
+    listing.shards.push(shard_entry(2));
+    fixture.listing = Some(listing);
+    let row = |status: &ZoneStatus| {
+        let row = status.shards[1];
+        (row.state, row.exposure_us, row.overdue)
+    };
+    let first = surveyed(&mut fixture, START).status;
+    assert_eq!(row(&first), (ShardState::VolumeImpaired, Some(0), false));
+    let impaired = surveyed(&mut fixture, START + 10 * S).status;
+    assert_eq!(
+        row(&impaired),
+        (ShardState::VolumeImpaired, Some(10 * S), false)
+    );
+    fixture.world.volume(volume(2), super::observe::in_use());
+    let initial = surveyed(&mut fixture, START + 20 * S).status;
+    assert_eq!(row(&initial), (ShardState::Initial, None, false));
+    fixture.store.schedule(Arm::Unavailable);
+    let failed = surveyed(&mut fixture, START + 30 * S).status;
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    assert_eq!(row(&failed), (unread, None, false));
+}
+
+/// When the store answers the census read and fails the read of a shard that holds a census slot, the shard's row
+/// reads `Unobserved` with `StoreUnavailable` and no target, the status keeps the census length and an in-flight
+/// count that includes the unread shard's slot, and the store flag is clear.
+#[test]
+fn a_shard_read_failure_beside_a_read_census_keeps_the_census_and_its_in_flight_slot() {
+    let mut fixture = roomy_fixture(4, 2);
+    let client = Client::open(AsReconciler(fixture.store.clone()), MemLog::default()).unwrap();
+    let slot = Reconciler::new(client)
+        .reserve(
+            &StandbyGate::qualified(),
+            &Population { cap: 2 },
+            fixture.zone.bounds.bounds(),
+            ZONE,
+            shard(1),
+            &roomy(host(3)),
+            |_| None,
+            |_| false,
+        )
+        .unwrap();
+    warm(&mut fixture, 2);
+    let read = surveyed(&mut fixture, START + 20 * S).status;
+    assert_eq!(read.shards[0].target, Some(slot.target()));
+    assert_eq!((read.census, read.inflight), (Some(1), Some(1)));
+    fixture.store.schedule(Arm::Pass);
+    fixture.store.schedule(Arm::Unavailable);
+    let survey = surveyed(&mut fixture, START + 30 * S);
+    let zone = survey.observation.zone.as_ref().unwrap();
+    assert!(zone.census.is_ok() && zone.shards[0].records.is_err());
+    let status = &survey.status;
+    let row = status.shards[0];
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    assert_eq!(
+        (row.state, row.blocker, row.target),
+        (unread, Some(Blocker::StoreUnavailable), None)
+    );
+    assert_eq!((status.census, status.inflight), (Some(1), Some(1)));
+    assert!(!status.complete.store);
+}
+
+/// With four in-flight units and six shards needing standbys, the first plan after warm-up reserves four; the other
+/// two read `Enrolling` in phase `Unreserved` with no blocker while every hold is false and the status's in-flight
+/// count, taken before the plan, reads zero.
+#[test]
+fn a_start_the_tick_paces_reads_enrolling_with_no_reason_in_the_status() {
+    let mut fixture = roomy_fixture(8, 6);
+    let (survey, _) = warmed(&mut fixture);
+    let status = &survey.status;
+    let reserved: BTreeSet<u32> = reserves(&survey.plan).iter().map(|&(n, _)| n).collect();
+    let rows: Vec<_> = (status.shards.iter())
+        .map(|row| (row.shard.get(), row.state, row.blocker))
+        .collect();
+    assert_eq!(reserved.len(), 4, "{rows:?}");
+    assert_eq!(status.holds, Holds::default());
+    assert_eq!((status.census, status.inflight), (Some(0), Some(0)));
+    for (number, state, blocker) in rows {
+        if reserved.contains(&number) {
+            continue;
+        }
+        let unreserved = matches!(
+            state,
+            ShardState::Enrolling {
+                phase: EnrollPhase::Unreserved,
+                ..
+            }
+        );
+        assert!(
+            unreserved && blocker.is_none(),
+            "{number}: {state:?} {blocker:?}"
+        );
+    }
 }
 
 #[test]

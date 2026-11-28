@@ -26,14 +26,22 @@
 //!   phase `Unreserved` whose reservation the plan withholds for a refused fresh need (FRESH-FIRST in `plan`)
 //!   carries `CensusFull`, ahead of the host-side blocker. So does one whose entry the tick releases and whose start
 //!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
-//!   start credit. When a hold, warm-up or
-//!   a limit otherwise withholds an `Enrolling` shard's step, the plan's holds and in-flight count report the reason.
-//! - EXPOSURE: [`Exposure`] counts, per shard, from the first tick that observed it without a live named standby to
-//!   the tick that observes one. A shard read `Initial` closes its clock. A tick that leaves the shard `Unobserved`
-//!   preserves the clock's state: an open clock keeps counting and can cross the target. Strictly past
-//!   `standby_target_us` the shard reads overdue. A shard that leaves the directory drops its clock. The clocks live
-//!   in process memory: each loop starts with an empty set of clocks and reports the caller's elapsed time at its
-//!   first survey.
+//!   start credit. When a hold or warm-up withholds an `Enrolling` shard's step, the plan's holds report it. When
+//!   the tick's own admission otherwise withholds the step, at `enroll_inflight_max` counting the reservations the
+//!   tick admitted before it or at `attach_starts_per_window` in the start window, the shard reads `Enrolling` with
+//!   no blocker for that limit, and no status field names the limit: [`ZoneStatus::inflight`] counts the units in
+//!   flight before the plan.
+//! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
+//!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
+//!   shard's clock when it reads the shard without a live named standby and closes it when it reads the shard with
+//!   one. A survey that reads the shard `Initial` removes its clock and opens none; a shard at `E = 0` that an
+//!   earlier rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other shard
+//!   does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open clock keeps counting and
+//!   can cross the target. Strictly past `standby_target_us` the shard reads overdue. Each admission of a directory,
+//!   by a survey or by a call of [`ZoneLoop::observe`](crate::failover::zone_loop::ZoneLoop::observe) alone, drops
+//!   the clock of every shard the directory leaves out and changes no other clock, so a live named standby that
+//!   `observe` alone reads closes no clock. The clocks live in process memory: each loop starts with an empty set of
+//!   clocks, and [`ZoneStatus::started_us`] holds the caller's elapsed time at the loop's first survey.
 
 use std::collections::BTreeMap;
 
@@ -272,14 +280,16 @@ pub struct Holds {
     /// answered every read of (`Observation::answered`), where a shard's record, a lookup or a receipt reread that
     /// does not decode counts as answered and a census that does not decode does not.
     pub warm_up: bool,
-    /// More hosts read lost or unknown than both the largest partition holds and the configured fraction of active
-    /// hosts.
+    /// The lost or unknown hosts the directory has not retired, draining hosts included, outnumber the hosts of its
+    /// largest placement partition (`Directory::largest_partition`, which leaves retired hosts out), and the lost or
+    /// unknown active hosts exceed the configured fraction `host_hold` of the active hosts.
     pub zone_host: bool,
     pub operator: bool,
 }
 
-/// `VerdictCounts` counts the zone's directory hosts by verdict for the tick. Retired hosts count as lost; the zone
-/// host hold considers only hosts satisfying `host.entry.state != DirectoryState::Retired`.
+/// `VerdictCounts` counts every host of the zone's directory by its verdict for the tick, retired hosts as lost. The
+/// totals merge the two cohorts [`Holds::zone_host`] reads: its partition test counts the lost or unknown hosts the
+/// directory has not retired, and its fraction counts the lost or unknown active hosts against the active hosts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VerdictCounts {
     pub live: usize,
@@ -331,6 +341,10 @@ pub struct ZoneStatus {
     pub cap: usize,
     /// The configured cap is below the shard count of the last directory this loop admitted.
     pub cap_below: Option<CapBelowShards>,
+    /// The enrollments in flight before this tick's plan admits a start: one for each directory-listed shard whose
+    /// census slot holds an in-flight unit, as `Zone::holds_slot` judges it for a shard whose records the survey read
+    /// and as a slot whose host does not read lost for a shard it left unread or found without a record. The count
+    /// leaves out the reservations this tick's plan admits. `None` when the tick read no directory or no census.
     pub inflight: Option<usize>,
     /// If the directory read fails or is refused, `operator` retains the last admitted directory's hold and
     /// `zone_host` is false.

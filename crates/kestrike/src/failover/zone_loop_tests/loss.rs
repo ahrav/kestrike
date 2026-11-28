@@ -155,6 +155,14 @@ fn a_loss_beside_an_unread_shard_s_impaired_volume_holds() {
             Some(Blocker::StoreUnavailable),
         );
         assert_eq!(state(&survey, 1), unobserved);
+        let status = &survey.status;
+        let row = status.shards[0];
+        assert_eq!(
+            (row.state, row.blocker, row.target),
+            (unobserved.0, unobserved.1, None)
+        );
+        assert_eq!((status.census, status.inflight), (Some(0), Some(0)));
+        assert!(!status.complete.store);
         assert_eq!(state(&survey, 2), expected, "{neighbor:?}");
         assert_eq!(judgement(&survey, 2).streak, 0);
         let breach = provisions_beside_impairment(&survey, &fixture.world, &fixture.store);
