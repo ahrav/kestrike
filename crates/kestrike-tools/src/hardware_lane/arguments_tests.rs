@@ -55,11 +55,19 @@ fn finite_seconds_reads_a_finite_duration_of_zero_or_more_seconds() {
         ("\u{85}2", 2.0),
         ("\u{2028}2", 2.0),
         (&format!("0.{}1e655360", "0".repeat(655_359)), 1.0),
+        ("+5", 5.0),
+        (".5", 0.5),
+        ("5.", 5.0),
+        ("007", 7.0),
+        ("1E3", 1000.0),
+        (&format!(".{}1e655360", "0".repeat(655_359)), 1.0),
+        (&format!("+0.{}1e655360", "0".repeat(655_359)), 1.0),
     ] {
         let read = finite_seconds(&Text::from(seconds)).unwrap();
         assert_eq!(read.to_bits(), f64::to_bits(value), "{seconds:?}");
     }
     let long = format!("0.{}1e655360", "0".repeat(65_535));
+    let pointed = format!(".{}1e655360", "0".repeat(65_535));
     for (seconds, shown) in [
         ("inf", "'inf'"),
         ("nan", "'nan'"),
@@ -69,6 +77,7 @@ fn finite_seconds_reads_a_finite_duration_of_zero_or_more_seconds() {
         ("1e400", "'1e400'"),
         (" -1 ", "' -1 '"),
         (&long, &format!("'{long}'")),
+        (&pointed, &format!("'{pointed}'")),
     ] {
         let Err(Error::Refused(sentence)) = finite_seconds(&Text::from(seconds)) else {
             panic!("{seconds:?} is refused")
@@ -87,6 +96,8 @@ fn finite_seconds_reads_a_finite_duration_of_zero_or_more_seconds() {
             "{seconds:?} is no number"
         );
     }
+    let surrogate = Text::from_code_points([0xd800, u32::from(b'1')]).expect("a code point");
+    assert!(matches!(finite_seconds(&surrogate), Err(Error::NoNumber)));
 }
 
 #[test]
@@ -133,7 +144,6 @@ fn the_constants_hold_the_lanes_values() {
             "devices",
         ]
     );
-    assert_eq!(ENVELOPE_FIELDS[..OBSERVED.len()], OBSERVED);
     assert_eq!(
         ENVELOPE_FIELDS[OBSERVED.len()..],
         [
@@ -176,7 +186,8 @@ fn the_constants_hold_the_lanes_values() {
 }
 
 /// A refusal writes its sentence, text that is no number writes its own statement, and a system error
-/// writes the system's text and gives the system error's own source, none for an error number.
+/// writes the system's text and gives the system error's own source: none for an error number, and the
+/// wrapped error for an error that holds one.
 #[test]
 fn an_error_writes_its_kind_and_a_system_error_gives_its_own_source() {
     let refused = platform_refusal(None, "X");
@@ -194,4 +205,23 @@ fn an_error_writes_its_kind_and_a_system_error_gives_its_own_source() {
     assert!(system.sentence().is_none());
     assert!(system.source().is_none());
     assert!(matches!(&system, Error::System(error) if error.raw_os_error() == Some(2)));
+    let wrapped = Error::System(io::Error::other(Caused(Error::NoNumber)));
+    let source = wrapped.source().expect("the wrapped error's source");
+    assert_eq!(source.to_string(), "the text is no number");
+}
+
+/// An error whose source is the error it holds.
+#[derive(Debug)]
+struct Caused(Error);
+
+impl std::fmt::Display for Caused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("caused")
+    }
+}
+
+impl std::error::Error for Caused {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }

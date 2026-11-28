@@ -7,6 +7,7 @@
 //! order, which visits the platform rows, then the profiles, in document order. Inside a profile the
 //! profile's own checks run before each role and each of its cases; one of them reads the roles in order
 //! up to the first that holds `kill`, so a later role's shape can refuse the profile first.
+//! `check_profile` checks the client indices' uniqueness after `check_role` has passed every role.
 //!
 //! The check reads a decoded value by Python's rules: `==` compares integers, floats and booleans by their
 //! numeric values, exactly where an integer meets a float, and a boolean counts as an integer in rules

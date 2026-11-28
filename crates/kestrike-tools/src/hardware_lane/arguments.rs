@@ -41,13 +41,10 @@ pub fn finite_seconds(seconds: &Text) -> Result<f64, Error> {
     let number = seconds
         .to_str()
         .map(|text| text.trim_matches(|code: char| int_space(u32::from(code))))
-        .filter(|number| !number.is_empty())
         .ok_or(Error::NoNumber)?;
     let mut value = number.parse::<f64>().map_err(|_| Error::NoNumber)?;
-    let unsigned = number.strip_prefix('+').unwrap_or(number);
-    let digits = unsigned.strip_prefix('-').unwrap_or(unsigned);
-    if digits.starts_with(|code: char| code.is_ascii_digit() || code == '.') {
-        value = nearest_double(unsigned);
+    if number.bytes().any(|byte| byte.is_ascii_digit()) {
+        value = nearest_double(number.strip_prefix('+').unwrap_or(number));
     }
     if !value.is_finite() || value < 0.0 {
         return Err(Error::Refused(text!(

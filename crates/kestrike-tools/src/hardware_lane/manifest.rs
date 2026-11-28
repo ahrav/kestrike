@@ -1,6 +1,8 @@
 //! The check of a hardware manifest and its reader.
 
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::constants::{
@@ -13,20 +15,27 @@ use super::shape::{
     items, keys, limit, members, object, within,
 };
 use crate::json::{self, Object, Value};
+use crate::paths;
 use crate::python::{repr, str_of, truthy};
 use crate::text::{Text, text};
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// `read_manifest` reads the file at `path` once, decodes it as JSON, checks the whole document with
-/// [`check_manifest`] and returns its platform rows in document order.
+/// [`check_manifest`] and returns its platform rows in document order. It opens `path` as a pure POSIX path,
+/// with empty and `.` components dropped and an empty path read as `.`, so `profiles.json/` names the file
+/// `profiles.json`. The caller must supply a trusted manifest that fits in memory: the read takes the whole
+/// file.
 ///
 /// # Errors
 ///
 /// [`Error::System`] with the read's error, and [`Error::Refused`] after `malformed hardware manifest: ` for
-/// bytes that are no UTF-8 JSON document and for a failed check.
+/// invalid UTF-8 or malformed JSON, for a document the JSON reader refuses at its limits (nesting past
+/// [`json::MAX_DEPTH`] levels, an integer of more than [`json::MAX_INTEGER_DIGITS`] digits), and for a
+/// failed check.
 pub fn read_manifest(path: &Path) -> Result<Object, Error> {
-    let bytes = fs::read(path).map_err(Error::System)?;
+    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
+    let bytes = fs::read(spelled).map_err(Error::System)?;
     let document = decode(&bytes)?;
     check_manifest(&document)?;
     match document {
@@ -91,6 +100,7 @@ fn texts(names: &[&str]) -> Vec<Text> {
 }
 
 /// `check_manifest` makes the 35 checks of a hardware manifest in order and returns its platform rows.
+/// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -178,18 +188,15 @@ fn check_platform(name: &Text, row: &Value) -> Result<(), Error> {
     })?;
     let no_envelope = Object::new();
     let envelope = match row.get("envelope") {
-        None => Some(&no_envelope),
+        None => &no_envelope,
         Some(Value::Object(envelope))
             if envelope
                 .iter()
                 .all(|(key, _)| ENVELOPE_FIELDS.iter().any(|field| key == field)) =>
         {
-            Some(envelope)
+            envelope
         }
-        Some(_) => None,
-    };
-    let Some(envelope) = envelope else {
-        return Err(Error::malformed(&text!("platform ", name, " envelope")));
+        Some(_) => return Err(Error::malformed(&text!("platform ", name, " envelope"))),
     };
     let short: Vec<Text> = ENVELOPE_FIELDS
         .iter()
@@ -297,15 +304,15 @@ fn check_profile<'a>(
             " per platform row"
         )
     })?;
-    need(killer.is_none(), || {
-        text!(
+    if let Some(killer) = killer {
+        return Err(Error::malformed(&text!(
             "profile ",
             name,
             " follows the kill profile ",
-            killer.cloned().unwrap_or_default(),
+            killer,
             ", whose host awaits containment"
-        )
-    })?;
+        )));
+    }
     let roles = object(member(profile, "roles"))
         .map_err(|fault| shaped(&text!("profile ", name, " roles"), &fault))?;
     let kills = kills_a_role(name, roles)?;
@@ -458,8 +465,8 @@ fn check_role<'a>(
         .map(|case| object(case))
         .collect::<Result<Vec<_>, _>>()
         .map_err(fault)?;
-    let ids: Vec<Option<&Value>> = read.iter().map(|case| case.get("id")).collect();
-    need(distinct(&ids).map_err(fault)? == ids.len(), || {
+    let ids = read.iter().map(|case| case.get("id"));
+    need(distinct(ids).map_err(fault)? == read.len(), || {
         text!(at, " names a case twice")
     })?;
     for case in read {
@@ -467,9 +474,9 @@ fn check_role<'a>(
     }
     Ok(env
         .and_then(|env| env.get("KESTRIKE_CLIENT"))
-        .and_then(|client| match client {
-            Value::String(client) => Some(client),
-            _ => None,
+        .map(|client| match client {
+            Value::String(client) => client,
+            _ => unreachable!("the env check admits string values alone"),
         }))
 }
 
@@ -546,7 +553,9 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
         }
     }
     need(prefixed, || text!(at, " inputs"))?;
-    let names = members(inputs).map_err(fault)?;
+    let read_inputs =
+        "the prefix pass read the inputs as an object, a string or an array of strings";
+    let names = members(inputs).expect(read_inputs);
     let channel = CHANNEL
         .iter()
         .filter(|end| holds_all(&names, &[end]))
@@ -554,7 +563,7 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     need(channel == 0 || channel == 2, || {
         text!(at, " names half a channel")
     })?;
-    let parked = contains(inputs, CHANNEL[0]).map_err(fault)?
+    let parked = contains(inputs, CHANNEL[0]).expect(read_inputs)
         && case.get("closes_on_sigterm").is_some_and(truthy);
     need(!parked, || {
         text!(
@@ -562,7 +571,7 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
             " closes on SIGTERM while parked on its containment channel"
         )
     })?;
-    let episode = contains(inputs, "KESTRIKE_EPISODE").map_err(fault)?
+    let episode = contains(inputs, "KESTRIKE_EPISODE").expect(read_inputs)
         || env.is_some_and(|env| env.get("KESTRIKE_EPISODE").is_some());
     need(!episode, || {
         text!(at, " names KESTRIKE_EPISODE, which the lane sets itself")

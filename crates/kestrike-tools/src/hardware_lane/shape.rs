@@ -79,19 +79,14 @@ pub(super) fn keys(object: &Object) -> Vec<Member> {
 
 /// `members` is `set(value)`: an object's keys, an array's items and a string's code points.
 pub(super) fn members(value: &Value) -> Result<Vec<Member>, Fault> {
-    match value {
-        Value::Object(object) => Ok(keys(object)),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => Ok(Member::Text(text.clone())),
-                Value::Array(_) | Value::Object(_) => Err(Fault::Hashed(kind(item))),
-                _ => Ok(Member::Other),
-            })
-            .collect(),
-        Value::String(text) => Ok(code_point_texts(text).map(Member::Text).collect()),
-        _ => Err(Fault::Iterated(kind(value))),
-    }
+    items(value)?
+        .iter()
+        .map(|item| match item.as_ref() {
+            Value::String(text) => Ok(Member::Text(text.clone())),
+            Value::Array(_) | Value::Object(_) => Err(Fault::Hashed(kind(item))),
+            _ => Ok(Member::Other),
+        })
+        .collect()
 }
 
 fn code_point_texts(text: &Text) -> impl Iterator<Item = Text> + '_ {
@@ -207,10 +202,9 @@ pub(super) fn limit(value: &Value, positive: bool) -> Result<bool, Fault> {
             }
             integer.cmp(&Integer::from(0_u64))
         }
-        Value::Float(float) if float.is_finite() => match float.partial_cmp(&0.0) {
-            Some(order) => order,
-            None => return Ok(false),
-        },
+        Value::Float(float) if float.is_finite() => float
+            .partial_cmp(&0.0)
+            .expect("a finite float orders against zero"),
         _ => return Ok(false),
     };
     Ok(if positive {
@@ -239,7 +233,9 @@ pub(super) fn equals(value: &Value, bound: u32) -> bool {
 /// `distinct` is `len(set(values))`, an absent value standing as `None`. Numbers that are equal in value
 /// are one member, so `1`, `1.0` and `true` are one, and NaN is one member: a set compares by identity
 /// first, and every `NaN` of one decoded document is one object.
-pub(super) fn distinct(values: &[Option<&Value>]) -> Result<usize, Fault> {
+pub(super) fn distinct<'a>(
+    values: impl IntoIterator<Item = Option<&'a Value>>,
+) -> Result<usize, Fault> {
     let mut kept: Vec<&Value> = Vec::new();
     for value in values {
         let value = value.unwrap_or(&Value::Null);
@@ -289,5 +285,5 @@ fn whole(float: f64) -> Option<Integer> {
     if !float.is_finite() || float.fract() != 0.0 {
         return None;
     }
-    Integer::from_digits(float < 0.0, &format!("{:.0}", float.abs()))
+    python::int(&Value::Float(float)).ok()
 }
