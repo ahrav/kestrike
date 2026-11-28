@@ -30,7 +30,8 @@
 /// preempt leave; past its FB, an ended key of another attach than its own that does not hold, which a Preempt
 /// with no abort removes (the ended form); or, after its own acknowledged bump at the record's tenure, the key of a recorded pair of another host (the
 /// bumped form, amendment A1). The chain is the transitive closure of `lineage` over attach keys, ordered by the `E`
-/// each takeover consumed, so its depth is bounded only by the committed takeovers `EMAX` admits, not by the rule.
+/// each takeover consumed, through the key link of each committed bump that moved a tenure to a newer attach of its
+/// host (`rc.rekeys`), so its depth is bounded only by the committed writes `EMAX` admits, not by the rule.
 /// `NoPreemptOfForeignKey` checks that rule's definition in every reachable state, and checks the issued preempts: a
 /// self preempt names its issuer's own key, a takeover preempt names a host whose tenure the issuer's own
 /// acknowledged takeover succeeded, an ended-key preempt, a Preempt with no abort recorded at its decision, names an
@@ -58,7 +59,8 @@
 /// preempt, and a tenure withdrawn under a recorded holder while the record names it owner take this arm.
 /// `OwnBumpBeforePreempt`: every Register and preempt, issued with success or failure, follows the issuing attempt's
 /// own acknowledged write. `ArmFbConfirmed`: every FB of the arm follows the host's admitted preempt of the key
-/// Report #1 captured and the attempt's own confirming Report #2. A
+/// Report #1 captured, the attempt's own reread that named its tenure and its own confirming Report #2, each
+/// recorded as its own observation. A
 /// mid-tenure controller event (`midTenure`: a reset, an Abort or a queue delete) ends the incarnation with one write
 /// card-held, and a reset also with one outstanding. `RecordsBeforeDevice`: every restart or takeover that issued a
 /// device command read records that passed its step-1 checks, checked under the restart and the takeover schedules. `BumpAtOwnGeneration`: every committed bump, a restart's
@@ -165,16 +167,20 @@ module tenure {
   /// pair holds (`unshown`), the entries whose end was decided while the shard record named their host owner or
   /// standby or held `E = 0` (`roleEnds`), every ended-key preempt's landing with whether it removed a live
   /// entry's registration or changed the holder (`spared`), the host, generation and `E` of every tenure whose
-  /// poll's record read found the entry under that tenure's key ended or gone (`endedPolls`), and every lineage-arm
-  /// shard read, the reread before the preempt and Report #2's, with whether it named the tenure its restart's bump
-  /// activated with the restart's attach live (`rereads`), and the listing the poll's retiring verdict judged, its
-  /// listing read (`judged`, empty until a retiring verdict).
+  /// poll's record read found the entry under that tenure's key ended or gone (`endedPolls`), every lineage-arm
+  /// reread before the preempt with whether it named the tenure its restart's bump activated with the restart's
+  /// attach live (`rereads`), every lineage-arm Report #2 with the holder it showed, "" for nobody, and whether its
+  /// shard read named that tenure with the attach live (`report2s`), every committed bump that changed the key of
+  /// its owner's tenure: the owner, the key the bump committed under, the key of the tenure it followed and the `E`
+  /// it consumed (`rekeys`), and the listing the poll's retiring verdict judged, its listing read (`judged`, empty
+  /// until a retiring verdict).
   type Reclaim = {
     attaches: int -> Attach, next: int, regs: Set[str], pollRead: Set[str], poller: str, pollE: int, ending: int,
     due: str, dueBy: str,
     retiredOn: Set[str], grants: Set[(str, int, bool)], drops: Set[(int, bool)], detaches: Set[(int, bool)],
     absent: Set[(int, str, int, int)], unshown: Set[int], roleEnds: Set[int], spared: Set[(str, bool, bool)],
-    endedPolls: Set[(str, int, int)], rereads: Set[(int, bool)], judged: Set[str]
+    endedPolls: Set[(str, int, int)], rereads: Set[(int, bool)], report2s: Set[(int, str, bool)],
+    rekeys: Set[(str, str, str, int)], judged: Set[str]
   }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
   pure val VOLUMES = Set("v1", "v2", "v3", "v4")
@@ -300,7 +306,7 @@ module tenure {
       3 -> { host: "h3", key: "h3", state: "live", pair: true, req: "landed" }),
     next: 4, regs: Set(), pollRead: Set(), poller: "", pollE: 0, ending: 0, due: "", dueBy: "", retiredOn: Set(), grants: Set(), drops: Set(),
     detaches: Set(), absent: Set(), unshown: Set(), roleEnds: Set(), spared: Set(), endedPolls: Set(),
-    rereads: Set(), judged: Set()
+    rereads: Set(), report2s: Set(), rekeys: Set(), judged: Set()
   }
   action init = all {
     rec' = { g: 1, active: "v1", owner: "h1", e: 0, spare: "v2", spareHost: "h2", standby: "h2" },
@@ -863,24 +869,31 @@ module tenure {
   /// The hosts of the retained entries, live or ended: the instances their attach entries bind.
   def retainedHosts: Set[str] = rc.attaches.keys().filter(i => rc.attaches.get(i).state != "gone")
     .map(i => rc.attaches.get(i).host)
-  /// The hosts whose tenure the committed takeover `l` succeeded through committed takeover writes, each with the
-  /// `E` at which its tenure was deposed: the owner `l` deposed, and, from each reached host, the owner every committed
-  /// takeover by that host at a lower `E` deposed. Every takeover of the schedule commits at the record's one
-  /// generation and consumes one `E`, so `E` orders the commits, and a chain holds at most one takeover per request,
-  /// which `REQUESTS` rounds reach. The `E` ordering clause follows, from each reached host, only takeovers of that
-  /// host's tenure at a lower `E` than the one that reached it, so a deposed owner that takes the record back at a
-  /// higher `E` adds nothing to the tenures an earlier takeover succeeded.
+  /// The keys of the tenures the committed takeover `l` succeeded through committed takeover writes, each with the
+  /// `E` at which that tenure ended: the key of the tenure `l` deposed, from each reached key the key of the tenure
+  /// every committed takeover under that key at a lower `E` deposed, and from each reached key the key of the tenure
+  /// a committed bump under that key at a lower `E` followed (`rc.rekeys`), the same host's earlier tenure under its
+  /// earlier attach, so the chain reaches through a restart that bumped under a new attach. A chain starts at a
+  /// takeover's `lineage` row, which `succeeded` requires, so a key link extends the chain of a takeover and admits a
+  /// preempt only through one. Every takeover and bump of the schedule commits at the record's one generation and
+  /// consumes one `E`, so `E` orders the commits, and a chain holds at most one write per request, which `REQUESTS`
+  /// rounds reach. The `E` ordering clause follows, from each reached key, only writes under that key at a lower `E`
+  /// than the one that reached it, so a deposed owner that takes the record back at a higher `E` adds nothing to the
+  /// tenures an earlier takeover succeeded.
   def deposedBy(l: (str, str, str, int, int, str, str)): Set[(str, int)] =
     1.to(REQUESTS).fold(Set((l._7, l._5)), (reached, _) => reached.union(
-      lineage.filter(b => reached.exists(r => b._6 == r._1 and b._5 < r._2)).map(b => (b._7, b._5))))
+      lineage.filter(b => reached.exists(r => b._6 == r._1 and b._5 < r._2)).map(b => (b._7, b._5))
+        .union(rc.rekeys.filter(x => reached.exists(r => x._2 == r._1 and x._4 < r._2)).map(x => (x._3, x._4)))))
   /// Whether the committed takeover `l` succeeded a tenure held under key `k`, directly or through committed
   /// takeover writes.
   def supersedes(l: (str, str, str, int, int, str, str), k: str): bool = deposedBy(l).exists(r => r._1 == k)
-  /// The key under which owner `h` won its current tenure: the successor key of `h`'s latest committed takeover, or
-  /// the key of `h`'s attach when no committed takeover made it owner.
+  /// The key under which owner `h` holds its current tenure: the key of `h`'s latest committed write that named `h`
+  /// owner under a key, the successor key of a takeover or transfer or the new key of a bump that changed it, by the
+  /// `E` each consumed, or the key of `h`'s attach when no such write committed.
   def tenureKey(h: str): str = {
-    val won = lineage.filter(l => l._1 == h)
-    if (won == Set()) attachKey(h) else won.fold(("", -1), (best, l) => if (l._5 > best._2) (l._6, l._5) else best)._1
+    val won = lineage.filter(l => l._1 == h).map(l => (l._6, l._5))
+      .union(rc.rekeys.filter(x => x._1 == h).map(x => (x._2, x._4)))
+    if (won == Set()) attachKey(h) else won.fold(("", -1), (best, w) => if (w._2 > best._2) w else best)._1
   }
   /// Whether a committed takeover by `h`'s current attach succeeded a tenure held under key `k`.
   /// The chain's head is `h`'s own committed request under the key of `h`'s newest attach, so a transfer's row, whose
@@ -910,13 +923,18 @@ module tenure {
     }
   }
   /// The store decides one outstanding request: it commits when its condition holds on the current record. A flip
-  /// refused because another flip of its read generation committed first is a lost flip race.
+  /// refused because another flip of its read generation committed first is a lost flip race. A committed bump whose
+  /// process holds another key than the owner's tenure, a restart under a newer attach of its host, joins
+  /// `rc.rekeys`.
   action decide(r: Req): bool = {
     val ok = holds(r, rec)
     val after = applied(r, rec)
     val raceLost = r.kind == "flip" and not(ok) and rec.g == r.g + 1
+    val rekey = if (ok and r.kind == "bump") procs.get(r.id).key != tenureKey(r.owner) else false
     all {
-      pending.contains(r), tick(if (raceLost) "flipRaceLost" else "decide", r.id), unchangedRestart,
+      pending.contains(r), advance(if (raceLost) "flipRaceLost" else "decide", r.id), unchangedRestart,
+      rc' = if (rekey) { ...rc, rekeys: rc.rekeys.union(Set((r.owner, procs.get(r.id).key, tenureKey(r.owner), r.e))) }
+        else rc,
       pending' = pending.exclude(Set(r)), decided' = decided.put(r.id, ok),
       rec' = if (ok) after else rec,
       history' = if (ok) history.union(Set((after.g, after.active))) else history,
@@ -1205,6 +1223,7 @@ module tenure {
   /// ready wait, from `ready` the host ID or Report #1, from `bumped` the self preempt or the arm's Register, from
   /// `reread` the arm's lineage preempt and from `preempted` Report #2; the arm's failed step is the one
   /// RECORDED-HOLDER-HOLD left to a restart. A failed Register or preempt is an issued fencing command (`fencing`).
+  /// The step from `reread` is the arm's failed lineage preempt (`restartLineagePreemptFailed`).
   /// The restart refuses into `refusedDevice` with the command issued and no retirement; a hold from `bumped`,
   /// `reread` or `preempted` keeps the activation of its bump, reaches no FB, and the bump stays consumed, so a rerun
   /// takes the next `E`. `deviceFailureServes` is the control whose failed
@@ -1213,7 +1232,7 @@ module tenure {
     val q = procs.get(p)
     all {
       procs.keys().contains(p), q.restart, Set("records", "ready", "bumped", "reread", "preempted").contains(q.phase),
-      tick("restartDeviceFail", p),
+      tick(if (q.phase == "reread") "restartLineagePreemptFailed" else "restartDeviceFail", p),
       deviceStep(p, q.phase, if (deviceFailureServes) "active" else "refusedDevice", q.prkey,
         Set("bumped", "reread").contains(q.phase)),
       fb' = if (deviceFailureServes) fb.put(p, turn + 1) else fb,
@@ -1409,8 +1428,8 @@ module tenure {
   }
   /// Step 8: Report #2 confirms the own pair still holds, and the restart reaches FB; otherwise it refuses. A takeover
   /// and the lineage arm, whose preempt named another host's key, also require the record to name the tenure their
-  /// own write activated, so a preempt that lands after the record moved reaches no FB. `rc.rereads` records what
-  /// the arm's Report #2 read of the shard record showed.
+  /// own write activated, so a preempt that lands after the record moved reaches no FB. `rc.report2s` records what
+  /// the arm's Report #2 showed, the holder and the shard read, apart from the verdict.
   action restartReport2(p: int): bool = {
     val q = procs.get(p)
     val confirmed = holding and holder == q.key
@@ -1421,7 +1440,7 @@ module tenure {
     all {
       advance("restartReport2", p), restartDevice(p, "preempted", if (confirmed) "active" else "refused"),
       rc' = { ...rc, grants: if (confirmed) rc.grants.union(Set(("fb", p, not(liveKey(q.key))))) else rc.grants,
-        rereads: if (arm) rc.rereads.union(Set((p, shows))) else rc.rereads },
+        report2s: if (arm) rc.report2s.union(Set((p, if (holding) holder else "", shows))) else rc.report2s },
       fb' = if (confirmed) fb.put(p, turn + 1) else fb,
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, recordsRead' = recordsRead,
       unchangedRecords, unchangedAttachments,
@@ -1615,9 +1634,10 @@ module tenure {
   /// `armKey` admits after a reread that named its tenure. `preempts` holds a takeover or lineage preempt once the
   /// device takes it, so the last three clauses judge the lineage preempt and the takeover preempt in the state their
   /// action leaves, whether the device took or refused the command: the key the command named, which `deviceStep`
-  /// stores in the attempt's `prkey`, carries the bumped form's evidence or the takeover's. The third judges the same
-  /// key after a failed device step of an attempt whose reread named its tenure: the arm's failed lineage preempt,
-  /// and its failed Report #2, which names the same key.
+  /// stores in the attempt's `prkey`, carries the bumped form's evidence or the takeover's. The arm's failed lineage
+  /// preempt (`restartLineagePreemptFailed`) carries the same evidence as a taken one: a reread that named its tenure
+  /// and the key `armKey` admits. The last clause judges the key of the arm's failed Report #2 after a reread that
+  /// named its tenure, which names the key of the preempt before it.
   val NoPreemptOfForeignKey = HOSTS.forall(h => KEY_VALUES.union(HOSTS).union(Set(UNRECORDED)).forall(k =>
       preemptAdmitted(h, k) implies (k == attachKey(h) or succeeded(h, k) or endedEvidence(h, k) or bumpedForm(h, k))))
     and preempts.forall(p => p._3)
@@ -1625,6 +1645,8 @@ module tenure {
       and armKey(ev.id, procs.get(ev.id).prkey)))
     and (ev.act == "takeoverPreempt" implies (lineage.exists(l => l._4 == ev.id and l._1 == procs.get(ev.id).host
       and supersedes(l, procs.get(ev.id).prkey)) and activations.exists(a => a._3 == ev.id)))
+    and (ev.act == "restartLineagePreemptFailed" implies (rc.rereads.contains((ev.id, true))
+      and armKey(ev.id, procs.get(ev.id).prkey)))
     and ((ev.act == "restartDeviceFail" and rc.rereads.contains((ev.id, true)))
       implies armKey(ev.id, procs.get(ev.id).prkey))
   /// Every committed takeover's and planned transfer's successor is the standby the record named when its write
@@ -1709,13 +1731,14 @@ module tenure {
   /// the restart's own bump.
   val OwnBumpBeforePreempt = fencing.forall(p => activations.exists(a => a._3 == p))
   /// Every FB a restart reached through the lineage arm follows its host's preempt, with admitted key evidence, of the
-  /// key its Report #1 captured, and the attempt's own confirming Report #2, whose `fb` grant records the own pair
-  /// holding under its live key, and each shard read of the attempt, the reread before its preempt and Report #2's,
-  /// named the tenure its bump activated with its attach live (`rc.rereads`). The preempt is matched by host and key,
-  /// so it may be an earlier attempt's of that host.
+  /// key its Report #1 captured, and the attempt's own confirming Report #2, whose `fb` grant records its attach live.
+  /// Each of the attempt's two shard reads is its own recorded observation: the reread before its preempt named the
+  /// tenure its bump activated with its attach live (`rc.rereads`), and Report #2 showed the attempt's own key holding
+  /// and its shard read named that tenure with the attach live (`rc.report2s`). The preempt is matched by host and
+  /// key, so it may be an earlier attempt's of that host.
   val ArmFbConfirmed = fb.keys().forall(p => not(procs.get(p).restart) or procs.get(p).prkey == ""
     or (preempts.contains((procs.get(p).host, procs.get(p).prkey, true)) and rc.grants.contains(("fb", p, false))
-      and not(rc.rereads.contains((p, false)))))
+      and rc.rereads.contains((p, true)) and rc.report2s.contains((p, procs.get(p).key, true))))
   /// Every committed bump, a restart's included, commits at the generation its attempt read at its start or its
   /// step 1: `NoBumpAfterFlip` under the restart schedules.
   val BumpAtOwnGeneration = NoBumpAfterFlip

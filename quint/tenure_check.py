@@ -299,6 +299,8 @@ RUN_MUTATIONS = {"reusedAttachmentKey": [EMAX_FOUR], "threeHopFreshHostRecovers"
                  "armRegisterFailRerunReachesFb": [EMAX_FOUR],
                  "reusedAttachmentKeyRestartReachesFb": [("pure val EMAX = 3", "pure val EMAX = 5"),
                                                          ("pure val REQUESTS = 4", "pure val REQUESTS = 5")],
+                 "armPausedAcrossTakeoverRefusesWrongHolder": [("pure val EMAX = 3", "pure val EMAX = 5"),
+                                                               ("pure val REQUESTS = 4", "pure val REQUESTS = 5")],
                  "armPausedPreemptRefusesAtReport2": [("pure val EMAX = 3", "pure val EMAX = 5"),
                                                       ("pure val REQUESTS = 4", "pure val REQUESTS = 5")]}
 REUSED_KEY_CONTROLS = {
@@ -353,6 +355,18 @@ ARM_WITNESSES = ("witnessArmFb", "witnessArmRereadRefused", "witnessArmReport2Re
 SKIPS_REREAD = ("val passes = named", "val passes = true")
 # The arm's Report #2 without its tenure check.
 ARM_REPORT2_SKIPS_TENURE = (CONFIRMED, CONFIRMED.replace('(not(q.takeover) and q.prkey == "")', "not(q.takeover)"))
+# Report #2 without its holder check, and Report #2 recording no observation.
+REPORT2_SKIPS_HOLDER = ("val confirmed = holding and holder == q.key", "val confirmed = holding")
+REPORT2_UNRECORDED = ('report2s: if (arm) rc.report2s.union(Set((p, if (holding) holder else "", shows))) else rc.report2s },',
+                      "report2s: rc.report2s },")
+# The arm reads its tenure and pauses before its preempt; h3, named over that tenure, commits a takeover with its
+# reply lost, and h3's restart takes the arm over h1's pair through its reread. The paused preempt lands and moves the
+# reservation to h2, and h3's preempt of h1's key then leaves h2 holding.
+PAUSED_ACROSS_TAKEOVER = UNKNOWN_RESTART + ["restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)",
+                                            "restartReread(3)", 'nameStandby("h3")', 'takeoverStart("h3")', "decideAny",
+                                            "timeout(4)", 'restartRecords("h3")', "restartReady(5)", "restartReport1(5)",
+                                            "restartBump(5)", "decideAny", "reply(5)", "restartRegister(5)",
+                                            "restartReread(5)", "restartLineagePreempt(3)", "restartLineagePreempt(5)"]
 # Each mutant the arm root's search must reject past its prefix, with the property it breaks.
 ARM_ROOT_MUTANTS = {
     "skips-reread": ("NoPreemptOfForeignKey", SKIPS_REREAD),
@@ -448,6 +462,13 @@ RUNS = {
                                          'and preempts.contains(("h2", "h1", true)) and fb.keys().contains(5) '
                                          'and holder == "h3" and rec.owner == "h3" and rec.e == 5 '
                                          'and not(retired.contains("v1"))'),
+    # Report #2 of h3's restart shows h2 holding, another key than its own, and refuses with no FB; the record names
+    # h3's tenure and v1 stays retained.
+    "armPausedAcrossTakeoverRefusesWrongHolder": (PAUSED_ACROSS_TAKEOVER + ["restartReport2(5)"],
+                                                  'procs.get(5).phase == "refused" and not(fb.keys().contains(5)) '
+                                                  'and holder == "h2" and rc.report2s == Set((5, "h2", true)) '
+                                                  'and preempts == Set(("h2", "h1", true), ("h3", "h1", true)) '
+                                                  'and rec.owner == "h3" and rec.e == 5 and not(retired.contains("v1"))'),
     # B pauses after its CAS and Report #1 while A regains the record and serves again under the same attachment key.
     # B's stale preempt deposes A and B's Report #2 refuses; A's command completes with a deposing status, which
     # withdraws A, and A's Report then holds the retained volume with no retirement (RECORDED-HOLDER-HOLD).
@@ -629,6 +650,21 @@ STALE_CAS = (['nameStandby("h3")', "endRead(2)", 'nameStandby("h2")', 'takeoverS
 FAILED_LATE = (r_end(3) + ['recordAttach("h4")', "attachRequest(4, false)"] + r_end(4)
                + ["lateLand(4)", "readListing", "pollEntries", "enroll(4)"])
 STALE_CAS_RECOVERY = STALE_CAS + ['nameStandby("h3")'] + r_takeover("h3", 3)
+# The stale CAS commits after h2's attach under k4 enrolled, with its reply lost, so h2 owns E = 2 under its first
+# key; h2's restart under k4 takes the arm over h1's pair, and its bump commits under k4 at E = 3 through its reread.
+REKEYED = (STALE_CAS[:STALE_CAS.index("decideAny")]
+           + ["enroll(4)", "decideAny", "timeout(2)", 'restartRecords("h2")', "restartReady(3)", "restartReport1(3)",
+              "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "restartReread(3)"])
+# The arm's preempt moves the reservation to k4; the owner's poll reads the listing and the record; Report #2 follows.
+REKEYED_POLL = REKEYED + ["restartLineagePreempt(3)", "readListing", "pollEntries", "restartReport2(3)"]
+# The arm's preempt moves the reservation to k4, and h3, named over h2's tenure under k4, takes over to FB.
+REKEYED_SUCCESSOR = REKEYED + ["restartLineagePreempt(3)", 'nameStandby("h3")'] + r_takeover("h3", 4)
+# The arm pauses before its preempt with h1 still holding, and h3, named over h2's tenure under k4, takes over to FB
+# by preempting h1's key.
+REKEYED_OLDER = REKEYED + ['nameStandby("h3")'] + r_takeover("h3", 4)
+# The key link of a committed bump in `tenureKey` and in `deposedBy`.
+TENURE_KEY_REKEYS = "\n      .union(rc.rekeys.filter(x => x._1 == h).map(x => (x._2, x._4)))"
+DEPOSED_REKEYS = "\n        .union(rc.rekeys.filter(x => reached.exists(r => x._2 == r._1 and x._4 < r._2)).map(x => (x._3, x._4)))"
 REATTACHED_UNENROLLED = RACED + ["reportPoll"] + r_reclaim(3)[1:] + ['recordAttach("h3")', "attachRequest(4, true)",
                                                                       'takeoverStart("h3")']
 UNREGISTERED_PREEMPT = (r_cas("h2", 2) + ["takeoverReport1(2)", 'nameStandby("h3")'] + r_takeover("h3", 3) + r_end(2)
@@ -877,6 +913,25 @@ RECLAIM_RUNS = {
                                      'procs.get(2).phase == "refused" and not(fb.keys().contains(2)) and holder == "h3" '
                                      'and rc.attaches.get(3).state == "ended" and preempts == Set(("h3", "h1", true)) '
                                      'and not(retired.contains("v1"))', []),
+    # h2's restart under its new attach's key k4 bumps over the tenure the stale CAS won under h2's first key, and
+    # the owner's poll then judges the entry under k4, the key of the tenure the bump activated: the poll keeps h2
+    # serving and the arm reaches FB.
+    "rekeyedRestartPollKeepsServing": (REKEYED_POLL,
+                                       'fb.keys().contains(3) and procs.get(3).phase == "active" and ev.act == "restartReport2" '
+                                       'and rc.endedPolls == Set() and rc.rekeys == Set(("h2", "k4", "h2", 2)) '
+                                       'and holder == "k4" and kept.size() == 1 and not(retired.contains("v1"))', []),
+    # h3's takeover over that tenure preempts k4, the key the bump committed under.
+    "rekeyedRestartSuccessorPreemptsNewKey": (REKEYED_SUCCESSOR,
+                                              'fb.keys().contains(4) and preempts.contains(("h3", "k4", true)) '
+                                              'and holder == "h3" and rec.owner == "h3" and rec.e == 4 '
+                                              'and not(retired.contains("v1"))', [EMAX_FOUR]),
+    # With the arm paused before its preempt, h3's takeover preempts h1's key: the chain runs from k4 through the
+    # bump's key link to h2's first key and through the stale CAS to h1.
+    "rekeyedRestartSuccessorPreemptsOlderHolder": (REKEYED_OLDER,
+                                                   'fb.keys().contains(4) and preempts == Set(("h3", "h1", true)) '
+                                                   'and holder == "h3" and rec.owner == "h3" and rec.e == 4 '
+                                                   'and rc.rekeys == Set(("h2", "k4", "h2", 2)) '
+                                                   'and not(retired.contains("v1"))', [EMAX_FOUR]),
     # The arm's own attach ends between its Register and its reread: the reread refuses with no preempt, and h1
     # keeps the reservation.
     "armRereadRefusesEndedAttach": (ENDED_ARM,
@@ -1147,6 +1202,16 @@ RECLAIM_MUTANTS = {
     # The takeover start ignores the enrolled pair, so a reattached, unenrolled standby submits its CAS.
     "reclaim-takeover-ignores-enrollment": ("EndedGrantsNothing", REATTACHED_UNENROLLED,
                                             [(NAMED, "val named = rec.standby == h and live(h)")]),
+    # The same key in the next takeover's lineage: h3's preempt of k4 carries no evidence.
+    "reclaim-tenure-key-ignores-bump-successor": ("NoPreemptOfForeignKey", REKEYED_SUCCESSOR[:-1],
+                                                  [EMAX_FOUR, (TENURE_KEY_REKEYS, "")]),
+    # The chain stops at k4 without the bump's key link: h3's preempt of h1's key carries no evidence.
+    "reclaim-chain-ignores-rekey": ("NoPreemptOfForeignKey", REKEYED_OLDER[:-1], [EMAX_FOUR, (DEPOSED_REKEYS, "")]),
+    # The arm's reread admits a restart whose own attach ended after its Register, and the arm's lineage preempt
+    # then fails: a failed preempt issued after a reread that did not name the tenure with the attach live.
+    "reclaim-arm-failed-preempt-after-ended-attach": ("NoPreemptOfForeignKey", ENDED_ARM + ["restartDeviceFail(3)"],
+                                                      [("val passes = named",
+                                                        "val passes = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1")]),
     # Lineage records the predecessor's newest attach key, so the deposed tenure won under h2's first key is lost.
     "reclaim-lineage-newest-key": ("NoPreemptOfForeignKey", STALE_CAS_RECOVERY[:-1],
                                    [("procs.get(r.id).key, tenureKey(r.owner))))", "procs.get(r.id).key, attachKey(r.owner))))")]),
@@ -1315,6 +1380,15 @@ def reclaim_cases(Case):
         yield Case(f"tenure-mutant-{name}", invariant=prop, expected="violation", family="tenure", recipe=recipe,
                    settings={"BOUND": str(len(recipe))}, mutations=mutations,
                    trace=len(recipe) + 1, extra=RECLAIM_INIT)
+    # The tenure key ignores the bump under h2's new key: the owner's poll judges h2's gone first entry, records the
+    # tenure in `endedPolls` and withdraws the restart whose bump activated it under k4, whose entry is live. The
+    # poll of rekeyedRestartPollKeepsServing keeps that tenure and records no ended poll, which that run's end holds.
+    recipe = REKEYED_POLL[:-1]
+    end = "rc.endedPolls == Set() and kept.size() == 1"
+    yield Case("tenure-mutant-reclaim-tenure-key-ignores-bump", invariant="pollEnd", expected="violation",
+               family="tenure", recipe=recipe, settings={"BOUND": str(len(recipe))},
+               mutations=[(TENURE_KEY_REKEYS, "")], trace=len(recipe) + 1,
+               extra=RECLAIM_INIT + f"  val pollEnd = turn == {len(recipe)} implies ({end})\n")
     # h2's CAS commits and h2 pauses before its Report #1 while a foreign attachment joins the listing: the owner's
     # poll retires the volume and withdraws h2's bumped takeover, which observes the trigger. The reclaim schedule
     # holds no foreign attach, and `InterruptedTakeoverRetainsVolume` reads every retirement after a committed
@@ -1897,8 +1971,10 @@ def cases(Case):
     # moved record lets the arm preempt A's key after h3's takeover deposed h2's bumped tenure, a Report #1 that
     # admits an unrecorded holder lets the arm preempt `UNRECORDED`, a Report #1 that captures h3's recorded pair in
     # place of the holder it shows lets the arm preempt h3, and a Register and reread on Report #1 alone let the arm
-    # preempt before its own bump; none of those keys carries the bumped form's evidence. A failed reread-phase
-    # preempt or Report #2 that serves reaches the arm's FB with no preempt or no confirming Report #2.
+    # preempt before its own bump; none of those keys carries the bumped form's evidence. A reread that admits a
+    # moved record followed by a failed lineage preempt issues that preempt without the reread's evidence. A failed
+    # reread-phase preempt or Report #2 that serves reaches the arm's FB with no preempt or no confirming Report #2,
+    # and a Report #2 that records no observation leaves the FB without its second read.
     named = "val named = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)"
     bumped = UNKNOWN_RESTART + ["restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "restartReread(3)"]
     serves = ("val deviceFailureServes = false", "val deviceFailureServes = true")
@@ -1924,7 +2000,10 @@ def cases(Case):
             ("armServesWithoutPreempt", "ArmFbConfirmed", bumped + ["restartDeviceFail(3)"], [serves]),
             ("armServesWithoutReport2", "ArmFbConfirmed", bumped + ["restartLineagePreempt(3)", "restartDeviceFail(3)"],
              [serves]),
-            ("armServesWithoutCapturedKeyPreempt", "ArmFbConfirmed", UNKNOWN_RESTART + arm(3), [own_key])):
+            ("armServesWithoutCapturedKeyPreempt", "ArmFbConfirmed", UNKNOWN_RESTART + arm(3), [own_key]),
+            ("armRereadRefusesMovedRecord-skips-reread-preempt-fails", "NoPreemptOfForeignKey",
+             ARM_MOVED + ["restartDeviceFail(3)"], [SKIPS_REREAD]),
+            ("armServesWithoutReport2Read", "ArmFbConfirmed", UNKNOWN_RESTART + arm(3), [REPORT2_UNRECORDED])):
         yield Case(f"tenure-run-{name}", invariant=prop, family="tenure", recipe=recipe,
                    expected="violation", settings={"BOUND": str(len(recipe))}, mutations=[EMAX_FOUR, *mutations],
                    trace=len(recipe) + 1)
@@ -1935,6 +2014,12 @@ def cases(Case):
                mutations=[('procs.keys().contains(p), q.restart, Set("reported", "reportedHolder")',
                            'procs.keys().contains(p), Set("reported", "reportedHolder")')],
                trace=len(recipe) + 1)
+    # Report #2 without its holder check: the arm that paused across h3's takeover moves the reservation to h2, and
+    # h3's restart, whose own preempt named h1's key, reaches FB with h2 holding.
+    recipe = RUNS["armPausedAcrossTakeoverRefusesWrongHolder"][0]
+    yield Case("tenure-run-armPausedAcrossTakeoverRefusesWrongHolder-skips-holder-check", invariant="ArmFbConfirmed",
+               family="tenure", recipe=recipe, expected="violation", settings={"BOUND": str(len(recipe))},
+               mutations=[*ARM_CONSTANTS, REPORT2_SKIPS_HOLDER], trace=len(recipe) + 1)
     # Report #2 without the arm's tenure check: the paused preempt of armPausedPreemptRefusesAtReport2 reaches FB while
     # the record names h3's tenure, an arm FB whose Report #2 read another tenure than the one its bump activated.
     yield Case("tenure-run-armPausedPreemptRefusesAtReport2-skips-tenure-check", invariant="ArmFbConfirmed",
