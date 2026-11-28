@@ -2385,6 +2385,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
     keyless.push(EventKind::Attach, host(SPARE), 2).unwrap();
     keyless.events.last_mut().unwrap().instance =
         Some(crate::failover::sim::instance_of_host(host(SPARE)));
+    keyless.events[0].instance = Some(crate::failover::sim::instance_of_host(host(OWNER)));
     assert_eq!(keyless.live(host(SPARE)), Some(u32::MAX - 1));
     edit_volume(&store, active, |_| keyless.clone());
     let before = commits(&store, Key::Volume(active));
@@ -3225,6 +3226,73 @@ fn a_standby_attach_retry_needs_a_serving_volume() {
             Err(ReconcileError::Conflict),
             "{name}"
         );
+        assert_eq!(commits(&store, Key::Volume(active)), before, "{name}");
+    }
+}
+
+/// A standby attach retry requires the attach write's binding invariants: every live entry binds an instance, and
+/// instance bindings are unique across attach and ended entries. When the owner's live entry has `instance == None`
+/// or binds the standby's instance, the retry returns `ReconcileError::Conflict`. On the stored record, the retry
+/// succeeds. The volume record's commit count stays the same in every row.
+#[test]
+fn a_standby_attach_retry_refuses_a_record_the_attach_write_would_not_leave() {
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let written = stored_volume(&standby_world(&[SPARE], &[]), active);
+    let owner_entry = written.live(host(OWNER)).unwrap();
+    let owner_bound = |instance| {
+        let mut held = written.clone();
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|event| event.seq == owner_entry);
+        entry.unwrap().instance = instance;
+        held
+    };
+    let other_entry = |kind| {
+        let mut held = written.clone();
+        held.push(EventKind::Attach, host(SPARE + 5), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (kind, Some(instance_of_host(host(SPARE))));
+        held
+    };
+    let rows = [
+        ("the stored record", written.clone(), Ok(())),
+        (
+            "a gone entry binds the standby's instance",
+            other_entry(EventKind::Gone),
+            Ok(()),
+        ),
+        (
+            "the owner's live entry binds no instance",
+            owner_bound(None),
+            Err(ReconcileError::Conflict),
+        ),
+        (
+            "the owner's live entry binds the standby's instance",
+            owner_bound(Some(instance_of_host(host(SPARE)))),
+            Err(ReconcileError::Conflict),
+        ),
+        (
+            "an ended entry binds the standby's instance",
+            other_entry(EventKind::Ended),
+            Err(ReconcileError::Conflict),
+        ),
+    ];
+    for (name, held, expected) in rows {
+        let store = seeded_with(held);
+        let before = commits(&store, Key::Volume(active));
+        let retried = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(SPARE),
+            ERA,
+            &wide(),
+            &crate::failover::sim::binding(host(SPARE)),
+        );
+        assert_eq!(retried.map(drop), expected, "{name}");
         assert_eq!(commits(&store, Key::Volume(active)), before, "{name}");
     }
 }
@@ -4264,8 +4332,11 @@ fn release_drops_only_the_entry_its_caller_judged() {
 /// The attach rule `reserve` and `record_standby` share: a host with a live attach reads `Live`, an unattached host
 /// reads `Open` while the volume admits an attach, and `Closed` at `MAX_ATTACHED` live attaches, at `MAX_EVENTS`
 /// events with no gone entry, at a next number with no reservation key, or when the pairs and attaches awaiting
-/// enrollment reach the owner's pair cap. A full record with a gone entry reads `Open`, and a host whose latest
-/// event is a format-2 detach or force-detach reads as format 2 reads it.
+/// enrollment reach the owner's pair cap. At `MAX_EVENTS` events, a new host reads `Open` only while the record holds
+/// a gone entry that binds an instance and whose removal makes no other host's attach, detach or force-detach that
+/// host's latest event; a gone entry that binds none or hides another host's event leaves the new host `Closed`. A
+/// host that holds an ended entry, or whose latest event is a format-2 detach or force-detach, reads `Closed`
+/// (`OwnEntry`, ATTACH-AFTER-GONE), and a host whose latest entry is gone reads `Open`.
 /// For the unattached host z, `Closed::of` names the first bound the record stands at in the order live cap, entry
 /// cap, pair cap, so a record at two bounds reads the earlier one; `the_closed_cause_follows_the_attach_rule` checks
 /// the host-dependent bounds and the key bounds between them.
@@ -7256,7 +7327,7 @@ fn an_unknown_standby_attach_write_leaves_one_entry() {
                 before + usize::from(commit)
             );
             let retry = if commit {
-                crate::failover::sim::binding(host(h))
+                binding_of(h, &[], None)
             } else {
                 binding_of(h, &owner, listing)
             };

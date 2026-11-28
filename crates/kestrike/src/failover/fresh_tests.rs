@@ -2696,7 +2696,25 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
             standby.host,
             2,
             &bounds_of(limits()),
-            &crate::failover::sim::binding(standby.host),
+            &crate::failover::reconcile::Binding {
+                instance: standby.instance,
+                unbound: &[crate::failover::attachments::Peer {
+                    host: holder().host,
+                    instance: holder().instance,
+                }],
+                listing: None,
+            },
         )
         .unwrap();
+    let held = client(&store)
+        .read::<VolumeRecord>(volume)
+        .unwrap()
+        .value()
+        .clone();
+    let bound = |h: Host| held.latest(h).and_then(|(_, event)| event.instance);
+    assert_eq!(
+        (bound(holder().host), bound(standby.host)),
+        (Some(holder().instance), Some(standby.instance)),
+        "the attach binds the owner's and the standby's own instances"
+    );
 }

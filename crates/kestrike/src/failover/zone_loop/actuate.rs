@@ -42,11 +42,15 @@
 //!   host at the step's target, and a complete survey listing of the volume that omits the host's instance. The
 //!   attach request follows, in the same step, a shard record read at the step's target and active volume, a census
 //!   read that lists the slot for the host at that target, a volume record read that shows the host's live entry
-//!   unenrolled and bound to its directory instance, and a volume listing that omits the instance. The volume record
+//!   unenrolled and bound to its directory instance and passes `reconcile::bindings_hold`, and a volume listing that
+//!   omits the instance. The volume record
 //!   supplies the same evidence as the `StandbyRecorded` witness of `Reconciler::record_standby`, so a restarted
 //!   loop requests from the stored record. `designate` follows a census read that lists the slot at the step's
 //!   target; `Reconciler::designate` rereads the census after the shard record and requires the host's enrolled
 //!   pair. Each check holds for the records at its read; a write that commits later is the next tick's to read.
+//!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
+//!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
+//!   entry with a matching instance or `None` passes.
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
@@ -68,7 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Provider;
-use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, reservable};
+use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, ShardRecord, VolumeId, VolumeRecord,
 };
@@ -131,7 +135,8 @@ pub enum Reason {
     Settling,
     /// The control plane refused the attach request.
     AttachRefused(AttachRefusal),
-    /// The host's live entry binds no instance or another instance than the directory's, or the survey's listing
+    /// The host's live entry binds no instance or an instance other than the directory entry's, the volume record
+    /// the attach step reads fails `reconcile::bindings_hold`, or the survey's listing
     /// shows the host's instance while the volume record holds no live entry of the host.
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
@@ -998,7 +1003,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if held.enrolled(host).is_some() {
             return (Verdict::Advance, None);
         }
-        if bound.is_none() {
+        if bound.is_none() || !bindings_hold(held) {
             return (Verdict::Alarm(Reason::Binding), None);
         }
         let listed = effects.attachments(&volume);

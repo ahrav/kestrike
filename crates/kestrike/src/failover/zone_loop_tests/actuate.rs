@@ -2168,6 +2168,46 @@ fn an_entry_bound_to_another_instance_or_none_takes_no_attach_request() {
     }
 }
 
+/// The attach check covers other hosts' live bindings in the volume record it reads. When another host's live entry
+/// has `instance == None` or binds the candidate's instance, the step alarms `Binding` and sends no attach request.
+#[test]
+fn a_record_whose_other_bindings_fail_takes_no_attach_request() {
+    for duplicate in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let survey = cell.planned(attaching);
+        let candidate = candidate_of(&survey);
+        let mut store = cell.store().clone();
+        let item = store
+            .0
+            .borrow()
+            .current(&Key::Volume(volume(1)))
+            .cloned()
+            .unwrap();
+        let mut rebound: VolumeRecord = stored(&store, Key::Volume(volume(1)));
+        let own = rebound.live(candidate).unwrap();
+        let own = rebound.event(own).and_then(|event| event.instance);
+        let (seq, _) = (rebound.live_attaches())
+            .find(|&(_, live)| live != candidate)
+            .unwrap();
+        let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = own.filter(|_| duplicate);
+        let write = Write::Exact {
+            expect: item.version,
+            value: rebound.encoded(&Key::Volume(volume(1))).unwrap(),
+        };
+        let written = store.write(&Key::Volume(volume(1)), &write);
+        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+        let outcomes = cell.actuate(&survey);
+        let outcome = attach_outcome(&outcomes);
+        assert_eq!(
+            (outcome.verdict, outcome.reply),
+            (Verdict::Alarm(Reason::Binding), None),
+            "duplicate {duplicate}"
+        );
+        assert!(cell.attach_calls().is_empty(), "duplicate {duplicate}");
+    }
+}
+
 #[test]
 fn an_unreadable_identifier_or_a_failed_listing_holds_the_attach_request() {
     for unreadable in [true, false] {
