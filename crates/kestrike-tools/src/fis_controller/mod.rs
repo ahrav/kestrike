@@ -19,15 +19,45 @@
 //! list.
 //! The module makes no call, starts no process, reads no clock and writes nothing; its one effect is
 //! the read in [`close_seconds`] of the hardware manifest its caller names.
+//!
+//! What every phase of the FIS controller records and waits on, as a library: the receipt's `fis`
+//! section with its verdict rules, the write of a file whole or not at all, the custody marker, the
+//! marks, the deadline rules and the seam a phase takes. The controller starts
+//! `scripts/hardware-lane.py`, which passes the marks' paths to the case it starts and writes the
+//! observer log this module appends to; the case waits on the marks.
+//!
+//! - [`Section`] records a failure only while none stands, and its two replacing rules keep the
+//!   replaced reason as `diagnostic`.
+//! - [`write_file`] leaves at a path's name the previous version or the new text whole, and syncs the
+//!   directories it changes.
+//! - [`Marker`] names what is in doubt and is durable while the fault is in doubt.
+//! - [`Marks`] appends each mark's event before it writes the mark.
+//! - [`Deadlines`] reads the monotonic clock for each deadline it cuts at and asks the sleep or the
+//!   call for the time the earliest of them leaves at its reading.
+//!
+//! Each function returns a value or a typed error and prints nothing; [`Failure`] is the error of a
+//! phase's step, and the narrower errors ([`SystemError`], [`Unremoved`]) convert into it or carry
+//! the system's error. The module makes no call and
+//! starts no process of its own; a phase makes those through a [`Seam`].
+//!
+//! The module trusts the directories its caller names: it writes and removes the marks, the marker
+//! and the files under them by name with the caller's authority and checks no owner.
 
 mod arguments;
 mod bounds;
 mod constants;
+mod deadline;
 mod error;
+mod failure;
 mod lane_role;
+mod marker;
+mod marks;
 mod operator;
 mod profiles;
+mod seam;
 mod seconds;
+mod section;
+mod whole;
 
 pub use arguments::positive_seconds;
 pub use bounds::{
@@ -38,7 +68,14 @@ pub use constants::{
     DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, NAME_MAX, OBSERVER_OPERATIONS, OPERATOR_KEYS,
     RUN_CALLS, RUN_WINDOWS, TAG_VALUE_MAX,
 };
+pub use deadline::{Deadlines, call, duration, now, seconds};
 pub use error::{Error, Rejected};
+pub use failure::{Failure, SystemError, observer_failure};
 pub use lane_role::close_seconds;
+pub use marker::{Marker, Moment, Progress, Unremoved};
+pub use marks::{FAULT_END, FAULT_START, Marks, OBSERVER_SECONDS, ROLE, event, observer};
 pub use operator::{Operator, check_operator, strings};
 pub use profiles::{Manifest, check_attachments, check_episode, check_manifest};
+pub use seam::{Case, Launch, Seam};
+pub use section::{NVME_IO_TIMEOUT, Opening, Owned, Section, Status, Verdict, kernel_timeout};
+pub use whole::{make_directory, write_file};

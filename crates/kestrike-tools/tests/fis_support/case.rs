@@ -1,0 +1,195 @@
+//! [`Case`], a lane's case whose end the test sets: at once, at a time on the plane's clock, a delay
+//! after SIGTERM, or a delay after SIGKILL (zero unless the test sets one). A wait reads the signal
+//! record first, then moves the clock to the end where it comes within the bound, else by the whole
+//! bound. A signal is sent, and logged, only to a case that runs: SIGTERM ends it where the test set
+//! a close after SIGTERM, unless an earlier end stands, and SIGKILL ends it with `-9` after its
+//! delay, unless an earlier end stands, which no later end changes. A kill waits for that end with
+//! no bound; a wait the record interrupts leaves the end scheduled. A case may write to the log its
+//! start was given, as a child writes to its standard output.
+
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::io::{self, Write};
+use std::rc::Rc;
+use std::time::Duration;
+
+use kestrike_tools::fis_controller::{self, Failure};
+use kestrike_tools::host_stop::Record;
+
+use super::clock::{Clock, nanoseconds};
+
+struct State {
+    clock: Clock,
+    code: Cell<Option<i32>>,
+    ends_at: Cell<Option<(u64, i32)>>,
+    closes: Cell<Option<(u64, i32)>>,
+    killed_after: Cell<u64>,
+    signals: RefCell<Vec<&'static str>>,
+    log: RefCell<Option<File>>,
+}
+
+impl State {
+    /// The case's code, once it ended; an end set for a time the clock reached takes effect here.
+    fn settled(&self) -> Option<i32> {
+        let now = self.clock.now();
+        if self.code.get().is_none()
+            && let Some((_, code)) = self.ends_at.get().filter(|(at, _)| *at <= now)
+        {
+            self.code.set(Some(code));
+        }
+        self.code.get()
+    }
+
+    /// Sets the end to `code` at `at` on the clock, unless an earlier end stands.
+    fn end_by(&self, at: u64, code: i32) {
+        let earlier = self.ends_at.get().filter(|(end, _)| *end <= at);
+        self.ends_at.set(Some(earlier.unwrap_or((at, code))));
+    }
+}
+
+/// The case a plane hands out.
+pub(crate) struct Case {
+    state: Rc<State>,
+}
+
+/// The test's hold on a case: it sets the end, writes the case's output and reads the signals sent.
+/// Each setter first settles an end the clock has reached, and leaves a case that ended as it is.
+#[derive(Clone)]
+pub(crate) struct Handle(Rc<State>);
+
+impl Case {
+    pub(crate) fn new(clock: Clock) -> (Self, Handle) {
+        let state = Rc::new(State {
+            clock,
+            code: Cell::new(None),
+            ends_at: Cell::new(None),
+            closes: Cell::new(None),
+            killed_after: Cell::new(0),
+            signals: RefCell::new(Vec::new()),
+            log: RefCell::new(None),
+        });
+        (
+            Self {
+                state: Rc::clone(&state),
+            },
+            Handle(state),
+        )
+    }
+
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.state.clock
+    }
+
+    /// Takes the log its start was given.
+    pub(crate) fn attach(&self, log: File) {
+        *self.state.log.borrow_mut() = Some(log);
+    }
+
+    /// Waits for the case's end within `bound` (none for no bound), the record read first.
+    fn wait_for(
+        &self,
+        record: &mut Record<'_>,
+        bound: Option<Duration>,
+    ) -> Result<Option<i32>, Failure> {
+        record.read()?;
+        if let Some(code) = self.state.settled() {
+            return Ok(Some(code));
+        }
+        let now = self.state.clock.now();
+        let until_end = self
+            .state
+            .ends_at
+            .get()
+            .map(|(at, _)| Duration::from_nanos(at.saturating_sub(now)));
+        let span = match (until_end, bound) {
+            (Some(end), Some(bound)) => end.min(bound),
+            (Some(end), None) => end,
+            (None, Some(bound)) => bound,
+            (None, None) => panic!("a wait with no bound needs an end the case will reach"),
+        };
+        self.state.clock.pass(record, span)?;
+        Ok(self.state.settled())
+    }
+}
+
+impl Handle {
+    /// Ends the case now with `code`.
+    pub(crate) fn end(&self, code: i32) {
+        if self.0.settled().is_none() {
+            self.0.code.set(Some(code));
+        }
+    }
+
+    /// Ends the case with `code` once the clock reaches `seconds`.
+    pub(crate) fn end_at(&self, seconds: f64, code: i32) {
+        if self.0.settled().is_none() {
+            self.0.ends_at.set(Some((nanoseconds(seconds), code)));
+        }
+    }
+
+    /// Ends the case with `code` `seconds` after a SIGTERM reaches it.
+    pub(crate) fn close_on_sigterm(&self, seconds: f64, code: i32) {
+        if self.0.settled().is_none() {
+            self.0.closes.set(Some((nanoseconds(seconds), code)));
+        }
+    }
+
+    /// Ends the case `seconds` after a SIGKILL reaches it.
+    pub(crate) fn die_after_sigkill(&self, seconds: f64) {
+        self.0.killed_after.set(nanoseconds(seconds));
+    }
+
+    /// Writes `bytes` to the log the case's start was given.
+    ///
+    /// # Errors
+    ///
+    /// The write's error, or `EBADF` for a case never started.
+    pub(crate) fn output(&self, bytes: &[u8]) -> io::Result<()> {
+        match self.0.log.borrow_mut().as_mut() {
+            Some(log) => log.write_all(bytes),
+            None => Err(io::Error::from_raw_os_error(libc::EBADF)),
+        }
+    }
+
+    pub(crate) fn signals(&self) -> Vec<&'static str> {
+        self.0.signals.borrow().clone()
+    }
+}
+
+impl fis_controller::Case for Case {
+    fn ended(&mut self) -> io::Result<Option<i32>> {
+        Ok(self.state.settled())
+    }
+
+    fn wait(&mut self, record: &mut Record<'_>, bound: Duration) -> Result<Option<i32>, Failure> {
+        self.wait_for(record, Some(bound))
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        if self.state.settled().is_none() {
+            self.state.signals.borrow_mut().push("SIGTERM");
+            if let Some((delay, code)) = self.state.closes.take() {
+                let at = self.state.clock.now().saturating_add(delay);
+                self.state.end_by(at, code);
+            }
+        }
+        Ok(())
+    }
+
+    fn kill(&mut self, record: &mut Record<'_>) -> Result<i32, Failure> {
+        if self.state.settled().is_none() {
+            self.state.signals.borrow_mut().push("SIGKILL");
+            let at = self
+                .state
+                .clock
+                .now()
+                .saturating_add(self.state.killed_after.get());
+            self.state.end_by(at, -9);
+        }
+        loop {
+            if let Some(code) = self.wait_for(record, None)? {
+                return Ok(code);
+            }
+        }
+    }
+}

@@ -14,6 +14,8 @@ pub mod fixtures;
 pub mod gameday;
 pub mod genmc;
 pub mod git;
+#[cfg(target_os = "linux")]
+pub mod hardware_host;
 pub mod hardware_lane;
 pub mod hook;
 #[cfg(target_os = "linux")]
