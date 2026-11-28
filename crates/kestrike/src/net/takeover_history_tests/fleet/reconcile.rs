@@ -540,6 +540,31 @@ fn designates(before: Option<&Item>, write: &Write) -> bool {
     after.standby.is_some() && after.standby != earlier.and_then(|record| record.standby)
 }
 
+fn moved_to(
+    before: Option<&Item>,
+    after: &[u8],
+    kind: crate::failover::records::EventKind,
+) -> Vec<(VolumeId, Host)> {
+    let (Some(before), Ok(after)) = (before, VolumeRecord::decode(after)) else {
+        return Vec::new();
+    };
+    let Ok(earlier) = VolumeRecord::decode(&before.value) else {
+        return Vec::new();
+    };
+    let was = |seq: u32| (earlier.events.iter()).find(|event| event.seq == seq);
+    (after.events.iter())
+        .filter(|event| event.kind == kind && was(event.seq).is_some_and(|e| e.kind != kind))
+        .map(|event| (after.volume, event.host))
+        .collect()
+}
+
+/// The store's commits over every key, and the count of held writes that later requests applied.
+fn tally(shared: &Shared) -> (usize, usize) {
+    let store = shared.0.borrow();
+    let commits = store.keys().map(|key| store.commit_count(key)).sum();
+    (commits, store.drained.len())
+}
+
 /// The effect state of one loop incarnation. `writes` and `calls` count its store writes and its attach, detach and
 /// create calls since the last actuation; `taken` holds the (before, after) counts of the effect the arm cut, in
 /// commits of the written key for a store write and in attachment-listing length for an attach request; `dead` is set
@@ -558,6 +583,12 @@ pub(crate) struct Effected {
     pub(crate) condition: u32,
     /// The volume and instance of each attach entry a write of this incarnation added while an `Attach` aim stood.
     pub(crate) recorded: Vec<(VolumeId, InstanceId)>,
+    /// The attach entries this incarnation's writes moved to `Ended` by a commit inside their own request, a commit
+    /// with an unknown reply included, each read against the version the commit replaced. A write the store holds
+    /// and applies inside a later request lists nothing, whichever client sent it.
+    pub(crate) ended: Vec<(VolumeId, Host)>,
+    /// The attach entries this incarnation's committed writes moved to `Gone`, under the rule of `ended`.
+    pub(crate) gone: Vec<(VolumeId, Host)>,
     pub(crate) hook: Option<(Key, Box<dyn FnOnce()>)>,
     pub(crate) after: Option<Key>,
     pub(crate) read: Option<Key>,
@@ -708,6 +739,7 @@ impl Store for Crashing {
             }
         };
         let commits = shared.0.borrow().commit_count(key);
+        let (stored, drained) = tally(shared);
         let outcome = match arm {
             Some(arm) => {
                 let held = self.store.arm_next(arm);
@@ -723,6 +755,27 @@ impl Store for Crashing {
         let condition = Written::NotCommitted(StoreRefusal::Condition);
         let census = matches!(key, Key::Standbys(_));
         effects.condition += u32::from(census && outcome == condition);
+        let shared = &self.store.inner;
+        // The request's commits are those of the held writes it applied and its own, so the difference is this
+        // write's commit.
+        let held = {
+            let store = shared.0.borrow();
+            let applied = store.drained[drained..].iter();
+            applied
+                .filter(|outcome| matches!(outcome, Written::Committed(_)))
+                .count()
+        };
+        let committed = tally(shared).0 - stored > held;
+        if committed && matches!(key, Key::Volume(_)) {
+            use crate::failover::records::EventKind;
+            // The write's commit is the key's last, after the held writes of its request, and it replaced the
+            // version before it.
+            let store = shared.0.borrow();
+            let replaced = store.versions(key).iter().rev().nth(1);
+            let moved = |kind| moved_to(replaced, written(write), kind);
+            effects.ended.extend(moved(EventKind::Ended));
+            effects.gone.extend(moved(EventKind::Gone));
+        }
         outcome
     }
 
@@ -1593,7 +1646,7 @@ impl Fleet<'_> {
         self.recon.past_target += u32::from(past);
     }
 
-    fn survey_turn(&mut self, r: usize) -> Survey {
+    pub(super) fn survey_turn(&mut self, r: usize) -> Survey {
         let round = self.round;
         let again = self.reconcilers[r].surveyed.replace(round) == Some(round);
         assert!(!again, "reconciler {r} surveyed twice in round {round}");
@@ -1637,13 +1690,14 @@ impl Fleet<'_> {
         survey
     }
 
-    fn actuate_turn(&mut self, r: usize, survey: Survey) {
+    pub(super) fn actuate_turn(&mut self, r: usize, survey: Survey) {
         let now = loop_now(self.round);
         let zone = self.reconcilers[r].zone;
         let at = self.double_at(zone);
         self.aim(r);
         self.plant_aimed_rewrite(r);
         self.plant_detach_unlisted(zone, &survey);
+        self.plant_ended_elsewhere(r, &survey);
         self.race(r, &survey, now);
         self.move_slot(r, &survey);
         let gate = StandbyGate::qualified();
@@ -1991,6 +2045,37 @@ impl Fleet<'_> {
         self.planted = true;
     }
 
+    /// A simulated second writer ends H1's live entry on s2's volume in place once a survey plans the `End` of H1
+    /// from s2, before that survey's actuation (`Plant::EndedElsewhere`).
+    fn plant_ended_elsewhere(&mut self, r: usize, survey: &Survey) {
+        use crate::failover::records::EventKind;
+        if r != 0 || self.planted || !self.config.planted(Plant::EndedElsewhere) {
+            return;
+        }
+        let shard = super::hosts::ATTACH_CELL as u32 + 1;
+        let Some(h1) = self.topology.members.get(1).map(|of| of.host) else {
+            return;
+        };
+        let planned = (survey.plan.steps.iter())
+            .any(|step| matches!(*step, Step::End { shard: of, host } if of.get() == shard && host == h1));
+        let key = Key::Volume(self.cells[super::hosts::ATTACH_CELL].placement.volume);
+        let item = self.store.0.borrow().current(&key).cloned();
+        let item = item.expect("a stored volume record");
+        let mut record = VolumeRecord::decode(&item.value).expect("a stored volume record");
+        let entry = (record.events.iter_mut()).rfind(|event| event.host == h1);
+        let Some(entry) = entry.filter(|entry| planned && entry.kind == EventKind::Attach) else {
+            return;
+        };
+        entry.kind = EventKind::Ended;
+        let write = Write::Exact {
+            expect: item.version,
+            value: record.encode(),
+        };
+        let outcome = Store::write(&mut self.store.clone(), &key, &write);
+        assert!(matches!(outcome, Written::Committed(_)), "{outcome:?}");
+        self.planted = true;
+    }
+
     /// The settled-call plant: on the first reconciler round inside the fixpoint count, loop 0's effects send one
     /// create request while zone 1's control plane reads down, a mutating call the loop's effect counters count.
     fn plant_settled_call(&mut self) {
@@ -2065,7 +2150,7 @@ impl Fleet<'_> {
         }
     }
 
-    fn race(&mut self, r: usize, survey: &Survey, now: u64) {
+    pub(super) fn race(&mut self, r: usize, survey: &Survey, now: u64) {
         let racing = self.config.scenario == Scenario::Racing;
         if !racing || r != 0 || self.reconcilers.len() < 2 || self.recon.raced {
             return;
@@ -2109,8 +2194,8 @@ impl Fleet<'_> {
 
     /// The slot-moved case: inside the census read of loop 0's first designation after the loss, a simulated second
     /// writer moves that shard's census slot to another running host of the zone, at the read version and with the
-    /// slot's target unchanged. The witness is set once that write committed.
-    fn move_slot(&mut self, r: usize, survey: &Survey) {
+    /// slot's target unchanged. The witness is set once that write committed, and the run reads planted from then on.
+    pub(super) fn move_slot(&mut self, r: usize, survey: &Survey) {
         let due = self.config.scenario == Scenario::SlotMoved && r == 0;
         if !due || self.log.host_losses == 0 || self.recon.slot_moved.is_some() {
             return;
@@ -2168,8 +2253,8 @@ impl Fleet<'_> {
         effects.after = Some(Key::Shard(shard));
     }
 
-    /// Clears loop 0's read hook after its actuation, takes the slot-moved witness if that hook's write committed,
-    /// and returns reconciler 1's loop from the race, which actuated its survey of the round.
+    /// Clears loop 0's read hook after its actuation, takes the slot-moved witness and marks the run planted if that
+    /// hook's write committed, and returns reconciler 1's loop from the race, which actuated its survey of the round.
     pub(super) fn raced_back(&mut self) {
         if self.reconcilers.is_empty() {
             return;
@@ -2180,6 +2265,7 @@ impl Fleet<'_> {
         drop(effects);
         if let Some(moved) = self.moved.borrow_mut().take() {
             self.recon.slot_moved = Some(moved);
+            self.planted = true;
         }
         let Some((other, survey, outcomes)) = self.raced.borrow_mut().take() else {
             let lost = unfired && self.config.scenario == Scenario::Racing;
@@ -2194,7 +2280,10 @@ impl Fleet<'_> {
 
     /// Logs reconciler `r`'s actuation of `survey`: `outcomes` are its steps' results and `detaches` the detach
     /// requests its zone double logged during that actuation. A `Detach` step enters the reclaim log only with its
-    /// request among `detaches`.
+    /// request among `detaches`, and an `End` or `ReleaseAttach` step only with a committed write of the actor's
+    /// incarnation that moved the host's entry to `Ended` or `Gone` on the volume `survey` read active for the shard,
+    /// which is the volume those steps write, whatever the step's verdict and whatever volume the shard record names
+    /// after the actuation.
     fn logged(
         &mut self,
         r: usize,
@@ -2224,6 +2313,18 @@ impl Fleet<'_> {
             }
         }
         self.recon.cap_below = (status.cap_below).map(|below| (below.cap, below.shards));
+        let (ended, gone) = {
+            let mut effects = self.reconcilers[r].effects.borrow_mut();
+            (
+                std::mem::take(&mut effects.ended),
+                std::mem::take(&mut effects.gone),
+            )
+        };
+        let surveyed = |shard| {
+            let view = survey.observation.zone.as_ref().ok()?;
+            let held = view.shards.iter().find(|held| held.shard == shard)?;
+            Some(held.records.as_ref().ok()?.as_ref()?.record.active)
+        };
         for outcome in outcomes {
             let shard = outcome.step.shard();
             let Some(at) = self.cell_of(shard) else {
@@ -2231,6 +2332,19 @@ impl Fleet<'_> {
             };
             if matches!(outcome.step, Step::Replace { .. }) {
                 self.replace_logged(at, outcome);
+            }
+            let written = |moved: &[(VolumeId, Host)], host| {
+                surveyed(shard).is_some_and(|volume| moved.contains(&(volume, host)))
+            };
+            let reclaimed = match outcome.step {
+                Step::End { host, .. } if written(&ended, host) => Some((Reclaim::End, host)),
+                Step::ReleaseAttach { host, .. } if written(&gone, host) => {
+                    Some((Reclaim::Release, host))
+                }
+                _ => None,
+            };
+            if let Some((phase, host)) = reclaimed {
+                (self.recon.reclaims).push((shard.get(), phase, host.get()));
             }
             match (outcome.step, outcome.verdict) {
                 (Step::Reserve { .. }, Verdict::Advance) => {
@@ -2257,16 +2371,10 @@ impl Fleet<'_> {
                     });
                 }
                 (Step::Release { .. }, Verdict::Advance) => self.recon.releases += 1,
-                (Step::End { host, .. }, Verdict::Advance) => {
-                    (self.recon.reclaims).push((shard.get(), Reclaim::End, host.get()));
-                }
                 (Step::Detach { host, .. }, Verdict::Advance)
                     if self.detach_sent(detaches, at, host) =>
                 {
                     (self.recon.reclaims).push((shard.get(), Reclaim::Detach, host.get()));
-                }
-                (Step::ReleaseAttach { host, .. }, Verdict::Advance) => {
-                    (self.recon.reclaims).push((shard.get(), Reclaim::Release, host.get()));
                 }
                 (step, verdict @ (Verdict::Wait(_) | Verdict::Alarm(_)))
                     if !matches!(verdict, Verdict::Wait(Reason::Budget | Reason::Settling)) =>

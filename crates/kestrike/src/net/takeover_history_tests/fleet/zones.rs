@@ -232,7 +232,8 @@ impl Fleet<'_> {
         keys.iter().map(|key| store.commit_count(key)).sum()
     }
 
-    /// The loop's `ReleaseAttach` steps of `zone`'s shards that advanced, each one committed volume-record write.
+    /// The loop's `ReleaseAttach` steps of `zone`'s shards whose own committed write marked the entry `Gone`, each one
+    /// committed volume-record write.
     fn zone_releases(&self, zone: Zone) -> usize {
         let shards: Vec<u32> = (self.zone_cells(zone).into_iter())
             .map(|at| self.cells[at].placement.shard.get())

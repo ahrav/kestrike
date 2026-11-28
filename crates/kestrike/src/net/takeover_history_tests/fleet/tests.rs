@@ -428,23 +428,23 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_71_80_to_89_95_to_105_110_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_72_80_to_89_95_to_105_110_118_and_119()
 {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
             13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 68, 69, 70,
-            71, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
-            101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
-            60, 61, 62, 63, 64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89
+            71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
+            100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
+            49, 60, 61, 62, 63, 64, 65, 66, 67, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 85);
+    assert_eq!(identities.len(), 86);
 }
 
 #[test]
@@ -2041,6 +2041,129 @@ fn an_unfired_race_hook_stops_the_racing_run_by_name_and_no_other() {
         Err("reconciler 0 read no census, so the race never ran")
     );
     assert_eq!(unfired(&Config::settle(1)), Ok(()));
+}
+
+/// The panic text of `run`, or `None` when it returns.
+fn panic_text(run: impl FnOnce()) -> Option<String> {
+    let panic = catch_unwind(AssertUnwindSafe(run)).err()?;
+    match panic.downcast::<String>() {
+        Ok(text) => Some(*text),
+        Err(panic) => Some(
+            panic
+                .downcast::<&str>()
+                .map_or_else(|_| String::new(), |t| t.to_string()),
+        ),
+    }
+}
+
+/// A seeded fleet of `config` with its hosts started and one host loss counted, as the reconciler plants read it
+/// after a loss.
+fn after_a_loss(config: &Config) -> Fleet<'_> {
+    let mut fleet = seeded(config);
+    fleet.start_hosts();
+    fleet.log.host_losses = 1;
+    fleet
+}
+
+/// The first shard of loop 0's zone whose census slot the stored census lists, with that slot's entry.
+fn first_slot(
+    fleet: &Fleet,
+) -> (
+    crate::net::ownership::Shard,
+    crate::failover::standbys::Entry,
+) {
+    let zone = fleet.reconcilers[0].zone;
+    let census = fleet.census_now(zone).expect("a stored census");
+    let slots = fleet.cells.iter().map(|cell| cell.placement.shard);
+    let mut slots = slots.filter_map(|shard| Some((shard, census.slot(shard)?)));
+    slots.next().expect("a listed slot")
+}
+
+/// The reconciler turn's guard for an unexpected discard: a loop's second actuation of the survey it already actuated
+/// is discarded as `Repeated`, and the turn stops the run by name.
+#[test]
+fn a_repeated_actuation_of_a_tick_s_survey_stops_the_reconciler_turn_by_name() {
+    let config = Config::settle(1);
+    let mut fleet = after_a_loss(&config);
+    let survey = fleet.survey_turn(0);
+    assert_eq!(panic_text(|| fleet.actuate_turn(0, survey.clone())), None);
+    let repeated = panic_text(|| fleet.actuate_turn(0, survey));
+    let expected = "reconciler 0's actuation of its tick's survey: Repeated";
+    assert_eq!(repeated.as_deref(), Some(expected));
+}
+
+/// The racing case's guard for an unexpected discard: the race's actuation of reconciler 1's survey, run inside
+/// reconciler 0's census read, stops the run by name when reconciler 1's loop already actuated that survey, and
+/// returns the loop with its outcomes when it did not.
+#[test]
+fn a_race_over_a_survey_its_loop_already_actuated_stops_by_name() {
+    let raced = |repeat: bool| {
+        let config = Config::racing(1);
+        let mut fleet = after_a_loss(&config);
+        let (shard, entry) = first_slot(&fleet);
+        let mut first = fleet.survey_turn(0);
+        let second = fleet.survey_turn(1);
+        if repeat {
+            assert_eq!(panic_text(|| fleet.actuate_turn(1, second.clone())), None);
+        }
+        fleet.race_queue = Some(second);
+        let reserve = crate::failover::zone_loop::plan::Step::Reserve {
+            shard,
+            host: entry.host,
+            target: entry.target,
+        };
+        first.plan.steps.push(reserve);
+        fleet.race(0, &first, super::reconcile::loop_now(fleet.round));
+        let hook = fleet.reconcilers[0].effects.borrow_mut().hook.take();
+        let (_, then) = hook.expect("the race's read hook");
+        let stopped = panic_text(then);
+        (stopped, fleet.raced.borrow().is_some())
+    };
+    let expected = "the race's actuation of its own tick's survey: Repeated";
+    assert_eq!(raced(true), (Some(expected.to_string()), false));
+    assert_eq!(raced(false), (None, true));
+}
+
+/// The slot-moved case's guard for a wrong incumbent: the read hook that moves a designation's census slot stops the
+/// run by name when the slot names a host other than the designation's, and moves the slot to another running host
+/// when it names the designation's host.
+#[test]
+fn a_slot_move_whose_slot_names_another_host_than_the_designation_stops_by_name() {
+    let moved = |wrong: bool| {
+        let config = Config::slot_moved(1);
+        let mut fleet = after_a_loss(&config);
+        let (shard, entry) = first_slot(&fleet);
+        let zone = fleet.reconcilers[0].zone;
+        let members = fleet.topology.members.iter();
+        let mut others = members.filter(|of| of.zone == zone && of.host != entry.host);
+        let host = match wrong {
+            true => others.next().expect("another host of the zone").host,
+            false => entry.host,
+        };
+        let mut survey = fleet.survey_turn(0);
+        let designate = crate::failover::zone_loop::plan::Step::Designate {
+            shard,
+            host,
+            target: entry.target,
+        };
+        survey.plan.steps.push(designate);
+        fleet.move_slot(0, &survey);
+        let hook = fleet.reconcilers[0].effects.borrow_mut().hook.take();
+        let (_, then) = hook.expect("the move's read hook");
+        let stopped = panic_text(then);
+        let moved = fleet.moved.borrow().map(|(_, planned, _)| planned);
+        (stopped, moved)
+    };
+    let (stopped, unmoved) = moved(true);
+    let text = stopped.expect("the wrong incumbent stops the hook");
+    assert!(
+        text.contains("the slot names the designation's host"),
+        "{text}"
+    );
+    assert_eq!(unmoved, None);
+    let (stopped, planned) = moved(false);
+    assert_eq!(stopped, None);
+    assert!(planned.is_some(), "the move committed");
 }
 
 /// The `large` layout as its documentation states it, with no decision: two zones of six hosts in the partitions
@@ -3656,6 +3779,302 @@ fn the_attach_closed_witness_needs_the_drop_the_detach_the_release_and_gone_of_t
     direct.push(marked);
     assert!(!oracles::ended_pair_dropped(&direct, h1));
     assert!(!oracles::ended_entry_gone(&direct, h1));
+}
+
+/// Control: a second writer that ends H1's entry on s2's volume once a survey plans the loop's `End` of it
+/// (`Plant::EndedElsewhere`) leaves that step advancing with no write of its own. The committed history ends H1's
+/// attach, the reclaim log holds no `End` of H1 from s2, and the attach-closed witness reads missing.
+#[test]
+fn control_an_end_another_writer_committed_logs_no_end_of_the_loop() {
+    use super::reconcile::Reclaim;
+    let h1 = crate::failover::records::Host::new(1002).expect("a host");
+    let report = super::repair_tests::planted(Config::attach_closed(1), Plant::EndedElsewhere, 0);
+    let volume = report.shards[hosts::ATTACH_CELL].placement.volume;
+    let versions = oracles::versions_of(&report.evidence.volume_histories, volume);
+    assert!(
+        oracles::attach_ended(versions, h1),
+        "the plant ended H1's attach"
+    );
+    let logged = (report.recon.reclaims.iter()).any(|&entry| entry == (3, Reclaim::End, h1.get()));
+    assert!(!logged, "{:?}", report.recon.reclaims);
+    let missing = Verdict::Unrun("witness attach-reclaimed missing");
+    assert_eq!(hosts::expected(&report), missing);
+}
+
+/// The reclaim log reads an `End` on the volume its survey read active. Loop 0's `End` of H1 commits on s2's
+/// surveyed volume, and at that step's closing shard read a second writer moves the shard record to another active
+/// volume, which a `Replace` step's flip does after the reclaim steps of its plan. The log holds the `End` with the
+/// move and without it.
+#[test]
+fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved() {
+    use super::reconcile::Reclaim;
+    use crate::failover::records::{EventKind, ShardRecord, VolumeId};
+    use crate::failover::zone_loop::plan::Step;
+    use crate::storage::store::{Key, Outcome, Store, Write};
+    let ended = |moved: bool| {
+        let config = Config::attach_closed(1);
+        let mut fleet = after_a_loss(&config);
+        let h1 = fleet.topology.members[1].host;
+        let placement = fleet.cells[hosts::ATTACH_CELL].placement;
+        let (shard, volume) = (placement.shard, placement.volume);
+        let mut survey = fleet.survey_turn(0);
+        survey.plan.steps.push(Step::End { shard, host: h1 });
+        let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
+        let mut store = fleet.store.clone();
+        let flip = move || {
+            let key = Key::Shard(shard);
+            let item = store.0.borrow().current(&key).cloned();
+            let item = item.expect("a stored shard record");
+            let record = ShardRecord::decode(&item.value).expect("a shard record");
+            let flipped = ShardRecord {
+                active: other,
+                ..record
+            };
+            let write = Write::Exact {
+                expect: item.version,
+                value: flipped.encode(),
+            };
+            let outcome = Store::write(&mut store, &key, &write);
+            assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+        };
+        if moved {
+            let mut effects = fleet.reconcilers[0].effects.borrow_mut();
+            effects.after = Some(Key::Volume(volume));
+            effects.hook = Some((Key::Shard(shard), Box::new(flip)));
+        }
+        fleet.actuate_turn(0, survey);
+        let active = fleet.record_now(hosts::ATTACH_CELL).active;
+        assert_eq!(active == other, moved, "the shard's active volume");
+        let entry = fleet.volume_now(hosts::ATTACH_CELL);
+        let entry = entry.latest(h1).map(|(_, event)| event.kind);
+        assert_eq!(entry, Some(EventKind::Ended), "the loop ended H1's entry");
+        (fleet.recon.reclaims.clone(), (shard.get(), h1.get()))
+    };
+    for moved in [false, true] {
+        let (reclaims, (shard, h1)) = ended(moved);
+        assert_eq!(reclaims, [(shard, Reclaim::End, h1)], "moved: {moved}");
+    }
+}
+
+/// The reclaim log takes an `End` from the loop's committed write, whatever the step's verdict. Loop 0's `End` of H1
+/// writes s2's volume under a timeout: the step returns a refusal in place of `Advance` both times, the log holds the
+/// `End` when the write committed with an unknown reply, and holds none when the write was lost.
+#[test]
+fn an_end_that_commits_with_an_unknown_reply_is_logged_and_a_lost_one_is_not() {
+    use super::reconcile::{Aim, Reclaim, Refused};
+    use crate::failover::records::EventKind;
+    use crate::failover::zone_loop::plan::Step;
+    use crate::storage::store::Key;
+    use crate::storage::store::sim::Arm;
+    let ended = |commit: bool| {
+        let config = Config::attach_closed(1);
+        let mut fleet = after_a_loss(&config);
+        let h1 = fleet.topology.members[1].host;
+        let placement = fleet.cells[hosts::ATTACH_CELL].placement;
+        let end = Step::End {
+            shard: placement.shard,
+            host: h1,
+        };
+        let mut survey = fleet.survey_turn(0);
+        survey.plan.steps.push(end);
+        let aim = Aim::Write(Key::Volume(placement.volume), 0);
+        fleet.reconcilers[0].effects.borrow_mut().aim = Some((aim, Arm::Timeout { commit }));
+        fleet.actuate_turn(0, survey);
+        let entry = fleet.volume_now(hosts::ATTACH_CELL);
+        let entry = entry.latest(h1).map(|(_, event)| event.kind);
+        let kind = match commit {
+            true => EventKind::Ended,
+            false => EventKind::Attach,
+        };
+        assert_eq!(entry, Some(kind), "commit: {commit}");
+        let refused = |(_, _, refused): &(u64, u32, Refused)| matches!(refused, Refused::Step(step, _) if *step == end);
+        assert!(
+            fleet.recon.refusals.iter().any(refused),
+            "the step did not advance: {:?}",
+            fleet.recon.refusals
+        );
+        (
+            fleet.recon.reclaims.clone(),
+            (placement.shard.get(), h1.get()),
+        )
+    };
+    let (reclaims, (shard, h1)) = ended(true);
+    assert_eq!(reclaims, [(shard, Reclaim::End, h1)]);
+    let (reclaims, _) = ended(false);
+    assert_eq!(reclaims, []);
+}
+
+/// A crash boundary over a store of its own, beside the record of s2's volume as the attach-closed fleet seeds it,
+/// which holds H1's live entry.
+struct Boundary {
+    shared: crate::storage::store::sim::Shared,
+    crashing: super::reconcile::Crashing,
+    attached: crate::failover::records::VolumeRecord,
+    h1: crate::failover::records::Host,
+}
+
+impl Boundary {
+    fn new() -> Self {
+        use super::reconcile::{Counted, Crashing};
+        let config = Config::attach_closed(1);
+        let fleet = seeded(&config);
+        let shared = crate::storage::store::sim::Shared::new();
+        let crashing = Crashing {
+            store: Counted {
+                inner: shared.clone(),
+                counts: std::rc::Rc::default(),
+            },
+            effects: std::rc::Rc::default(),
+        };
+        Self {
+            shared,
+            crashing,
+            attached: fleet.volume_now(hosts::ATTACH_CELL),
+            h1: fleet.topology.members[1].host,
+        }
+    }
+
+    fn key(&self) -> crate::storage::store::Key {
+        crate::storage::store::Key::Volume(self.attached.volume)
+    }
+
+    /// The record with H1's entry of `kind`. It keeps H1's pair while the entry reads `Attach` and holds none from
+    /// `Ended` on, as after the owner's drop, so each value decodes.
+    fn moved(&self, kind: crate::failover::records::EventKind) -> Vec<u8> {
+        use crate::failover::records::EventKind;
+        let mut record = self.attached.clone();
+        let entry = (record.events.iter_mut()).rfind(|event| event.host == self.h1);
+        entry.expect("H1's entry").kind = kind;
+        record
+            .pairs
+            .retain(|pair| pair.host != self.h1 || kind == EventKind::Attach);
+        record.encode()
+    }
+
+    /// A write of [`Boundary::moved`] at the record's stored version.
+    fn exact(&self, kind: crate::failover::records::EventKind) -> crate::storage::store::Write {
+        let store = self.shared.0.borrow();
+        crate::storage::store::Write::Exact {
+            expect: store.current(&self.key()).expect("the record").version,
+            value: self.moved(kind),
+        }
+    }
+
+    /// The entries the boundary lists under `ended` and under `gone`.
+    fn listed(
+        &self,
+    ) -> [Vec<(
+        crate::failover::records::VolumeId,
+        crate::failover::records::Host,
+    )>; 2] {
+        let effects = self.crashing.effects.borrow();
+        [effects.ended.clone(), effects.gone.clone()]
+    }
+}
+
+/// The crash boundary lists an attach entry under `ended` or `gone` once a write of its incarnation that moved the
+/// entry there committed: an acknowledged write and one that committed with an unknown reply each list it, and a
+/// lost write, a create and a write that keeps the entry's kind list none.
+#[test]
+fn the_crash_boundary_lists_an_entry_ended_or_gone_only_on_a_committed_write_that_moved_it() {
+    use crate::failover::records::EventKind;
+    use crate::storage::store::sim::{Arm, Armed};
+    use crate::storage::store::{Outcome, Store, Write};
+    let mut boundary = Boundary::new();
+    let (key, entry) = (boundary.key(), (boundary.attached.volume, boundary.h1));
+    let armed = |boundary: &mut Boundary, commit: bool| {
+        let write = boundary.exact(EventKind::Ended);
+        let held = Armed::arm_next(&mut boundary.crashing, Arm::Timeout { commit });
+        let outcome = boundary.crashing.write(&key, &write);
+        Armed::disarm(&mut boundary.crashing, held);
+        outcome
+    };
+    let create = Write::Create(boundary.moved(EventKind::Attach));
+    let created = boundary.crashing.write(&key, &create);
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    assert_eq!(boundary.listed(), [vec![], vec![]], "a create");
+    assert_eq!(armed(&mut boundary, false), Outcome::Unknown);
+    assert_eq!(boundary.listed(), [vec![], vec![]], "a lost write");
+    assert_eq!(armed(&mut boundary, true), Outcome::Unknown);
+    let ended = [vec![entry], vec![]];
+    assert_eq!(boundary.listed(), ended, "an unknown-reply commit");
+    let write = boundary.exact(EventKind::Ended);
+    let same = boundary.crashing.write(&key, &write);
+    assert!(matches!(same, Outcome::Committed(_)), "{same:?}");
+    assert_eq!(boundary.listed(), ended, "an unchanged kind");
+    let write = boundary.exact(EventKind::Gone);
+    let gone = boundary.crashing.write(&key, &write);
+    assert!(matches!(gone, Outcome::Committed(_)), "{gone:?}");
+    let both = [vec![entry], vec![entry]];
+    assert_eq!(boundary.listed(), both, "an acknowledged write");
+}
+
+/// The crash boundary credits its incarnation with its own commits alone. Another client's write that ends H1's
+/// entry is held under a delay, and the store applies it at the incarnation's next request, its identical write of
+/// the same version: that write is refused on its condition, and the boundary lists nothing, although the key gained
+/// a commit of the written value. The incarnation's next write commits in a request that also applies another
+/// client's held write of another key, and the boundary lists its entry.
+#[test]
+fn a_held_write_of_another_client_that_commits_at_the_incarnation_s_write_lists_nothing() {
+    use crate::failover::records::EventKind;
+    use crate::failover::standbys::{Census, Zone};
+    use crate::storage::store::sim::{Arm, Armed};
+    use crate::storage::store::{Key, Outcome, Refusal, Store, Write};
+    let mut boundary = Boundary::new();
+    let (key, entry) = (boundary.key(), (boundary.attached.volume, boundary.h1));
+    let create = Write::Create(boundary.moved(EventKind::Attach));
+    let created = boundary.crashing.write(&key, &create);
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    let mut other = boundary.shared.clone();
+    let mut delayed = |at: &Key, write: &Write| {
+        let held = Armed::arm_next(&mut other, Arm::Delay);
+        assert_eq!(other.write(at, write), Outcome::Unknown);
+        Armed::disarm(&mut other, held);
+    };
+    let end = boundary.exact(EventKind::Ended);
+    delayed(&key, &end);
+    let commits = |boundary: &Boundary| boundary.shared.0.borrow().commit_count(&key);
+    assert_eq!(commits(&boundary), 1, "the other client's write is held");
+    let refused = boundary.crashing.write(&key, &end);
+    assert_eq!(refused, Outcome::NotCommitted(Refusal::Condition));
+    assert_eq!(commits(&boundary), 2, "the held write committed");
+    assert_eq!(boundary.listed(), [vec![], vec![]], "another client's end");
+    let census = Key::Standbys(Zone(1));
+    delayed(&census, &Write::Create(Census::empty(Zone(1)).encode()));
+    let write = boundary.exact(EventKind::Gone);
+    let gone = boundary.crashing.write(&key, &write);
+    assert!(matches!(gone, Outcome::Committed(_)), "{gone:?}");
+    let held = boundary.shared.0.borrow().commit_count(&census);
+    assert_eq!(held, 1, "the held census write committed");
+    assert_eq!(boundary.listed(), [vec![], vec![entry]], "its own write");
+}
+
+/// The crash boundary reads what a write of its incarnation moved against the version that write replaced. Another
+/// client's write that ends H1's entry is held under a delay, and the incarnation's identical write takes the
+/// store's double-win arm: the store applies the held write and then commits the incarnation's write over it. That
+/// commit replaces an `Ended` entry with an `Ended` entry, and the boundary lists nothing.
+#[test]
+fn a_write_the_store_forces_over_another_client_s_end_lists_nothing() {
+    use crate::failover::records::EventKind;
+    use crate::storage::store::sim::{Arm, Armed};
+    use crate::storage::store::{Outcome, Store, Write};
+    let mut boundary = Boundary::new();
+    let key = boundary.key();
+    let create = Write::Create(boundary.moved(EventKind::Attach));
+    let created = boundary.crashing.write(&key, &create);
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    let end = boundary.exact(EventKind::Ended);
+    let mut other = boundary.shared.clone();
+    let held = Armed::arm_next(&mut other, Arm::Delay);
+    assert_eq!(other.write(&key, &end), Outcome::Unknown);
+    Armed::disarm(&mut other, held);
+    let armed = Armed::arm_next(&mut boundary.crashing, Arm::DoubleWin);
+    let forced = boundary.crashing.write(&key, &end);
+    Armed::disarm(&mut boundary.crashing, armed);
+    assert!(matches!(forced, Outcome::Committed(_)), "{forced:?}");
+    let commits = boundary.shared.0.borrow().commit_count(&key);
+    assert_eq!(commits, 3, "the create, the held end and the forced end");
+    assert_eq!(boundary.listed(), [vec![], vec![]]);
 }
 
 /// The rounds after the hosts' start past which the `Unlisted` control reads a stall: above the round at which the

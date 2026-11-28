@@ -2416,12 +2416,17 @@ fn whole_share_on(root: u64) {
 /// candidate: the loop resumes the slot host's enrollment and designates it over the named standby, so the record
 /// and the census name one host, no blocker stands, and F4 and F5 pass. The run does not reach SLOT-HOST's other
 /// settled outcome, a slot host that stays refused with no attach request for `attach_stuck_us`, after which the
-/// named standby takes the slot back; `failover::zone_loop::tests::slot_host` covers it.
+/// named standby takes the slot back; `failover::zone_loop::tests::slot_host` covers it. The simulated writer's move
+/// stands outside the fleet's actors, so the run reads planted from its commit on, and the re-enrollment run, its
+/// legal sibling, reads unplanted.
 #[test]
 fn a_slot_moved_inside_a_designation_designates_the_slot_s_host_over_the_named_standby_and_settles()
 {
     let report = run(&Config::slot_moved(1)).expect("a run inside the limits");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert!(report.planted, "the injected move is a plant");
+    let sibling = passing(&Config::reenroll(1));
+    assert!(!sibling.planted, "the re-enrollment run reads unplanted");
     let (shard, planned, moved) = report.recon.slot_moved.expect("the slot moved");
     assert_ne!(planned, moved);
     assert_eq!(designated(&report, shard), [planned, moved]);

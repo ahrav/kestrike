@@ -266,6 +266,10 @@ pub(crate) enum Plant {
     /// `Fleet::plant_detach_unlisted` sends the zone double a detach request of H1's instance from s2's volume, which
     /// the double logs and which drops the instance from the volume's listing. The plant ignores the profile's index.
     DetachUnlisted,
+    /// Once a survey of the exhausted-attach case plans the `End` of H1 from s2, `Fleet::plant_ended_elsewhere` ends
+    /// H1's live entry on s2's volume in place before that survey's actuation, a write of no loop. The plant ignores
+    /// the profile's index.
+    EndedElsewhere,
     /// Once a loss or a crash episode is open, the serving duties' store of the untouched shard at the index reads its
     /// shard record once more, beside its record views.
     ExtraRead,
@@ -473,7 +477,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 84] = [
+    pub(crate) const ALL: [Self; 85] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -497,6 +501,7 @@ impl Plant {
         Self::SettledCall,
         Self::AimedRewrite,
         Self::DetachUnlisted,
+        Self::EndedElsewhere,
         Self::ExtraRead,
         Self::DutyRewrite,
         Self::AckOnUnknown,
@@ -586,6 +591,7 @@ impl Plant {
             Self::SettledCall => 69,
             Self::AimedRewrite => 70,
             Self::DetachUnlisted => 71,
+            Self::EndedElsewhere => 72,
             Self::ExtraRead => 51,
             Self::DutyRewrite => 52,
             Self::AckOnUnknown => 53,
