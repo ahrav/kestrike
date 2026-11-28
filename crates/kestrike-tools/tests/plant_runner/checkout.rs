@@ -200,43 +200,52 @@ fn a_worktree_listing_that_fails_exits_4_and_names_the_worktree() {
 }
 
 /// A signal during the worktree add lands while the cleanup's removal is refused: the cleanup names
-/// the worktree before the run exits 128 plus the signal, with no stand-in call and no score.
+/// the worktree before the run exits 128 plus the signal, with no stand-in call and no score. The `git`
+/// stand-in pauses in the add, and the case signals the tool it holds.
 #[test]
 fn a_worktree_the_run_cannot_remove_after_a_signal_is_named_before_the_signal_s_exit() {
     let mut fx = Fixture::new();
-    let action = "case \" $* \" in *\" add \"*) must_signal_tool TERM; sleep 0.5;; \
+    let action = "case \" $* \" in *\" add \"*) pause_for_signal; sleep 0.5;; \
                   *\" remove \"*) echo 'a refused removal' >&2; exit 1;; esac";
     let (name, path) = fx.git_shim("worktree", action);
-    let done = fx.run(&["p-miss"], &[(name, &path)]);
-    assert_eq!(done.code, 128 + libc::SIGTERM, "{}", done.stderr);
+    let mut runner = fx.spawn_with(&["p-miss"], &[], false, |command| {
+        command.env(name, &path);
+    });
+    runner.signal_paused(libc::SIGTERM);
+    let (code, stderr) = runner.finish();
+    assert_eq!(code, 128 + libc::SIGTERM, "{stderr}");
     let tree = fx.work.join("plants/p-miss/tree");
     assert!(
-        done.stderr.contains(&format!(
+        stderr.contains(&format!(
             "plant-runner left the worktree {}",
             tree.display()
         )),
-        "{}",
-        done.stderr
+        "{stderr}"
     );
     assert!(fx.calls(&[]).is_empty());
     assert!(!fx.score.exists());
 }
 
 /// A signal during the worktree add lets the add finish, then the worktree goes and the run exits 128
-/// plus the signal with the checkout as it was.
+/// plus the signal with the checkout as it was. The `git` stand-in pauses ahead of the add, and the case
+/// signals the tool it holds.
 #[test]
 fn a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree() {
     let mut fx = Fixture::new();
     let before = fx.state();
     let (started, finished) = (fx.scratch.join("started"), fx.scratch.join("finished"));
     let add = format!(
-        "touch {}; must_signal_tool TERM; sleep 0.5; \"$real\" \"$@\"; code=$?; touch {}; exit $code",
+        "touch {}; pause_for_signal; sleep 0.5; \"$real\" \"$@\"; code=$?; touch {}; exit $code",
         started.display(),
         finished.display()
     );
     let (name, path) = fx.git_shim("add", &add);
-    let done = fx.run(&["p-miss"], &[(name, &path)]);
-    assert_eq!(done.code, 128 + libc::SIGTERM, "{}", done.stderr);
+    let mut runner = fx.spawn_with(&["p-miss"], &[], false, |command| {
+        command.env(name, &path);
+    });
+    runner.signal_paused(libc::SIGTERM);
+    let (code, stderr) = runner.finish();
+    assert_eq!(code, 128 + libc::SIGTERM, "{stderr}");
     assert!(
         started.exists() && finished.exists(),
         "the signal ended the worktree add"

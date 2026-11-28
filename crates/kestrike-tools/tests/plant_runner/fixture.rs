@@ -9,14 +9,16 @@
 //! replaced by files of the fixture. The tool runs as `kestrike-tools TOP plant-runner ARGS`, a child
 //! process, with the checkout as its directory.
 //!
-//! A stand-in that signals another process signals one, the tool its case started, through the shell
-//! function of [`signal_guard`] alone. [`Fixture::run_with`] publishes the id of the tool it starts in
-//! the file [`TOOL`] of the scratch directory; a tool a case starts another way is handed over by the
-//! case, or not at all. The function reads the id of its shell's parent at the send and sends, by that
-//! number, only where the parent is the process the file names, so a stand-in whose starter has ended,
-//! a child of the process that adopts orphans, sends nothing. The check and the send are two steps: a
-//! tool that ends between them leaves the signal addressed to its id, which names that tool until its
-//! starter has reaped it.
+//! A `git` stand-in whose case wants the tool signalled sends nothing: it pauses through the shell
+//! function of [`Fixture::git_shim`], and its case, which holds the tool as a child it has not reaped,
+//! sends the signal ([`Runner::signal_paused`]).
+//!
+//! A stand-in that sends a signal itself signals one process, the one its case names in the file
+//! [`TOOL`] of its directory, through the shell function of [`signal_guard`] alone. The function reads
+//! its shell's parent and process group and then sends by number: two steps. It sends only where the
+//! named process is the shell's parent and leads the shell's process group, so the number names that
+//! process or no process at the send. A stand-in whose starter has ended, a child of the process that
+//! adopts orphans, sends nothing.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -57,11 +59,15 @@ const GUARD: &str = r#"signal_tool() {
   done
   guard_tool=
   guard_self=
+  guard_group=
   guard_parent=
   [ -f "$guard_file" ] && read -r guard_tool < "$guard_file"
   case $guard_tool in '' | *[!0-9]* | 0 | 1) return 1;; esac
   while read -r guard_key guard_value; do
-    case $guard_key in NStgid:) guard_self=$guard_value; break;; esac
+    case $guard_key in
+      NStgid:) guard_self=$guard_value;;
+      NSpgid:) guard_group=$guard_value; break;;
+    esac
   done < /proc/self/status
   if [ "$guard_self" != "$$" ]; then
     echo "signal_tool: /proc/self/status names this shell '$guard_self', not $$" >&2
@@ -71,14 +77,37 @@ const GUARD: &str = r#"signal_tool() {
     case $guard_key in PPid:) guard_parent=$guard_value; break;; esac
   done < /proc/self/status
   [ "$guard_parent" = "$guard_tool" ] || return 1
+  [ "$guard_group" = "$guard_tool" ] || return 3
   kill -"$1" "$guard_tool"
 }
 must_signal_tool() {
   signal_tool "$1"
   guard_status=$?
   [ "$guard_status" -eq 0 ] && return 0
-  echo "a stand-in sent no $1: signal_tool returned $guard_status, the file names '$guard_tool', the parent is '$guard_parent'" >> "$guard_failed"
+  echo "a stand-in sent no $1: signal_tool returned $guard_status, the file names '$guard_tool', the parent is '$guard_parent', the group is '$guard_group'" >> "$guard_failed"
   exit 1
+}
+"#;
+
+/// The file of a case's scratch directory that a paused stand-in makes.
+pub const PAUSED: &str = "paused";
+
+/// The file of a case's scratch directory whose presence lets a paused stand-in go on.
+pub const RESUME: &str = "resume";
+
+/// The shell function `pause_for_signal`, which makes the file that `pause_made` names and waits for
+/// the file that `pause_until` names.
+const PAUSE: &str = r#"pause_for_signal() {
+  : > "$pause_made"
+  pause_tries=0
+  while [ ! -e "$pause_until" ]; do
+    if [ "$pause_tries" -ge 600 ]; then
+      echo "a stand-in paused for 30 s and was not let go on" >> "$pause_failed"
+      exit 1
+    fi
+    sleep 0.05
+    pause_tries=$((pause_tries + 1))
+  done
 }
 "#;
 
@@ -92,20 +121,38 @@ fn quoted(path: &Path) -> String {
 /// stand-ins of `place`. A stand-in calls them in its own shell, not in a subshell.
 ///
 /// `signal_tool NAME` waits at most 10 s for the file [`TOOL`] of `place` and reads the id it holds. It
-/// then reads the id of its shell's parent from `/proc/self/status` and, where that is the id of the
-/// file, sends the signal `NAME` to that id and returns the status of `kill`. The comparison is the one
-/// step between the read of the parent and the send. It sends nothing and returns 1 where the file is
-/// absent after the wait, where its line is no decimal number above 1, and where the parent is another
-/// process. It sends nothing and returns 2 where `/proc/self/status` does not name the shell by the one
-/// id the shell has for itself, as under a `/proc` of another process namespace, whose parent ids are
-/// that namespace's.
+/// then reads its shell's process group and parent from `/proc/self/status` and, where both are the id
+/// of the file, sends the signal `NAME` to that id and returns the status of `kill`.
+///
+/// The reads and the send are two steps, and the named process can end and be reaped between them. The
+/// group pins the number: a shell stays in its process group, and the system gives the id of a process
+/// group to no new process while a member of the group lives (POSIX.1-2017, Base Definitions, 4.14
+/// Process ID Reuse). At the send the id therefore names the process the shell read as its parent, or
+/// no process once that one has been reaped, and then `kill` fails.
+///
+/// A caller whose stand-in is to send starts the process it names as the leader of the group the
+/// stand-in runs in, and keeps that process unreaped across the send as well:
+///
+/// - the role of the spawn-window case leads its own group, and its test waits for the role only once
+///   the stand-in has marked its send or its refusal, or 30 s have passed;
+/// - a recording shell of the guard's case leads its own group and runs its stand-in in the foreground,
+///   so the shell ends after the stand-in and the case reaps it after that.
+///
+/// The ended starter of an orphaned stand-in, to which nothing is sent, stays unreaped until the case
+/// has reaped the stand-in.
+///
+/// It sends nothing and returns 1 where the file is absent after the wait, where its line is no decimal
+/// number above 1, and where the parent is another process. It sends nothing and returns 3 where the
+/// parent is the named process and another process leads the shell's group. It sends nothing and
+/// returns 2 where `/proc/self/status` does not name the shell by the one id the shell has for itself,
+/// as under a `/proc` of another process namespace, whose ids are that namespace's.
 ///
 /// `must_signal_tool NAME` is `signal_tool NAME` for a stand-in whose case needs the signal: where
-/// nothing is sent it appends the status, the id of the file and the parent to the file
+/// nothing is sent it appends the status, the id of the file, the parent and the group to the file
 /// [`super::standins::FAILED`] of `place` and ends the stand-in with status 1.
 ///
-/// The functions keep their values in variables whose names start with `guard_`; `guard_tool` and
-/// `guard_parent` hold the two ids the last call read.
+/// The functions keep their values in variables whose names start with `guard_`; `guard_tool`,
+/// `guard_parent` and `guard_group` hold the three ids the last call read.
 pub fn signal_guard(place: &Path) -> String {
     format!(
         "guard_file={}\nguard_failed={}\n{GUARD}",
@@ -130,26 +177,6 @@ pub fn hand_over(place: &Path, id: u32) -> std::io::Result<()> {
     file.write_all(format!("{id}\n").as_bytes())?;
     drop(file);
     fs::rename(&staged, place.join(TOOL))
-}
-
-/// `withdraw` removes the id that [`hand_over`] published in `place`, so a stand-in that starts before
-/// the next id is handed over waits for it.
-pub fn withdraw(place: &Path) {
-    match fs::remove_file(place.join(TOOL)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => panic!("{TOOL}: {error}"),
-    }
-}
-
-/// `named` hands `child` over as the process the stand-ins of `place` may signal and returns it. A
-/// hand-over that fails kills the child, waits for it and fails the case.
-pub fn named(place: &Path, mut child: Child) -> Child {
-    if let Err(error) = hand_over(place, child.id()) {
-        end(&mut child);
-        panic!("the process id is handed over: {error}");
-    }
-    child
 }
 
 /// `end` kills a child that still runs and waits for it.
@@ -660,19 +687,12 @@ impl Fixture {
         command
     }
 
-    /// `run_with` runs the tool with `args` and `env` in `cwd`, and hands its id over to the stand-ins
-    /// once it has started.
+    /// `run_with` runs the tool with `args` and `env` in `cwd`.
     pub fn run_with(&self, args: &[OsString], env: &[(OsString, OsString)], cwd: &Path) -> Done {
-        withdraw(&self.scratch);
-        let tool = self
+        let output = self
             .command(args, env, cwd)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .output()
             .expect("the tool starts");
-        let output = named(&self.scratch, tool)
-            .wait_with_output()
-            .expect("the tool ends");
         self.no_stand_in_failed();
         Done {
             code: output.status.code().unwrap_or(-1),
@@ -898,18 +918,27 @@ impl Fixture {
     }
 
     /// `git_shim` writes a `git` first on `PATH` that runs the shell text `action` in place of each Git
-    /// command one of whose arguments is `word`, with the real Git as `$real` and the functions of
-    /// [`signal_guard`], and returns that `PATH`. An action that signals the tool runs under
-    /// [`Fixture::run_with`], which hands the tool's id over.
+    /// command one of whose arguments is `word`, with the real Git as `$real`, and returns that `PATH`.
+    ///
+    /// An action whose case signals the tool calls the shell function `pause_for_signal`, which sends
+    /// nothing: it makes the file [`PAUSED`] of the scratch directory and returns once the file [`RESUME`]
+    /// stands there. Where that takes more than 30 s it appends a line to the file
+    /// [`super::standins::FAILED`] and ends the stand-in with status 1. The case answers the pause with
+    /// [`Runner::signal_paused`].
     pub fn git_shim(&self, word: &str, action: &str) -> (&'static str, String) {
         fs::create_dir_all(&self.bin).expect("the shim's directory is made");
         let real = which("git", &self.path());
+        let pause = format!(
+            "pause_made={}\npause_until={}\npause_failed={}\n{PAUSE}",
+            quoted(&self.scratch.join(PAUSED)),
+            quoted(&self.scratch.join(RESUME)),
+            quoted(&self.scratch.join(super::standins::FAILED))
+        );
         executable(
             &self.bin.join("git"),
             &format!(
-                "#!/bin/sh\nreal={real}\n{guard}for word in \"$@\"; do\n  if [ \"$word\" = {word} ]; then\n    \
-                 {action}\n  fi\ndone\nexec \"$real\" \"$@\"\n",
-                guard = signal_guard(&self.scratch)
+                "#!/bin/sh\nreal={real}\n{pause}for word in \"$@\"; do\n  if [ \"$word\" = {word} ]; then\n    \
+                 {action}\n  fi\ndone\nexec \"$real\" \"$@\"\n"
             ),
         );
         ("PATH", format!("{}:{}", self.bin.display(), self.path()))
@@ -976,6 +1005,15 @@ impl Runner {
             }
         };
         assert_eq!(sent, 0, "the signal is sent");
+    }
+
+    /// `signal_paused` waits at most 30 s for a stand-in of the fixture to pause, sends `signal` to the
+    /// tool, and lets the stand-in go on. The runner holds the tool as a child it has not reaped, so the
+    /// tool's id names the tool at the send, whether it still runs or has ended.
+    pub fn signal_paused(&mut self, signal: i32) {
+        wait_for(&self.err.with_file_name(PAUSED), &mut self.child);
+        self.signal(signal, false);
+        fs::File::create_new(self.err.with_file_name(RESUME)).expect("the stand-in is let go on");
     }
 
     /// `finish` waits at most 60 s for the tool and returns its exit and error output.

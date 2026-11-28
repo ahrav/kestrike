@@ -7,9 +7,15 @@
 //! `python3` that are this test executable started again in a role ([`standins`]); a case that installs
 //! the signal handlers or adopts orphaned processes starts this test executable again for itself. No
 //! case changes the test process's directory, environment, umask or signal dispositions, and a Git
-//! command the fixture runs is a child process. A stand-in that signals another process does so through
-//! the fixture's guard alone, which sends to the process the case names where it reads that process as
-//! the stand-in's parent at the send.
+//! command the fixture runs is a child process.
+//!
+//! A `git` stand-in whose case wants the tool signalled pauses, and the case sends the signal to the
+//! tool, a child it holds unreaped. A stand-in that sends a signal itself does so through the fixture's
+//! guard alone, which reads the stand-in's parent and process group and then sends by number: two
+//! steps. The guard sends only where the process the case names is that parent and leads that group,
+//! and the system gives a group's id to no new process while the stand-in lives in it, so at the send
+//! the number names that process or none. The case of the spawn window also waits for the process its
+//! stand-in signals only once the stand-in has marked its send.
 //!
 //! An expected reason holds the text a refusal composes from its words and values. Where the reason
 //! carries the text of another reader (the JSON reader's errors, an operating system error), it is that
