@@ -1425,7 +1425,7 @@ pub(super) fn planted(config: Config, plant: Plant, at: u32) -> Report {
 /// Fast witnesses of the census and settle controls, each an altered copy of a passing root-1 report judged again
 /// by F4 and F5: a census version above the cap fails F4 by its first rule and an uncovered named standby by its
 /// second; s0 left with no standby and no blocker in the re-enrollment run, and s3 left so with its blockers removed
-/// in the full-census run, fail F5 by its first rule; a `CensusFull` entered with no refusal fails F5 by its second.
+/// in the full-census run, fail F5 by `UNSETTLED`; a `CensusFull` entered with no refusal fails F5 by `UNBACKED`.
 /// The scheduled case runs the live controls ([`census_and_settle_controls_on`]) on roots 1 and 2, and the stranded-s5
 /// control and the unplanted siblings ([`census_and_settle_siblings_on`]) on roots 1 and 2.
 #[test]
@@ -1517,7 +1517,7 @@ fn census_and_settle_controls_on(root: u64) {
 }
 
 /// The unplanted census-full and re-enrollment runs pass F4 and F5 on `root`, and removing s5's enrollment steps in
-/// the full census, which strands s5 with no designation, fails F5 by its first rule (`oracles::UNSETTLED`). The scheduled
+/// the full census, which strands s5 with no designation, fails F5 by `oracles::UNSETTLED`. The scheduled
 /// case runs this on roots 1 and 2; the fast tier's census-full and re-enrollment cases pass the same siblings on root
 /// 1.
 fn census_and_settle_siblings_on(root: u64) {
@@ -1533,10 +1533,10 @@ fn census_and_settle_siblings_on(root: u64) {
 }
 
 /// The dropped standby need's fast witness: the standby-loss run's report altered so that s2 ends with no running
-/// standby and no blocker, as with its `Standby` need skipped after its standby host H5 is lost, fails F5 by its first
-/// rule. The scheduled case runs the live control ([`standby_need_dropped_on`]) on roots 1 and 2.
+/// standby and no blocker, as with its `Standby` need skipped after its standby host H5 is lost, fails F5 by
+/// `UNSETTLED`. The scheduled case runs the live control ([`standby_need_dropped_on`]) on roots 1 and 2.
 #[test]
-fn a_standby_loss_report_whose_s2_ends_with_no_standby_and_no_blocker_fails_f5_by_its_first_rule() {
+fn a_standby_loss_report_whose_s2_ends_with_no_standby_and_no_blocker_fails_f5_unsettled() {
     let unsettled = "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound";
     let lost = passing(&Config::standby_loss(1));
     let dropped = rejudged(&lost, |report| unsettle(report, 3));
@@ -1544,7 +1544,7 @@ fn a_standby_loss_report_whose_s2_ends_with_no_standby_and_no_blocker_fails_f5_b
 }
 
 /// Control: with s2's `Standby` need skipped after its standby host H5 is lost, s2 keeps serving beside a lost
-/// standby that its volume enrolls and the census lists, and F5 fails by its first rule on `root`.
+/// standby that its volume enrolls and the census lists, and F5 fails by `UNSETTLED` on `root`.
 fn standby_need_dropped_on(root: u64) {
     let lost = planted(Config::standby_loss(root), Plant::DropNeed, 2);
     let judged = &lost.verdicts.settles;
@@ -1762,6 +1762,93 @@ fn each_blocker_names_a_refusal_of_its_own() {
         let judged = oracles::settled(shards, &edited);
         assert_eq!(judged.rule(), Some(unbacked_rule), "entry {entry}");
     }
+}
+
+/// F5 gives `STALE_BLOCKER` and `UNBACKED` precedence over `UNSETTLED`. An unserved shard with `blocker: None` yields
+/// `UNSETTLED` even when `ReconLog` records a blocker for that shard. When the double-loss report lacks prober quorum,
+/// `credit()` gives `STALE_BLOCKER` and `UNBACKED` precedence over `Verdict::Unrun("premise prober-quorum missing")`,
+/// which takes precedence over `UNSETTLED`.
+#[test]
+fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
+    use super::reconcile::{ReconLog, SettlePhase};
+    let shard = |n| crate::net::ownership::Shard::new(n).unwrap();
+    let silent = oracles::Settled {
+        shard: shard(1),
+        served: false,
+        blocker: None,
+    };
+    let stale = oracles::Settled {
+        shard: shard(2),
+        served: true,
+        blocker: Some(Blocker::CensusFull),
+    };
+    let held = oracles::Settled {
+        served: false,
+        ..stale
+    };
+    let stale_rule = "a shard that serves with an enrolled standby carries a blocker";
+    let unbacked_rule = "a blocker was recorded with no typed refusal behind it";
+    assert_eq!(
+        (stale_rule, unbacked_rule),
+        (oracles::STALE_BLOCKER, oracles::UNBACKED)
+    );
+    let stale_at = "shard 2 Some(CensusFull)";
+    let mut log = ReconLog::default();
+    log.settle = Some(SettlePhase {
+        started: 0,
+        turns: Some(3),
+    });
+    let mut backed = log.clone();
+    backed.enter(2, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
+    let mut unbacked = log.clone();
+    unbacked.blockers.push((1, 2, Blocker::CensusFull, None));
+    let mut late = backed.clone();
+    late.settle = Some(SettlePhase {
+        started: 0,
+        turns: None,
+    });
+    let mut closed = backed.clone();
+    closed.enter(
+        2,
+        Refused::row(Blocker::AttachClosed),
+        Blocker::AttachClosed,
+    );
+    let cases = [
+        ([silent, stale], &backed, stale_rule, stale_at),
+        (
+            [silent, held],
+            &unbacked,
+            unbacked_rule,
+            "shard 2 CensusFull",
+        ),
+        ([silent, held], &closed, unbacked_rule, stale_at),
+        ([held, stale], &late, stale_rule, stale_at),
+    ];
+    for (shards, log, rule, at) in &cases {
+        let judged = oracles::settled(shards, log);
+        assert_eq!(judged, Verdict::Fail(rule, (*at).into()), "{shards:?}");
+    }
+    let mut entered = backed.clone();
+    entered.enter(1, Refused::row(Blocker::CensusFull), Blocker::CensusFull);
+    let judged = oracles::settled(&[silent, held], &entered);
+    assert_eq!(judged, Verdict::Fail(oracles::UNSETTLED, "shard 1".into()));
+
+    let double = passing(&Config::double_loss(1));
+    let rejudged = |shards: &[oracles::Settled], log: &ReconLog| {
+        let mut report = double.clone();
+        report.recon.settle = log.settle;
+        report.recon.refusals = log.refusals.clone();
+        report.recon.blockers = log.blockers.clone();
+        report.recon.premise_failed = true;
+        report.evidence.settled = shards.to_vec();
+        report.verdicts.settles = oracles::settled(&report.evidence.settled, &report.recon);
+        report.credit()
+    };
+    for (shards, log, rule, at) in &cases {
+        assert_eq!(rejudged(shards, log), Verdict::Fail(rule, (*at).into()));
+    }
+    let premise = Verdict::Unrun("premise prober-quorum missing");
+    assert_eq!(rejudged(&[silent, held], &backed), premise);
 }
 
 /// `backs` matches each blocker to a status row that names it and to the reservation step the census refused with

@@ -2660,16 +2660,21 @@ pub(super) enum Ends {
     Heal(u64),
     /// A cut with no heal: a tenure other than the one the shard held at the cut ends the loss of that shard.
     Takeover,
+    /// A crash in a scenario whose reconcilers run that took no served shard, a crash of standbys alone: a settle
+    /// sample taken after the crash's round that finds every shard serving with a standby or carrying a blocker ends
+    /// it, so its watch covers the repair.
+    Repair,
 }
 
 impl Ends {
     /// Whether the cause ended by `round`. `moved` tells whether a tenure other than the held one serves each
-    /// lost shard.
-    pub(super) fn reached(self, round: u64, moved: bool) -> bool {
+    /// lost shard, and `repaired` whether a settled sample followed the loss's round.
+    pub(super) fn reached(self, round: u64, moved: bool, repaired: bool) -> bool {
         match self {
             Self::Hosts => true,
             Self::Heal(at) => round >= at,
             Self::Takeover => moved,
+            Self::Repair => repaired,
         }
     }
 }
@@ -3685,7 +3690,13 @@ impl<'c> Fleet<'c> {
             self.zone_down(live);
         }
         if !lost.is_empty() || crashed && self.repairs() {
-            self.open_loss(live, lost, Ends::Hosts)?;
+            // The drawn cycles' background INVALIDATEs skip the cells an open loss watches, so a cycles crash's watch
+            // ends with its GETs.
+            let ends = match lost.is_empty() && self.config.scenario != Scenario::Cycles {
+                true => Ends::Repair,
+                false => Ends::Hosts,
+            };
+            self.open_loss(live, lost, ends)?;
         }
         if returned && self.zone_returned(live) {
             // The other zones' shards take another episode's GETs while the returning owners restart.
@@ -3898,7 +3909,11 @@ impl<'c> Fleet<'c> {
             let moved = (loss.lost.iter().zip(&loss.held)).all(|(&at, held)| {
                 (live[at].as_ref()).is_some_and(|serving| Some(serving.tenure) != *held)
             });
-            let recovered = loss.ends.reached(self.round, moved)
+            // The settle phase samples every round once it started, so its latest sample is the round before this
+            // one's. That sample found every shard settled and came after the loss's round.
+            let settled = (self.recon.settle).is_some_and(|phase| phase.turns.is_some());
+            let repaired = settled && self.round > loss.round + 1;
+            let recovered = loss.ends.reached(self.round, moved, repaired)
                 && loss.episode.due.is_empty()
                 && (loss.lost.iter())
                     .all(|&at| live[at].is_some() && self.stepping(at) && !self.rising_at(at))

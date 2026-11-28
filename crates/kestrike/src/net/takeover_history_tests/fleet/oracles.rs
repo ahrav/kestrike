@@ -217,16 +217,15 @@ pub(crate) enum Judged {
     Undecided,
 }
 
-/// In order: `Unrun` when no tenure swept; `Fail` on the first shard with a sweep that ran short, a violated
-/// history rule, or an unserved entry on a shard whose activated tenures all swept; `Unrun` when an activated
-/// tenure did not sweep; `Inconclusive` when a history is undecided; `Pass`.
+/// In order: `Fail` on the first shard with a sweep that ran short, a violated history rule, or an unserved entry on
+/// a shard whose tenures all swept; `Unrun` when there is no shard, when a shard holds no sweep, or when an
+/// activated tenure did not sweep; `Inconclusive` when a history is undecided; `Pass`.
 pub(crate) fn retained(shards: &[Retention]) -> Verdict {
     let skipped = |shard: &Retention| {
-        shard.sweeps.iter().any(Option::is_none) || shard.sweeps.len() < shard.activations
+        shard.sweeps.is_empty()
+            || shard.sweeps.iter().any(Option::is_none)
+            || shard.sweeps.len() < shard.activations
     };
-    if shards.iter().all(|shard| shard.sweeps.is_empty()) {
-        return Verdict::Unrun(UNSWEPT);
-    }
     for retention in shards {
         let shard = retention.shard.get();
         let mut sweeps = retention.sweeps.iter().flatten();
@@ -242,7 +241,7 @@ pub(crate) fn retained(shards: &[Retention]) -> Verdict {
             Judged::Unserved(_) | Judged::Passed | Judged::Undecided => {}
         }
     }
-    if shards.iter().any(skipped) {
+    if shards.is_empty() || shards.iter().any(skipped) {
         return Verdict::Unrun(UNSWEPT);
     }
     if shards.iter().any(|shard| shard.judged == Judged::Undecided) {
@@ -361,7 +360,8 @@ pub(crate) struct Watched {
     /// counts: one other than its own serving duties', its standby's waits, a reconciler's, an enrollment's and a
     /// host's record sync at its boot, at its resume or after a reconciler's step. `moved` is whether its record's
     /// `(g, E)` and owner or its client's route differ from their values at that crash or its authority stopped
-    /// serving. Both are sampled once that shard's recovery ended and its GETs drained.
+    /// serving. Both are sampled once that shard's recovery ended and its GETs drained, and after a crash of standbys
+    /// alone once the repair has also settled (`hosts::Ends::Repair`).
     pub(crate) requested: bool,
     pub(crate) moved: bool,
     /// What the shard's own serving duties did on its records over the same interval.
@@ -395,8 +395,9 @@ impl Waits {
 /// its shard record and of any other of its records, the writes of its shard record and coverage pages, and the
 /// writes of its volume record. The duties' one volume-record write is the owner's drop of ended pairs the reclaim
 /// step returned (`host::Job::Drop`), which follows the zone loop's end of an attach. `faulted` counts the rounds of
-/// the interval in which a store outage or latency reaching the duties' actor, or that window's first recovery
-/// window, was in force, and `splits` the windows that reached them: such a window holds the views back.
+/// the interval in which a store outage or latency reaching the duties' actor, or in a run with hosts a store outage
+/// of the duties' holder host, or that window's first recovery window, was in force, and `splits` the windows that
+/// reached them: such a window holds the views back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -579,14 +580,38 @@ pub(crate) fn settled(shards: &[Settled], log: &super::reconcile::ReconLog) -> V
     let Some(phase) = log.settle else {
         return Verdict::Unrun(NO_SETTLE);
     };
-    if let Some(shard) = shards.iter().find(|s| !s.served && s.blocker.is_none()) {
-        return fail(UNSETTLED, format!("shard {}", shard.shard.get()));
-    }
     if let Some(stale) =
         (shards.iter()).find(|s| s.served && s.blocker.is_some_and(|b| !serves_on(b)))
     {
         let at = format!("shard {} {:?}", stale.shard.get(), stale.blocker);
         return fail(STALE_BLOCKER, at);
+    }
+    for (entry, (seq, shard, blocker, refusal)) in log.blockers.iter().enumerate() {
+        let named = (log.refusals.iter()).find(|(at, _, _)| Some(*at) == *refusal);
+        let backed = named.is_some_and(|(at, of, refused)| {
+            at < seq && of == shard && super::reconcile::backs(*blocker, refused)
+        });
+        let shared = (log.blockers[..entry].iter()).any(|(.., earlier)| earlier == refusal);
+        if !backed || shared {
+            return fail(UNBACKED, format!("shard {shard} {blocker:?}"));
+        }
+    }
+    for settled in shards.iter().filter(|s| !s.served && s.blocker.is_some()) {
+        let shard = settled.shard.get();
+        let kept = settled.blocker.is_some_and(standing);
+        let entered = (log.blockers.iter())
+            .rev()
+            .filter(|(_, of, ..)| *of == shard);
+        let last = entered
+            .map(|(_, _, blocker, _)| *blocker)
+            .find(|&b| !kept || standing(b));
+        if last != settled.blocker {
+            let at = format!("shard {shard} {:?}", settled.blocker);
+            return fail(UNBACKED, at);
+        }
+    }
+    if let Some(shard) = shards.iter().find(|s| !s.served && s.blocker.is_none()) {
+        return fail(UNSETTLED, format!("shard {}", shard.shard.get()));
     }
     match phase.turns {
         Some(turns) if turns <= bound => {}
@@ -601,30 +626,6 @@ pub(crate) fn settled(shards: &[Settled], log: &super::reconcile::ReconLog) -> V
                 UNSETTLED,
                 format!("every shard settled only past {bound} rounds"),
             );
-        }
-    }
-    for (entry, (seq, shard, blocker, refusal)) in log.blockers.iter().enumerate() {
-        let named = (log.refusals.iter()).find(|(at, _, _)| Some(*at) == *refusal);
-        let backed = named.is_some_and(|(at, of, refused)| {
-            at < seq && of == shard && super::reconcile::backs(*blocker, refused)
-        });
-        let shared = (log.blockers[..entry].iter()).any(|(.., earlier)| earlier == refusal);
-        if !backed || shared {
-            return fail(UNBACKED, format!("shard {shard} {blocker:?}"));
-        }
-    }
-    for settled in shards.iter().filter(|s| !s.served) {
-        let shard = settled.shard.get();
-        let kept = settled.blocker.is_some_and(standing);
-        let entered = (log.blockers.iter())
-            .rev()
-            .filter(|(_, of, ..)| *of == shard);
-        let last = entered
-            .map(|(_, _, blocker, _)| *blocker)
-            .find(|&b| !kept || standing(b));
-        if last != settled.blocker {
-            let at = format!("shard {shard} {:?}", settled.blocker);
-            return fail(UNBACKED, at);
         }
     }
     Verdict::Pass

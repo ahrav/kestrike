@@ -1106,16 +1106,18 @@ fn a_crash_drops_the_deposed_tenures_of_its_host() {
     assert_eq!(hosts::expected(&report), withdrawn);
 }
 
-/// A crash or a pause ends at once, a cut with a heal at its heal round whatever tenure serves, and a cut with no
-/// heal only when another tenure serves each lost shard.
+/// A crash or a pause ends at once, a cut with a heal at its heal round whatever tenure serves, a cut with no heal
+/// only when another tenure serves each lost shard, and a crash of standbys alone only once its repair settled.
 #[test]
 fn the_cause_of_a_loss_ends_by_its_kind() {
     use super::hosts::Ends;
     for moved in [false, true] {
-        assert!(Ends::Hosts.reached(0, moved));
-        assert!(!Ends::Heal(5).reached(4, moved));
-        assert!(Ends::Heal(5).reached(5, moved));
-        assert_eq!(Ends::Takeover.reached(u64::MAX, moved), moved);
+        assert!(Ends::Hosts.reached(0, moved, false));
+        assert!(!Ends::Heal(5).reached(4, moved, true));
+        assert!(Ends::Heal(5).reached(5, moved, false));
+        assert_eq!(Ends::Takeover.reached(u64::MAX, moved, !moved), moved);
+        assert!(!Ends::Repair.reached(u64::MAX, moved, false));
+        assert!(Ends::Repair.reached(0, moved, true));
     }
 }
 
@@ -7850,14 +7852,24 @@ fn duty_window_overlaps(
 /// is kept: its views' floor drops by the shared rounds' view periods and one view a window, so 84 views over 300
 /// rounds pass the view rule and its tenure rule still judges the watch, 83 fail the view rule, and a planted read of
 /// its records fails it by the store-request rule. The same watch with no window needs 100 views.
+///
+/// A store outage of the cell's holder host reaches the watch over that window's own recovery rounds, so 85 views are
+/// due and 84 fail the view rule; a latency window on the holder and an outage of another host reach none. The
+/// drawn cycles' layout and the standby-loss scenario's judge each case alike.
 #[test]
 fn a_duty_store_fault_excuses_only_the_view_floor_of_the_watches_it_reaches() {
-    use super::faults::{Close, OWNER_RECOVERY_ROUNDS, Reach, Window};
+    for config in [Config::large(1), Config::standby_loss(1)] {
+        a_duty_store_fault_excuses_the_view_floor_on(&config);
+    }
+}
+
+fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
+    use super::faults::{Close, OWNER_RECOVERY_ROUNDS, RECOVERY_ROUNDS, Reach, Window};
     use crate::storage::store::sim::Counts;
-    let config = Config::large(1);
     let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
+    let holder = fleet.cells[3].holder as u32;
     let window = |actors: Vec<u32>, action: Action, healed: Option<u64>| Window {
         episode: 0,
         action,
@@ -7904,7 +7916,7 @@ fn a_duty_store_fault_excuses_only_the_view_floor_of_the_watches_it_reaches() {
         "starts once recovery ended"
     );
     let latency = Action::Latency(super::degraded::LATENCY_ROUNDS);
-    let delayed = window(vec![duty_actor(3)], latency, Some(140));
+    let delayed = window(vec![duty_actor(3)], latency.clone(), Some(140));
     assert!(reaches(vec![delayed], 120, 130), "a latency window");
     let open = || window(vec![duty_actor(3)], Action::Outage, None);
     assert!(reaches(vec![open()], 300, 301), "an open window");
@@ -7915,9 +7927,23 @@ fn a_duty_store_fault_excuses_only_the_view_floor_of_the_watches_it_reaches() {
     };
     assert!(reaches(vec![every], 120, 130), "a window over every actor");
     let members = config.shape.hosts * u32::from(config.shape.zones);
+    let held = || window(vec![holder], Action::Outage, Some(140));
+    let held_end = 140 + RECOVERY_ROUNDS;
+    let mut shared = |windows: Vec<Window>, from: u64, now: u64| {
+        duty_window_overlaps(&mut fleet, windows, from, now)
+    };
+    assert_eq!(
+        shared(vec![held()], 50, 350),
+        (held_end - 100, 1),
+        "the holder's outage and its recovery"
+    );
+    assert_eq!(shared(vec![held()], held_end, held_end + 50), (0, 0));
+    let mut reaches = |windows: Vec<Window>, from: u64, now: u64| shared(windows, from, now).1 > 0;
     let unreached = [
         window(vec![duty_actor(4)], Action::Outage, Some(140)),
         window(vec![members], Action::Outage, Some(140)),
+        window(vec![holder], latency.clone(), Some(140)),
+        window(vec![(holder + 1) % members], Action::Outage, Some(140)),
         Window {
             action: Action::Unknown { commit: false },
             ..outage()
@@ -7975,6 +8001,18 @@ fn a_duty_store_fault_excuses_only_the_view_floor_of_the_watches_it_reaches() {
     );
     views(&mut fleet, 84);
     let (watch, verdict) = judged(&mut fleet, vec![outage()]);
+    assert_eq!(verdict.rule(), Some(oracles::TENURE_MOVED), "{watch:?}");
+    // The holder's outage and its recovery take 42 rounds, leaving 86 whole periods less one for the split.
+    let (watch, verdict) = judged(&mut fleet, vec![held()]);
+    assert_eq!((watch.views.faulted, watch.views.splits), (42, 1));
+    assert_eq!((watch.views.rounds, watch.views.due()), (300, 85));
+    assert_eq!(
+        verdict.rule(),
+        Some(oracles::VIEW_READS),
+        "one view short: {watch:?}"
+    );
+    views(&mut fleet, 85);
+    let (watch, verdict) = judged(&mut fleet, vec![held()]);
     assert_eq!(verdict.rule(), Some(oracles::TENURE_MOVED), "{watch:?}");
     let (watch, verdict) = judged(&mut fleet, Vec::new());
     assert_eq!((watch.views.faulted, watch.views.due()), (0, 100));
@@ -8352,4 +8390,107 @@ fn an_unreadable_local_record_beside_the_enrolled_pair_reads_unheld_and_yields_t
     );
     fleet.cells[0].enrolled(member, pair, Stored(Ok(good)));
     assert!(held(&fleet), "the readable record of the same pair");
+}
+
+/// The standby-loss crash takes no served shard, and its watch of the shards that serve on lasts until the repair has
+/// settled. A read of s1's shard record planted once the crash's GETs have drained and before the reconciler has
+/// designated a replacement standby fails the untouched-shards check, and the unplanted run passes it with each watch
+/// lasting past every designation.
+#[test]
+fn a_standby_loss_watch_lasts_through_the_repair_and_sees_a_late_request() {
+    const LATE: u64 = 12;
+    let config = Config::standby_loss(1);
+    let unplanted = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(unplanted.verdicts.untouched, Verdict::Pass);
+    let crash_round = |report: &Report| report.hosts.fired[0].expect("the crash fired");
+    let designated = (unplanted.recon.designations.iter())
+        .map(|designation| designation.round)
+        .max()
+        .expect("the repair designates a standby");
+    for watch in &unplanted.evidence.watched {
+        let closed = crash_round(&unplanted) + watch.views.rounds;
+        assert!(closed > designated, "{watch:?} closed at {closed}");
+    }
+
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let mut script = Scenario::StandbyLoss.episodes(false);
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| {
+            let drained = fleet.flights.is_empty()
+                && (fleet.losses.iter()).all(|loss| loss.episode.due.is_empty());
+            let repairing = fleet.recon.designations.iter().all(|d| !d.after_loss);
+            let since = fleet.round - fleet.host_start;
+            let late = fleet.crashes > 0 && since >= LATE && drained && repairing;
+            if late {
+                let key = Key::Shard(fleet.cells[0].placement.shard);
+                assert!(Store::read(&mut fleet.store.clone(), &key).is_ok());
+            }
+            late
+        }),
+        scope: vec![2],
+        action: Action::Store(Arm::Pass),
+        heal: None,
+    });
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let planted = report.hosts.fired[1].expect("the planted read fired");
+    assert!(planted == LATE && planted < designated, "{planted}");
+    assert_eq!(
+        report.verdicts.untouched,
+        Verdict::Fail(
+            "an untouched shard's records took a store request other than its own record views",
+            "shard 1".into()
+        ),
+        "{}",
+        report.summary()
+    );
+}
+
+/// A crash that takes no served shard and leaves every shard settled ends its watch at the next round's settle
+/// sample. Under a census cap of five s5 serves with no standby and carries its `CensusFull` blocker, so H1 holds no
+/// role; its crash is the script's last fault change, the settle phase starts in the crash's round with that round's
+/// sample settled, and each watch closes inside the fixpoint count, which the run outlasts.
+#[test]
+fn a_crash_that_leaves_every_shard_settled_ends_its_watch_at_the_next_settled_sample() {
+    use super::reconcile::{FIXPOINT_TICKS, SettlePhase, TICK_ROUNDS};
+    const CRASH: u64 = 60;
+    let config = Config::past_target(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    let script = vec![Episode {
+        trigger: Trigger::When(|fleet| {
+            hosts::booted(fleet) && fleet.round - fleet.host_start >= CRASH
+        }),
+        scope: vec![1],
+        action: Action::Crash,
+        heal: None,
+    }];
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    assert_eq!(report.hosts.fired, [Some(CRASH)]);
+    let phase = SettlePhase {
+        started: CRASH,
+        turns: Some(0),
+    };
+    assert_eq!(
+        report.recon.settle,
+        Some(phase),
+        "settled in the crash's round"
+    );
+    assert_eq!(report.verdicts.untouched, Verdict::Pass);
+    assert_eq!(report.evidence.watched.len(), config.shape.shards as usize);
+    for watch in &report.evidence.watched {
+        let rounds = watch.views.rounds;
+        assert!(
+            (2..u64::from(FIXPOINT_TICKS) * TICK_ROUNDS).contains(&rounds),
+            "{watch:?}"
+        );
+    }
 }

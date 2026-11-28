@@ -962,6 +962,26 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         activations: 2,
         ..kept.clone()
     };
+    // A violated history fails by its rule in a run where no tenure swept.
+    let unswept_violated = Retention {
+        sweeps: Vec::new(),
+        judged: Judged::Violated("a rule of the history oracle"),
+        ..kept.clone()
+    };
+    let judged = oracles::retained(std::slice::from_ref(&unswept_violated));
+    assert_eq!(judged, failed(rule, "shard 1"));
+    // A shard with no activation and no sweep beside a swept one leaves the run's sweep a missing witness, whatever
+    // its history decided, and an unserved entry there is not judged as an unserved one.
+    for judged in [Judged::Passed, Judged::Undecided, Judged::Unserved(never)] {
+        let unactivated = Retention {
+            shard: shard(2),
+            activations: 0,
+            sweeps: Vec::new(),
+            judged,
+        };
+        let pair = [kept.clone(), unactivated];
+        assert_eq!(oracles::retained(&pair), unswept, "{judged:?}");
+    }
     assert_eq!(oracles::retained(&[unreached, kept]), unswept);
 
     let settled = Settle {

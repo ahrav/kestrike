@@ -1407,7 +1407,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v66-trigger-evidence";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v67-fleet-blockers";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4961,19 +4961,16 @@ impl<'c> Fleet<'c> {
 
     /// Records, for each shard that served when the episode's owner crashed, whether its records took a store
     /// request other than its own serving duties' and its standby wait's since the crash, the periods of that wait, what those duties requested, and whether its record's tenure and owner or its route differ from the crash's
-    /// sample or its authority no longer reads `Serving`. The samples are taken once the episode's GETs
-    /// drained, so a change confined to the interval between is not seen.
+    /// sample or its authority no longer reads `Serving`. The samples are taken when the episode's loss closes
+    /// (`Fleet::close_losses`): once its GETs drained, and for a crash of standbys alone once the repair has settled.
     ///
-    /// In the drawn cycles the views of a shard whose serving duties a store outage or latency reached during the
-    /// watch, or that window's first recovery window, count the rounds and the windows that reached them
-    /// ([`Fleet::duty_faulted`]), which lower the floor of their count by those rounds' view periods and one view a
-    /// window ([`oracles::Views::due`]); every other rule judges that shard's watch as it judges any other.
+    /// The views of a shard whose serving duties a store outage or latency reached during the watch, or that window's
+    /// first recovery window, count the rounds and the windows that reached them ([`Fleet::duty_faulted`]), which
+    /// lower the floor of their count by those rounds' view periods and one view a window ([`oracles::Views::due`]);
+    /// every other rule judges that shard's watch as it judges any other.
     fn watch(&mut self, live: &Live<'_>, episode: &Episode) {
         for neighbor in &episode.before {
-            let (faulted, splits) = match self.config.scenario {
-                Scenario::Cycles => self.duty_faulted(neighbor.at, neighbor.round),
-                _ => (0, 0),
-            };
+            let (faulted, splits) = self.duty_faulted(neighbor.at, neighbor.round);
             let cell = &self.cells[neighbor.at];
             let serves = live[neighbor.at]
                 .as_ref()
@@ -5000,7 +4997,8 @@ impl<'c> Fleet<'c> {
     }
 
     /// The rounds of the watch from round `from` to now in which a store outage or latency window that reaches cell
-    /// `at`'s serving duties' actor was in force or in its first recovery window, summed over the windows and at most
+    /// `at`'s serving duties' actor, or in a run with hosts a store outage of the duties' holder host
+    /// ([`HostOut`]), was in force or in its first recovery window, summed over the windows and at most
     /// the watch's rounds, and the count of such windows. The watch's rounds `from..now` and each window's rounds from
     /// its firing to the end of its first recovery window, or to now while it is open, are half-open spans, and a
     /// window counts when the two share a round. Rounds are the fleet's own.
@@ -5010,16 +5008,17 @@ impl<'c> Fleet<'c> {
             self.round - self.host_start,
         );
         let actor = duty_actor(at);
+        let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
         let (mut rounds, mut windows) = (0u64, 0u64);
         for window in &self.faults.windows {
-            let store = matches!(
-                window.action,
-                faults::Action::Outage | faults::Action::Latency(_)
-            );
+            let outage = window.action == faults::Action::Outage;
+            let store = outage || matches!(window.action, faults::Action::Latency(_));
+            let reached = window.reach.holds(actor)
+                || outage && holder.is_some_and(|holder| window.reach.holds(holder));
             let end =
                 (window.healed()).map_or(now, |healed| healed.saturating_add(window.recovery()));
             let shared = now.min(end).saturating_sub(from.max(window.fired));
-            if window.reach.holds(actor) && store && shared > 0 {
+            if reached && store && shared > 0 {
                 rounds = rounds.saturating_add(shared);
                 windows += 1;
             }

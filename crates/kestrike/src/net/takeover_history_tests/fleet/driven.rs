@@ -683,6 +683,34 @@ fn a_tenure_that_reads_nothing_leaves_its_retained_set_never_served() {
     );
 }
 
+/// A booted shard whose history passes fails F3 by `ACCOUNT` through `Cell::judged` once its swept recovery's record
+/// counts one more object eligible, and served, than the history oracle's account of that tenure holds. The sweep
+/// stays whole, so the account rule alone decides the verdict.
+#[test]
+fn a_swept_tenure_whose_account_holds_fewer_objects_than_its_sweep_fails_the_history_check() {
+    let (passed, edited, report) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let passed = fleet.fleet.cells[0].judged();
+            let recovered =
+                (fleet.fleet.cells[0].recoveries.last_mut()).expect("the boot recovery");
+            let (eligible, served) = recovered.sweep.expect("the boot's sweep");
+            assert_eq!(eligible, served, "a whole sweep");
+            recovered.sweep = Some((eligible + 1, served + 1));
+            (passed, fleet.fleet.cells[0].judged(), fleet.judged())
+        },
+    );
+    assert_eq!(passed, Judged::Passed);
+    let account =
+        "the history oracle's account of a swept tenure does not hold every object served";
+    assert_eq!(account, oracles::ACCOUNT);
+    assert_eq!(edited, Judged::Violated(account));
+    let short = Verdict::Fail(account, "shard 1".into());
+    assert_eq!(report.verdicts.retained, short);
+}
+
 #[test]
 fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages_share() {
     let config = six();
