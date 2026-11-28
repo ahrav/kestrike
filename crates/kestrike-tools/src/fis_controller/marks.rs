@@ -186,13 +186,14 @@ fn append(
 /// no JSON anywhere in it fails the read; the members of each event are then compared in that order,
 /// and the search ends at the first event that matches. `after` is a frontier a caller took from the
 /// log: its own mark's ordinal or a found event's. The ordinal and the frontier compare by their
-/// exact values, a boolean counting as 0 or 1, and a NaN on either side is past nothing.
+/// exact values, a boolean counting as 0 or 1, and a NaN on either side is past nothing; two strings
+/// compare by code point.
 ///
 /// # Errors
 ///
 /// The read's failure, and [`Failure::Unreadable`] for an event up to the one found that is no object,
-/// and for one whose name matches with no `ordinal`, or with an ordinal or a frontier that is no
-/// number.
+/// and for one whose name matches with no `ordinal`, or with an ordinal and a frontier that are
+/// neither two numbers nor two strings.
 pub fn event(
     observer: &Observer,
     clocks: &mut impl Clocks,
@@ -233,18 +234,27 @@ enum Number {
     Float(f64),
 }
 
-fn number(value: &Value) -> Result<Number, EventError> {
+fn number(value: &Value) -> Option<Number> {
     match value {
-        Value::Integer(whole) => Ok(Number::Whole(whole.clone())),
-        Value::Bool(flag) => Ok(Number::Whole(Integer::from(u64::from(*flag)))),
-        Value::Float(float) => Ok(Number::Float(*float)),
-        other => Err(EventError::Unordered(other.clone())),
+        Value::Integer(whole) => Some(Number::Whole(whole.clone())),
+        Value::Bool(flag) => Some(Number::Whole(Integer::from(u64::from(*flag)))),
+        Value::Float(float) => Some(Number::Float(*float)),
+        _ => None,
     }
 }
 
-/// Whether `ordinal` is greater than `after` by exact value.
+/// Whether `ordinal` is greater than `after`: two strings by code point, two numbers by exact value.
 fn past(ordinal: &Value, after: &Value) -> Result<bool, EventError> {
-    Ok(match (number(ordinal)?, number(after)?) {
+    if let (Value::String(ordinal), Value::String(after)) = (ordinal, after) {
+        return Ok(ordinal > after);
+    }
+    let (Some(left), Some(right)) = (number(ordinal), number(after)) else {
+        return Err(EventError::Unordered {
+            ordinal: kind(ordinal),
+            frontier: kind(after),
+        });
+    };
+    Ok(match (left, right) {
         (Number::Whole(ordinal), Number::Whole(after)) => ordinal > after,
         (Number::Float(ordinal), Number::Float(after)) => ordinal > after,
         (Number::Float(ordinal), Number::Whole(after)) => {
@@ -254,6 +264,19 @@ fn past(ordinal: &Value, after: &Value) -> Result<bool, EventError> {
             against(after, &ordinal) == Some(Ordering::Less)
         }
     })
+}
+
+/// The JSON type of `value`, as a refusal names it.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Object(_) => "object",
+        Value::Array(_) => "array",
+        Value::String(_) => "string",
+        Value::Integer(_) => "integer",
+        Value::Float(_) => "float",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+    }
 }
 
 /// The order of `float` beside `whole` by exact value, or none for a NaN.

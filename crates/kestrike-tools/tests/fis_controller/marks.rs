@@ -654,10 +654,10 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
 
 /// A frontier a caller took from the log compares by exact value as an ordinal does: an infinite
 /// ordinal is past every whole frontier, a float equal to the frontier is not past it, a boolean or
-/// a float frontier compares by its value, nothing is past a NaN or an infinite frontier, and a
-/// frontier that is no number is refused at the first comparison.
+/// a float frontier compares by its value, nothing is past a NaN or an infinite frontier, two
+/// strings compare by code point, and a string beside a number is refused at the first comparison.
 #[test]
-fn a_frontier_of_any_number_compares_by_its_exact_value() {
+fn a_frontier_compares_by_exact_value_or_by_code_point() {
     let scratch = Scratch::new("event-numbers");
     let lines = [
         r#"{"name": "t", "ordinal": NaN, "profile": "p", "role": "r"}"#,
@@ -665,6 +665,7 @@ fn a_frontier_of_any_number_compares_by_its_exact_value() {
         r#"{"name": "u", "ordinal": -Infinity, "profile": "p", "role": "r"}"#,
         r#"{"name": "u", "ordinal": 2.0, "profile": "p", "role": "r"}"#,
         r#"{"name": "u", "ordinal": 3, "profile": "p", "role": "r"}"#,
+        r#"{"name": "s", "ordinal": "b", "profile": "p", "role": "r"}"#,
     ];
     let queries = [
         ("t", "0", "r"),
@@ -677,12 +678,14 @@ fn a_frontier_of_any_number_compares_by_its_exact_value() {
         ("u", "Infinity", "r"),
         ("u", "-Infinity", "r"),
         ("u", r#""x""#, "r"),
+        ("s", r#""a""#, "r"),
+        ("s", r#""c""#, "r"),
     ];
     let (got, _) = found_json(&scratch, "numbers", &lines, &queries);
     assert_eq!(
         got,
         [
-            "inf", "inf", "3", "2.0", "3", "2.0", "None", "None", "2.0", "error"
+            "inf", "inf", "3", "2.0", "3", "2.0", "None", "None", "2.0", "error", "'b'", "None"
         ]
     );
 }
