@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use super::standins::stub_runner;
 use super::support::{
-    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, SPAWN, SPAWNED, assert_alive, assert_gone, at,
-    keys, kill, pid_in, private_dir, read, root, state_of, text, wait_for, write,
+    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, Place, SPAWN, SPAWNED, assert_alive,
+    assert_gone, at, keys, kill, pid_in, private_dir, read, root, state_of, text, wait_for, write,
 };
 
 pub fn stub_top(fx: &Fixture) -> PathBuf {
@@ -44,6 +44,7 @@ pub fn stopped(fx: &Fixture, done: &Done, signal: i32) {
 }
 
 struct Point<'a> {
+    place: Option<&'a Place>,
     ready: PathBuf,
     plan: &'a str,
     call: Call,
@@ -55,6 +56,7 @@ struct Point<'a> {
 impl Default for Point<'_> {
     fn default() -> Self {
         Self {
+            place: None,
             ready: PathBuf::new(),
             plan: "{}",
             call: Call::default(),
@@ -67,6 +69,7 @@ impl Default for Point<'_> {
 
 fn interrupt(fx: &Fixture, point: &Point<'_>) {
     let Point {
+        place,
         ready,
         plan,
         call,
@@ -77,12 +80,16 @@ fn interrupt(fx: &Fixture, point: &Point<'_>) {
     let (signal, again) = (*signal, *again);
     fx.plan(plan);
     let running = fx.spawn_tool(call);
-    wait_for(ready);
-    if ready.ends_with("grandchild.pid") {
-        assert_alive(pid_in(ready));
+    if let Some(place) = place {
+        running.signal_at(place, signal);
+    } else {
+        wait_for(ready);
+        if ready.ends_with("grandchild.pid") {
+            assert_alive(pid_in(ready));
+        }
+        before();
+        running.signal(signal);
     }
-    before();
-    running.signal(signal);
     if again {
         std::thread::sleep(std::time::Duration::from_millis(500));
         running.signal(signal);
@@ -166,18 +173,24 @@ fn a_build_left_by_a_killed_runner_keeps_the_build_lock() {
 fn a_signal_during_the_final_cleanup_lets_the_run_finish() {
     let fx = Fixture::new();
     let delivered = fx.state.join("delivered");
-    let signal = fx.signal_tool("TERM");
+    let place = fx.place("removal");
+    let hold = place.hold();
     let env = fx.git_wrapper(&format!(
-        "case \"$*\" in \"worktree remove \"*) [ -e '{0}' ] || {{ touch '{0}'; {signal}\
+        "case \"$*\" in \"worktree remove \"*) [ -e '{0}' ] || {{ touch '{0}'; {hold}\
          echo 'fatal: refused' >&2; exit 1; }};;\nesac\nexec GIT \"$@\"\n",
         delivered.display()
     ));
-    let done = fx.tool(&Call {
+    let running = fx.spawn_tool(&Call {
         env: Some(env),
         ..Call::default()
     });
+    running.signal_at(&place, libc::SIGTERM);
+    let done = running.finish();
     assert!(delivered.exists());
-    assert!(fx.signalled().exists(), "the stand-in's kill succeeded");
+    assert!(
+        place.released().exists(),
+        "the signal was sent inside the removal"
+    );
     assert_eq!(done.code, 0, "{}", done.shown());
     assert!(done.stdout.starts_with("red-green: "), "{}", done.shown());
     let (path, receipt) = fx.receipt(&done);
@@ -308,27 +321,28 @@ fn a_sighup_or_sigint_during_an_attempt_stops_the_leg_and_removes_the_worktrees(
 #[test]
 fn a_sigterm_during_the_overlay_waits_for_it_and_starts_no_leg() {
     let fx = Fixture::new();
-    let (marker, finished) = (
-        fx.state.join("overlay.txt"),
-        fx.state.join("overlay-finished"),
-    );
-    let signal = fx.signal_tool("TERM");
+    let finished = fx.state.join("overlay-finished");
+    let place = fx.place("overlay");
+    let hold = place.hold();
     let env = fx.git_wrapper(&format!(
-        "GIT \"$@\"\nstatus=$?\ncase \"$*\" in \"{HOOKLESS}--literal-pathspecs checkout \"*)\n  touch '{}'; \
-         {signal}sleep 1; touch '{}' ;;\nesac\nexit \"$status\"\n",
-        marker.display(),
+        "GIT \"$@\"\nstatus=$?\ncase \"$*\" in \"{HOOKLESS}--literal-pathspecs checkout \"*)\n  \
+         {hold}sleep 1; touch '{}' ;;\nesac\nexit \"$status\"\n",
         finished.display()
     ));
     interrupt(
         &fx,
         &Point {
-            ready: marker,
+            place: Some(&place),
             call: Call {
                 env: Some(env),
                 ..Call::default()
             },
             ..Point::default()
         },
+    );
+    assert!(
+        place.released().exists(),
+        "the signal was sent inside the checkout"
     );
     assert!(finished.exists());
     assert_eq!(fx.build_legs(), Vec::<String>::new());
@@ -349,25 +363,29 @@ fn a_sigterm_during_the_overlay_waits_for_it_and_starts_no_leg() {
 #[test]
 fn a_sigterm_between_legs_starts_no_head_leg_and_removes_the_worktrees() {
     let fx = Fixture::new();
-    let (marker, finished) = (fx.state.join("between.txt"), fx.state.join("add-finished"));
-    let signal = fx.signal_tool("TERM");
+    let finished = fx.state.join("add-finished");
+    let place = fx.place("between");
+    let hold = place.hold();
     let env = fx.git_wrapper(&format!(
         "GIT \"$@\"\nstatus=$?\ncase \"$*\" in \"{HOOKLESS}worktree add --quiet --detach \"*/head\" \"*)\n  \
-         GIT worktree lock \"$7\"; touch '{}'; {signal}sleep 1; touch '{}' ;;\nesac\n\
+         GIT worktree lock \"$7\"; {hold}sleep 1; touch '{}' ;;\nesac\n\
          exit \"$status\"\n",
-        marker.display(),
         finished.display()
     ));
     interrupt(
         &fx,
         &Point {
-            ready: marker,
+            place: Some(&place),
             call: Call {
                 env: Some(env),
                 ..Call::default()
             },
             ..Point::default()
         },
+    );
+    assert!(
+        place.released().exists(),
+        "the signal was sent inside the add"
     );
     assert!(finished.exists());
     assert_eq!(fx.build_legs(), ["base"]);
@@ -423,12 +441,15 @@ fn a_temporary_directory_step_is_shielded_and_its_failure_is_refused() {
 fn a_signal_waits_once_the_runner_has_exited() {
     let fx = Fixture::new();
     fx.plan(r#"{"base": {"stub": "fifo"}}"#);
-    let done = fx.tool(&Call {
+    let place = fx.place("base-fed");
+    let running = fx.spawn_tool(&Call {
         top: Some(stub_top(&fx)),
         ..Call::default()
     });
+    running.signal_at(&place, libc::SIGTERM);
+    let done = running.finish();
     stopped(&fx, &done, libc::SIGTERM);
-    assert!(fx.state.join("base-fed.sent").exists());
+    assert!(place.released().exists());
     assert!(fx.state.join("base-fed.written").exists());
     assert_eq!(fx.build_legs(), ["base"]);
     let fx = Fixture::new();
@@ -463,13 +484,16 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
     ] {
         let fx = Fixture::new();
         fx.plan(plan);
-        let done = fx.tool(&Call {
+        let place = fx.place(&format!("{last}-fed"));
+        let running = fx.spawn_tool(&Call {
             top: Some(stub_top(&fx)),
             ..Call::default()
         });
+        running.signal_at(&place, libc::SIGTERM);
+        let done = running.finish();
         assert_eq!(done.code, code, "{last}: {}", done.shown());
         assert!(done.stdout.starts_with(line), "{last}: {}", done.shown());
-        assert!(fx.state.join(format!("{last}-fed.sent")).exists(), "{last}");
+        assert!(place.released().exists(), "{last}");
         assert!(
             fx.state.join(format!("{last}-fed.written")).exists(),
             "{last}"

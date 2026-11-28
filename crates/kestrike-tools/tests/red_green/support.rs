@@ -614,45 +614,28 @@ impl Fixture {
     }
 
     /// `spawn_tool_after` starts the command of [`Fixture::start_tool_after`] with an empty standard
-    /// input and publishes its process ID as every start of the tool does.
+    /// input.
     pub fn spawn_tool_after(&self, call: &Call, script: &str) -> Running {
         self.launch(self.start_tool_after(call, script), &[])
     }
 
-    /// `launch` is the one start of the tool under test: it removes [`Fixture::tool_pid`] and its
-    /// signal mark, starts `command` with `input`, and publishes the new process ID as that file,
-    /// written beside it and renamed into place, so no sender reads an earlier start's ID.
+    /// `launch` is the one start of the tool under test: it removes each mark of a [`Place`] that an
+    /// earlier start left in the state directory, then starts `command` with `input`.
     fn launch(&self, command: Command, input: &[u8]) -> Running {
-        for stale in [self.tool_pid(), self.signalled()] {
-            match fs::remove_file(&stale) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    panic!("{}: {error}", stale.display())
-                }
-                _ => {}
+        for entry in fs::read_dir(&self.state).expect("the state directory lists") {
+            let path = entry.expect("an entry lists").path();
+            let kind = path.extension().and_then(OsStr::to_str);
+            if kind.is_some_and(|kind| PLACE_MARKS.contains(&kind)) {
+                fs::remove_file(&path)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             }
         }
-        let running = Running::start_with(command, input);
-        let next = self.state.join("tool.pid.next");
-        write(&next, running.pid().to_string());
-        fs::rename(&next, self.tool_pid()).expect("the tool's process ID is published");
-        running
+        Running::start_with(command, input)
     }
 
-    /// `signalled` is the mark a sender of [`Fixture::signal_tool`] creates once its `kill` succeeds.
-    pub fn signalled(&self) -> PathBuf {
-        self.state.join("tool.pid.signalled")
-    }
-
-    /// `tool_pid` is the file that names the process ID of the tool under test.
-    pub fn tool_pid(&self) -> PathBuf {
-        self.state.join("tool.pid")
-    }
-
-    /// `signal_tool` is shell text that sends `signal` to the tool under test and to no other process:
-    /// it waits up to 10 s for [`Fixture::tool_pid`], then signals that ID only while it equals both the
-    /// shell's `$PPID` and its parent's ID read at that moment.
-    pub fn signal_tool(&self, signal: &str) -> String {
-        signal_named(&self.tool_pid(), signal)
+    /// `place` is the place `name` of this fixture's runs, with its marks in the state directory.
+    pub fn place(&self, name: &str) -> Place {
+        Place(self.state.join(name))
     }
 
     /// `receipts` is each `receipt.json` in a run directory under the repository's `target/red-green/`.
@@ -957,6 +940,45 @@ impl Running {
         assert!(kill(self.pid(), signal));
     }
 
+    /// `signal_at` sends `signal` to the run while a stand-in holds `place`. It waits up to 120 s for the
+    /// stand-in's `reached` mark. Where that mark names a file, it then waits up to 10 s until the run
+    /// has that file open. It sends the signal through [`Running::signal`] and creates the `signalled`
+    /// mark, which lets the stand-in go on. The one send is this case's: `self` holds the run unreaped
+    /// from its start to [`Running::finish`], so the ID names the run at the send.
+    pub fn signal_at(&self, place: &Place, signal: i32) {
+        let reached = place.reached();
+        let start = Instant::now();
+        while fs::symlink_metadata(&reached).is_err() {
+            assert!(
+                start.elapsed() < FINISH,
+                "{} never appeared",
+                reached.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let held = read(&reached);
+        if !held.is_empty() {
+            let descriptors = format!("/proc/{}/fd", self.pid());
+            let holds = || {
+                fs::read_dir(&descriptors).is_ok_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        fs::read_link(entry.path()).is_ok_and(|open| open == Path::new(&held))
+                    })
+                })
+            };
+            let start = Instant::now();
+            while !holds() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "the run never opened {held}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        self.signal(signal);
+        write(&place.signalled(), "");
+    }
+
     /// `first_stderr_line` is the first line of standard error, or `None` when none arrives within 30 s.
     pub fn first_stderr_line(&self) -> Option<String> {
         self.first.recv_timeout(Duration::from_secs(30)).ok()
@@ -1058,13 +1080,44 @@ pub fn wait_for(path: &Path) {
     }
 }
 
-/// `signal_named` is the text of [`Fixture::signal_tool`] for the process ID that `named` holds.
-pub fn signal_named(named: &Path, signal: &str) -> String {
-    let named = named.display();
-    format!(
-        "i=0; while [ ! -s '{named}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; \
-         tool=$(cat '{named}' 2>/dev/null); parent=$(cut -d' ' -f4 /proc/$$/stat); \
-         if [ -n \"$tool\" ] && [ \"$tool\" = \"$PPID\" ] && [ \"$tool\" = \"$parent\" ]; then \
-         kill -{signal} \"$tool\" && : > '{named}.signalled'; fi; "
-    )
+/// The extensions of a [`Place`]'s marks.
+const PLACE_MARKS: [&str; 3] = ["reached", "signalled", "released"];
+
+/// A place in a run where a stand-in waits for the case's signal. The stand-in creates the mark
+/// `reached` and waits. The case sends the signal with [`Running::signal_at`] and creates the mark
+/// `signalled`. The stand-in creates the mark `released` once it sees `signalled` and goes on, so
+/// `released` shows that the signal was sent while the stand-in held the place.
+pub struct Place(PathBuf);
+
+impl Place {
+    fn mark(&self, kind: &str) -> PathBuf {
+        let mut path = self.0.clone().into_os_string();
+        path.push(".");
+        path.push(kind);
+        PathBuf::from(path)
+    }
+
+    pub fn reached(&self) -> PathBuf {
+        self.mark("reached")
+    }
+
+    pub fn signalled(&self) -> PathBuf {
+        self.mark("signalled")
+    }
+
+    pub fn released(&self) -> PathBuf {
+        self.mark("released")
+    }
+
+    /// `hold` is shell text for a stand-in. The first shell to run it creates `reached` exclusively
+    /// and waits up to 30 s for `signalled`, then creates `released` where `signalled` is there. A
+    /// later shell passes at once.
+    pub fn hold(&self) -> String {
+        let base = self.0.display();
+        format!(
+            "if (set -C; : > '{base}.reached') 2>/dev/null; then i=0; \
+             while [ ! -e '{base}.signalled' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; \
+             [ -e '{base}.signalled' ] && : > '{base}.released'; fi; "
+        )
+    }
 }

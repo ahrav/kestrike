@@ -176,8 +176,7 @@ if __name__ == "__main__":
         own.rename(held)
         os.mkfifo(own)
         marker = Path(os.environ["FAKE_STATE"]) / f"{Path.cwd().name}-fed"
-        named = Path(os.environ["FAKE_STATE"]) / "tool.pid"
-        subprocess.Popen([sys.executable, "-c", FEEDER, str(own), str(held), str(named), str(marker)],
+        subprocess.Popen([sys.executable, "-c", FEEDER, str(own), str(held), str(marker)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     if mode == "holder":
@@ -192,16 +191,16 @@ if __name__ == "__main__":
     sys.exit(done.returncode)
 "#;
 
-/// The feeder takes the named pipe, the artifact's bytes beside it, the file in which the test names the
-/// tool's process ID, and a marker path. Once the tool has opened the pipe to read the artifact, it waits
-/// up to 10 s for a non-empty ID file and sends SIGTERM to the process it names only where that process
-/// is alive and holds the pipe open, and creates `MARKER.sent` once the kill succeeds; otherwise it sends
-/// nothing. It then writes the bytes, creates `MARKER.written` and closes the pipe; a write the tool no
-/// longer reads fails and leaves no `MARKER.written`. The tool cannot end its read before the feeder
-/// writes or closes, so the feeder's one signal comes while the tool is unreaped.
+/// The feeder takes the named pipe, the artifact's bytes beside it and the path of a place's marks. It
+/// opens the pipe to write once the tool has opened it to read the artifact, writes the pipe's real
+/// path as `MARKER.reached` and waits up to 60 s for `MARKER.signalled`, which the case creates once it
+/// has sent its signal. Where that mark is there it creates `MARKER.released`. It then writes the bytes,
+/// creates `MARKER.written` and closes the pipe; a write the tool no longer reads fails and leaves no
+/// `MARKER.written`. The tool's read lasts until the feeder writes or closes, so the case's signal
+/// arrives inside that read.
 const FEEDER: &str = r#"
-import errno, os, signal, sys, time
-fifo, held, named, marker = sys.argv[1:]
+import errno, os, sys, time
+fifo, held, marker = sys.argv[1:]
 data = open(held, "rb").read()
 deadline = time.monotonic() + 60
 while True:
@@ -212,32 +211,14 @@ while True:
         if error.errno != errno.ENXIO or time.monotonic() > deadline:
             raise
         time.sleep(0.01)
-
-def named_pid():
-    until = time.monotonic() + 10
-    while time.monotonic() < until:
-        try:
-            text = open(named).read().strip()
-        except FileNotFoundError:
-            text = ""
-        if text:
-            return int(text)
-        time.sleep(0.02)
-    return None
-
-def holds_fifo(pid):
-    try:
-        if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
-            return False
-        target = os.path.realpath(fifo)
-        return any(os.readlink(f"/proc/{pid}/fd/{entry}") == target for entry in os.listdir(f"/proc/{pid}/fd"))
-    except OSError:
-        return False
-
-pid = named_pid()
-if pid is not None and holds_fifo(pid):
-    os.kill(pid, signal.SIGTERM)
-    open(marker + ".sent", "w").close()
+with open(marker + ".reached.next", "w") as reached:
+    reached.write(os.path.realpath(fifo))
+os.rename(marker + ".reached.next", marker + ".reached")
+until = time.monotonic() + 60
+while not os.path.exists(marker + ".signalled") and time.monotonic() < until:
+    time.sleep(0.01)
+if os.path.exists(marker + ".signalled"):
+    open(marker + ".released", "w").close()
 time.sleep(0.2)
 os.set_blocking(fd, True)
 view = memoryview(data)
