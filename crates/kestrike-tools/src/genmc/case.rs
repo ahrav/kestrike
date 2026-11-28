@@ -14,7 +14,7 @@ use super::refusal::{
 };
 use crate::classes::{SPACE, compiled};
 use crate::json::{Integer, Text, Value};
-use crate::orderings::sources::check_sites;
+use crate::orderings::sources::{Unsited, check_site};
 use crate::paths::{confined, plain};
 use crate::python::{decimal, equal, repr, str_of};
 
@@ -72,7 +72,7 @@ fn tuple(items: &[&str]) -> String {
 /// The line of the one `check!` invocation that carries `message` as its last argument in the kernel
 /// file `declared` names, counted by the line feeds before the macro's name. The package is read from
 /// the declaration file under `root`. The invocations are those outside comments and literals, as
-/// [`check_sites`] finds them, in the file's text as its bytes decode, with no line end rewritten.
+/// [`check_site`] finds them, in the file's text as its bytes decode, with no line end rewritten.
 ///
 /// The kernel file stands under `root`: a declared package that is absolute or holds a `..` component,
 /// and a kernel file that is absolute, holds one or leaves `root` through a link, is refused before the
@@ -81,8 +81,9 @@ fn tuple(items: &[&str]) -> String {
 ///
 /// # Errors
 ///
-/// `check_line` returns a tool failure when other than one such invocation carries the message and when
-/// the declared path names no file under `root`, [`Error::Value`] for a kernel path that holds a NUL
+/// `check_line` returns a tool failure when other than one such invocation carries the message, when
+/// its line holds another `check!` invocation, when the file starts with `#!` and no inner attribute,
+/// and when the declared path names no file under `root`, [`Error::Value`] for a kernel path that holds a NUL
 /// byte or bytes that are no UTF-8, and [`Error::Os`] for a failed read.
 pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usize, Error> {
     let expected = read_json(&root.join(EXPECTED))?;
@@ -104,20 +105,24 @@ pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usiz
     })?;
     let source = std::fs::read_to_string(&path).map_err(read_error)?;
     let wanted = str_of(message);
-    let lines: Vec<usize> = check_sites(&source)
-        .into_iter()
-        .filter(|(content, _)| wanted.to_str() == Some(content.as_str()))
-        .map(|(_, line)| line)
-        .collect();
-    match lines.as_slice() {
-        [line] => Ok(*line),
-        _ => Err(tool_failure(format!(
-            "the check {} is the message of {} check! invocations in {}",
-            repr(message),
-            lines.len(),
-            str_of(file)
-        ))),
-    }
+    let sited = wanted
+        .to_str()
+        .map_or(Err(Unsited::Count(0)), |wanted| check_site(&source, wanted));
+    let (check, file) = (repr(message), str_of(file));
+    sited.map_err(|unsited| {
+        tool_failure(match unsited {
+            Unsited::Interpreter => format!(
+                "{file} starts with #! and no inner attribute, a line the scan of check! \
+                 invocations does not read"
+            ),
+            Unsited::Count(count) => {
+                format!("the check {check} is the message of {count} check! invocations in {file}")
+            }
+            Unsited::Shared(line) => format!(
+                "the check {check} stands on line {line} of {file} with another check! invocation"
+            ),
+        })
+    })
 }
 
 fn events(pattern: &Regex, text: &str, skipped: [&str; 2]) -> BTreeSet<(String, String)> {

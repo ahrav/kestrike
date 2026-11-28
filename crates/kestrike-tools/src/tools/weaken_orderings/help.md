@@ -180,8 +180,9 @@ keyword loads nothing. A module name may be a raw identifier.
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a
-  `check!` call in the kernel file of its case's family, or whose family has
-  no kernel file;
+  `check!` call in the kernel file of its case's family, as the `killed`
+  rule of `run` below reads such a call, or whose family has no kernel
+  file;
 - `disposition`: a row with no disposition, more than one, or a malformed
   one: a `kill` that is no nonempty list, a `survives` or `unrun` that is
   no object, a missing or blank field such as a `survives` row with an
@@ -280,12 +281,15 @@ restored under an older file time, which Cargo's fingerprint does not see. It co
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that
 is not that revision's tree at the checkout's top: it compares each file
-and link of the tree with the copy, a file's bytes and a link's text by
-blob id, and names the first path that differs, as a path does that an
+and link that the tree lists recursively with the copy, by mode and by
+blob id, a file's bytes and a link's text, and names the first path that
+differs, as a path does that an
 `export-ignore` attribute left out or whose bytes an `export-subst` or an
 end-of-line attribute changed. A submodule's path must be the empty
 directory the archive writes there; a submodule's commit and contents are
-in neither the copy nor the comparison. Each Git call of the run reads the
+in neither the copy nor the comparison. A tree record with no entry below
+it is not compared, so an empty directory that the copy lacks goes
+unseen. Each Git call of the run reads the
 repository's own objects, with replace entries off.
 It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
@@ -373,7 +377,20 @@ pass, which outlasts the lane's own 30-second grace.
   names the case family's kernel file and the entry's `failure` as its one
   `check!`: the violation stands at the line of the one `check!`
   invocation outside comments and literals that carries the failure as its
-  last argument, counted by line feeds. A planted case counts once the
+  last argument, counted by line feeds. The call is read by its text:
+  `check`, `!` and `(`, `[` or `{`, with white space and comments between
+  them, and the failure as a `c"..."` literal with only white space,
+  comments and one comma between it and the bracket that closes the call
+  as it opened. A raw C string is no message. The line is that of the
+  `check` token, also where a path before it starts on a line above. The
+  message is refused where its line holds another `check`, `!` and
+  opening bracket, and where the kernel file starts with `#!` and no
+  inner attribute. The reading does not show that a call is expanded or
+  active under `cfg`: a `check!` among another macro's tokens and a
+  literal that ends a condition count as candidates, and a line at which
+  no check fires gives `no verdict`. The judgment compares the kernel
+  file's name and that line with the violation's, not the assertion's
+  identity. A planted case counts once the
   lane's `cargo check` of the case compiled the kernel package.
 - Anything else is `no verdict`, with its reason: a timeout, missing
   rebuild evidence, another failure text or assertion, an ignored or

@@ -373,16 +373,35 @@ fn a_graph_that_is_a_fifo_is_no_graph_and_is_read_without_waiting() {
 /// line feed, and it holds a lone carriage return, a form feed and U+2028, none of which ends a line.
 const CHECK_LINES: &str = include_str!("../../../../scripts/judge-genmc-fixtures/check-lines.json");
 
-/// A message with the line of its one live invocation, or else the count of those that carry it.
-type Recorded = (String, Result<usize, usize>);
+/// What the recorded inputs say of a message: the line of its one live invocation, the count of those
+/// that carry it, or the line its one invocation shares with another `check!` call.
+#[derive(Clone, Copy, Debug)]
+enum Wanted {
+    Line(usize),
+    Count(usize),
+    Shared(usize),
+}
+
+/// A message with what the recorded inputs say of it.
+type Recorded = (String, Wanted);
+
+/// The recorded inputs as JSON.
+fn recorded() -> Value {
+    parse(CHECK_LINES).expect("the recorded inputs are JSON")
+}
+
+/// The member `key` of the object `value`.
+fn member_of(value: &Value, key: &str) -> Value {
+    match value {
+        Value::Object(object) => object.get(key).expect("a member").clone(),
+        _ => panic!("{key} is read from an object"),
+    }
+}
 
 /// The kernel text of [`CHECK_LINES`] and, for each of its messages, the line or the count.
 fn check_lines() -> (String, Vec<Recorded>) {
-    let recorded = parse(CHECK_LINES).expect("the recorded inputs are JSON");
-    let member = |key: &str| match &recorded {
-        Value::Object(recorded) => recorded.get(key).expect("a member").clone(),
-        _ => panic!("the recorded inputs are an object"),
-    };
+    let recorded = recorded();
+    let member = |key: &str| member_of(&recorded, key);
     let numbers = |key: &str| match member(key) {
         Value::Object(numbers) => numbers
             .iter()
@@ -400,21 +419,29 @@ fn check_lines() -> (String, Vec<Recorded>) {
         panic!("the kernel is a text");
     };
     let mut rows: Vec<Recorded> = Vec::new();
-    rows.extend(
-        numbers("lines")
-            .into_iter()
-            .map(|(message, line)| (message, Ok(line))),
-    );
-    rows.extend(
-        numbers("counts")
-            .into_iter()
-            .map(|(message, count)| (message, Err(count))),
-    );
+    type Kind = fn(usize) -> Wanted;
+    let kinds: [(&str, Kind); 3] = [
+        ("lines", Wanted::Line),
+        ("counts", Wanted::Count),
+        ("shared", Wanted::Shared),
+    ];
+    for (key, kind) in kinds {
+        rows.extend(
+            numbers(key)
+                .into_iter()
+                .map(|(message, number)| (message, kind(number))),
+        );
+    }
     (kernel.to_string(), rows)
 }
 
 /// A scratch checkout whose kernel `src/k.rs` holds the kernel text of [`CHECK_LINES`].
 fn kernel_root() -> Scratch {
+    kernel_root_of(&check_lines().0)
+}
+
+/// A scratch checkout whose kernel `src/k.rs` holds `kernel`.
+fn kernel_root_of(kernel: &str) -> Scratch {
     let scratch = Scratch::new("check-line-rules");
     let package = scratch.0.join("verification/genmc/packages/kernels/src");
     fs::create_dir_all(&package).expect("the package is made");
@@ -423,7 +450,7 @@ fn kernel_root() -> Scratch {
         r#"{"package": "verification/genmc/packages/kernels"}"#,
     )
     .expect("the declaration writes");
-    fs::write(package.join("k.rs"), check_lines().0).expect("the kernel writes");
+    fs::write(package.join("k.rs"), kernel).expect("the kernel writes");
     scratch
 }
 
@@ -434,8 +461,12 @@ fn kernel_root() -> Scratch {
 /// spaces, a comment or a line feed before its `(` is its own, at the line of its name; a message that
 /// is not the last argument, one a later string or char literal follows, one outside every invocation,
 /// one of a longer macro name however far its `(` stands, one after a letter or a number outside ASCII,
-/// one in `[..]` or `{..}` and one carried twice are each refused with the count of invocations that
-/// carry it. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
+/// one behind a closer of another form and one carried twice are each refused with the count of
+/// invocations that carry it. An invocation in `[..]` or `{..}` is live as one in `(..)` is. A message
+/// whose one invocation shares its line with another `check`, `!` and opening bracket is refused with
+/// that line: two checks on one line, a check beside one among another macro's tokens, and a check
+/// beside one whose condition ends in a C string. A kernel whose first line starts with `#!` and no
+/// inner attribute, behind a byte order mark or none, is refused whole. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
 /// those marks between its name, its `!`, its bracket and its `)` are live, and a combining mark before
 /// the name or before the prefix joins a name and leaves no invocation. A string or char literal between
 /// the name, the `!` and the bracket leaves none either, as in a macro's matcher, and comments of any
@@ -449,24 +480,62 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     };
     let text = |message: &str| Value::String(message.into());
     let (_, rows) = check_lines();
-    assert_eq!(rows.len(), 37, "the recorded rows are read");
-    assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 16);
+    assert_eq!(rows.len(), 47, "the recorded rows are read");
+    let lines = |(_, wanted): &&Recorded| matches!(wanted, Wanted::Line(_));
+    assert_eq!(rows.iter().filter(lines).count(), 20);
     for (message, wanted) in rows {
         let message = message.as_str();
-        match (line("src/k.rs", text(message)), wanted) {
-            (Ok(found), Ok(wanted)) => assert_eq!(found, wanted, "{message}"),
-            (Err(Error::Refusal(refusal)), Err(count)) => assert_eq!(
-                (refusal.code(), refusal.reason()),
-                (
-                    Code::ToolFailure,
-                    format!(
-                        "the check '{message}' is the message of {count} check! invocations in src/k.rs"
-                    )
-                    .as_str()
-                ),
+        let refusal = match wanted {
+            Wanted::Line(wanted) => {
+                assert_eq!(
+                    line("src/k.rs", text(message)).ok(),
+                    Some(wanted),
+                    "{message}"
+                );
+                continue;
+            }
+            Wanted::Count(count) => format!(
+                "the check '{message}' is the message of {count} check! invocations in src/k.rs"
+            ),
+            Wanted::Shared(shared) => format!(
+                "the check '{message}' stands on line {shared} of src/k.rs with another check! invocation"
+            ),
+        };
+        match line("src/k.rs", text(message)) {
+            Err(Error::Refusal(refused)) => assert_eq!(
+                (refused.code(), refused.reason()),
+                (Code::ToolFailure, refusal.as_str()),
                 "{message}"
             ),
-            (found, wanted) => panic!("{message}: {wanted:?}, not {found:?}"),
+            found => panic!("{message}: {wanted:?}, not {found:?}"),
+        }
+    }
+    let Value::Array(first_lines) = member_of(&recorded(), "first_lines") else {
+        panic!("the first lines are a list");
+    };
+    assert_eq!(first_lines.len(), 4);
+    for row in &first_lines {
+        let Value::String(kernel) = member_of(row, "kernel") else {
+            panic!("a kernel is a text");
+        };
+        let kernel = kernel.to_string();
+        let scratch = kernel_root_of(&kernel);
+        let file = parse(r#"{"file": "src/k.rs"}"#).expect("JSON");
+        let found = check_line(&scratch.0, &file, &member_of(row, "message"));
+        match (found, member_of(row, "line")) {
+            (Ok(found), Value::Integer(wanted)) => {
+                assert_eq!(found.to_string(), wanted.to_string(), "{kernel:?}");
+            }
+            (Err(Error::Refusal(refused)), Value::Null) => assert_eq!(
+                (refused.code(), refused.reason()),
+                (
+                    Code::ToolFailure,
+                    "src/k.rs starts with #! and no inner attribute, a line the scan of check! \
+                     invocations does not read"
+                ),
+                "{kernel:?}"
+            ),
+            (found, wanted) => panic!("{kernel:?}: {wanted:?}, not {found:?}"),
         }
     }
     for file in ["src/k.rs/", "src/k.rs/."] {

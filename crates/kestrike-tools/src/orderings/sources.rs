@@ -243,10 +243,10 @@ const CHECK: &str = "check";
 /// U+2029.
 const LEXER_SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{200e}\u{200f}\u{2028}\u{2029}";
 
-/// What stands between a message and the `)` of its call: white space of [`LEXER_SPACE`], with at most
-/// one comma in it.
+/// What stands between a message and the bracket that closes its call: white space of
+/// [`LEXER_SPACE`], with at most one comma in it, and then a closing bracket.
 static LAST_ARGUMENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\A[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?\)")));
+    LazyLock::new(|| compiled(&format!(r"\A[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?[)\]}}]")));
 
 /// The code points of the source in each window before a bracket.
 const WINDOW: usize = 40;
@@ -679,12 +679,12 @@ fn marked(text: &str, lexemes: &[(Lexeme, usize, usize)]) -> String {
 }
 
 /// The offset of the name of the `check!` call whose bracket opens at `open` in `view`, a text that
-/// [`marked`] gives: the bracket is `(`, only white space of [`LEXER_SPACE`] and comments stand
-/// between it, the `!` and the name `check`, and no character that [`joins_a_name`] stands before the
-/// name.
+/// [`marked`] gives: the bracket is `(`, `[` or `{`, only white space of [`LEXER_SPACE`] and comments
+/// stand between it, the `!` and the name `check`, and no character that [`joins_a_name`] stands
+/// before the name.
 fn check_name(view: &str, open: usize) -> Option<usize> {
     let spaced = |text: &str| -> usize { text.trim_end_matches(|c| LEXER_SPACE.contains(c)).len() };
-    if view.as_bytes()[open] != b'(' {
+    if !matches!(view.as_bytes()[open], b'(' | b'[' | b'{') {
         return None;
     }
     let bang = view[..spaced(&view[..open])].strip_suffix('!')?;
@@ -694,9 +694,9 @@ fn check_name(view: &str, open: usize) -> Option<usize> {
 
 /// (content, line) of each `c"..."` literal of `text` that is the last argument of a `check!` call
 /// outside comments and literals, its message: the `c` stands right before the quote with no character
-/// that [`joins_a_name`] before it, the literal's innermost open bracket is the `(` of a `check!`, as
-/// [`check_name`] reads it, and between the literal and the call's `)` stand only white space, comments
-/// and at most one comma. White space is the lexer's, [`LEXER_SPACE`], and a string or char literal is
+/// that [`joins_a_name`] before it, the literal's innermost open bracket is the `(`, `[` or `{` of a
+/// `check!`, as [`check_name`] reads it, and between the literal and the bracket that closes the call,
+/// `)`, `]` or `}` as it opened, stand only white space, comments and at most one comma. White space is the lexer's, [`LEXER_SPACE`], and a string or char literal is
 /// none, wherever it stands. The line is that of the macro's name, counted by the line feeds before
 /// it, where a failed check reports its location.
 pub fn check_sites(text: &str) -> Vec<(String, usize)> {
@@ -715,14 +715,83 @@ pub fn check_sites(text: &str) -> Vec<(String, usize)> {
         if !prefixed {
             continue;
         }
-        let Some(name) = opener(&view, start).and_then(|open| check_name(&view, open)) else {
+        let Some(open) = opener(&view, start) else {
             continue;
         };
-        if LAST_ARGUMENT.is_match(&view[end..]) {
+        let Some(name) = check_name(&view, open) else {
+            continue;
+        };
+        let closer = match view.as_bytes()[open] {
+            b'(' => ')',
+            b'[' => ']',
+            _ => '}',
+        };
+        let closed = LAST_ARGUMENT.find(&view[end..]);
+        if closed.is_some_and(|closed| closed.as_str().ends_with(closer)) {
             found.push((text[start + 1..end - 1].to_owned(), line_of(text, name)));
         }
     }
     found
+}
+
+/// The line of each `check`, `!` and opening bracket of `text` outside comments and literals: the name
+/// with no character that [`joins_a_name`] before it, then `!`, then `(`, `[` or `{`, with only white
+/// space of [`LEXER_SPACE`] and comments between the three.
+fn check_heads(text: &str) -> Vec<usize> {
+    let view = marked(text, &lexemes(text));
+    let spaced = |rest: &'_ str| -> usize {
+        rest.len() - rest.trim_start_matches(|c| LEXER_SPACE.contains(c)).len()
+    };
+    let mut found = Vec::new();
+    for (at, _) in view.match_indices(CHECK) {
+        let rest = &view[at + CHECK.len()..];
+        let Some(rest) = rest[spaced(rest)..].strip_prefix('!') else {
+            continue;
+        };
+        let edged = !view[..at].chars().next_back().is_some_and(joins_a_name);
+        if edged && rest[spaced(rest)..].starts_with(['(', '[', '{']) {
+            found.push(line_of(text, at));
+        }
+    }
+    found
+}
+
+/// Why a kernel text gives a `check!` message no line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsited {
+    /// The text starts, behind a byte order mark or none, with `#!` and no inner attribute: a first
+    /// line the compiler drops and this scan reads as code.
+    Interpreter,
+    /// Other than one invocation carries the message: their count.
+    Count(usize),
+    /// The one invocation that carries the message stands on this line with another `check`, `!` and
+    /// opening bracket, so a failure at the line names no one check.
+    Shared(usize),
+}
+
+/// The line of the one `check!` invocation of `text` that carries `message`, as [`check_sites`] finds
+/// it, where that line holds no other `check`, `!` and opening bracket outside comments and literals.
+///
+/// # Errors
+///
+/// Why the message has no such line, as [`Unsited`] says.
+pub fn check_site(text: &str, message: &str) -> Result<usize, Unsited> {
+    let code = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if code.starts_with("#!") && !code.starts_with("#![") {
+        return Err(Unsited::Interpreter);
+    }
+    let lines: Vec<usize> = check_sites(text)
+        .into_iter()
+        .filter(|(content, _)| content == message)
+        .map(|(_, line)| line)
+        .collect();
+    let &[line] = lines.as_slice() else {
+        return Err(Unsited::Count(lines.len()));
+    };
+    if check_heads(text).iter().filter(|&&at| at == line).count() > 1 {
+        return Err(Unsited::Shared(line));
+    }
+    Ok(line)
 }
 
 /// The text of each Rust source of the kernel package at `package`, keyed by its path relative to
@@ -1374,8 +1443,8 @@ impl References {
         &self.kernels
     }
 
-    /// The `check!` messages of the kernel source at `path`, a key of [`References::kernels`], as
-    /// [`c_literals`] reads them in the source's text as its bytes decode, the text
+    /// The `check!` messages of the kernel source at `path`, a key of [`References::kernels`], that
+    /// [`check_site`] gives a line in the source's text as its bytes decode, the text and the rule
     /// [`check_line`](crate::genmc::case::check_line) reads.
     pub fn messages(&self, path: &str) -> &[String] {
         self.messages.get(path).map_or(&[], Vec::as_slice)
@@ -1489,7 +1558,11 @@ pub fn references(
     };
     let messages = sources
         .iter()
-        .map(|(path, text)| (path.clone(), c_literals(text)))
+        .map(|(path, text)| {
+            let mut sited = c_literals(text);
+            sited.retain(|message| check_site(text, message).is_ok());
+            (path.clone(), sited)
+        })
         .collect();
     let kernels = sources
         .into_iter()

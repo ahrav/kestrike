@@ -2878,7 +2878,10 @@ fn a_genmc_failure_that_is_no_one_check_message_is_refused() {
 /// in its condition is refused; a plain string beside the one message draws no `reference` refusal.
 /// The kernel is read as its bytes decode, where a lone carriage return ends no line: the one check
 /// behind a line comment and a carriage return stands in that comment and is refused, and with a line
-/// feed in the carriage return's place it is the one message.
+/// feed in the carriage return's place it is the one message. A message whose line holds another
+/// `check!` is refused, and with that check on the next line it is the one message. A check in square
+/// brackets carries its message. A kernel whose first line starts with `#!` and no inner attribute is
+/// refused, and one that opens with an inner attribute is read.
 #[test]
 fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
     let literal = "c\"a follower's record was freed or reissued under it\"";
@@ -2888,42 +2891,79 @@ fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
         (
             "a comment",
             format!("check!(false, {plain} /* {literal} */)"),
+            "",
             true,
         ),
         (
             "the literal outside check!",
             format!("check!(false, {plain}); let _stale = ({literal})"),
+            "",
             true,
         ),
         (
             "the literal in the condition",
             format!("check!({literal}.is_empty(), c\"another message\")"),
+            "",
             true,
         ),
         (
             "a plain duplicate beside it",
             format!("check!(false, {literal}); let _plain = ({plain})"),
+            "",
             false,
         ),
         (
             "a lone carriage return between a line comment and the check",
             format!("// note\r{call}"),
+            "",
             true,
         ),
         (
             "a line feed between a line comment and the check",
             format!("// note\n{call}"),
+            "",
+            false,
+        ),
+        (
+            "another check on the message's line",
+            format!("{call}; check!(true, c\"another message\")"),
+            "",
+            true,
+        ),
+        (
+            "another check on the line below",
+            format!("{call};\n    check!(true, c\"another message\")"),
+            "",
+            false,
+        ),
+        (
+            "square brackets",
+            format!("check![false, {literal}]"),
+            "",
+            false,
+        ),
+        (
+            "a first line that starts with #! and no inner attribute",
+            call.clone(),
+            "#!/usr/bin/env run\n",
+            true,
+        ),
+        (
+            "a first line that is an inner attribute",
+            call.clone(),
+            "#![allow(unused)]\n",
             false,
         ),
     ];
     let planted =
         || with_catalog(|catalog| needing(catalog, "row-observers", list(&[value(FREED)])));
-    for (label, new, refuses) in rows {
+    for (label, new, first, refuses) in rows {
         let scratch = planted_package(&[], Some(""));
         let path = package_of(&scratch).join("src/join_kernel.rs");
         let kernel = fs::read_to_string(&path).expect("the kernel file reads");
         assert_eq!(kernel.matches(&call).count(), 1, "{label}");
-        fs::write(&path, kernel.replacen(&call, &new, 1)).expect("the kernel file is written");
+        let planted_kernel = format!("{first}{}", kernel.replacen(&call, &new, 1));
+        fs::write(&path, planted_kernel).expect("the kernel file is written");
         if refuses {
             refused_at(
                 &root_of(&scratch),

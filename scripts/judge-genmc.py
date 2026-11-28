@@ -282,7 +282,8 @@ def check_config(evidence):
 CHECK = "check"
 # The white space of the Rust lexer.
 LEXER_SPACE = "\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029"
-LAST_ARGUMENT = re.compile(f"[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?\\)")
+LAST_ARGUMENT = re.compile(f"[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?[)\\]}}]")
+CLOSERS = {"(": ")", "[": "]", "{": "}"}
 
 
 def opener(scanned, offset):
@@ -321,9 +322,9 @@ def marked(text, lexemes):
 
 def check_name(scanned, index):
     """The offset of the name of the `check!` call whose bracket opens at `index` in `scanned`, a text that `marked`
-    gives, or -1: the bracket is `(`, only white space of `LEXER_SPACE` and comments stand between it, the `!` and
-    the name `check`, and no character that `joins_a_name` stands before the name."""
-    if index < 0 or scanned[index] != "(":
+    gives, or -1: the bracket is `(`, `[` or `{`, only white space of `LEXER_SPACE` and comments stand between it,
+    the `!` and the name `check`, and no character that `joins_a_name` stands before the name."""
+    if index < 0 or scanned[index] not in CLOSERS:
         return -1
     at = index
     while at and scanned[at - 1] in LEXER_SPACE:
@@ -342,9 +343,9 @@ def check_name(scanned, index):
 def check_sites(text):
     """(content, line) of each `c"..."` literal of `text` that is the last argument of a `check!` call outside
     comments and literals, its message: the `c` stands right before the quote with no character that
-    `joins_a_name` before it, the literal's innermost open bracket is the `(` of a `check!`, as `check_name`
-    reads it, and between the literal and the call's `)` stand only white space, comments and at most one comma.
-    White space is the lexer's, `LEXER_SPACE`, and a string or char literal is none, wherever it stands. The line
+    `joins_a_name` before it, the literal's innermost open bracket is the `(`, `[` or `{` of a `check!`, as
+    `check_name` reads it, and between the literal and the bracket that closes the call, `)`, `]` or `}` as it
+    opened, stand only white space, comments and at most one comma. White space is the lexer's, `LEXER_SPACE`, and a string or char literal is none, wherever it stands. The line
     is that of the macro's name, counted by the line feeds before it, where a failed check reports its location."""
     lexemes = list(rc11.rust_lexemes(text))
     scanned = marked(text, lexemes)
@@ -354,20 +355,46 @@ def check_sites(text):
             continue
         if start > 1 and joins_a_name(text[start - 2]):
             continue
-        name = check_name(scanned, opener(scanned, start))
-        if name >= 0 and LAST_ARGUMENT.match(scanned, end):
+        index = opener(scanned, start)
+        name = check_name(scanned, index)
+        closed = LAST_ARGUMENT.match(scanned, end)
+        if name >= 0 and closed and closed.group().endswith(CLOSERS[scanned[index]]):
             found.append((text[start + 1:end - 1], text.count("\n", 0, name) + 1))
+    return found
+
+
+def check_heads(text):
+    """The line of each `check`, `!` and opening bracket of `text` outside comments and literals: the name with no
+    character that `joins_a_name` before it, then `!`, then `(`, `[` or `{`, with only white space of `LEXER_SPACE`
+    and comments between the three."""
+    scanned = marked(text, list(rc11.rust_lexemes(text)))
+    found, at = [], scanned.find(CHECK)
+    while at >= 0:
+        rest = scanned[at + len(CHECK):].lstrip(LEXER_SPACE)
+        if rest.startswith("!") and rest[1:].lstrip(LEXER_SPACE).startswith(tuple(CLOSERS)) \
+                and not (at and joins_a_name(scanned[at - 1])):
+            found.append(text.count("\n", 0, at) + 1)
+        at = scanned.find(CHECK, at + len(CHECK))
     return found
 
 
 def check_line(declared, message):
     """Return the line of the one `check!` invocation that carries `message` as its last argument, where its error
     is reported: the invocations are those outside comments and literals, and the line is counted by the line feeds
-    before the macro's name, in the file's text as its bytes decode."""
+    before the macro's name, in the file's text as its bytes decode. A file that starts, behind a byte order mark or
+    none, with `#!` and no inner attribute is refused, since the compiler drops that line and the scan reads it as
+    code; so is a message whose line holds another `check`, `!` and opening bracket, where a failure names no one
+    check."""
     path = ROOT / read_json(EXPECTED)["package"] / declared["file"]
-    lines = [line for content, line in check_sites(path.read_bytes().decode("utf-8")) if content == f"{message}"]
+    text = path.read_bytes().decode("utf-8")
+    code = text[text.startswith("\ufeff"):]
+    if code.startswith("#!") and not code.startswith("#!["):
+        raise Refusal(TOOL_FAILURE, f"{declared['file']} starts with #! and no inner attribute, a line the scan of check! invocations does not read")
+    lines = [line for content, line in check_sites(text) if content == f"{message}"]
     if len(lines) != 1:
         raise Refusal(TOOL_FAILURE, f"the check {message!r} is the message of {len(lines)} check! invocations in {declared['file']}")
+    if check_heads(text).count(lines[0]) > 1:
+        raise Refusal(TOOL_FAILURE, f"the check {message!r} stands on line {lines[0]} of {declared['file']} with another check! invocation")
     return lines[0]
 
 

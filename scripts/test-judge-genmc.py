@@ -1127,13 +1127,16 @@ class CheckLine(unittest.TestCase):
         (package / "src/k.rs").write_bytes(self.recorded["kernel"].encode())
         (self.root / "expected.json").write_text(json.dumps({"package": "package"}))
 
-    def line(self, message, file="src/k.rs"):
+    def line(self, message, file="src/k.rs", kernel=None):
+        if kernel is not None:
+            (self.root / "package/src/k.rs").write_bytes(kernel.encode())
         with unittest.mock.patch.object(JUDGE, "ROOT", self.root), \
                 unittest.mock.patch.object(JUDGE, "EXPECTED", self.root / "expected.json"):
             return JUDGE.check_line({"file": file}, message)
 
     def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
-        self.assertEqual((len(self.recorded["lines"]), len(self.recorded["counts"])), (16, 21))
+        sizes = [len(self.recorded[key]) for key in ("lines", "counts", "shared", "first_lines")]
+        self.assertEqual(sizes, [20, 21, 6, 4])
         for message, line in self.recorded["lines"].items():
             with self.subTest(message=message):
                 self.assertEqual(self.line(message), line)
@@ -1144,6 +1147,27 @@ class CheckLine(unittest.TestCase):
                 self.assertEqual(
                     (refused.exception.code, str(refused.exception)),
                     (JUDGE.TOOL_FAILURE, f"the check {message!r} is the message of {count} check! invocations in src/k.rs"),
+                )
+        for message, shared in self.recorded["shared"].items():
+            with self.subTest(message=message):
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(message)
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE,
+                     f"the check {message!r} stands on line {shared} of src/k.rs with another check! invocation"),
+                )
+        for row in self.recorded["first_lines"]:
+            with self.subTest(kernel=row["kernel"]):
+                if row["line"] is not None:
+                    self.assertEqual(self.line(row["message"], kernel=row["kernel"]), row["line"])
+                    continue
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(row["message"], kernel=row["kernel"])
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE,
+                     "src/k.rs starts with #! and no inner attribute, a line the scan of check! invocations does not read"),
                 )
 
     def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):

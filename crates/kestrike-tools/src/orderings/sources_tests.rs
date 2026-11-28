@@ -2130,8 +2130,9 @@ fn a_keyword_among_macro_tokens_needs_its_word_edges() {
     );
 }
 
-/// Kept readings: a `check!` whose arguments stand in brackets or braces holds no message, and an
-/// `expect` after `.` and a form feed reports the line of the `.`.
+/// A `check!` whose arguments stand in brackets or braces holds its message as one in parentheses
+/// does, and a closer of another form than its opener leaves none. A kept reading: an `expect` after
+/// `.` and a form feed reports the line of the `.`.
 #[test]
 fn the_check_and_expect_readings_keep_their_delimiters() {
     let found = (
@@ -2139,7 +2140,9 @@ fn the_check_and_expect_readings_keep_their_delimiters() {
         c_literals("check!{a, c\"x\"};"),
         c_literals("check!(a, c\"x\");"),
     );
-    assert_eq!(found, (vec![], vec![], vec!["x".to_owned()]));
+    let message = vec!["x".to_owned()];
+    assert_eq!(found, (message.clone(), message.clone(), message));
+    assert_eq!(c_literals("check!(a, c\"x\"];"), Vec::<String>::new());
     assert_eq!(
         diagnostic_sites("x.\x0c\nexpect(\"m\");\n"),
         [("m".to_owned(), 1)]
