@@ -284,6 +284,18 @@ fn placed_keeps_sure_findings_and_marks_those_of_the_first_reference() {
 }
 
 #[test]
+fn the_history_of_a_shard_is_its_entry_and_none_for_another_name() {
+    let evidence = Fixture::held().load().expect("the held fixture loads");
+    let read = reading(&evidence, &budgets(&[])).expect("the held fixture reads");
+    let facts = read.facts();
+    for (shard, history) in facts.history() {
+        assert_eq!(facts.history_of(shard), Some(history), "{shard}");
+    }
+    assert_eq!(facts.history().len(), 5);
+    assert_eq!(facts.history_of(&Text::from("s9")), None);
+}
+
+#[test]
 fn the_budgets_are_the_bounds_of_the_hypothesis_clauses() {
     let bounds: Vec<&str> = WRITTEN_CLAUSES
         .iter()
@@ -457,15 +469,15 @@ const CUT: &[Case] = &[
         ],
     },
     Case {
-        label: r#"an end of observation at a decimal difference floats miss"#,
-        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"0.2"#), Edit::Set(r#"injection/restoration.json"#, r#"time"#, r#"380.1"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 5, r#"{"key": "img/k3", "host": "h2", "time": 379.8, "outcome": "miss", "sha256": null}"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 6, r#"{"key": "img/k3", "host": "h2", "time": 379.9, "outcome": "miss", "sha256": null}"#)],
+        label: r#"an end of observation whose float difference falls below its decimal one"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"0.1"#), Edit::Set(r#"injection/restoration.json"#, r#"time"#, r#"380.2"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 5, r#"{"key": "img/k3", "host": "h2", "time": 380, "outcome": "miss", "sha256": null}"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 6, r#"{"key": "img/k3", "host": "h2", "time": 380.1, "outcome": "miss", "sha256": null}"#)],
         budgets: &[],
         said: &[
-            (r#"shown(exact(seen["end"]))"#, r#"379.9"#),
+            (r#"shown(exact(seen["end"]))"#, r#"380.1"#),
             (r#"seen["restored"]"#, r#"True"#),
             (r#"seen["cut"]"#, r#"True"#),
             (r#"seen["short"]"#, r#"{}"#),
-            (r#"seen["witness.jsonl"]"#, r#"[{'key': 'img/k2', 'host': 'h1', 'time': 115, 'outcome': 'error', 'sha256': None}, {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}, {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}, {'key': 'img/k1', 'host': 'h2', 'time': 300, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k3', 'host': 'h2', 'time': 379.8, 'outcome': 'miss', 'sha256': None}]"#),
+            (r#"seen["witness.jsonl"]"#, r#"[{'key': 'img/k2', 'host': 'h1', 'time': 115, 'outcome': 'error', 'sha256': None}, {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k2', 'host': 'h3', 'time': 141, 'outcome': 'hit', 'sha256': '5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef'}, {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}, {'key': 'img/k1', 'host': 'h2', 'time': 300, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, {'key': 'img/k3', 'host': 'h2', 'time': 380, 'outcome': 'miss', 'sha256': None}]"#),
         ],
     },
     Case {
@@ -753,13 +765,23 @@ const WITNESS: &[Case] = &[
         ],
     },
     Case {
-        label: r#"undecided keys sorted after the keys never requested, in the package's order"#,
+        label: r#"undecided keys, sorted, after a key never requested"#,
         edits: &[Edit::Set(r#"package.json"#, r#"clock_error_seconds"#, r#"15"#), Edit::Set(r#"package.json"#, r#"witness"#, r#"[{"key": "img/k3", "shard": "s3", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}, {"key": "img/k2", "shard": "s2", "sha256": "5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef"}, {"key": "img/k1", "shard": "s1", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}]"#), Edit::Remove(r#"witness.jsonl"#, r#"2"#), Edit::Remove(r#"witness.jsonl"#, r#"0"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 0, r#"{"key": "img/k3", "host": "h2", "time": 118, "outcome": "hit", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}"#), Edit::Insert(r#"witness.jsonl"#, r#""#, 1, r#"{"key": "img/k1", "host": "h2", "time": 120, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)],
         budgets: &[],
         said: &[
             (r#"sorted(facts["requested"])"#, r#"[]"#),
             (r#"facts["first_hit"]"#, r#"{'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}, 'img/k3': {'key': 'img/k3', 'host': 'h2', 'time': 142, 'outcome': 'hit', 'sha256': '539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'}}"#),
             (r#"facts["never"]"#, r#"['witness key img/k2 is never requested', 'witness key img/k1 has a hit, or its only GETs, within the clock error of the stop', 'witness key img/k3 has a hit, or its only GETs, within the clock error of the stop']"#),
+        ],
+    },
+    Case {
+        label: r#"keys never requested stand in the package's order"#,
+        edits: &[Edit::Set(r#"package.json"#, r#"witness"#, r#"[{"key": "img/k3", "shard": "s3", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}, {"key": "img/k2", "shard": "s2", "sha256": "5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef"}, {"key": "img/k1", "shard": "s1", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}]"#), Edit::Remove(r#"witness.jsonl"#, r#"3"#), Edit::Remove(r#"witness.jsonl"#, r#"2"#), Edit::Remove(r#"witness.jsonl"#, r#"0"#)],
+        budgets: &[],
+        said: &[
+            (r#"sorted(facts["requested"])"#, r#"['img/k1']"#),
+            (r#"facts["first_hit"]"#, r#"{'img/k1': {'key': 'img/k1', 'host': 'h2', 'time': 140, 'outcome': 'hit', 'sha256': '2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'}}"#),
+            (r#"facts["never"]"#, r#"['witness key img/k3 is never requested', 'witness key img/k2 is never requested']"#),
         ],
     },
     Case {
