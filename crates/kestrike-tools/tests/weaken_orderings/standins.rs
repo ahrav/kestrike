@@ -7,7 +7,9 @@
 //! `planted` mode once they differ. `cargo` appends each call's arguments, directory and shaping
 //! environment as a JSON line to `STUB_PLAN.env` and each test it runs to `STUB_PLAN.log`; the lane
 //! appends each call to `STUB_PLAN.lane` and, as the lane script does for each case, removes and makes
-//! the directory `run-<case>` beside the kernel package, by the path the case's name gives. A stand-in that panics writes its role, its arguments and the
+//! the directory `run-<case>` beside the kernel package, by the path the case's name gives, and leaves
+//! in it a file named after the count of lane calls so far. It does so only where the package's parent,
+//! with its links followed, and the directory the name gives both stand under the fixture's base. A stand-in that panics writes its role, its arguments and the
 //! panic to `STUB_PLAN.failed`, which fails the case.
 
 use std::collections::BTreeMap;
@@ -591,8 +593,17 @@ fn lane(args: &[String], plan: &Path) -> i32 {
     for case in cases {
         let parent = package.parent().expect("the package has a parent");
         let run = copy.join(parent).join(format!("run-{case}"));
-        let mut named = PathBuf::new();
-        for part in run.components() {
+        let home = copy
+            .join(parent)
+            .canonicalize()
+            .expect("the package's parent resolves");
+        assert!(
+            home.starts_with(base),
+            "the package's parent {} stands under the fixture",
+            home.display()
+        );
+        let mut named = home.clone();
+        for part in Path::new(&format!("run-{case}")).components() {
             match part {
                 std::path::Component::ParentDir => {
                     named.pop();
@@ -607,6 +618,9 @@ fn lane(args: &[String], plan: &Path) -> i32 {
         );
         let _ = fs::remove_dir_all(&run);
         fs::create_dir_all(&run).expect("the case's run directory is made");
+        let calls =
+            fs::read_to_string(suffixed(plan, ".lane")).map_or(0, |log| log.lines().count());
+        write(&named.join(format!("call-{calls}")), "");
         write(&named.join("Cargo.toml"), "[package]\n");
         let mode = plan_mode(plan, case, phase).unwrap_or_else(|| "positive".to_owned());
         if mode == "abort" {

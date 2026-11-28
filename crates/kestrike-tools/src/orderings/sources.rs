@@ -32,8 +32,11 @@
 //! Each function trusts the directories its caller names, the kernel package, the checkout root and
 //! the crate tree. A source it reads stands under the checkout root: [`kernel_texts`], the walk of the
 //! crate's path holders and the declared package ask [`crate::paths::within`] or
-//! [`crate::paths::confined`] before a read, and a [`Reader`] refuses a path outside the checkout with
-//! the error of [`Outside::into_error`], which no function here reads as a missing file.
+//! [`crate::paths::confined`] before a read, and the model source lookup and the classification ask
+//! [`confined_text`] before each read through their [`Reader`]. Build state under a `target` component
+//! of the kernel package is set aside and neither read nor held to the root. A [`Reader`] that itself
+//! refuses a path outside the checkout gives the error of [`Outside::into_error`], which no function
+//! here reads as a missing file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -47,11 +50,12 @@ use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_w
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
 use crate::paths::{
-    Outside, confined, joined, name, normalize, parent, parts, pure, resolve, within,
+    Outside, confined, joined, name, normalize, parent, parts, plain, pure, reached, resolve,
+    single, within,
 };
 use crate::production_text::blanked;
 use crate::rust_text::{Lexeme, back, blank, code, lexemes};
-use crate::text::is_space;
+use crate::text::{is_space, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
 const CRATE: &str = "crates/kestrike/src";
@@ -79,17 +83,28 @@ pub fn confined_text(root: &Path, path: &str, read: Reader<'_>) -> io::Result<St
     read(path)
 }
 
-/// The text `read` gives for `path`, `None` for a read that fails.
+/// The text `read` gives for the repository path `path` once [`confined`] finds it under `root`, `None`
+/// for a read that fails.
 ///
 /// # Errors
 ///
-/// The error of a read the reader refuses as outside the checkout.
-fn text_or_none(read: Reader<'_>, path: &str) -> io::Result<Option<String>> {
-    match read(path) {
+/// The refusal of a path outside the checkout, by [`confined`] or by the reader.
+fn text_or_none(root: &Path, path: &str, read: Reader<'_>) -> Result<Option<String>, Outside> {
+    match confined_text(root, path, read) {
         Ok(text) => Ok(Some(text)),
-        Err(error) if Outside::of(&error).is_some() => Err(error),
-        Err(_) => Ok(None),
+        Err(error) => Outside::from_error(error).map_or(Ok(None), Err),
     }
+}
+
+/// A path attribute as its module file wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attribute {
+    /// The line of the attribute in its module file.
+    line: usize,
+    /// The attribute's target as written.
+    written: String,
+    /// The target joined to the directory it loads from, with each `..` kept.
+    joined: String,
 }
 
 /// One refusal of the catalog's check, a `scope file` refusal with its sentence.
@@ -199,10 +214,12 @@ static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-static CHECK: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"check{SPACE}*!{SPACE}*\z")));
+/// The name of the macro whose last argument is a kernel's message.
+const CHECK: &str = "check";
 
+/// What stands between a message and the `)` of its call: white space, with at most one comma in it.
 static LAST_ARGUMENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\A{SPACE}*,?{SPACE}*\)")));
+    LazyLock::new(|| compiled(&format!(r"\A{SPACE}*(?:,{SPACE}*)?\)")));
 
 /// The code points of the source in each window before a bracket.
 const WINDOW: usize = 40;
@@ -279,8 +296,8 @@ pub(super) fn mod_keywords(text: &str) -> impl Iterator<Item = usize> {
 struct Loads {
     bare: BTreeSet<String>,
     attributed: BTreeMap<String, BTreeSet<String>>,
-    /// The line and the text of the first path attribute that loads each file of `attributed`.
-    written: BTreeMap<String, (usize, String)>,
+    /// The first path attribute that loads each file of `attributed` under each name.
+    written: BTreeMap<(String, String), Attribute>,
     refusals: Vec<Refusal>,
 }
 
@@ -368,12 +385,19 @@ fn loads(module: &str, child: &str, source: &str, live: bool) -> Loads {
         } else {
             joined(child, &inside.join("/"))
         };
-        let written = (line_of(text, start), target.to_owned());
-        let target = normpath(&joined(&base, target));
-        found.written.entry(target.clone()).or_insert(written);
+        let attribute = Attribute {
+            line: line_of(text, start),
+            written: target.to_owned(),
+            joined: joined(&base, target),
+        };
+        let target = normpath(&attribute.joined);
         let mut names = inside.clone();
         names.push(declared.name("name").expect("DECLARED has name").as_str());
         let name = names.join("::");
+        found
+            .written
+            .entry((target.clone(), name.clone()))
+            .or_insert(attribute);
         found.attributed.entry(target).or_default().insert(name);
     }
     if path_attributes(&view).len() != marked.len() {
@@ -399,21 +423,28 @@ fn loads(module: &str, child: &str, source: &str, live: bool) -> Loads {
 /// parent with comments and literals passed over, and the last file reached declares the remaining
 /// module inline. `None` when a declaration or the file it loads is missing, or when a parent declares
 /// one module more than once, inline or by two files, which only a `cfg` this lookup does not evaluate
-/// tells apart. A read error of any other kind counts as a missing file, so `name/mod.rs` stands for a
-/// `name.rs` that cannot be read.
+/// tells apart. A read error counts as a missing file, so `name/mod.rs` stands for a `name.rs` that
+/// cannot be read.
+///
+/// Each file is read where it stands under the checkout `root`, as [`confined_text`] decides it. A
+/// path attribute's target is followed as the compiler opens it, each link before the `..` after it:
+/// the file read, and the path returned, is the one that walk reaches.
 ///
 /// # Errors
 ///
-/// A module file the reader refuses as outside the checkout: the error of [`Outside::into_error`],
-/// which names the path attribute that loads the file, by its module file, its line and its text, or
-/// else the file's own path.
-pub fn module_file(test: &str, read: Reader<'_>) -> io::Result<Option<(String, String)>> {
+/// A module file outside the checkout, which is not read: the refusal names the path attribute that
+/// loads the file, by its module file, its line and its text, or else the file's own path.
+pub fn module_file(
+    test: &str,
+    root: &Path,
+    read: Reader<'_>,
+) -> Result<Option<(String, String)>, Outside> {
     let mut names: Vec<&str> = test.split("::").collect();
     names.pop();
     let mut names = names.as_slice();
     let mut home = CRATE.to_owned();
     let mut path = joined(&home, "mod.rs");
-    let mut text = text_or_none(read, &path)?;
+    let mut text = text_or_none(root, &path, read)?;
     while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
         let scanned = code(current);
         let declared = loads(&path, &home, current, false);
@@ -433,34 +464,19 @@ pub fn module_file(test: &str, read: Reader<'_>) -> io::Result<Option<(String, S
         if inline {
             break;
         }
-        let files: Vec<String> = if paths.is_empty() {
-            vec![
+        let files: Vec<String> = match paths.first() {
+            None => vec![
                 joined(&home, &format!("{first}.rs")),
                 joined(&home, &format!("{first}/mod.rs")),
-            ]
-        } else {
-            paths.iter().map(|target| pure(target)).collect()
-        };
-        let attributed = |error: io::Error| {
-            let Some(target) = paths.first() else {
-                return error;
-            };
-            match error.downcast::<Outside>() {
-                Ok(outside) => {
-                    let (line, written) = &declared.written[*target];
-                    let attribute = Text::from(written.as_str()).repr();
-                    outside
-                        .named(format!(
-                            "{path}:{line}: the target {target} of the path attribute {attribute}"
-                        ))
-                        .into_error()
-                }
-                Err(error) => error,
+            ],
+            Some(target) => {
+                let attribute = &declared.written[&((*target).to_owned(), first.to_owned())];
+                vec![attributed(root, &path, target, attribute)?]
             }
         };
         let mut chosen = None;
         for file in &files {
-            if text_or_none(read, file).map_err(attributed)?.is_some() {
+            if text_or_none(root, file, read)?.is_some() {
                 chosen = Some(file.clone());
                 break;
             }
@@ -471,11 +487,42 @@ pub fn module_file(test: &str, read: Reader<'_>) -> io::Result<Option<(String, S
         } else {
             with_suffix(&chosen, "").expect("a declared module file has a name")
         };
-        text = text_or_none(read, &chosen).map_err(attributed)?;
+        text = text_or_none(root, &chosen, read)?;
         path = chosen;
         names = rest;
     }
     Ok(text.map(|text| (path, text)))
+}
+
+/// The repository path of the file that `attribute`, a path attribute of the module file `module` whose
+/// target collapses to `target`, loads under the checkout `root`: `target` where its joined target and
+/// `target` reach one place, and else the place the joined target reaches with each link followed before
+/// the `..` after it, as the compiler opens it.
+///
+/// # Errors
+///
+/// The refusal, named by the attribute, of a target that is absolute, that climbs out of the checkout
+/// by its text, that leaves it through a link, or whose place has no form as text.
+fn attributed(
+    root: &Path,
+    module: &str,
+    target: &str,
+    attribute: &Attribute,
+) -> Result<String, Outside> {
+    let named = |outside: Outside| {
+        outside.named(format!(
+            "{module}:{}: the target {target} of the path attribute {}",
+            attribute.line,
+            Text::from(attribute.written.as_str()).repr()
+        ))
+    };
+    plain(Path::new(target)).map_err(named)?;
+    let place = reached(root, &root.join(&attribute.joined)).map_err(named)?;
+    let collapsed = reached(root, &root.join(target));
+    match place.to_str() {
+        Some(text) if collapsed.as_ref().ok() != Some(&place) => Ok(pure(text)),
+        _ => Ok(target.to_owned()),
+    }
 }
 
 /// Whether `scanned` opens an inline module named `name`: `mod` with no word character before it, white
@@ -510,9 +557,9 @@ fn opens_inline(scanned: &str, name: &str) -> bool {
 ///
 /// # Errors
 ///
-/// The error of [`module_file`].
-pub fn module_source(test: &str, read: Reader<'_>) -> io::Result<Option<String>> {
-    Ok(module_file(test, read)?.map(|(_, text)| text))
+/// The refusal of [`module_file`].
+pub fn module_source(test: &str, root: &Path, read: Reader<'_>) -> Result<Option<String>, Outside> {
+    Ok(module_file(test, root, read)?.map(|(_, text)| text))
 }
 
 /// The contents of the string literals of `text` passed to an assertion, a panic or an `expect`.
@@ -560,13 +607,14 @@ pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
 ///
 /// # Errors
 ///
-/// The error of [`module_file`].
+/// The refusal of [`module_file`].
 pub fn loom_site(
     test: &str,
     failure: &str,
+    root: &Path,
     read: Reader<'_>,
-) -> io::Result<Option<(String, usize)>> {
-    let Some((path, text)) = module_file(test, read)? else {
+) -> Result<Option<(String, usize)>, Outside> {
+    let Some((path, text)) = module_file(test, root, read)? else {
         return Ok(None);
     };
     let lines: Vec<usize> = diagnostic_sites(&text)
@@ -589,57 +637,123 @@ pub fn c_literals(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `c` can be part of a name that ends where a `check` or a `c` prefix starts: an ASCII
+/// letter, digit or `_`, and every character outside ASCII that is no white space. The rule reads no
+/// table of letters, so it gives one answer wherever it is held.
+fn joins_a_name(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        !is_space(u32::from(c))
+    }
+}
+
+/// The offset of the name of the `check!` call whose bracket opens at `open` in `view`, a text with its
+/// comments and literals blanked: the bracket is `(`, only white space stands between it, the `!` and
+/// the name `check`, and no character that [`joins_a_name`] stands before the name.
+fn check_name(view: &str, open: usize) -> Option<usize> {
+    let spaced = |text: &str| -> usize {
+        text.trim_end_matches(|c: char| is_space(u32::from(c)))
+            .len()
+    };
+    if view.as_bytes()[open] != b'(' {
+        return None;
+    }
+    let bang = view[..spaced(&view[..open])].strip_suffix('!')?;
+    let name = bang[..spaced(bang)].strip_suffix(CHECK)?;
+    (!name.chars().next_back().is_some_and(joins_a_name)).then_some(name.len())
+}
+
 /// (content, line) of each `c"..."` literal of `text` that is the last argument of a `check!` call
-/// outside comments and literals, its message: the `c` stands right before the quote with no word
-/// character before it, the literal's innermost open bracket follows `check!` within 40 code points, and
-/// only white space and one comma stand between the literal and the call's `)`. The line is that of the
-/// macro's name, counted by the line feeds before it, where a failed check reports its location.
+/// outside comments and literals, its message: the `c` stands right before the quote with no character
+/// that [`joins_a_name`] before it, the literal's innermost open bracket is the `(` of a `check!`, as
+/// [`check_name`] reads it, and between the literal and the call's `)` stand only white space, comments
+/// and at most one comma. The line is that of the macro's name, counted by the line feeds before it,
+/// where a failed check reports its location.
 pub fn check_sites(text: &str) -> Vec<(String, usize)> {
     let view = code(text);
+    let lexemes = lexemes(text);
     let mut found = Vec::new();
-    for (kind, start, end) in lexemes(text) {
+    for (at, &(kind, start, end)) in lexemes.iter().enumerate() {
         let prefixed = kind == Lexeme::String
             && text.as_bytes()[start] == b'"'
             && start > 0
             && text.as_bytes()[start - 1] == b'c'
-            && !text[..start - 1].chars().next_back().is_some_and(is_word);
+            && !text[..start - 1]
+                .chars()
+                .next_back()
+                .is_some_and(joins_a_name);
         if !prefixed {
             continue;
         }
-        let Some(index) = opener(&view, start) else {
+        let Some(name) = opener(&view, start).and_then(|open| check_name(&view, open)) else {
             continue;
         };
-        let window = back(text, index, WINDOW);
-        if let Some(named) = captures_bounded(&CHECK, &view[window..index], 0)
-            && LAST_ARGUMENT.is_match(&view[end..])
-        {
-            let at = window + named.get_match().start();
-            found.push((text[start + 1..end - 1].to_owned(), line_of(text, at)));
+        let Some(closed) = LAST_ARGUMENT.find(&view[end..]) else {
+            continue;
+        };
+        let close = end + closed.end();
+        let literal_between = lexemes[at + 1..]
+            .iter()
+            .take_while(|&&(_, start, _)| start < close)
+            .any(|&(kind, _, _)| matches!(kind, Lexeme::String | Lexeme::Char));
+        if !literal_between {
+            found.push((text[start + 1..end - 1].to_owned(), line_of(text, name)));
         }
     }
     found
 }
 
 /// The text of each Rust source of the kernel package at `package`, keyed by its path relative to
-/// `package`: each regular file, or link to one, under it named `*.rs`, with build state under a
-/// `target` component aside. A directory named like a source is passed over, as is a link that loops.
-/// Each source stands under the checkout `root`: one that [`within`] refuses is not read.
+/// `package`, as [`kernel_sources`] reads it, with `\r\n` and a lone `\r` read as `\n`.
 ///
 /// # Errors
 ///
-/// `kernel_texts` returns an error of [`walk`] or [`is_file`], the error of [`Outside::into_error`] for
-/// a source that leaves `root` through a link, the error of reading a source, of kind
+/// The errors of [`kernel_sources`].
+pub fn kernel_texts(package: &Path, root: &Path) -> io::Result<BTreeMap<String, String>> {
+    Ok(kernel_sources(package, root)?
+        .into_iter()
+        .map(|(path, text)| (path, newlines(text)))
+        .collect())
+}
+
+/// The text of each Rust source of the kernel package at `package` as its bytes decode, keyed by its
+/// path relative to `package`: each regular file, or link to one, under it named `*.rs`, with build
+/// state under a `target` component aside. A directory named like a source is passed over, as is a link
+/// that loops.
+///
+/// The package and each source stand under the checkout `root`, as [`within`] decides it: the package
+/// is asked before it is listed, and each source, in the order of its path, before any source is read
+/// and whatever stands where a link leads. Build state is not asked.
+///
+/// # Errors
+///
+/// `kernel_sources` returns an error of [`walk`] or [`is_file`], the error of [`Outside::into_error`]
+/// for the package or the first source that [`within`] refuses, the error of reading a source, of kind
 /// [`io::ErrorKind::InvalidData`] for one that is no UTF-8, and an error of that kind for a path that
 /// is no UTF-8.
-pub fn kernel_texts(package: &Path, root: &Path) -> io::Result<BTreeMap<String, String>> {
-    let mut texts = BTreeMap::new();
-    for path in walk(package)? {
-        if !named_rs(&path) || !is_file(&path)? || under_target(&path, package) {
+pub fn kernel_sources(package: &Path, root: &Path) -> io::Result<BTreeMap<String, String>> {
+    within(root, package).map_err(Outside::into_error)?;
+    let mut listed: Vec<PathBuf> = walk(package)?
+        .into_iter()
+        .filter(|path| named_rs(path))
+        .collect();
+    listed.sort();
+    let mut sources = Vec::new();
+    for path in listed {
+        if under_target(&path, package) {
+            is_file(&path)?;
             continue;
         }
         within(root, &path).map_err(Outside::into_error)?;
+        if is_file(&path)? {
+            sources.push(path);
+        }
+    }
+    let mut texts = BTreeMap::new();
+    for path in sources {
         let relative = path.strip_prefix(package).unwrap_or(&path);
-        texts.insert(text_of(relative)?, read_text(&path)?);
+        texts.insert(text_of(relative)?, std::fs::read_to_string(&path)?);
     }
     Ok(texts)
 }
@@ -724,27 +838,34 @@ pub fn include_defects(
 }
 
 /// The crate sources under the tree `tree`, relative to it and in component order, whose text holds a
-/// path attribute; a source that cannot be read holds none. Each source stands under `tree`: one that
-/// [`within`] refuses is not read.
+/// path attribute, each read with `read_file`; a source that cannot be read holds none.
+///
+/// The crate's source directory and each source stand under `tree`, as [`confined`] and [`within`]
+/// decide it: the directory is asked before it is listed, and each source before it is read and
+/// whatever stands where a link leads.
 ///
 /// # Errors
 ///
 /// `path_holders` returns an error of [`walk`] or [`is_file`], the error of [`Outside::into_error`] for
-/// a source that leaves `tree` through a link, and an error of kind [`io::ErrorKind::InvalidData`] for
-/// a path that is no UTF-8.
-fn path_holders(tree: &Path) -> io::Result<Vec<String>> {
-    let mut sources: Vec<PathBuf> = walk(&tree.join(CRATE))?
+/// the source directory or a source that leaves `tree`, and an error of kind
+/// [`io::ErrorKind::InvalidData`] for a path that is no UTF-8.
+fn path_holders(
+    tree: &Path,
+    read_file: &dyn Fn(&Path) -> io::Result<String>,
+) -> io::Result<Vec<String>> {
+    let directory = confined(tree, Path::new(CRATE)).map_err(Outside::into_error)?;
+    let mut sources: Vec<PathBuf> = walk(&directory)?
         .into_iter()
         .filter(|path| named_rs(path))
         .collect();
     sources.sort();
     let mut holders = Vec::new();
     for path in sources {
+        within(tree, &path).map_err(Outside::into_error)?;
         if !is_file(&path)? {
             continue;
         }
-        within(tree, &path).map_err(Outside::into_error)?;
-        if !path_attributes(&read_text(&path).unwrap_or_default()).is_empty() {
+        if !path_attributes(&read_file(&path).unwrap_or_default()).is_empty() {
             holders.push(text_of(path.strip_prefix(tree).unwrap_or(&path))?);
         }
     }
@@ -830,8 +951,6 @@ struct Classifier<'r> {
     scope: Scope,
     /// The module files whose standings are being found, one inside the next.
     depth: usize,
-    /// The first read the reader refused as outside the checkout, which ends the classification.
-    outside: Option<io::Error>,
 }
 
 impl Classifier<'_> {
@@ -847,20 +966,21 @@ impl Classifier<'_> {
     }
 
     /// The text of `module` through the reader, read once.
-    fn source(&mut self, module: &str) -> Source {
+    ///
+    /// # Errors
+    ///
+    /// The error of a read the reader refuses as outside the checkout, which ends the classification.
+    fn source(&mut self, module: &str) -> io::Result<Source> {
         if !self.texts.contains_key(module) {
             let source = match (self.read)(module) {
                 Ok(text) => Source::Text(text),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Source::Absent,
-                Err(error) if Outside::of(&error).is_some() => {
-                    self.outside.get_or_insert(error);
-                    Source::Absent
-                }
+                Err(error) if Outside::of(&error).is_some() => return Err(error),
                 Err(error) => Source::Failed(error.to_string()),
             };
             self.texts.insert(module.to_owned(), source);
         }
-        self.texts[module].clone()
+        Ok(self.texts[module].clone())
     }
 
     /// `loads` of `module`, its bare declarations loading from `child`: of its live declarations, or
@@ -918,13 +1038,13 @@ impl Classifier<'_> {
             };
         let mut names = self.pathed.clone();
         for module in &named {
-            if let Source::Text(text) = self.source(module) {
+            if let Source::Text(text) = self.source(module)? {
                 names.extend(declared_names(&text));
             }
         }
         let mut others: Vec<String> = names
             .iter()
-            .filter(|name| *name != "mod.rs")
+            .filter(|name| *name != "mod.rs" && single(name.as_ref()))
             .map(|name| joined(directory, name))
             .filter(|module| module != file && !named.contains(module))
             .collect();
@@ -952,7 +1072,7 @@ impl Classifier<'_> {
         let mut found: Standings = [None, None];
         for module in modules.iter().chain(&extra) {
             let home = modules.contains(module);
-            let source = self.source(module);
+            let source = self.source(module)?;
             if let (Source::Failed(error), true) = (&source, home) {
                 self.once(format!(
                     "{module} cannot be read to classify {file}: {error}"
@@ -1013,8 +1133,10 @@ impl Classifier<'_> {
 /// attribute elsewhere, refused as declared by no module file. A module file of its directory that
 /// cannot be read is refused by name, and the file takes the standing its other declarations give
 /// it, in neither list when they give none. A crate source that cannot be read from `tree`, or a
-/// holder `read` fails on, holds no path attribute. A crate source that leaves `tree` through a link,
-/// and a module file or a holder that `read` refuses as outside the checkout, end the classification.
+/// holder `read` fails on, holds no path attribute. Each module file and holder is read where
+/// [`confined_text`] finds it under `root`. The crate's source directory or a crate source that leaves
+/// `tree` through a link, and a module file or a holder outside the checkout, end the classification
+/// at once, unread.
 ///
 /// # Errors
 ///
@@ -1030,8 +1152,9 @@ pub fn scope_files(
     tree: &Path,
     package_walk: PackageWalk<'_>,
 ) -> io::Result<Scope> {
+    let confining = |path: &str| confined_text(root, path, read);
     let mut classifier = Classifier {
-        read,
+        read: &confining,
         roots: ["mod.rs", "lib.rs", "main.rs"].map(|name| joined(CRATE, name)),
         texts: BTreeMap::new(),
         parsed: BTreeMap::new(),
@@ -1040,10 +1163,9 @@ pub fn scope_files(
         pathed: BTreeSet::new(),
         scope: Scope::default(),
         depth: 0,
-        outside: None,
     };
-    for holder in path_holders(tree)? {
-        if let Source::Text(text) = classifier.source(&holder) {
+    for holder in path_holders(tree, &read_text)? {
+        if let Source::Text(text) = classifier.source(&holder)? {
             classifier.pathed.extend(declared_names(&text));
             classifier.holders.push(holder);
         }
@@ -1084,10 +1206,7 @@ pub fn scope_files(
             }
         }
     }
-    match classifier.outside {
-        Some(outside) => Err(outside),
-        None => Ok(classifier.scope),
-    }
+    Ok(classifier.scope)
 }
 
 /// Why [`references`] read no references.
@@ -1197,6 +1316,7 @@ pub struct References {
     twins: [BTreeSet<Text>; 3],
     bindings: BTreeMap<Text, Value>,
     kernels: BTreeMap<String, String>,
+    messages: BTreeMap<String, Vec<String>>,
 }
 
 impl References {
@@ -1229,6 +1349,13 @@ impl References {
     /// The kernel package's texts, as [`kernel_texts`] returns them.
     pub fn kernels(&self) -> &BTreeMap<String, String> {
         &self.kernels
+    }
+
+    /// The `check!` messages of the kernel source at `path`, a key of [`References::kernels`], as
+    /// [`c_literals`] reads them in the source's text as its bytes decode, the text
+    /// [`check_line`](crate::genmc::case::check_line) reads.
+    pub fn messages(&self, path: &str) -> &[String] {
+        self.messages.get(path).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -1321,23 +1448,36 @@ pub fn references(
             "the GenMC declaration's package is no string".to_owned(),
         ));
     };
-    let kernels = match declared_package.to_os() {
+    let refused = |outside: Outside| {
+        ReferenceError::Outside(outside.named(format!(
+            "the GenMC declaration's package {}",
+            declared_package.repr()
+        )))
+    };
+    // A lone surrogate of the declared text has no form as a path, and `/` and `.` keep theirs, so the
+    // text's own spelling decides whether it is absolute or holds `..`.
+    plain(Path::new(&declared_package.to_string())).map_err(refused)?;
+    let sources = match declared_package.to_os() {
         Some(package) => {
-            let directory = confined(root, Path::new(&package)).map_err(|outside| {
-                ReferenceError::Outside(outside.named(format!(
-                    "the GenMC declaration's package {}",
-                    declared_package.repr()
-                )))
-            })?;
-            kernel_texts(&directory, root).map_err(ReferenceError::Kernel)?
+            let directory = confined(root, Path::new(&package)).map_err(refused)?;
+            kernel_sources(&directory, root).map_err(ReferenceError::Kernel)?
         }
         None => BTreeMap::new(),
     };
+    let messages = sources
+        .iter()
+        .map(|(path, text)| (path.clone(), c_literals(text)))
+        .collect();
+    let kernels = sources
+        .into_iter()
+        .map(|(path, text)| (path, newlines(text)))
+        .collect();
     Ok(References {
         positive,
         twins: [controls, violations, sometimes],
         bindings,
         kernels,
+        messages,
     })
 }
 

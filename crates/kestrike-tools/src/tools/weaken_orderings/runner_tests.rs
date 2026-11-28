@@ -8,6 +8,7 @@ use super::super::halt::Halt;
 use super::{Runner, Runs};
 use crate::genmc::case::tests::{POSITIVE, POSITIVE_GRAPH, declaration, root as top};
 use crate::json::{self, Text, Value};
+use crate::orderings::check::GENMC;
 use crate::orderings::sources::kernel_texts;
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
@@ -674,6 +675,96 @@ fn a_model_source_outside_the_copy_is_refused_unread() {
             "crates/kestrike/src/inside.rs".to_owned(),
             WITH_LITERAL.to_owned()
         ))
+    );
+}
+
+/// `prepare` holds the case names of the declaration it reads to the shape of a case name: a copy whose
+/// declaration names a case with path parts ends with the refusal of exit 2 that names it, and the same
+/// copy with a plain name in its place is prepared.
+#[test]
+fn a_declaration_read_again_with_a_case_name_of_another_shape_is_refused() {
+    let scratch = Scratch::new("weaken-prepare-names");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = standing(&scratch, &launch, finished, |_| {});
+    let copy = scratch.0.join("copy");
+    std::fs::create_dir_all(copy.join("verification/genmc")).expect("made");
+    std::fs::create_dir_all(copy.join("package/src")).expect("made");
+    std::fs::write(copy.join("package/src/a_kernel.rs"), "// a kernel\n").expect("written");
+    runner.copy = copy.clone();
+    let declare = |name: &str| {
+        std::fs::write(
+            copy.join(GENMC),
+            format!(
+                r#"{{"package": "package", "cases": {{"{name}": {{}}}}, "profiles": {{"pr": []}}}}"#
+            ),
+        )
+        .expect("written");
+    };
+    declare("join/../../x");
+    assert_eq!(
+        refusal_of(runner.prepare()),
+        "the GenMC declaration names the case 'join/../../x', and a case name is a lowercase ASCII \
+         letter followed by lowercase ASCII letters, digits, _ or -"
+    );
+    declare("join-x");
+    runner.prepare().expect("a plain name is prepared");
+    assert_eq!(
+        runner.kernels.keys().collect::<Vec<_>>(),
+        ["src/a_kernel.rs"]
+    );
+}
+
+/// The copy is compared with the tree the archive copies, the revision's tree at the checkout's top: a
+/// checkout that stands in a subdirectory of its repository is compared with that subdirectory's tree,
+/// so a file the repository tracks beside it is no difference, a file of the subdirectory that the copy
+/// lacks is, and so is a file the copy holds beyond the tree.
+#[test]
+fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
+    let scratch = Scratch::new("weaken-same-tree");
+    let repo = scratch.0.join("repo");
+    std::fs::create_dir_all(repo.join("project/src")).expect("made");
+    std::fs::write(repo.join("beside.txt"), "beside\n").expect("written");
+    std::fs::write(repo.join("project/a.txt"), "a\n").expect("written");
+    std::fs::write(repo.join("project/src/b.txt"), "b\n").expect("written");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .expect("git starts");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "planted"]);
+    let revision = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let copy = scratch.0.join("copy");
+    std::fs::create_dir_all(copy.join("src")).expect("made");
+    std::fs::write(copy.join("a.txt"), "a\n").expect("written");
+    std::fs::write(copy.join("src/b.txt"), "b\n").expect("written");
+    let interrupt = Interrupt::new();
+    let compared = || super::same_tree(&repo.join("project"), &revision, &copy, &interrupt);
+    compared().expect("the copy is the subdirectory's tree");
+    std::fs::remove_file(copy.join("a.txt")).expect("removed");
+    assert_eq!(
+        refusal_of(compared()),
+        format!("the copy is not the tree of {revision}: it differs at 'a.txt'")
+    );
+    std::fs::write(copy.join("a.txt"), "a\n").expect("written");
+    std::fs::write(copy.join("beside.txt"), "beside\n").expect("written");
+    assert_eq!(
+        refusal_of(compared()),
+        format!("the copy is not the tree of {revision}: it differs at 'beside.txt'")
     );
 }
 

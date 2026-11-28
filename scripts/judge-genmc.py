@@ -279,19 +279,8 @@ def check_config(evidence):
         raise Refusal(TOOL_FAILURE, f"the cargo configuration sets {', '.join(entries)}")
 
 
-CHECK = re.compile(r"\bcheck\s*!\s*$")
-LAST_ARGUMENT = re.compile(r"\s*,?\s*\)")
-WINDOW = 40
-
-
-def blanked(text):
-    """`text` with every character of each comment, string literal and char literal but a newline as a space, so
-    offsets and lines stay and a bracket or a word inside one matches nothing. A literal's `b` or `c` prefix stays."""
-    pieces, index = [], 0
-    for _, start, end in rc11.rust_lexemes(text):
-        pieces += [text[index:start], re.sub(r"[^\n]", " ", text[start:end])]
-        index = end
-    return "".join([*pieces, text[index:]])
+CHECK = "check"
+LAST_ARGUMENT = re.compile(r"\s*(?:,\s*)?\)")
 
 
 def opener(scanned, offset):
@@ -308,26 +297,61 @@ def opener(scanned, offset):
     return -1
 
 
+def joins_a_name(char):
+    """Whether `char` can be part of a name that ends where a `check` or a `c` prefix starts: an ASCII letter,
+    digit or `_`, and every character outside ASCII that is no white space. The rule reads no table of letters,
+    so it gives one answer wherever it is held."""
+    if char.isascii():
+        return char.isalnum() or char == "_"
+    return not char.isspace()
+
+
+def check_name(scanned, index):
+    """The offset of the name of the `check!` call whose bracket opens at `index` in `scanned`, or -1: the bracket
+    is `(`, only white space stands between it, the `!` and the name `check`, and no character that
+    `joins_a_name` stands before the name."""
+    if index < 0 or scanned[index] != "(":
+        return -1
+    at = index
+    while at and scanned[at - 1].isspace():
+        at -= 1
+    if not at or scanned[at - 1] != "!":
+        return -1
+    at -= 1
+    while at and scanned[at - 1].isspace():
+        at -= 1
+    at -= len(CHECK)
+    if at < 0 or not scanned.startswith(CHECK, at) or (at and joins_a_name(scanned[at - 1])):
+        return -1
+    return at
+
+
 def check_sites(text):
     """(content, line) of each `c"..."` literal of `text` that is the last argument of a `check!` call outside
-    comments and literals, its message: the `c` stands right before the quote with no word character before it, the
-    literal's innermost open bracket follows `check!` within `WINDOW` code points, and only white space and one comma
-    stand between the literal and the call's `)`. The line is that of the macro's name, counted by the line feeds
-    before it, where a failed check reports its location."""
-    scanned = blanked(text)
+    comments and literals, its message: the `c` stands right before the quote with no character that
+    `joins_a_name` before it, the literal's innermost open bracket is the `(` of a `check!`, as `check_name`
+    reads it, and between the literal and the call's `)` stand only white space, comments and at most one comma.
+    The line is that of the macro's name, counted by the line feeds before it, where a failed check reports its
+    location."""
+    scanned = rc11.masked(text)
+    lexemes = list(rc11.rust_lexemes(text))
     found = []
-    for kind, start, end in rc11.rust_lexemes(text):
+    for at, (kind, start, end) in enumerate(lexemes):
         if kind != "string" or text[start] != '"' or not start or text[start - 1] != "c":
             continue
-        if start > 1 and (text[start - 2].isalnum() or text[start - 2] == "_"):
+        if start > 1 and joins_a_name(text[start - 2]):
             continue
-        index = opener(scanned, start)
-        if index < 0:
+        name = check_name(scanned, opener(scanned, start))
+        closed = LAST_ARGUMENT.match(scanned, end)
+        if name < 0 or not closed:
             continue
-        window = max(0, index - WINDOW)
-        named = CHECK.search(scanned[window:index])
-        if named and LAST_ARGUMENT.match(scanned, end):
-            found.append((text[start + 1:end - 1], text.count("\n", 0, window + named.start()) + 1))
+        between = []
+        for other, begun, _ in lexemes[at + 1:]:
+            if begun >= closed.end():
+                break
+            between.append(other)
+        if not any(other in ("string", "char") for other in between):
+            found.append((text[start + 1:end - 1], text.count("\n", 0, name) + 1))
     return found
 
 

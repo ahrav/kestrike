@@ -46,7 +46,8 @@ fn texts(items: &[Text]) -> String {
 
 /// `differs` holds where `git status` in `top` names a path of [`JUDGING`]: a change against `HEAD`,
 /// staged or not, or an untracked file that no ignore rule covers; a status that exits nonzero counts as
-/// a difference, and its standard error is written to `err`.
+/// a difference, and its standard error is written to `err`. Git reads each object as the repository
+/// stores it, as the copy's Git calls do.
 ///
 /// # Errors
 ///
@@ -56,7 +57,8 @@ fn differs(top: &Path, err: &mut impl Write) -> Result<bool, Halt> {
     git.args(["--no-optional-locks", "-C"])
         .arg(top)
         .args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
-        .args(JUDGING);
+        .args(JUDGING)
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
     with_defaults(&mut git);
     let listed = capture(&mut git, &INTERRUPT)??;
     if !listed.status.success() {

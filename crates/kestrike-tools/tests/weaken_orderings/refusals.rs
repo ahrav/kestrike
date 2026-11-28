@@ -169,7 +169,7 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
 }
 
 /// `declared_as` adds a case named `name` to the clone's GenMC declaration, with the declaration of
-/// `join-production`, and returns the declaration.
+/// `join-production`.
 fn declared_as(fixture: &Fixture, name: &str) {
     let mut declared = read_json(&fixture.repo.join(GENMC));
     let case = get(get(&declared, "cases"), "join-production").clone();
@@ -184,15 +184,16 @@ fn declared_as(fixture: &Fixture, name: &str) {
 }
 
 /// A GenMC case name that is no one plain file-name component is refused before the lane starts and
-/// before a path is built from it. The name here climbs from the directory the lane removes and makes
-/// for a case, `run-<case>` beside the kernel package, to a directory under the fixture: the run ends
-/// with exit 2 and the copy's check's sentence, starts no lane, builds nothing, and the directory keeps
-/// its one file. In the control the same row names a case of a plain name, the lane starts, and its
-/// stand-in makes that case's run directory in the copy, so a name the run forwards reaches the lane's
-/// removal.
+/// before a path is built from it. The name here is of the `join` family, so its kernel file and its
+/// failure stand, and it climbs from the directory the lane removes and makes for a case, `run-<case>`
+/// beside the kernel package, to a directory under the fixture: the run ends with exit 2 and the copy's
+/// check's sentence, starts no lane, builds nothing, and the directory keeps its one file. In the
+/// control the same row names a case of a plain name and the lane starts twice, on the unweakened copy
+/// and under the plant: the stand-in removes and makes that case's run directory at each call by the
+/// name it is given, so the directory holds the second call's file and not the first's.
 #[test]
 fn a_genmc_case_name_with_path_parts_is_refused_before_the_lane() {
-    let climbing = "x/../../../../../../disposable";
+    let climbing = "join/../../../../../../disposable";
     let fixture = Fixture::new("refused-case-name");
     let disposable = fixture.base.join("disposable");
     fs::create_dir(&disposable).expect("made");
@@ -210,7 +211,7 @@ fn a_genmc_case_name_with_path_parts_is_refused_before_the_lane() {
     assert!(
         ran.stderr.contains(
             "check refuses the copy's catalog: unreadable catalog or declaration: the GenMC \
-             declaration names the case 'x/../../../../../../disposable', and a case name is a \
+             declaration names the case 'join/../../../../../../disposable', and a case name is a \
              lowercase ASCII letter followed by lowercase ASCII letters, digits, _ or -"
         ),
         "{}",
@@ -236,10 +237,11 @@ fn a_genmc_case_name_with_path_parts_is_refused_before_the_lane() {
     let ran = control.run_rows(&[JOIN_ROW]);
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
     let calls = control.lines(".lane");
+    assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(
         calls
             .iter()
-            .any(|call| call.ends_with(" genmc pr join-production")),
+            .all(|call| call.ends_with(" genmc pr join-production")),
         "{calls:?}"
     );
     let package = string(get(&read_json(&control.repo.join(GENMC)), "package"));
@@ -247,19 +249,46 @@ fn a_genmc_case_name_with_path_parts_is_refused_before_the_lane() {
         .resolved("work/copy")
         .join(package)
         .join("../run-join-production");
-    assert!(run.join("Cargo.toml").is_file(), "{}", run.display());
+    let mut left: Vec<String> = fs::read_dir(&run)
+        .expect("the run directory lists")
+        .map(|entry| {
+            entry
+                .expect("lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["Cargo.toml", "call-2"],
+        "the second call removed what the first made"
+    );
 }
 
 /// A copy that is not the tree of the revision the report names is refused before the pins, the catalog
 /// or a test is used: `git archive` leaves a file marked `export-ignore` out of the copy, expands a
 /// `$Format$` placeholder in one marked `export-subst`, and writes one marked `eol=crlf` with other line
 /// ends. Each run ends with exit 2 and names the revision and the first path that differs, writes no
-/// report and starts no `cargo` and no lane. In the control the attributes file marks no path so, and
-/// the run completes.
+/// report and starts no `cargo` and no lane. The workflow file, which the pins are read from, and the
+/// catalog, which the copy's check reads, are each left out in a row of their own, and each run ends
+/// with that sentence and not with a pin's or the check's refusal. In the control the attributes file
+/// marks no path so, and the run completes.
 #[test]
 fn a_copy_that_differs_from_the_revisions_tree_is_refused() {
-    let rows: [(&str, &[u8], &str); 3] = [
+    let rows: [(&str, &[u8], &str); 5] = [
         ("SECURITY.md export-ignore\n", b"", "SECURITY.md"),
+        (
+            ".github/workflows/agent-checks.yml export-ignore\n",
+            b"",
+            ".github/workflows/agent-checks.yml",
+        ),
+        (
+            "verification/orderings/expected.json export-ignore\n",
+            b"",
+            "verification/orderings/expected.json",
+        ),
         (
             "planted.txt export-subst\n",
             b"commit $Format:%H$\n",
@@ -270,6 +299,11 @@ fn a_copy_that_differs_from_the_revisions_tree_is_refused() {
     for (index, (attributes, planted, differs)) in rows.into_iter().enumerate() {
         let fixture = Fixture::new(&format!("refused-attributes-{index}"));
         replace_entry(&fixture.repo, ".gitattributes", attributes.as_bytes());
+        replace_entry(
+            &fixture.repo,
+            "verification/orderings/beside.txt",
+            b"kept\n",
+        );
         if !planted.is_empty() {
             replace_entry(&fixture.repo, "planted.txt", planted);
         }
@@ -297,6 +331,81 @@ fn a_copy_that_differs_from_the_revisions_tree_is_refused() {
     assert_eq!(
         fs::read(control.resolved("work/copy/planted.txt")).expect("reads"),
         b"commit $Format:%H$\r\n"
+    );
+}
+
+/// A path the revision's tree names as a submodule holds no file of the archive: the copy's comparison
+/// holds it to the empty directory `git archive` writes there. A submodule path that an `export-ignore`
+/// attribute leaves out of the copy ends the run with exit 2 and its name; in the control the archive
+/// keeps the path's directory and the run completes.
+#[test]
+fn a_submodule_path_the_archive_leaves_out_is_refused() {
+    for (attributes, wanted) in [("vendor export-ignore\n", Some(2)), ("", Some(0))] {
+        let fixture = Fixture::new("refused-gitlink");
+        if !attributes.is_empty() {
+            replace_entry(&fixture.repo, ".gitattributes", attributes.as_bytes());
+        }
+        let planted = fixture.commit();
+        git(
+            &fixture.repo,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{planted},vendor"),
+            ],
+        );
+        git(&fixture.repo, &["commit", "-qm", "a submodule path"]);
+        let revision = git(&fixture.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        let ran = fixture.run_rows(&[RUN_FENCE]);
+        assert_eq!(ran.code(), wanted, "{attributes:?}: {}", ran.stderr);
+        if wanted == Some(2) {
+            assert!(
+                ran.stderr.contains(&format!(
+                    "weaken-orderings: the copy is not the tree of {revision}: it differs at 'vendor'"
+                )),
+                "{}",
+                ran.stderr
+            );
+            nothing_ran(&fixture, &ran);
+        } else {
+            assert!(fixture.resolved("work/copy/vendor").is_dir());
+            assert_eq!(string(get(ran.report(), "revision")), revision);
+        }
+    }
+}
+
+/// The run's Git calls read each object as the repository stores it: with a `refs/replace` entry that
+/// puts other bytes in the place of a tracked file's blob, the copy holds the file's own bytes, the
+/// comparison with the revision's tree passes and the run completes. A Git call that honors the entry
+/// gives the other bytes, which shows the entry stands.
+#[test]
+fn a_replace_entry_for_a_tracked_blob_changes_no_byte_of_the_copy() {
+    let fixture = Fixture::new("replaced-blob");
+    replace_entry(&fixture.repo, "planted.txt", b"the tracked bytes\n");
+    let revision = fixture.commit();
+    let other = fixture.base.join("other.txt");
+    fs::write(&other, "the other bytes\n").expect("written");
+    let tracked = git(&fixture.repo, &["rev-parse", "HEAD:planted.txt"]);
+    let replacement = git(
+        &fixture.repo,
+        &["hash-object", "-w", other.to_str().expect("UTF-8")],
+    );
+    git(
+        &fixture.repo,
+        &["replace", tracked.trim(), replacement.trim()],
+    );
+    assert_eq!(
+        git(&fixture.repo, &["show", "HEAD:planted.txt"]),
+        "the other bytes\n",
+        "the entry stands for a call that honors it"
+    );
+    let ran = fixture.run_rows(&[RUN_FENCE]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(string(get(ran.report(), "revision")), revision);
+    assert_eq!(
+        fs::read(fixture.resolved("work/copy/planted.txt")).expect("reads"),
+        b"the tracked bytes\n"
     );
 }
 

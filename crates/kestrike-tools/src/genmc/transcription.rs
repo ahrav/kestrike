@@ -15,7 +15,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::refusal::{
-    Code, Error, Refusal, listed, lookup, member, openable, read_error, string, strings, texts,
+    Error, Refusal, listed, lookup, member, openable, read_error, string, strings, texts,
+    tool_failure,
 };
 use crate::classes::{WORD, compiled, is_word};
 use crate::genmc::{bodies, normalized, read_source};
@@ -134,10 +135,7 @@ impl Sources<'_> {
         openable(Path::new(path))?;
         confined(self.root, Path::new(path)).map_err(|outside| {
             let named = format!("the declared file {}", Text::from(path).repr());
-            Error::Refusal(Refusal::new(
-                Code::ToolFailure,
-                outside.named(named).to_string(),
-            ))
+            tool_failure(outside.named(named).to_string())
         })?;
         let text = normalized(&read_source(self.root, path).map_err(read_error)?);
         self.read.insert(path.to_owned(), text.clone());
@@ -410,7 +408,10 @@ fn anchor_drift(
 ///
 /// `transcription_drift` returns [`Error::Os`] or [`Error::Value`] for a source that does not read,
 /// [`Error::Key`] or [`Error::Type`] for a declaration without a member it reads, and [`Error::Index`]
-/// for a `matching` count that leaves no occurrence.
+/// for a `matching` count that leaves no occurrence. Where it comes to read the file of a strength or of
+/// a binding's side, a path that is absolute, holds a `..` component or leaves `root` through a link is
+/// a tool failure whose completion is `tool failure`, which [`Refusal::is_drift`] tells from a drift;
+/// the file is not read.
 pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>, Error> {
     let package = string(member(declared, "package")?, "the declared package")?;
     let bindings = match lookup(declared, "bindings")? {

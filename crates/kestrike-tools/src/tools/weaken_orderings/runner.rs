@@ -1,9 +1,9 @@
 //! One `run`'s copy of the checkout, its pins and the runs of its tests: each loom test and each GenMC
 //! lane call once per plant, judged for each entry that names it.
 //!
-//! The copy is the tree of the revision the report names: once `git archive` has filled it, each entry
-//! of that commit's tree is compared with the copy by its blob id, and a copy that differs ends the run
-//! before any file of it is used. A GenMC case name and a loom test's log name are each one plain
+//! The copy is the tree of the revision the report names, as it stands at the checkout's top: once
+//! `git archive` has filled it, each file and link of that tree is compared with the copy by its blob id,
+//! and a copy that differs ends the run before any file of it is used. A GenMC case name and a loom test's log name are each one plain
 //! file-name component before a path is built from them or a lane starts; that holds the name alone, and
 //! the work directory they are joined to is the caller's.
 
@@ -28,14 +28,14 @@ use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
 use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::orderings::check::{CATALOG, GENMC, family_kernel, row_entries};
-use crate::orderings::sources::{confined_text, diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::check::{CATALOG, GENMC, OUTSIDE, family_kernel, row_entries};
+use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
-use crate::paths::{Outside, single};
+use crate::paths::single;
 use crate::process::{Interrupt, captured};
 use crate::python::{hexdigest, returncode, truthy};
-use crate::red_green::tree::{Malformed, named_entries, tree_difference};
+use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
 use crate::shell::join;
 use crate::text::{newlines, text};
 
@@ -141,30 +141,38 @@ fn waited(children: &mut [Child], interrupt: &Interrupt) -> Result<Vec<ExitStatu
     }
 }
 
-/// `same_tree` holds the copy at `copy` to the tree of the commit `revision` of the checkout `top`: it
-/// lists the tree with `git ls-tree -r -z --full-tree` under `GIT_NO_REPLACE_OBJECTS=1`, so the listing
-/// names the commit's own objects, and compares the copy with it as
-/// [`tree_difference`] does, each file's bytes and each link's text by blob id with no filter between.
-/// `git archive` applies the tree's `export-ignore` and `export-subst` attributes and Git's conversions,
-/// so a tracked attribute can leave a path out of the copy or change its bytes.
+/// `git` is a Git command in the checkout `top` that reads each object as the repository stores it:
+/// `GIT_NO_REPLACE_OBJECTS=1` keeps a `refs/replace` entry from standing in for one, so the revision,
+/// the archive and the listing of one run name the same objects.
+fn git(top: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(top).env("GIT_NO_REPLACE_OBJECTS", "1");
+    git
+}
+
+/// `same_tree` holds the copy at `copy` to the tree of the commit `revision` at the checkout `top`, the
+/// tree `git archive` copies from there: it lists that tree with `git ls-tree -r -z` and compares the
+/// copy with it as [`tree_difference`] does, each file's bytes and each link's text by blob id with no
+/// filter between. `git archive` applies the tree's `export-ignore` and `export-subst` attributes and
+/// Git's conversions, so a tracked attribute can leave a path out of the copy or change its bytes.
+///
+/// A path the tree names as a submodule holds no file of the archive, and the comparison holds it to the
+/// empty directory `git archive` writes there. That shows the path was copied; the submodule's commit and
+/// contents are in neither the archive nor the comparison.
 ///
 /// # Errors
 ///
-/// A refusal of exit 2 that names the first path at which the copy differs; a recorded signal; a listing
-/// that cannot start, exits nonzero or holds a record of another form; or a file of the copy that cannot
-/// be read.
+/// A refusal of exit 2 that names the first path, in code point order, at which the copy differs; a
+/// recorded signal; a listing that cannot start, exits nonzero or holds a record of another form; or a
+/// file of the copy that cannot be read.
 fn same_tree(top: &Path, revision: &str, copy: &Path, interrupt: &Interrupt) -> Result<(), Halt> {
-    let mut listing = Command::new("git");
-    listing
-        .arg("-C")
-        .arg(top)
-        .args(["ls-tree", "-r", "-z", "--full-tree", revision])
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    let mut listing = git(top);
+    listing.args(["ls-tree", "-r", "-z", revision]);
     with_defaults(&mut listing);
     let listed = crate::process::capture(&mut listing, interrupt)??;
     let code = returncode(listed.status);
     if code != 0 {
-        return Err(status_failed("git ls-tree -r -z --full-tree", code));
+        return Err(status_failed("git ls-tree -r -z", code));
     }
     let named = named_entries(&listed.stdout).map_err(|Malformed(record)| {
         Halt::failed(format!(
@@ -172,7 +180,24 @@ fn same_tree(top: &Path, revision: &str, copy: &Path, interrupt: &Interrupt) -> 
             String::from_utf8_lossy(&record)
         ))
     })?;
-    match tree_difference(copy, &named).map_err(Halt::failed)? {
+    let unplaced = named
+        .iter()
+        .filter(|(_, entry)| entry.mode == SUBMODULE)
+        .map(|(path, _)| path)
+        .find(|path| {
+            let placed = path.to_os().is_some_and(|relative| {
+                let at = copy.join(relative);
+                fs::symlink_metadata(&at).is_ok_and(|status| status.is_dir())
+                    && fs::read_dir(&at).is_ok_and(|mut entries| entries.next().is_none())
+            });
+            !placed
+        });
+    let differs = tree_difference(copy, &named).map_err(Halt::failed)?;
+    let first = match (unplaced, differs.as_ref()) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (left, right) => left.or(right),
+    };
+    match first {
         None => Ok(()),
         Some(path) => Err(Halt::stop(
             2,
@@ -202,14 +227,14 @@ impl<'l> Runner<'l> {
         launch: &'l Launch<'l>,
     ) -> Result<Self, Halt> {
         let interrupt = launch.interrupt;
-        let mut git = Command::new("git");
-        git.arg("-C").arg(top).args(["rev-parse", "HEAD"]);
-        with_defaults(&mut git);
+        let mut parse = git(top);
+        parse.args(["rev-parse", "HEAD"]);
+        with_defaults(&mut parse);
         let shown = format!(
             "['git', '-C', {}, 'rev-parse', 'HEAD']",
             text_of(top).repr()
         );
-        let parsed = crate::process::capture(&mut git, interrupt)??;
+        let parsed = crate::process::capture(&mut parse, interrupt)??;
         let code = returncode(parsed.status);
         if code != 0 {
             return Err(status_failed(&shown, code));
@@ -222,12 +247,8 @@ impl<'l> Runner<'l> {
         .strip()
         .to_string();
         let copy = work.join("copy");
-        let mut archive = Command::new("git");
-        archive
-            .arg("-C")
-            .arg(top)
-            .args(["archive", &revision])
-            .stdout(Stdio::piped());
+        let mut archive = git(top);
+        archive.args(["archive", &revision]).stdout(Stdio::piped());
         with_defaults(&mut archive);
         let mut archiving = archive.spawn()?;
         let mut tar = Command::new("tar");
@@ -283,7 +304,7 @@ impl<'l> Runner<'l> {
 
     /// `model` is the repository path and the text of loom test `test`'s model source, as its first lookup
     /// in this run found them, `None` where that lookup found none or `test` holds a lone surrogate. Each
-    /// module file is read where [`crate::paths::confined`] finds it under the copy.
+    /// module file is read where the lookup finds it under the copy.
     ///
     /// # Errors
     ///
@@ -292,16 +313,10 @@ impl<'l> Runner<'l> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());
         }
-        let source = |path: &str| self.read(path);
-        let read = |path: &str| confined_text(&self.copy, path, &source);
+        let read = |path: &str| self.read(path);
         let found = match test.to_str() {
-            Some(name) => module_file(name, &read).map_err(|error| {
-                if Outside::of(&error).is_some() {
-                    Halt::stop(2, text!("a path outside the checkout: ", error.to_string()))
-                } else {
-                    Halt::failed(error)
-                }
-            })?,
+            Some(name) => module_file(name, &self.copy, &read)
+                .map_err(|outside| Halt::stop(2, text!(OUTSIDE, outside.to_string())))?,
             None => None,
         };
         self.models.borrow_mut().insert(test.clone(), found.clone());
@@ -490,8 +505,9 @@ impl Runner<'_> {
     }
 
     /// `check_declaration` stops the run where the GenMC judge refuses the copy's declaration against the
-    /// unweakened copy: a binding whose kernel or production operation drifted, or a case that disagrees
-    /// with the litmus tests it names. A plant then differs from the judged sources in its one site.
+    /// unweakened copy: a binding whose kernel or production operation drifted, a declared file of a
+    /// strength or a binding that names no file under the copy, or a case that disagrees with the litmus
+    /// tests it names. A plant then differs from the judged sources in its one site.
     ///
     /// # Errors
     ///

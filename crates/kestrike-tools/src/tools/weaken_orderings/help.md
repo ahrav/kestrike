@@ -204,11 +204,17 @@ catalog, declaration or package that cannot be read, a path that leaves
 the checkout or a GenMC case name of another shape than a case name has,
 reported as `{"error": ...}` on standard output. A path leaves the
 checkout, and its file is not read, where the declared kernel package is
-absolute, holds a `..` component or is a link out of the checkout; where a
-file of that package, a source under `crates/kestrike/src` or a module
-file is a link to a file outside the checkout; and where a `#[path]`
-attribute on a loom test's module path names a target that is absolute or
-climbs out of the checkout. A case name, under the declaration's `cases`
+absolute, holds a `..` component or is a link out of the checkout; where
+an entry of that package, `crates/kestrike/src` or a directory above it, a
+source under it, a module file or a listed file is a link that leads
+outside the checkout, or stands too deep for its links to be inspected;
+and where a `#[path]` attribute names a target that is absolute or leaves
+the checkout, by its text or through a link before a `..`, and loads a
+module on the path of a loom test whose model source `check` reads, a
+test of a `kill` or an `unrun` entry. Build state under a `target`
+component of the kernel package is set aside: it is neither read nor held
+to the checkout. The catalog and the three declarations are read where a
+link at their paths leads. A case name, under the declaration's `cases`
 or in one of its profiles, is a lowercase ASCII letter followed by
 lowercase ASCII letters, digits, `_` or `-`: the lane names a directory
 and files after it. A usage error exits 2
@@ -265,10 +271,14 @@ the ignored `Cargo.lock`, which fixes the dependency versions, or a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that
-is not that revision's tree: it compares each entry of the tree with the
-copy, a file's bytes and a link's text by blob id, and names the first
-path that differs, as a path does that an `export-ignore` attribute left
-out or whose bytes an `export-subst` or an end-of-line attribute changed.
+is not that revision's tree at the checkout's top: it compares each file
+and link of the tree with the copy, a file's bytes and a link's text by
+blob id, and names the first path that differs, as a path does that an
+`export-ignore` attribute left out or whose bytes an `export-subst` or an
+end-of-line attribute changed. A submodule's path must be the empty
+directory the archive writes there; a submodule's commit and contents are
+in neither the copy nor the comparison. Each Git call of the run reads the
+repository's own objects, with replace entries off.
 It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in

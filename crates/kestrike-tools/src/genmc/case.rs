@@ -74,9 +74,10 @@ fn tuple(items: &[&str]) -> String {
 /// the declaration file under `root`. The invocations are those outside comments and literals, as
 /// [`check_sites`] finds them, in the file's text as its bytes decode, with no line end rewritten.
 ///
-/// The kernel file stands under `root`: a declared package or kernel file that is absolute or holds a
-/// `..` component, and a kernel file that leaves `root` through a link, is refused before the file is
-/// read, as [`plain`] and [`confined`] decide it.
+/// The kernel file stands under `root`: a declared package that is absolute or holds a `..` component,
+/// and a kernel file that is absolute, holds one or leaves `root` through a link, is refused before the
+/// file is read, as [`plain`] and [`confined`] decide it. The package and the file are read as UTF-8
+/// text, so a name with a byte outside UTF-8 names no kernel file here.
 ///
 /// # Errors
 ///
@@ -94,15 +95,13 @@ pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usiz
         let named = format!("the declared package {}", Text::from(package).repr());
         tool_failure(outside.named(named).to_string())
     })?;
-    let path = plain(Path::new(named))
-        .and_then(|()| confined(root, &relative))
-        .map_err(|outside| {
-            tool_failure(
-                outside
-                    .named(format!("the declared kernel file {}", repr(file)))
-                    .to_string(),
-            )
-        })?;
+    let path = confined(root, &relative).map_err(|outside| {
+        tool_failure(
+            outside
+                .named(format!("the declared kernel file {}", repr(file)))
+                .to_string(),
+        )
+    })?;
     let source = std::fs::read_to_string(&path).map_err(read_error)?;
     let wanted = str_of(message);
     let lines: Vec<usize> = check_sites(&source)

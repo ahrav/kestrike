@@ -40,11 +40,13 @@
 //!
 //! Exit 2 and `error` also end a check that meets a path outside the checkout, before the file is read:
 //! a declared kernel package that is absolute, holds a `..` component or leaves the checkout through a
-//! link; a file of that package, a crate source or a module file that leaves it through a link; and a
-//! `#[path]` attribute on a loom test's module path whose target is absolute or leaves the checkout.
-//! They end one whose GenMC declaration names a case, under `cases` or in a profile, that
-//! [`genmc::is_case_name`] does not admit. The catalog, the declarations and the listed files are read as
-//! the caller's reader reads them.
+//! link; an entry of that package other than build state under a `target` component, the crate's source
+//! directory, a crate source, a module file or a listed file that leaves it through a link; and a
+//! `#[path]` attribute whose target is absolute or leaves the checkout, where it loads a module on the
+//! path of a loom test whose model source the check reads, a test of a `kill` or an `unrun` entry. They
+//! end one whose GenMC declaration names a case, under `cases` or in a profile, that
+//! [`genmc::is_case_name`] does not admit. The catalog and the three declarations are read as the
+//! caller's reader reads them, a link at their paths followed.
 //!
 //! The word class at the edges of `include`, `mod`, `fn` and `impl` uses the `regex` crate's Unicode
 //! tables, which can assign letters and numbers that the Python interpreter's Unicode tables leave
@@ -53,7 +55,6 @@
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -61,8 +62,8 @@ use regex::Regex;
 
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, c_literals, confined_text, diagnostics,
-    include_defects, mod_keywords, module_source, path_attributes, references, scope_files, stem,
+    INCLUDE, PackageWalk, Reader, References, confined_text, diagnostics, include_defects,
+    mod_keywords, module_source, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
 use crate::genmc::{self, normalized};
@@ -128,9 +129,9 @@ impl Refusals {
         self.listed.push(Value::Object(entry));
     }
 
-    /// Keeps the sentence of `error`, a read refused as outside the checkout, unless one is kept.
-    fn leave(&mut self, error: &io::Error) {
-        self.outside.get_or_insert_with(|| error.to_string());
+    /// Keeps the sentence of `outside`, the refusal of a path outside the checkout, unless one is kept.
+    fn leave(&mut self, outside: &Outside) {
+        self.outside.get_or_insert_with(|| outside.to_string());
     }
 
     fn is_empty(&self) -> bool {
@@ -374,6 +375,14 @@ fn loaders(code: &str) -> Vec<(usize, usize)> {
 /// What makes an accepted row's checks stop short: the reason a value they read has another shape.
 struct Malformed(&'static str);
 
+/// Where a row's checks read a loom test's model source: the checkout root each module file stands
+/// under, and the caller's reader.
+#[derive(Clone, Copy)]
+struct Reading<'r> {
+    root: &'r Path,
+    read: Reader<'r>,
+}
+
 /// The production entry of the binding `id` among `references`, `None` when the declaration binds no
 /// such id or the entry holds no `production`, or the defect of a `production` that is no object.
 fn production<'r>(references: &'r References, id: &Text) -> Result<Option<&'r Object>, Malformed> {
@@ -532,7 +541,7 @@ fn check_disposition(
     held: &[&'static str],
     refusals: &mut Refusals,
     references: &References,
-    read: Reader<'_>,
+    reading: Reading<'_>,
 ) {
     let name = row.id;
     let &[kind] = held else {
@@ -610,7 +619,7 @@ fn check_disposition(
         if kind == "survives" {
             continue;
         }
-        check_failure(row, entry, lane, &tests, refusals, references, read);
+        check_failure(row, entry, lane, &tests, refusals, references, reading);
     }
 }
 
@@ -625,32 +634,36 @@ fn check_failure(
     tests: &[&Text],
     refusals: &mut Refusals,
     references: &References,
-    read: Reader<'_>,
+    reading: Reading<'_>,
 ) {
     let name = row.id;
     let mut sources: Vec<String> = Vec::new();
+    let mut kernels: Vec<&str> = Vec::new();
     for test in tests {
-        let source = if lane == "loom" {
-            lookup_name(test).and_then(|test| {
-                module_source(&test, read).unwrap_or_else(|error| {
-                    refusals.leave(&error);
+        if lane == "loom" {
+            let source = lookup_name(test).and_then(|test| {
+                module_source(&test, reading.root, reading.read).unwrap_or_else(|outside| {
+                    refusals.leave(&outside);
                     None
                 })
-            })
+            });
+            match source {
+                None => refusals.refuse(
+                    "reference",
+                    text!(name, ": no model source of ", *test, " can be read"),
+                ),
+                Some(text) if !sources.contains(&text) => sources.push(text),
+                Some(_) => {}
+            }
         } else {
-            family_kernel(test, references.kernels()).map(|(_, text)| text.to_owned())
-        };
-        match source {
-            None if lane == "loom" => refusals.refuse(
-                "reference",
-                text!(name, ": no model source of ", *test, " can be read"),
-            ),
-            None => refusals.refuse(
-                "reference",
-                text!(name, ": ", *test, " has no kernel file of its family"),
-            ),
-            Some(text) if !sources.contains(&text) => sources.push(text),
-            Some(_) => {}
+            match family_kernel(test, references.kernels()) {
+                None => refusals.refuse(
+                    "reference",
+                    text!(name, ": ", *test, " has no kernel file of its family"),
+                ),
+                Some((path, _)) if !kernels.contains(&path) => kernels.push(path),
+                Some(_) => {}
+            }
         }
     }
     let Some(Value::String(failure)) = entry.get("failure") else {
@@ -689,8 +702,9 @@ fn check_failure(
                 ),
             );
         }
-    } else if !sources.iter().all(|text| {
-        c_literals(text)
+    } else if !kernels.iter().all(|path| {
+        references
+            .messages(path)
             .iter()
             .filter(|literal| wanted == Some(literal.as_str()))
             .count()
@@ -915,7 +929,7 @@ fn check_row(
     file: Option<&mut Scoped>,
     refusals: &mut Refusals,
     references: &References,
-    read: Reader<'_>,
+    reading: Reading<'_>,
 ) -> Result<(), Malformed> {
     if let Some(file) = file {
         let offset = match_row(row, file, refusals);
@@ -933,7 +947,7 @@ fn check_row(
             check_enclosing(row, refusals, &file.normal, scope, offset)?;
         }
     }
-    check_disposition(row, held, refusals, references, read);
+    check_disposition(row, held, refusals, references, reading);
     check_references(row, refusals, references)
 }
 
@@ -996,7 +1010,7 @@ const UNREADABLE: &str = "unreadable catalog or declaration: ";
 /// What leads the `error` of a kernel package that cannot be walked or resolved.
 const UNREADABLE_PACKAGE: &str = "unreadable kernel package: ";
 /// What leads the `error` of a path that names no file under the checkout.
-const OUTSIDE: &str = "a path outside the checkout: ";
+pub(crate) const OUTSIDE: &str = "a path outside the checkout: ";
 
 fn failed(prefix: &str, reason: &str) -> (Value, u8) {
     let mut report = Object::new();
@@ -1091,9 +1105,10 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
 /// The check acts with the authority of its caller and trusts the directories it is given; it reads
-/// each input whole. A crate source, a module file and a file of the kernel package are read where
-/// [`crate::paths::confined`] finds them under `root`: the first one outside it ends the check with exit
-/// 2, unread.
+/// each input whole. A crate source, a module file, a listed file and a file of the kernel package are
+/// read where [`crate::paths::confined`] finds them under `root`, whatever reader the caller passes: the
+/// first one outside it ends the check with exit 2, unread. The catalog and the three declarations are
+/// read as the caller's reader reads them.
 pub fn check(
     read: Reader<'_>,
     root: &Path,
@@ -1110,8 +1125,6 @@ pub fn check(
         Ok(inputs) => inputs,
         Err((prefix, reason)) => return failed(prefix, &reason),
     };
-    let source = |path: &str| confined_text(root, path, read);
-    let read: Reader<'_> = &source;
     let mut refusals = Refusals::default();
     let scope = match package {
         None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
@@ -1161,9 +1174,15 @@ pub fn check(
         if !included.contains(path) {
             continue;
         }
-        let Ok(text) = read(path) else {
-            refusals.refuse("scope file", text!(path, " cannot be read"));
-            continue;
+        let text = match confined_text(root, path, read) {
+            Ok(text) => text,
+            Err(error) => {
+                if let Some(outside) = Outside::of(&error) {
+                    refusals.leave(outside);
+                }
+                refusals.refuse("scope file", text!(path, " cannot be read"));
+                continue;
+            }
         };
         let reading = sites::read(path, &text, pins);
         for defect in reading.defects() {
@@ -1196,6 +1215,7 @@ pub fn check(
         });
     }
 
+    let reading = Reading { root, read };
     let mut ids = BTreeSet::new();
     let mut dispositions = Object::new();
     for row in &rows {
@@ -1225,7 +1245,7 @@ pub fn check(
             .iter_mut()
             .find(|file| *row.path == file.path.as_str());
         if let Err(Malformed(reason)) =
-            check_row(&row, &held, file, &mut refusals, &references, read)
+            check_row(&row, &held, file, &mut refusals, &references, reading)
         {
             refusals.refuse(
                 "row",

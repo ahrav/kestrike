@@ -1117,7 +1117,11 @@ class CheckLine(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-line-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.recorded = json.loads((ROOT / "scripts/judge-genmc-fixtures/check-lines.json").read_text())
+        recorded = ROOT / "scripts/judge-genmc-fixtures/check-lines.json"
+        try:
+            self.recorded = json.loads(recorded.read_text())
+        except (OSError, ValueError) as error:
+            self.fail(f"the recorded inputs {recorded} cannot be read: {error}")
         package = self.root / "package"
         (package / "src").mkdir(parents=True)
         (package / "src/k.rs").write_bytes(self.recorded["kernel"].encode())
@@ -1129,7 +1133,7 @@ class CheckLine(unittest.TestCase):
             return JUDGE.check_line({"file": file}, message)
 
     def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
-        self.assertEqual((len(self.recorded["lines"]), len(self.recorded["counts"])), (7, 7))
+        self.assertEqual((len(self.recorded["lines"]), len(self.recorded["counts"])), (12, 16))
         for message, line in self.recorded["lines"].items():
             with self.subTest(message=message):
                 self.assertEqual(self.line(message), line)
@@ -1143,10 +1147,13 @@ class CheckLine(unittest.TestCase):
                 )
 
     def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):
+        visited = 0
         for name, declared in EXPECTED["cases"].items():
             for index, message in enumerate(declared.get("checks", [])):
+                visited += 1
                 with self.subTest(case=name, message=message):
                     self.assertEqual(JUDGE.check_line(declared, message), falsifier_line(name, index))
+        self.assertGreater(visited, 0)
 
 
 class ProvisionRecipe(unittest.TestCase):

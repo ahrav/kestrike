@@ -13,7 +13,7 @@
 //! `//` stays, empty and `.` components drop, and `..` stays.
 //!
 //! [`confined`] and [`within`] answer whether a path names a file under a root. They read names and
-//! link targets and never open the file they are asked about.
+//! link targets and never open the file they are asked about. A path they cannot follow is refused.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -74,13 +74,15 @@ pub fn realpath(path: &Path) -> io::Result<PathBuf> {
 
 /// Why a path names no file under its root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Leaves {
+enum Leaves {
     /// The path is absolute.
     Absolute,
     /// The path holds a `..` component.
     Parent,
     /// The path, with each link followed, stands outside the root.
     Link,
+    /// A component of the path or of the root cannot be inspected, so where the path leads is unknown.
+    Unknown,
 }
 
 /// The refusal of a path that names no file under its root: what names the path, and the reason.
@@ -91,10 +93,6 @@ pub struct Outside {
 }
 
 impl Outside {
-    pub fn leaves(&self) -> Leaves {
-        self.leaves
-    }
-
     /// The refusal with `named` in place of the path's own text, for a caller that names the place a
     /// tracked file wrote the path.
     #[must_use]
@@ -112,6 +110,15 @@ impl Outside {
     pub fn of(error: &io::Error) -> Option<&Self> {
         error.get_ref().and_then(|inner| inner.downcast_ref())
     }
+
+    /// The refusal `error` carries, when [`Outside::into_error`] made it, or else `error`.
+    ///
+    /// # Errors
+    ///
+    /// `error`, where it carries no refusal.
+    pub fn from_error(error: io::Error) -> Result<Self, io::Error> {
+        error.downcast()
+    }
 }
 
 impl fmt::Display for Outside {
@@ -120,6 +127,7 @@ impl fmt::Display for Outside {
             Leaves::Absolute => "is absolute",
             Leaves::Parent => "holds a .. component",
             Leaves::Link => "leaves the checkout through a link",
+            Leaves::Unknown => "cannot be followed to a place under the checkout",
         };
         write!(f, "{} {reason}", self.named)
     }
@@ -147,10 +155,16 @@ pub fn plain(path: &Path) -> Result<(), Outside> {
     })
 }
 
-/// Refuses a `path` that, with each link followed as [`resolve`] follows it, stands outside `root`, a
-/// checkout's top level, resolved the same way. A path whose components are missing resolves by its text, and a path
-/// [`resolve`] refuses, whose lookup meets a link loop or links nested past [`DEPTH`], passes: no read
-/// by that name succeeds.
+/// Refuses a `path` that, with each link followed, stands outside `root`, a checkout's top level,
+/// followed the same way. Links are followed as [`resolve`] follows them, each component inspected
+/// without following it, and `..` taken after the links before it.
+///
+/// A component that does not exist, or whose parent is no directory, is no link, so a path whose
+/// components are missing is judged by its text. A component that cannot be inspected for another
+/// cause, such as a path past the system's length limit or a directory that may not be searched, leaves
+/// unknown where the path leads, and the path is refused. A link loop, or links nested past [`DEPTH`],
+/// pass where the lookup of `path` itself reports a loop, since no read by that name succeeds, and are
+/// refused otherwise.
 ///
 /// A pass says that the file the path names stood under `root` by the names and link targets read
 /// during the call. It does not hold a later read to that file: a writer with the caller's authority
@@ -162,18 +176,62 @@ pub fn plain(path: &Path) -> Result<(), Outside> {
 ///
 /// The refusal names `path` as [`Path::display`] writes it, relative to `root` where `root` leads it.
 pub fn within(root: &Path, path: &Path) -> Result<(), Outside> {
-    match (resolve(root), resolve(path)) {
-        (Ok(resolved_root), Ok(resolved)) if !resolved.starts_with(&resolved_root) => {
-            Err(Outside {
-                named: path
-                    .strip_prefix(root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string(),
-                leaves: Leaves::Link,
-            })
-        }
-        _ => Ok(()),
+    let refused = |leaves| Outside {
+        named: path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string(),
+        leaves,
+    };
+    let Ok((resolved_root, true)) = followed(root) else {
+        return Err(refused(Leaves::Unknown));
+    };
+    match followed(path) {
+        Ok((resolved, true)) if resolved.starts_with(&resolved_root) => Ok(()),
+        Ok((_, true)) => Err(refused(Leaves::Link)),
+        _ => match std::fs::metadata(path) {
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(()),
+            _ => Err(refused(Leaves::Unknown)),
+        },
+    }
+}
+
+/// `path` made absolute against the working directory and walked as [`walk`] walks it in its strict
+/// form, with whether the walk ran to its end.
+fn followed(path: &Path) -> io::Result<(PathBuf, bool)> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let (walked, complete) = walk(
+        Vec::new(),
+        absolute.as_os_str().as_bytes(),
+        &mut HashMap::new(),
+        0,
+        true,
+    )?;
+    Ok((
+        PathBuf::from(OsStr::from_bytes(&normalize(&walked))),
+        complete,
+    ))
+}
+
+/// The place `path` reaches under `root`, relative to it, with each link followed and each `..` taken
+/// after the links before it, where [`within`] admits `path`. A path with no link in it reaches itself
+/// with its `..` components taken by its text.
+///
+/// # Errors
+///
+/// The refusal of [`within`].
+pub fn reached(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
+    within(root, path)?;
+    match (followed(root), followed(path)) {
+        (Ok((resolved_root, true)), Ok((resolved, true))) => Ok(resolved
+            .strip_prefix(&resolved_root)
+            .map_or_else(|_| resolved.clone(), Path::to_owned)),
+        _ => Ok(path.strip_prefix(root).unwrap_or(path).to_owned()),
     }
 }
 
@@ -200,7 +258,7 @@ pub fn confined(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
 }
 
 fn walked(path: &[u8]) -> io::Result<PathBuf> {
-    let (joined, _) = walk(Vec::new(), path, &mut HashMap::new(), 0)?;
+    let (joined, _) = walk(Vec::new(), path, &mut HashMap::new(), 0, false)?;
     let absolute = if joined.starts_with(b"/") {
         joined
     } else {
@@ -227,11 +285,16 @@ pub(crate) fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
 /// `walk` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
 /// still being resolved, the path with that link and the unread components appended and `false`. `seen`
 /// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
+///
+/// A component whose inspection fails is walked as a name that is no link. When `strict`, that holds
+/// only for a component that does not exist or whose parent is no directory, and any other failure of
+/// the inspection is the walk's error.
 fn walk(
     mut path: Vec<u8>,
     mut rest: &[u8],
     seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     depth: usize,
+    strict: bool,
 ) -> io::Result<(Vec<u8>, bool)> {
     if let Some(stripped) = rest.strip_prefix(b"/") {
         rest = stripped;
@@ -260,8 +323,16 @@ fn walk(
             continue;
         }
         let next = join(&path, name);
-        let link = std::fs::symlink_metadata(OsStr::from_bytes(&next))
-            .is_ok_and(|metadata| metadata.file_type().is_symlink());
+        let link = match std::fs::symlink_metadata(OsStr::from_bytes(&next)) {
+            Ok(metadata) => metadata.file_type().is_symlink(),
+            Err(error)
+                if strict
+                    && !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) =>
+            {
+                return Err(error);
+            }
+            Err(_) => false,
+        };
         if !link {
             path = next;
             continue;
@@ -282,7 +353,8 @@ fn walk(
         }
         let target = std::fs::read_link(OsStr::from_bytes(&next))?;
         seen.insert(next.clone(), None);
-        let (resolved, complete) = walk(path, target.as_os_str().as_bytes(), seen, depth + 1)?;
+        let (resolved, complete) =
+            walk(path, target.as_os_str().as_bytes(), seen, depth + 1, strict)?;
         if !complete {
             return Ok((join(&resolved, rest), false));
         }

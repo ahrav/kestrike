@@ -430,9 +430,12 @@ fn kernel_root() -> Scratch {
 /// `check_line` returns the line of the one live `check!` invocation that carries the message as its
 /// last argument, counted by line feeds alone: a comment that repeats a message, a commented `check!(`,
 /// a commented invocation and one spelled in a string literal carry nothing; a form feed, U+2028 and a
-/// lone carriage return above a check end no line; an invocation spelled `check! (` is its own; a
-/// message that is not the last argument, one outside every invocation, one of another macro and one
-/// carried twice are each refused with the count of invocations that carry it.
+/// lone carriage return above a check end no line; an invocation spelled `check! (`, one with forty
+/// spaces, a comment or a line feed before its `(` is its own, at the line of its name; a message that
+/// is not the last argument, one a later string or char literal follows, one outside every invocation,
+/// one of a longer macro name however far its `(` stands, one after a letter or a number outside ASCII,
+/// one in `[..]` or `{..}` and one carried twice are each refused with the count of invocations that
+/// carry it.
 #[test]
 fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     let scratch = kernel_root();
@@ -442,8 +445,8 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     };
     let text = |message: &str| Value::String(message.into());
     let (_, rows) = check_lines();
-    assert_eq!(rows.len(), 14, "the recorded rows are read");
-    assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 7);
+    assert_eq!(rows.len(), 28, "the recorded rows are read");
+    assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 12);
     for (message, wanted) in rows {
         let message = message.as_str();
         match (line("src/k.rs", text(message)), wanted) {

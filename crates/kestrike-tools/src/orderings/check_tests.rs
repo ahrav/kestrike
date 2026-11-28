@@ -3717,6 +3717,61 @@ fn a_path_out_of_the_checkout_ends_the_check_with_exit_2_unread() {
             format!("{PREFIX}the GenMC declaration's package '{package}' {reason}")
         );
     }
+    // A package whose text holds a lone surrogate names no directory, and is refused by its spelling
+    // even beside a catalog that lists nothing.
+    let empty = r#"{"files": [], "rows": []}"#;
+    for (package, shown, reason) in [
+        ("../\\ud800", "'../\\ud800'", "holds a .. component"),
+        ("/\\ud800", "'/\\ud800'", "is absolute"),
+    ] {
+        let declared = committed(super::GENMC).replacen(
+            "\"package\": \"verification/genmc/packages/kernels\"",
+            &format!("\"package\": \"{package}\""),
+            1,
+        );
+        assert!(declared.contains(package), "the package is planted");
+        let plants = vec![
+            (CATALOG, text(empty.to_owned())),
+            (super::GENMC, text(declared)),
+        ];
+        assert_eq!(
+            error_alone(&root, plants),
+            format!("{PREFIX}the GenMC declaration's package {shown} {reason}")
+        );
+    }
+}
+
+/// A listed file that the reader refuses as outside the checkout ends the check with exit 2 and the
+/// refusal's sentence alone, where a listed file that cannot be read for another cause is a `scope file`
+/// refusal with exit 1.
+#[test]
+fn a_listed_file_refused_as_outside_the_checkout_ends_the_check_with_exit_2() {
+    let committed_read = reader(vec![]);
+    let refusing = |path: &str| {
+        if path == FILL {
+            Err(crate::paths::confined(&top(), Path::new("/planted"))
+                .expect_err("an absolute path")
+                .named(format!("the listed file {FILL}"))
+                .into_error())
+        } else {
+            committed_read(path)
+        }
+    };
+    let (report, code) = check(&refusing, &top(), &top(), EXTERNAL, &package_sources);
+    assert_eq!(code, 2, "{report:?}");
+    let Value::Object(members) = &report else {
+        panic!("the report is an object");
+    };
+    assert_eq!(members.len(), 1, "{report:?}");
+    assert_eq!(
+        error_of(&report),
+        format!("a path outside the checkout: the listed file {FILL} is absolute")
+    );
+    refused(
+        vec![(FILL, Plant::Refused)],
+        "scope file",
+        &format!("{FILL} cannot be read"),
+    );
 }
 
 /// A GenMC declaration that names a case which is no one plain file-name component, under `cases` or in

@@ -239,25 +239,32 @@ pub fn no_nul(target: &str) -> io::Result<&str> {
 /// The files a case build compiles: the regular files under `package`, links to one included, with
 /// build state under a `target` component aside, in component order; then, each once and in component
 /// order, the resolved paths of the `#[path]` attributes [`INCLUDED`] reads in the package's `.rs` files
-/// that are none of those files. Each file under `package` stands under the checkout `root`, as
-/// [`within`] decides it, and the walk refuses one that does not before it reads any file. An included
-/// path is resolved and listed, and is not read.
+/// that are none of those files. The package and each entry under it stand under the checkout `root`,
+/// as [`within`] decides it: the package is asked before it is listed, and each entry, in component
+/// order, before any file is read and whatever stands where a link leads. Build state under a `target`
+/// component is set aside and not asked. An included path is resolved and listed, and is not read.
 ///
 /// # Errors
 ///
 /// `package_sources` returns an error of [`walk`] or [`is_file`], the error of
-/// [`Outside::into_error`] for a file of the package that leaves `root` through a link, named relative
-/// to `root`, an error of reading a `.rs` file of the package ([`io::ErrorKind::InvalidData`] for one
+/// [`Outside::into_error`] for the package or the first entry of it that leaves `root` through a link,
+/// named relative to `root`, an error of reading a `.rs` file of the package ([`io::ErrorKind::InvalidData`] for one
 /// that is no UTF-8), and of [`resolve`], which refuses an included path whose lookup meets a link loop.
 pub fn package_sources(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
+    within(root, package).map_err(Outside::into_error)?;
+    let mut listed = walk(package)?;
+    listed.sort();
     let mut files = Vec::new();
-    for path in walk(package)? {
-        if is_file(&path)? && !under_target(&path, package) {
-            within(root, &path).map_err(Outside::into_error)?;
+    for path in listed {
+        if under_target(&path, package) {
+            is_file(&path)?;
+            continue;
+        }
+        within(root, &path).map_err(Outside::into_error)?;
+        if is_file(&path)? {
             files.push(path);
         }
     }
-    files.sort();
     let mut included = BTreeSet::new();
     for path in &files {
         if path.extension() != Some(OsStr::new("rs")) {

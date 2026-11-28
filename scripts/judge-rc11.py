@@ -220,6 +220,22 @@ def rust_lexemes(text):
         yield kind, match.start(), start
 
 
+def blank(text):
+    """Return `text` with every character other than a newline replaced by a space."""
+    return "\n".join(" " * len(line) for line in text.split("\n"))
+
+
+def masked(text):
+    """Return `text` with each comment, string literal and char literal blanked, newlines and offsets kept, so a
+    brace, a call or a word inside them matches nothing. A literal's `b` or `c` prefix stays, and a block comment
+    that never closes blanks the rest of `text`."""
+    pieces, index = [], 0
+    for _, start, end in rust_lexemes(text):
+        pieces += [text[index:start], blank(text[start:end])]
+        index = end
+    return "".join([*pieces, text[index:]])
+
+
 def litmus_digests():
     return {path.stem: sha256(path) for path in sorted(LITMUS.glob("*.litmus"))}
 
