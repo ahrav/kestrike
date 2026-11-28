@@ -25,7 +25,7 @@ use super::sealing::{
 use super::steps::{Step, errno, links};
 use super::stop_run::time;
 use super::{CHILD, Case, child, killed_run, member, set, started_again};
-use crate::host_stop_support::{Scratch, TARGET, free_lock, lock_within, remove, value};
+use crate::host_stop_support::{Scratch, TARGET, bounded, free_lock, lock_within, remove, value};
 
 const SKEW: f64 = 5.0;
 
@@ -1556,22 +1556,26 @@ fn a_failed_lookup_of_the_seal_is_refused_before_any_read() {
 }
 
 /// A seal called on its own that refuses a standing seal leaves the record it was given unarmed
-/// and unheld, the lock free and the standing seal's bytes as they were. In the arm `kept`, a
-/// duplicate of the descriptor the seal locks holds the seal's lock past the seal's return: the
-/// wait for the lock is refused as taken once its limit has passed, and the lock is free once the
-/// duplicate closes.
+/// and unheld and the standing seal's bytes as they were, and its lock is taken by another
+/// descriptor within the bounded wait while the controller that ran the seal still stands. Each
+/// arm seals a copy of its own of the sealed tree. In the arm `kept`, a duplicate of the
+/// descriptor the seal locks holds the seal's lock past the seal's return: the wait for the lock
+/// is refused as taken once its limit has passed, and the lock is taken within the bounded wait
+/// once the duplicate has closed.
 #[test]
 fn a_seal_refused_on_its_own_leaves_its_record_unarmed_and_the_lock_free() {
     let mut case = Case::new("seal-direct-refused");
-    let root = case.restored_copy();
+    let sealed_root = case.restored_copy();
     case.advance_to(window_end().0 + 30.0);
-    assert_eq!(case.seal_at(&root), 0, "{}", case.output());
-    let (injection, seal) = (
-        root.join("injection"),
-        root.join("injection/collected.json"),
-    );
-    let first = fs::read(&seal).expect("the seal reads");
+    assert_eq!(case.seal_at(&sealed_root), 0, "{}", case.output());
+    let first = fs::read(sealed_root.join("injection/collected.json")).expect("the seal reads");
     for arm in ["kept", "freed"] {
+        let root = case.scratch.0.join(arm);
+        copy_tree(&sealed_root, &root, &[]);
+        let (injection, seal) = (
+            root.join("injection"),
+            root.join("injection/collected.json"),
+        );
         let duplicate = Rc::new(RefCell::new(None));
         let start = case.plants.borrow().len();
         if arm == "kept" {
@@ -1585,8 +1589,13 @@ fn a_seal_refused_on_its_own_leaves_its_record_unarmed_and_the_lock_free() {
             }));
         }
         let mut record = Record::new(case.delivered);
+        let probed = injection.clone();
         let sealed = case.owned_on(&mut record, Vec::new(), |mut controller| {
-            controller.seal(root.as_os_str())
+            let sealed = controller.seal(root.as_os_str());
+            if arm == "freed" {
+                drop(free_lock(&probed));
+            }
+            sealed
         });
         match sealed {
             Err(Halt::Refused { sentence, .. }) => assert_eq!(
@@ -1599,21 +1608,25 @@ fn a_seal_refused_on_its_own_leaves_its_record_unarmed_and_the_lock_free() {
         assert!(!record.is_armed() && !record.is_held(), "{arm}");
         assert_eq!(record.pending(), None, "{arm}");
         if arm == "kept" {
-            let (limit, waited) = (Duration::from_millis(50), Instant::now());
-            let refused = lock_within(&Disk, &injection, limit);
-            assert!(waited.elapsed() >= limit, "{:?}", waited.elapsed());
-            match refused {
+            let copy = duplicate.borrow_mut().take();
+            let copy = copy.expect("the seal reached its lock step");
+            let (limit, held) = (Duration::from_millis(50), injection.clone());
+            let (waited, ended) = bounded("the wait for a kept lock", move || {
+                let start = Instant::now();
+                let ended = lock_within(&Disk, &held, limit);
+                (start.elapsed(), ended)
+            });
+            match ended {
                 Err(LockError::Taken(error)) => {
                     assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK));
+                    assert!(waited >= limit, "{waited:?}");
                 }
-                other => panic!("{other:?}"),
+                other => panic!("the kept lock was not refused as taken: {other:?}"),
             }
-            let copy = duplicate.borrow_mut().take();
-            assert!(copy.is_some(), "the seal reached its lock");
             drop(copy);
             case.plants.borrow_mut().truncate(start);
+            drop(free_lock(&injection));
         }
-        drop(free_lock(&injection));
         assert_eq!(fs::read(&seal).expect("the seal reads"), first, "{arm}");
     }
 }

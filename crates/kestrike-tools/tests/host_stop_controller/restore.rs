@@ -16,7 +16,7 @@ use super::after_stop::flip;
 use super::late_reads::at_reading;
 use super::plane::{Action, CALLER, CHANGES, RECORD, STATUS, Shape, State, calendar, string};
 use super::restoring::{digest, replace_mark, restore_alone, write_json};
-use super::steps::{Step, errno, links};
+use super::steps::{Step, TakenLock, errno, links};
 use super::stop_run::{instance_row, mkfifo, operator_seconds, seconds, time};
 use super::{COPY, Case, guardrails, listing, member, set, tail, text_of};
 use crate::host_stop_support::{START, TARGET, free_lock, object, value};
@@ -520,7 +520,13 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
     let reviewed = pipe.clone();
     let (code, output, ops) =
         crate::host_stop_support::bounded("restore over a named pipe", move || {
-            restore_alone(&operator, &catalog, &evidence, Some(&reviewed), false)
+            restore_alone(
+                &operator,
+                &catalog,
+                &evidence,
+                Some(&reviewed),
+                TakenLock::Retried,
+            )
         });
     assert_eq!(code, 2, "{output}");
     assert!(output.contains("no regular file"), "{output}");
@@ -1197,8 +1203,13 @@ fn a_restore_during_the_observation_is_refused() {
     let kept = std::rc::Rc::clone(&refusals);
     case.faulted(
         Action::Hook(Box::new(move |_| {
-            kept.borrow_mut()
-                .push(restore_alone(&operator, &catalog, &evidence, None, true));
+            kept.borrow_mut().push(restore_alone(
+                &operator,
+                &catalog,
+                &evidence,
+                None,
+                TakenLock::Refused,
+            ));
             Action::Answer
         })),
         false,

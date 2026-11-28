@@ -182,6 +182,15 @@ impl Files for Reader<'_> {
 /// How long a lock that no case holds on purpose is taken again before its refusal stands.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(2);
 
+/// What file steps built apart from a case do with a lock they find taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakenLock {
+    /// The lock is taken again for up to [`LOCK_WAIT`]: no caller holds it on purpose.
+    Retried,
+    /// The refusal stands at the first attempt: the caller holds the lock on purpose.
+    Refused,
+}
+
 /// The system error `code`.
 pub(crate) fn errno(code: i32) -> io::Error {
     io::Error::from_raw_os_error(code)

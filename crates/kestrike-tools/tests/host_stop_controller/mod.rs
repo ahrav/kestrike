@@ -50,7 +50,7 @@ use crate::host_stop_support::{
 };
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
 use steps::{Plant, Plants, Step, Steps};
-pub(crate) use token::{expect_child, started_again};
+pub(crate) use token::{expect_child, started_again, unclaimed};
 
 /// The name under which the evidence directory holds the operator's copy of the package.
 const COPY: &str = "package.json";
@@ -672,10 +672,7 @@ pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
     use std::os::unix::process::ExitStatusExt;
     if let Some(place) = started_again(CHILD) {
         let mut case = Case::new(label);
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(place.join("evidence"))
+        fs::File::create_new(place.join("evidence"))
             .and_then(|mut named| named.write_all(case.evidence.as_os_str().as_bytes()))
             .expect("the child names its evidence directory");
         case.faulted(
@@ -708,7 +705,9 @@ pub(crate) const CHILD: &str = "HOST_STOP_CONTROLLER_CHILD";
 
 /// Runs the case `name` of this module again in a process of its own, with an environment that
 /// holds [`CHILD`] set to `place`, `TMPDIR` and `extra` alone, and returns its exit status and its
-/// output. It creates in `place` the token by which the started process recognizes itself.
+/// output. It creates in `place` the token by which the started process recognizes itself, and
+/// fails where the process has ended and the token still stands. The process ends within
+/// [`started::LIMIT`] or is killed.
 pub(crate) fn child(
     name: &str,
     place: &Path,
@@ -716,19 +715,21 @@ pub(crate) fn child(
 ) -> (std::process::ExitStatus, String) {
     expect_child(place);
     let case = format!("host_stop_controller::{name}");
-    let output = std::process::Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
         .env_clear()
         .env(CHILD, place)
         .env("TMPDIR", place)
-        .envs(extra.iter().copied())
-        .output()
-        .expect("the test executable starts again");
+        .envs(extra.iter().copied());
+    let output = started::bounded(command, started::LIMIT);
     let shown = format!(
         "{}\n{}{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(!unclaimed(place), "the child left its token: {shown}");
     (output.status, shown)
 }

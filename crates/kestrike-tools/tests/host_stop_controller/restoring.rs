@@ -13,7 +13,7 @@ use kestrike_tools::json::{Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use super::plane::{Action, Plane, STATUS, State, string};
-use super::steps::Steps;
+use super::steps::{Steps, TakenLock};
 use super::stop_run::time;
 use super::{Case, Output, listing, steps};
 use crate::host_stop_support::{TARGET, json, tree};
@@ -159,14 +159,15 @@ pub(crate) fn digest(path: &Path) -> String {
 
 /// `restore_alone` takes paths alone, so a case can run it on another thread or inside a call of
 /// the case's plane. Each invocation creates a fresh `State` and file steps with no plant. With
-/// `contended`, the caller holds the lock on purpose and a taken lock is refused at once; without
-/// it, a taken lock is taken again for up to [`steps::LOCK_WAIT`].
+/// [`TakenLock::Refused`], the caller holds the lock on purpose and a taken lock is refused at the
+/// first attempt; with [`TakenLock::Retried`], a taken lock is taken again for up to
+/// [`steps::LOCK_WAIT`].
 pub(crate) fn restore_alone(
     operator: &Path,
     catalog: &Path,
     evidence: &Path,
     reviewed: Option<&Path>,
-    contended: bool,
+    taken: TakenLock,
 ) -> (u8, String, Vec<String>) {
     let state = State::new(
         0.0,
@@ -189,7 +190,7 @@ pub(crate) fn restore_alone(
         plants: Rc::default(),
         cap: Rc::default(),
         stall: Rc::default(),
-        contended: Rc::new(Cell::new(contended)),
+        contended: Rc::new(Cell::new(taken == TakenLock::Refused)),
     };
     let mut cx = Context {
         seam: &mut seam,

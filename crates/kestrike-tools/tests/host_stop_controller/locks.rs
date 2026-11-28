@@ -46,12 +46,13 @@ fn removals(case: &Case) -> Rc<Cell<usize>> {
 /// `panicked` the lock step panics: the run never held the lock, so it calls no `rmdir`, leaves
 /// `injection/` beside the package's copy, and names the failure and the directory it left on
 /// standard error. In `taken` the other command's lock still gives the directory at the name and
-/// still reads as taken. Once the lock is free, a second run refuses the standing `injection/`,
-/// and a run after the directory's removal exits 0. In `held`, the control arm, the run holds the
-/// lock when the evidence directory's sync fails with `EIO`: it calls `rmdir` once, leaves the
-/// package's copy alone and says that `injection/` is removed.
+/// still reads as taken. Once the case has taken the lock within the bounded wait and dropped it,
+/// a second run refuses the standing `injection/`, and a run after the directory's removal exits
+/// 0. In `held`, the control arm, the run took the lock before the evidence directory's sync
+/// fails with `EIO`: it calls `rmdir` once, leaves the package's copy alone and says that
+/// `injection/` is removed.
 #[test]
-fn a_run_removes_injection_only_under_its_own_lock_and_leaves_another_holders_lock() {
+fn a_run_removes_injection_only_where_it_took_its_lock_and_leaves_another_holders_lock() {
     for arm in ["taken", "unopened", "panicked", "held"] {
         let mut case = Case::new("lock-lost");
         let injection = case.evidence.join("injection");
@@ -164,10 +165,11 @@ fn probed(place: &Path, path: &Path) -> &'static str {
 }
 
 /// A lock freed before `rmdir` lets another command lock a directory that is about to lose its
-/// name. A process of its own probes the lock three times: it reads `free` at the run's lock step,
-/// before the run's `flock`, `taken` at the `rmdir`, and `taken` at the evidence directory's sync
-/// behind the removal, through a descriptor of the directory that has lost its name. The run exits
-/// 2 and says that `injection/` is removed, and the lock is free once the run has returned.
+/// name. Three processes, each started for one probe, try the lock once: the first reads `free`
+/// at the run's lock step, before the run's `flock`, the second `taken` at the `rmdir`, and the
+/// third `taken` at the evidence directory's sync behind the removal, through a descriptor of the
+/// directory that has lost its name. The run exits 2 and says that `injection/` is removed, and
+/// once it has returned the case takes the lock within the bounded wait.
 #[test]
 fn a_run_that_holds_the_lock_keeps_it_through_the_removal_and_the_sync() {
     if started_again(CHILD).is_some() {
