@@ -4,14 +4,19 @@
 //! readings is the rule's on a clock that starts at 100 s.
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::io;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Deadlines, Failure, call, duration, seconds};
+use kestrike_tools::fis_controller::{
+    Deadlines, Failure, Launch, Seam, call, duration, seconds, start,
+};
 use kestrike_tools::hardware_host::Clocks;
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Value};
 
 use crate::fis_support::calls::Reply;
+use crate::fis_support::case::Case;
 use crate::fis_support::clock::{Clock, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
@@ -129,13 +134,7 @@ fn a_call_is_cut_at_the_earliest_deadline_and_none_is_made_at_or_past_it() {
                 assert_eq!(reply, Some(ok.clone()), "{case}");
                 assert_eq!(plane.calls.log.len(), 1, "{case}");
                 assert_eq!(plane.calls.log[0].limit, duration(limit), "{case}");
-                assert_eq!(
-                    plane.calls.log[0].words,
-                    words()
-                        .iter()
-                        .map(|w| w.to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                );
+                assert_eq!(plane.calls.log[0].words, words());
             }
             None => {
                 assert_eq!(reply, None, "{case}");
@@ -388,12 +387,19 @@ fn a_reply_longer_than_its_limit_is_no_reply() {
 fn the_cuts_read_the_clock_phase_first() {
     let delivered = Delivered::new();
     for step in [Duration::from_secs(1), Duration::ZERO] {
-        let mut clock = Clock::at(100.0);
-        clock.step(step);
+        let mut napped = Clock::at(100.0);
+        napped.step(step);
         let mut record = Record::new(&delivered);
         rules(20.0, 60.0, Some(101.0))
-            .nap(&mut clock, &mut record, &[Some(103.0)])
+            .nap(&mut napped, &mut record, &[Some(103.0)])
             .expect("the poll sleeps");
+        let slept = if step.is_zero() {
+            Duration::from_secs(1)
+        } else {
+            Duration::ZERO
+        };
+        assert_eq!(napped.sleeps(), [slept], "step {step:?}");
+        assert_eq!(napped.readings(), 2, "step {step:?}");
         let clock = Clock::at(100.0);
         clock.step(step);
         let mut plane = Plane::new(clock.clone(), vec![Reply::to(GET, None, Duration::ZERO)]);
@@ -444,7 +450,8 @@ fn a_sleep_past_the_clock_s_range_is_refused() {
     }
 }
 
-/// A reply of JSON `null` is no reply, as the script's `None`; a reply of `false` is a reply.
+/// A reply of JSON `null` is no reply, through `call` and from the plane itself; a reply of `false`
+/// is a reply.
 #[test]
 fn a_null_reply_is_no_reply() {
     let delivered = Delivered::new();
@@ -464,30 +471,166 @@ fn a_null_reply_is_no_reply() {
             &words(),
             None,
         );
-        assert_eq!(got, Ok(read));
+        assert_eq!(got, Ok(read.clone()));
+        let mut plane = Plane::new(
+            Clock::at(100.0),
+            vec![Reply::to(
+                GET,
+                Some(read.clone().unwrap_or(Value::Null)),
+                Duration::ZERO,
+            )],
+        );
+        let raw = plane.call(&mut record, &words(), Duration::from_secs(1));
+        assert_eq!(raw, Ok(read), "the plane's own reply");
     }
 }
 
-/// A signal stored under an armed record ends a call before the seam is asked, on any seam.
-/// Control: with no signal the call is made.
+/// A seam whose call and start read no record and count each time they are asked.
+struct Unread {
+    clock: Clock,
+    asked: usize,
+    started: usize,
+}
+
+impl Seam for Unread {
+    type Clocks = Clock;
+    type Case = Case;
+
+    fn call(
+        &mut self,
+        _: &mut Record<'_>,
+        _: &[OsString],
+        _: Duration,
+    ) -> Result<Option<Value>, Interrupted> {
+        self.asked += 1;
+        Ok(None)
+    }
+
+    fn clocks(&mut self) -> &mut Clock {
+        &mut self.clock
+    }
+
+    fn start(&mut self, _: &Launch<'_>) -> io::Result<Case> {
+        self.started += 1;
+        Ok(Case::new(self.clock.clone()).0)
+    }
+}
+
+/// A signal stored under an armed record ends a call before the seam is asked, on a seam that reads
+/// no record itself, and also where the deadline already passed, so the limit makes no call; a
+/// start through `start` takes no case. Control: with no signal the call is asked and the start
+/// made, and the passed deadline gives no reply.
 #[test]
 fn a_stored_signal_ends_a_call_before_the_seam_is_asked() {
+    let log = File::open("/dev/null").expect("the log opens");
+    let lane = [OsString::from("lane")];
+    let launch = Launch {
+        words: &lane,
+        environment: &[],
+        log: &log,
+        reservation: None,
+    };
     for signalled in [true, false] {
         let store = crate::fis_support::delivered();
-        if signalled {
-            store.deliver(Signal::Interrupt);
-        }
+        let arm = |record: &mut Record<'_>| {
+            if signalled {
+                store.deliver(Signal::Interrupt);
+            }
+            record.arm();
+        };
         let mut record = Record::new(store);
-        record.arm();
-        let mut plane = Plane::new(Clock::at(100.0), vec![Reply::to(GET, None, Duration::ZERO)]);
+        let mut seam = Unread {
+            clock: Clock::at(100.0),
+            asked: 0,
+            started: 0,
+        };
+        let interrupted = Err(Failure::Interrupted(Interrupted(Signal::Interrupt)));
+        arm(&mut record);
         let got = call(
-            &mut plane,
+            &mut seam,
             &rules(2.0, 60.0, None),
             &mut record,
             &words(),
             None,
         );
-        assert_eq!(got.is_err(), signalled);
-        assert_eq!(plane.calls.log.len(), usize::from(!signalled));
+        if signalled {
+            assert_eq!(got, interrupted);
+        } else {
+            assert_eq!(got, Ok(None));
+        }
+        assert_eq!(seam.asked, usize::from(!signalled));
+        arm(&mut record);
+        let passed = call(
+            &mut seam,
+            &rules(2.0, 60.0, None),
+            &mut record,
+            &words(),
+            Some(90.0),
+        );
+        if signalled {
+            assert_eq!(passed, interrupted, "a passed deadline raises first");
+        } else {
+            assert_eq!(passed, Ok(None), "a passed deadline makes no call");
+        }
+        assert_eq!(seam.asked, usize::from(!signalled));
+        arm(&mut record);
+        let started = start(&mut seam, &mut record, &launch);
+        assert_eq!(started.is_err(), signalled);
+        assert_eq!(seam.started, usize::from(!signalled));
+    }
+}
+
+/// A call whose limit passes 2,147,483,647 ms, the range of the call's timeout, is refused with no
+/// call. Control: a limit of exactly that range is asked.
+#[test]
+fn a_call_past_the_timeout_s_range_is_refused() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for (seconds, asked) in [(2_147_483.647, true), (2_147_483.648, false)] {
+        let mut seam = Unread {
+            clock: Clock::at(100.0),
+            asked: 0,
+            started: 0,
+        };
+        let got = call(
+            &mut seam,
+            &rules(2.0, seconds, None),
+            &mut record,
+            &words(),
+            None,
+        );
+        if asked {
+            assert_eq!(got, Ok(None), "{seconds}");
+        } else {
+            assert!(matches!(got, Err(Failure::Refused(_))), "{got:?}");
+        }
+        assert_eq!(seam.asked, usize::from(asked), "{seconds}");
+    }
+}
+
+/// A cut call takes its limit and then the time its child takes to be stopped and reaped, so a
+/// retry toward one deadline gets less time. Control: with no teardown the retry gets the rest.
+#[test]
+fn a_cut_call_takes_its_teardown_before_the_retry() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for (teardown, second) in [(Duration::ZERO, 2), (Duration::from_secs(1), 1)] {
+        let mut plane = Plane::new(
+            Clock::at(100.0),
+            vec![
+                Reply::to(GET, None, Duration::from_secs(20)).torn_down_in(teardown),
+                Reply::to(GET, None, Duration::ZERO),
+            ],
+        );
+        let rules = rules(2.0, 4.0, None);
+        for _ in 0..2 {
+            call(&mut plane, &rules, &mut record, &words(), Some(106.0)).expect("the call ends");
+        }
+        let limits: Vec<Duration> = plane.calls.log.iter().map(|called| called.limit).collect();
+        assert_eq!(
+            limits,
+            [Duration::from_secs(4), Duration::from_secs(second)],
+            "{teardown:?}"
+        );
     }
 }

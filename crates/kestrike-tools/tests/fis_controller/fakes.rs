@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io;
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{self, Case as _, Failure, Launch, Seam};
@@ -16,6 +17,7 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::{Clock, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
+use crate::fis_support::starts::Started;
 
 /// A wait returns the case's end once the clock reaches it, else none after its whole bound; a case
 /// ended at once reads as ended with no time passing.
@@ -93,7 +95,9 @@ fn a_signal_in_a_wait_ends_it_while_armed() {
     }
 }
 
-/// Each start hands out the next case held and logs its words; with none held the start fails.
+/// Each start hands out the next case held for its launch and logs its words, environment and
+/// reservation; a case writes to its log while it runs and not once it ended; with none held the
+/// start fails.
 #[test]
 fn a_start_hands_out_the_cases_held_in_order() {
     let scratch = crate::fis_support::Scratch::new("fakes-starts");
@@ -101,12 +105,15 @@ fn a_start_hands_out_the_cases_held_in_order() {
     let mut plane = Plane::new(clock.clone(), Vec::new());
     let (first, one) = Case::new(clock.clone());
     let (second, two) = Case::new(clock.clone());
-    plane.hold(first);
-    plane.hold(second);
+    let run = Started::of(&["lane", "run"], &[("KESTRIKE_FIS_STARTED", "/m")], true);
+    let plain = Started::of(&["lane", "plain"], &[], false);
+    plane.hold(first, run.clone());
+    plane.hold(second, plain.clone());
     assert_eq!(plane.starts.left(), 2);
     let log_path = scratch.path().join("case.log");
     let log = File::create(&log_path).expect("the log opens");
     let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
+    let plain_words: Vec<OsString> = ["lane", "plain"].iter().map(OsString::from).collect();
     let environment = [(OsString::from("KESTRIKE_FIS_STARTED"), OsString::from("/m"))];
     let reservation = reserve_host(scratch.path())
         .expect("the lock opens")
@@ -117,14 +124,16 @@ fn a_start_hands_out_the_cases_held_in_order() {
         log: &log,
         reservation: Some(&reservation),
     };
-    let plain = Launch {
-        words: &words,
+    let plain_launch = Launch {
+        words: &plain_words,
         environment: &[],
         log: &log,
         reservation: None,
     };
     let mut started = plane.start(&reserved).expect("a case is held");
-    let mut next = plane.start(&plain).expect("a second case is held");
+    let mut next = plane.start(&plain_launch).expect("a second case is held");
+    one.output(b"receipt line\n")
+        .expect("the case writes its log");
     one.end(4);
     two.end(5);
     assert_eq!(
@@ -133,22 +142,91 @@ fn a_start_hands_out_the_cases_held_in_order() {
         "the first held is first"
     );
     assert_eq!(next.ended().expect("the check runs"), Some(5));
-    one.output(b"receipt line\n")
-        .expect("the case writes its log");
+    let late = one
+        .output(b"late\n")
+        .expect_err("an ended case writes nothing");
+    assert_eq!(late.raw_os_error(), Some(libc::EBADF));
     assert_eq!(
         fs::read_to_string(&log_path).expect("reads"),
         "receipt line\n"
     );
-    assert!(plane.start(&plain).is_err(), "no case is left");
+    assert!(plane.start(&plain_launch).is_err(), "no case is left");
     assert_eq!(plane.starts.left(), 0);
-    let log: Vec<(bool, usize)> = plane
-        .starts
-        .log
-        .iter()
-        .map(|started| (started.reserved, started.environment.len()))
-        .collect();
-    assert_eq!(log, [(true, 1), (false, 0), (false, 0)]);
-    assert_eq!(plane.starts.log[0].environment[0].0, "KESTRIKE_FIS_STARTED");
+    assert_eq!(plane.starts.log, [run, plain.clone(), plain]);
+}
+
+/// A start whose launch is not the one the next held case answers stops the case before the case is
+/// taken. Control: the same case held for that launch starts.
+#[test]
+#[should_panic(expected = "the held case answers this start's launch")]
+fn a_start_of_another_launch_takes_no_case() {
+    let clock = Clock::at(100.0);
+    let mut plane = Plane::new(clock.clone(), Vec::new());
+    plane.hold(
+        Case::new(clock.clone()).0,
+        Started::of(&["lane", "run"], &[], false),
+    );
+    let log = File::open("/dev/null").expect("the log opens");
+    let control: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
+    let launch = |words| Launch {
+        words,
+        environment: &[],
+        log: &log,
+        reservation: None,
+    };
+    plane
+        .start(&launch(&control))
+        .expect("the held launch starts");
+    plane.hold(
+        Case::new(clock).0,
+        Started::of(&["lane", "run"], &[], false),
+    );
+    let other: Vec<OsString> = ["lane", "other"].iter().map(OsString::from).collect();
+    let _ = plane.start(&launch(&other));
+}
+
+/// A start with no program, an empty program, or an added variable whose name is empty or holds `=`
+/// fails with `InvalidInput` and takes no case. Control: the same start with a program and a plain
+/// name takes the case.
+#[test]
+fn an_unlaunchable_start_takes_no_case() {
+    let log = File::open("/dev/null").expect("the log opens");
+    let lane = [OsString::from("lane")];
+    let empty = [OsString::new()];
+    let bad = [(OsString::from("BAD=KEY"), OsString::from("v"))];
+    let unnamed = [(OsString::new(), OsString::from("v"))];
+    let good = [(OsString::from("GOOD"), OsString::from("v"))];
+    let cases: [(&[OsString], &[(OsString, OsString)], bool); 5] = [
+        (&[], &[], false),
+        (&empty, &[], false),
+        (&lane, &bad, false),
+        (&lane, &unnamed, false),
+        (&lane, &good, true),
+    ];
+    for (words, environment, starts) in cases {
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        let expected = Started {
+            words: words.to_vec(),
+            environment: environment.to_vec(),
+            reserved: false,
+        };
+        plane.hold(Case::new(clock).0, expected);
+        let started = plane.start(&Launch {
+            words,
+            environment,
+            log: &log,
+            reservation: None,
+        });
+        match started {
+            Ok(_) => assert!(starts, "{words:?} {environment:?}"),
+            Err(error) => {
+                assert!(!starts, "{words:?} {environment:?}");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            }
+        }
+        assert_eq!(plane.starts.left(), usize::from(!starts));
+    }
 }
 
 /// A start whose words or environment hold a NUL byte fails with `InvalidInput` and hands out no
@@ -163,9 +241,9 @@ fn a_nul_byte_in_a_start_or_a_call_starts_nothing() {
             clock.clone(),
             vec![Reply::to(&get, Some(Value::Bool(true)), Duration::ZERO)],
         );
-        plane.hold(Case::new(clock).0);
-        let log = File::open("/dev/null").expect("the log opens");
         let word = if nul { "la\0ne" } else { "lane" };
+        plane.hold(Case::new(clock).0, Started::of(&[word], &[], false));
+        let log = File::open("/dev/null").expect("the log opens");
         let words = [OsString::from(word)];
         let launch = Launch {
             words: &words,

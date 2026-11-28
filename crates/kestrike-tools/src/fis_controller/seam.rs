@@ -23,8 +23,11 @@ pub trait Seam {
     /// reached. `words` are every argument after the command, the service and the operation first
     /// and `--region <region> --output json` last, as the phase composes them; the seam holds the
     /// command and sets `AWS_MAX_ATTEMPTS=1` in the environment of a call whose words begin
-    /// `fis start-experiment`. A reply of JSON `null` reads as none at [`call`](super::call), which
-    /// also reads the record before the seam is asked, so a stored signal starts no child.
+    /// `fis start-experiment`. A reply of JSON `null` is no reply: a seam may return it, and
+    /// [`call`](super::call) reads it as none; that function also reads the record before the seam
+    /// is asked, so a stored signal starts no child. `limit` is the reply's timeout on the monotonic
+    /// clock, at most 2,147,483,647 ms; the seam returns once a child it cut at the limit has been
+    /// stopped and reaped.
     ///
     /// # Errors
     ///
@@ -39,7 +42,9 @@ pub trait Seam {
     /// The clocks and the sleep.
     fn clocks(&mut self) -> &mut Self::Clocks;
 
-    /// Starts the lane's case as `launch` describes it.
+    /// Starts the lane's case as `launch` describes it. A phase starts it through
+    /// [`start`](super::start), which reads the signal record first, so a stored signal under an armed
+    /// record starts no case.
     ///
     /// # Errors
     ///
@@ -84,8 +89,9 @@ pub trait Case {
     fn terminate(&mut self) -> io::Result<()>;
 
     /// Sends SIGKILL to a case that has not been reaped, then, the record read first, waits for its
-    /// end with no bound and returns its exit code. A wait the record interrupts leaves the case
-    /// killed and unreaped, so a later check reads its end.
+    /// end with no bound and returns its exit code. A wait the record interrupts leaves SIGKILL sent,
+    /// where the case ran, and the case unreaped: it may still run, and a later check or wait reads
+    /// its end once it comes.
     ///
     /// # Errors
     ///

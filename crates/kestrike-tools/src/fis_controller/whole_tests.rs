@@ -1,14 +1,18 @@
 //! The steps of the whole-file write that a caller reaches through no public item: step 4's create
-//! and its failure, the close's failure, the pure path's parent and partial name, and a relative
-//! path, each with the previous version left where a step fails.
+//! and its failure, the close's failure, the rename's failure over a regular file, a cleanup whose own
+//! removal fails, the pure path's parent and partial name, the link check of a name no entry can
+//! have, and a relative path, each with the previous version left where a step fails.
 
 use std::fs;
 use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{close, create_partial, parent, partial, pure, write_file, write_file_by};
+use super::{
+    close, create_partial, is_symlink, parent, partial, pure, rename, write_file, write_file_by,
+};
 use crate::host_stop::Disk;
 use crate::paths::tests::Scratch;
 
@@ -45,7 +49,8 @@ fn a_failed_create_or_close_leaves_the_previous_version() {
     let scratch = Scratch::new("fis-whole-steps");
     let (directory, target) = place(&scratch, "create");
     let refused = |_: &Path| Err(io::Error::from_raw_os_error(libc::EACCES));
-    let error = write_file_by(&Disk, refused, close, &target, "new\n").expect_err("refused");
+    let error =
+        write_file_by(&Disk, refused, close, rename, &target, "new\n").expect_err("refused");
     let shown = format!("{}", directory.join("f.json.partial").display());
     assert_eq!(
         error.to_string(),
@@ -59,16 +64,87 @@ fn a_failed_create_or_close_leaves_the_previous_version() {
         drop(file);
         Err(io::Error::from_raw_os_error(libc::EIO))
     };
-    let error =
-        write_file_by(&Disk, create_partial, failing, &target, "new\n").expect_err("refused");
+    let error = write_file_by(&Disk, create_partial, failing, rename, &target, "new\n")
+        .expect_err("refused");
     assert_eq!(error.to_string(), "[Errno 5] Input/output error");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
     assert_eq!(names(&directory), ["f.json"], "the partial file is removed");
 
     let (directory, target) = place(&scratch, "control");
-    write_file_by(&Disk, create_partial, close, &target, "new\n").expect("written");
+    write_file_by(&Disk, create_partial, close, rename, &target, "new\n").expect("written");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
     assert_eq!(names(&directory), ["f.json"]);
+}
+
+/// A rename refused while a regular file with the previous version stands at the name returns the
+/// rename's error with the previous version at the name and the partial file removed; the staged
+/// file holds the whole new text when the rename is asked. Control: the system's rename publishes it.
+#[test]
+fn a_refused_rename_over_a_regular_file_leaves_the_previous_version() {
+    let scratch = Scratch::new("fis-whole-rename");
+    let (directory, target) = place(&scratch, "refused");
+    let refuse = |staged: &Path, named: &Path| {
+        assert_eq!(fs::read(staged).expect("the staged file reads"), b"new\n");
+        assert_eq!(fs::read(named).expect("the name reads"), b"old");
+        Err(io::Error::from_raw_os_error(libc::EACCES))
+    };
+    let error =
+        write_file_by(&Disk, create_partial, close, refuse, &target, "new\n").expect_err("refused");
+    assert_eq!(error.errno(), Some(libc::EACCES));
+    assert_eq!(fs::read(&target).expect("reads"), b"old");
+    assert_eq!(names(&directory), ["f.json"], "the partial file is removed");
+
+    let (directory, target) = place(&scratch, "control");
+    write_file_by(&Disk, create_partial, close, rename, &target, "new\n").expect("written");
+    assert_eq!(fs::read(&target).expect("reads"), b"new\n");
+    assert_eq!(names(&directory), ["f.json"]);
+}
+
+/// Where the cleanup's own removal of `<name>.partial` fails, the write returns the error of the step
+/// that failed, the close's `EIO` here, and the cleanup's `EISDIR` is passed over; the previous
+/// version stands. Control: a close that fails with the partial file in place leaves no partial.
+#[test]
+fn a_failed_cleanup_keeps_the_error_of_the_step_that_failed() {
+    let scratch = Scratch::new("fis-whole-cleanup");
+    let (directory, target) = place(&scratch, "cleanup");
+    let staged = directory.join("f.json.partial");
+    let failing = |file: fs::File| {
+        drop(file);
+        fs::remove_file(&staged).expect("the partial file is removed");
+        fs::create_dir(&staged).expect("a directory takes its name");
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let error = write_file_by(&Disk, create_partial, failing, rename, &target, "new\n")
+        .expect_err("refused");
+    assert_eq!(error.to_string(), "[Errno 5] Input/output error");
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
+    assert_eq!(names(&directory), ["f.json", "f.json.partial"]);
+    assert!(
+        staged.is_dir(),
+        "the cleanup could not remove the directory"
+    );
+
+    let (directory, target) = place(&scratch, "control");
+    let failing = |file: fs::File| {
+        drop(file);
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let error = write_file_by(&Disk, create_partial, failing, rename, &target, "new\n")
+        .expect_err("refused");
+    assert_eq!(error.to_string(), "[Errno 5] Input/output error");
+    assert_eq!(names(&directory), ["f.json"]);
+}
+
+/// A name that holds a NUL byte reads as no link, as no entry can be named by it, so the write's and
+/// the removal's link checks pass over it. Control: a link at a plain name reads as a link.
+#[test]
+fn a_name_with_a_nul_byte_is_no_link() {
+    let scratch = Scratch::new("fis-whole-nul");
+    let named = scratch.0.join("a\0b");
+    assert_eq!(is_symlink(&Disk, &named), Ok(false));
+    let link = scratch.0.join("link");
+    symlink("absent", &link).expect("the link is made");
+    assert_eq!(is_symlink(&Disk, &link), Ok(true));
 }
 
 /// Step 4 creates `<name>.partial` exclusively: an entry or a link at its name is `EEXIST` and the
@@ -171,11 +247,11 @@ fn a_relative_path_is_written_from_the_working_directory() {
 /// and `.` have no name, and a write to either is `EINVAL` with nothing written.
 #[test]
 fn a_pure_path_has_python_s_parent_and_partial_name() {
-    let pure_of = |path: &str| pure(Path::new(path));
-    assert_eq!(pure_of("./custody//x/"), Path::new("custody/x"));
-    assert_eq!(pure_of(""), Path::new("."));
-    assert_eq!(pure_of("//a"), Path::new("//a"));
-    assert_eq!(pure_of("///a"), Path::new("/a"));
+    let pure_of = |path: &str| pure(Path::new(path)).into_os_string().into_vec();
+    assert_eq!(pure_of("./custody//x/"), b"custody/x");
+    assert_eq!(pure_of(""), b".");
+    assert_eq!(pure_of("//a"), b"//a");
+    assert_eq!(pure_of("///a"), b"/a");
     for (path, above) in [
         ("a", "."),
         ("a/b", "a"),
@@ -186,11 +262,15 @@ fn a_pure_path_has_python_s_parent_and_partial_name() {
         ("a/..", "a"),
         ("//a", "//"),
     ] {
-        assert_eq!(parent(Path::new(path)), Path::new(above), "{path}");
+        assert_eq!(
+            parent(Path::new(path)).as_os_str().as_bytes(),
+            above.as_bytes(),
+            "{path}"
+        );
     }
     assert_eq!(
-        partial(Path::new("a/..")),
-        Some(PathBuf::from("a/...partial"))
+        partial(Path::new("a/..")).map(PathBuf::into_os_string),
+        Some("a/...partial".into())
     );
     assert_eq!(partial(Path::new("/")), None);
     assert_eq!(partial(Path::new(".")), None);

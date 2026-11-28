@@ -9,6 +9,7 @@
 //! part or all of the event's line. A failed write leaves the ordinal recorded. The start's mark is the one step that makes `effect_window`. The abandon mark
 //! holds the text `abandoned`.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -155,7 +156,7 @@ impl Marks {
 }
 
 /// Appends one event of `kind` with `experiment` and returns its `ordinal`, the integer the append
-/// assigns.
+/// assigns; the record is read first, so a stored signal under an armed record appends nothing.
 fn append(
     observer: &Observer,
     clocks: &mut impl Clocks,
@@ -163,6 +164,7 @@ fn append(
     kind: &str,
     experiment: &Text,
 ) -> Result<Integer, Failure> {
+    record.read()?;
     let mut fields = Object::new();
     fields.insert("experiment", Value::String(experiment.clone()));
     let appended = observer
@@ -185,9 +187,11 @@ fn append(
 /// whose `profile` and `role` are the lane's. The read decodes the whole log first, so a line that is
 /// no JSON anywhere in it fails the read; the members of each event are then compared in that order,
 /// and the search ends at the first event that matches. `after` is a frontier a caller took from the
-/// log: its own mark's ordinal or a found event's. The ordinal and the frontier compare by their
+/// log: its own mark's ordinal or a found event's. The record is read before the log, so a stored
+/// signal under an armed record raises before any read. The ordinal and the frontier compare by their
 /// exact values, a boolean counting as 0 or 1, and a NaN on either side is past nothing; two strings
-/// compare by code point.
+/// compare by code point. Any other pair is refused as unordered, two arrays among them, which
+/// Python would order as lists.
 ///
 /// # Errors
 ///
@@ -204,6 +208,7 @@ pub fn event(
     role: &Text,
 ) -> Result<Option<Object>, Failure> {
     let refused = |error: EventError| Failure::Unreadable(Text::from(error.to_string()));
+    record.read()?;
     let events = observer
         .events(clocks, record)
         .map_err(|error| observer_failure(error, observer))?;
@@ -228,16 +233,16 @@ pub fn event(
     Ok(None)
 }
 
-/// A number of the log: an integer, a boolean as 0 or 1, or a float.
-enum Number {
-    Whole(Integer),
+/// A number of the log: an integer, borrowed, a boolean as 0 or 1, or a float.
+enum Number<'a> {
+    Whole(Cow<'a, Integer>),
     Float(f64),
 }
 
-fn number(value: &Value) -> Option<Number> {
+fn number(value: &Value) -> Option<Number<'_>> {
     match value {
-        Value::Integer(whole) => Some(Number::Whole(whole.clone())),
-        Value::Bool(flag) => Some(Number::Whole(Integer::from(u64::from(*flag)))),
+        Value::Integer(whole) => Some(Number::Whole(Cow::Borrowed(whole))),
+        Value::Bool(flag) => Some(Number::Whole(Cow::Owned(Integer::from(u64::from(*flag))))),
         Value::Float(float) => Some(Number::Float(*float)),
         _ => None,
     }

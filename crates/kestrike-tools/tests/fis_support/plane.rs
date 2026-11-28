@@ -14,7 +14,7 @@ use kestrike_tools::json::Value;
 use super::calls::{Calls, Reply};
 use super::case::Case;
 use super::clock::Clock;
-use super::starts::Starts;
+use super::starts::{Started, Starts};
 
 #[derive(Default)]
 pub(crate) struct Plane {
@@ -33,9 +33,9 @@ impl Plane {
         }
     }
 
-    /// Adds a case the next start hands out.
-    pub(crate) fn hold(&mut self, case: Case) {
-        self.starts.hold(&self.clock, case);
+    /// Adds a case the next start of `expected` hands out.
+    pub(crate) fn hold(&mut self, case: Case, expected: Started) {
+        self.starts.hold(&self.clock, case, expected);
     }
 }
 

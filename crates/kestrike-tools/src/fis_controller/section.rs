@@ -10,9 +10,11 @@
 
 use std::fmt;
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 use super::failure::Failure;
+use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::{Text, newlines};
@@ -248,13 +250,13 @@ impl Section {
 }
 
 /// The text at `path` stripped of Python's whitespace, read as UTF-8 with `\r\n` and `\r` read as
-/// `\n`, or none when the read fails.
+/// `\n`, or none when the open, the read or the close fails.
 ///
 /// # Errors
 ///
 /// [`Failure::Unreadable`] for bytes that are no UTF-8.
 pub fn kernel_timeout(path: &Path) -> Result<Option<Text>, Failure> {
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(bytes) = read_closed(path) else {
         return Ok(None);
     };
     let text = String::from_utf8(bytes).map_err(|_| {
@@ -273,4 +275,15 @@ fn owned(key: &str) -> Result<(), Owned> {
 
 fn text(value: &str) -> Value {
     Value::String(Text::from(value))
+}
+
+/// The whole file at `path`, its close checked.
+fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let closed = close(file);
+    read?;
+    closed?;
+    Ok(bytes)
 }

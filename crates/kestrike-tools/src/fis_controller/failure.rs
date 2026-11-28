@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::hardware_host::{Observer, ObserverError};
 use crate::host_stop::Interrupted;
 use crate::plants::files::strerror;
+use crate::python::repr_float;
 use crate::text::Text;
 
 /// A failed system call, held as its error number and the text Python's `str` gives an `OSError`:
@@ -39,12 +40,18 @@ impl SystemError {
         Self { errno, text }
     }
 
-    pub fn errno(&self) -> Option<i32> {
-        self.errno
+    /// An error of the number `errno` whose text is `words`, code points and all.
+    fn of_text(errno: i32, words: &Text) -> Self {
+        let mut text = Text::from(format!("[Errno {errno}] "));
+        text.push_text(words);
+        Self {
+            errno: Some(errno),
+            text,
+        }
     }
 
-    pub fn text(&self) -> &Text {
-        &self.text
+    pub fn errno(&self) -> Option<i32> {
+        self.errno
     }
 }
 
@@ -61,7 +68,9 @@ impl std::error::Error for SystemError {}
 pub enum Failure {
     /// A system call failed.
     System(SystemError),
-    /// The lane's rules refuse what the step met; the text says what.
+    /// A rule refuses what the step met: the lane's rules, the seconds
+    /// [`Deadlines::new`](super::Deadlines::new) takes, or a sleep or a call past the range of the
+    /// clock's sleep or of the call's timeout; the text says which.
     Refused(Text),
     /// A reply, a file or a record the step reads has no shape the step takes; the text says which.
     Unreadable(Text),
@@ -106,8 +115,14 @@ pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
             Failure::System(SystemError::of(&cause, &[path]))
         }
         (ObserverError::Interrupted(signal), _) => Failure::Interrupted(signal),
-        (error @ ObserverError::Held { errno, .. }, _) => {
-            Failure::System(SystemError::worded(Some(errno), &error.to_string(), &[]))
+        (ObserverError::Held { log, errno, limit }, _) => {
+            let mut words = Text::from("the observer log ");
+            words.push_text(&log);
+            words.push_str(&format!(
+                " stayed locked for {} s",
+                repr_float(limit.as_secs_f64())
+            ));
+            Failure::System(SystemError::of_text(errno, &words))
         }
         (
             ObserverError::Directory(cause)
@@ -119,13 +134,29 @@ pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
             | ObserverError::Write(cause),
             _,
         ) => Failure::System(SystemError::of(&cause, &[])),
-        (
-            error @ (ObserverError::Undecodable { .. }
-            | ObserverError::Malformed { .. }
-            | ObserverError::Line { .. }
-            | ObserverError::Depth { .. }
-            | ObserverError::Event(_)),
-            _,
-        ) => Failure::Unreadable(Text::from(error.to_string())),
+        (ObserverError::Undecodable { log }, _) => {
+            Failure::Unreadable(logged("the observer log ", &log, " is no UTF-8"))
+        }
+        (ObserverError::Malformed { log, error }, _) => Failure::Unreadable(logged(
+            "the observer log ",
+            &log,
+            &format!(" is malformed: {error}"),
+        )),
+        (ObserverError::Line { log, error }, _) => Failure::Unreadable(logged(
+            "a line of the observer log ",
+            &log,
+            &format!(" is no JSON: {error}"),
+        )),
+        (error @ (ObserverError::Depth { .. } | ObserverError::Event(_)), _) => {
+            Failure::Unreadable(Text::from(error.to_string()))
+        }
     }
+}
+
+/// `before`, the log's name with its code points, then `after`.
+fn logged(before: &str, log: &Text, after: &str) -> Text {
+    let mut text = Text::from(before);
+    text.push_text(log);
+    text.push_str(after);
+    text
 }
