@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -495,7 +496,13 @@ fn a_module_declaration_inside_a_macro_is_refused() {
     ];
     for (label, file, appended, offset) in rows {
         let source = format!("{file}{appended}");
-        let declared = loads(STORAGE, "crates/kestrike/src/storage", &source, false);
+        let declared = loads(
+            &top(),
+            STORAGE,
+            "crates/kestrike/src/storage",
+            &source,
+            false,
+        );
         let line = file.matches('\n').count() + offset;
         let expected = format!("{STORAGE}:{line}: {MACRO_TOKENS}");
         assert_eq!(messages(&declared.refusals), [expected.as_str()], "{label}");
@@ -504,7 +511,14 @@ fn a_module_declaration_inside_a_macro_is_refused() {
         "{base}macro_rules! plain {{\n    () => {{\n        fn helper() {{}}\n    }};\n}}\nplain!();\n"
     );
     assert_eq!(
-        loads(STORAGE, "crates/kestrike/src/storage", &plain, false).refusals,
+        loads(
+            &top(),
+            STORAGE,
+            "crates/kestrike/src/storage",
+            &plain,
+            false
+        )
+        .refusals,
         []
     );
 }
@@ -513,9 +527,9 @@ fn a_module_declaration_inside_a_macro_is_refused() {
 /// and the path attributes it adds.
 fn added(file: &str, appended: &str) -> Added {
     let child = "crates/kestrike/src/storage";
-    let base = loads(STORAGE, child, file, false);
+    let base = loads(&top(), STORAGE, child, file, false);
     let source = format!("{file}{appended}");
-    let declared = loads(STORAGE, child, &source, false);
+    let declared = loads(&top(), STORAGE, child, &source, false);
     let bare = declared.bare.difference(&base.bare).cloned().collect();
     let attributed = declared
         .attributed
@@ -658,8 +672,8 @@ fn a_module_declared_by_a_raw_identifier_loads_its_file() {
     let raw = planted(STORAGE, "\nmod fill;\n", "\nmod r#fill;\n");
     let child = "crates/kestrike/src/storage";
     assert_eq!(
-        loads(STORAGE, child, &raw, false),
-        loads(STORAGE, child, &base, false)
+        loads(&top(), STORAGE, child, &raw, false),
+        loads(&top(), STORAGE, child, &base, false)
     );
 }
 
@@ -1280,11 +1294,11 @@ fn a_path_attribute_the_scope_rule_cannot_read_is_refused() {
         ),
     ];
     for (label, source, expected) in rows {
-        let declared = loads("d/m.rs", "d/m", source, false);
+        let declared = loads(&top(), "d/m.rs", "d/m", source, false);
         assert_eq!(messages(&declared.refusals), [expected], "{label}");
     }
     let near = "ignore! { let r#mod = 1; }\n";
-    assert_eq!(loads("d/m.rs", "d/m", near, false).refusals, []);
+    assert_eq!(loads(&top(), "d/m.rs", "d/m", near, false).refusals, []);
 }
 
 /// A name that a word character extends is no path attribute: `#[pathx` and a `cfg_attr` whose `path`
@@ -1711,7 +1725,7 @@ fn a_word_character_beside_a_keyword_makes_no_name() {
         ),
     ];
     for (source, expected) in rows {
-        let declared = loads("d/m.rs", "d/m", source, false);
+        let declared = loads(&top(), "d/m.rs", "d/m", source, false);
         assert_eq!(
             (
                 declared.bare.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -1989,6 +2003,7 @@ fn the_message_literals_keep_their_reading() {
 #[test]
 fn a_macro_inside_an_inline_module_keeps_the_module_open() {
     let declared = loads(
+        &top(),
         "d/m.rs",
         "d/m",
         "mod helpers { fn f() { assert!(true); } }\nmod x;\n",
@@ -2085,6 +2100,7 @@ fn a_source_named_dot_rs_is_a_kernel_text_with_unread_includes() {
 #[test]
 fn a_keyword_among_macro_tokens_needs_its_word_edges() {
     let edged = loads(
+        &top(),
         "crates/kestrike/src/mod.rs",
         "crates/kestrike/src",
         "m!{ xmod modx \u{e9}mod mod\u{e9} }\n",
@@ -2099,6 +2115,7 @@ fn a_keyword_among_macro_tokens_needs_its_word_edges() {
         (0, 0, 0)
     );
     let nested = loads(
+        &top(),
         "crates/kestrike/src/mod.rs",
         "crates/kestrike/src",
         "\nouter! {\n inner! { mod x; }\n}\n",
@@ -2349,7 +2366,8 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
     let link = "crates/kestrike/src/m.rs";
     let inside = "crates/kestrike/src/inside/m.rs";
     // (label, the root module's text, the link's target, the refusal, the control's module text, the
-    // control's link target, the control's model source)
+    // control's link target, the control's model source by the name the compiler records and by the
+    // path the reader is asked for)
     type Row<'r> = (
         &'r str,
         String,
@@ -2357,7 +2375,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
         String,
         &'r str,
         Option<&'r Path>,
-        &'r str,
+        (&'r str, &'r str),
     );
     let inside_file = crate_dir.join("inside/m.rs");
     let rows: [Row<'_>; 4] = [
@@ -2370,7 +2388,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
             ),
             "#[path = \"inside/m.rs\"]\nmod m;\n",
             None,
-            inside,
+            (inside, inside),
         ),
         (
             "a target that climbs out",
@@ -2382,7 +2400,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
             ),
             "\n#[path = \"../src/inside/m.rs\"]\nmod m;\n",
             None,
-            inside,
+            ("crates/kestrike/src/../src/inside/m.rs", inside),
         ),
         (
             "a linked crate source",
@@ -2391,7 +2409,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
             format!("{link} leaves the checkout through a link"),
             "mod m;\n",
             Some(&inside_file),
-            link,
+            (link, link),
         ),
         (
             "a path attribute that names a link",
@@ -2403,10 +2421,10 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
             ),
             "#[path = \"m.rs\"]\nmod m;\n",
             Some(&inside_file),
-            link,
+            (link, link),
         ),
     ];
-    for (label, text, target, refusal, control, control_target, source) in rows {
+    for (label, text, target, refusal, control, control_target, (name, asked_for)) in rows {
         let arrange = |text: &str, target: Option<&Path>| {
             fs::write(crate_dir.join("mod.rs"), text).expect("the module is written");
             let _ = fs::remove_file(crate_dir.join("m.rs"));
@@ -2424,10 +2442,13 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
         asked.borrow_mut().clear();
         assert_eq!(
             super::module_file("m::t", &root, &read).expect(label),
-            Some((source.to_owned(), "// inside\n".to_owned())),
+            Some((name.to_owned(), "// inside\n".to_owned())),
             "{label}"
         );
-        assert!(asked.borrow().iter().any(|path| path == source), "{label}");
+        assert!(
+            asked.borrow().iter().any(|path| path == asked_for),
+            "{label}"
+        );
     }
     let _ = fs::remove_file(crate_dir.join("m.rs"));
 
@@ -2455,13 +2476,57 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
     assert_eq!(*asked.borrow(), [module], "the lookalike is not read");
     fs::remove_file(crate_dir.join("hop")).expect("the link is removed");
     symlink("inside/deep", crate_dir.join("hop")).expect("the link is made");
+    let hopped = "crates/kestrike/src/hop/../m.rs";
+    asked.borrow_mut().clear();
     assert_eq!(
         super::module_file("m::t", &root, &read).expect("the hop stays inside"),
-        Some((inside.to_owned(), "// inside\n".to_owned())),
+        Some((hopped.to_owned(), "// inside\n".to_owned())),
         "the file beside the link's target, not the lookalike"
     );
+    assert_eq!(*asked.borrow(), [module, inside, inside]);
+    fs::remove_file(crate_dir.join("hop")).expect("the link is removed");
+
+    // The same attribute with `hop` a link to a directory whose name is no UTF-8: the compiler opens
+    // the file beside that directory, which no repository path names, so the attribute is refused and
+    // the lookalike is not read in its place. The control is the link to `inside/deep` above.
+    let unnamed = crate_dir.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    fs::create_dir_all(unnamed.join("deep")).expect("the directory is made");
+    fs::write(unnamed.join("m.rs"), "// the file the compiler opens\n").expect("written");
+    symlink(unnamed.join("deep"), crate_dir.join("hop")).expect("the link is made");
+    asked.borrow_mut().clear();
+    let outside = super::module_file("m::t", &root, &read).expect_err("the place has no name");
+    assert_eq!(
+        outside.to_string(),
+        format!(
+            "{module}:1: the target {link} of the path attribute 'hop/../m.rs' cannot be followed \
+             to a place under the checkout"
+        )
+    );
+    assert_eq!(*asked.borrow(), [module], "the lookalike is not read");
     fs::remove_file(crate_dir.join("hop")).expect("the link is removed");
     fs::remove_file(crate_dir.join("m.rs")).expect("the lookalike is removed");
+
+    // A target whose text climbs out of the checkout is decided by its walk: through `hop`, a link to
+    // a directory one level down, the walk leaves the checkout and the attribute is refused by its
+    // `..` components. Through a link five levels down the same text stays in the crate, which the
+    // case of the files the compiler opens holds.
+    fs::write(
+        crate_dir.join("mod.rs"),
+        "#[path = \"hop/../../../../../model.rs\"]\nmod m;\n",
+    )
+    .expect("the module is written");
+    symlink("inside", crate_dir.join("hop")).expect("the link is made");
+    asked.borrow_mut().clear();
+    let outside = super::module_file("m::t", &root, &read).expect_err("the walk leaves");
+    assert_eq!(
+        outside.to_string(),
+        format!(
+            "{module}:1: the target ../model.rs of the path attribute \
+             'hop/../../../../../model.rs' holds a .. component"
+        )
+    );
+    assert_eq!(*asked.borrow(), [module]);
+    fs::remove_file(crate_dir.join("hop")).expect("the link is removed");
 
     // Two attributes of one file that collapse to one target: the refusal names the attribute of the
     // module the test's path names, by its own line and spelling.
@@ -3231,4 +3296,292 @@ fn a_declaration_of_another_shape_reads_no_references() {
     )
     .expect("empty string controls read");
     assert_eq!(found.positive("loom").map(|set| set.len()), Some(1));
+}
+
+/// A scratch checkout with the crate's source directory made, and that directory.
+fn scratch_crate(label: &str) -> (Scratch, PathBuf, PathBuf) {
+    let scratch = Scratch::new(label);
+    let root = scratch.0.join("top");
+    let crate_dir = root.join(super::CRATE);
+    fs::create_dir_all(&crate_dir).expect("the crate is made");
+    (scratch, root, crate_dir)
+}
+
+/// Writes each `(path, text)` under `directory`, with the directories above it.
+fn written(directory: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let file = directory.join(path);
+        fs::create_dir_all(file.parent().expect("a file has a parent")).expect("made");
+        fs::write(file, text).expect("the file is written");
+    }
+}
+
+/// Two path attributes of one module whose targets collapse to one text are each held to the checkout
+/// by their own spelling, and name a model source only where both reach one place. With `hop` a link
+/// out of the checkout the second spelling is refused by its own line; with `hop` a link to another
+/// directory of the crate the two reach two files and the module has no model source. In both the
+/// reader is asked for the root module alone. In the control `hop` is a directory of the crate, both
+/// spellings reach `m.rs`, and the reader is asked for it.
+#[test]
+fn every_spelling_of_a_path_attribute_is_held_to_the_checkout() {
+    let (scratch, root, crate_dir) = scratch_crate("sources-spellings");
+    written(
+        &crate_dir,
+        &[
+            ("m.rs", "// the model\n"),
+            ("inside/m.rs", "// another place\n"),
+            ("inside/deep/x", ""),
+            (
+                "mod.rs",
+                "#[cfg(a)]\n#[path = \"m.rs\"]\nmod m;\n#[cfg(not(a))]\n#[path = \"hop/../m.rs\"]\nmod m;\n",
+            ),
+        ],
+    );
+    written(&scratch.0, &[("outside/m.rs", "// outside\n")]);
+    let module = "crates/kestrike/src/mod.rs";
+    let model = "crates/kestrike/src/m.rs";
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read = spying(&root, &asked);
+    let hop = crate_dir.join("hop");
+
+    symlink(scratch.0.join("outside"), &hop).expect("the link is made");
+    let outside = super::module_file("m::t", &root, &read).expect_err("the second spelling leaves");
+    assert_eq!(
+        outside.to_string(),
+        format!(
+            "{module}:5: the target {model} of the path attribute 'hop/../m.rs' leaves the checkout \
+             through a link"
+        )
+    );
+    assert_eq!(*asked.borrow(), [module], "nothing outside is read");
+
+    fs::remove_file(&hop).expect("the link is removed");
+    symlink("inside/deep", &hop).expect("the link is made");
+    asked.borrow_mut().clear();
+    assert_eq!(
+        super::module_file("m::t", &root, &read).expect("both spellings stand inside"),
+        None,
+        "two spellings that reach two files name no model source"
+    );
+    assert_eq!(*asked.borrow(), [module]);
+
+    fs::remove_file(&hop).expect("the link is removed");
+    fs::create_dir(&hop).expect("the directory is made");
+    asked.borrow_mut().clear();
+    assert_eq!(
+        super::module_file("m::t", &root, &read).expect("both spellings reach one file"),
+        Some((model.to_owned(), "// the model\n".to_owned()))
+    );
+    assert!(asked.borrow().iter().any(|path| path == model));
+}
+
+/// A path attribute loads the file the compiler opens, under the name the compiler records for it, and
+/// the module's children load beside that name: the attribute's path is followed from its module
+/// file's directory with each link before the `..` after it, a link at the file's own name is followed
+/// by the read alone, and the name keeps each `..` as written. Each row is a crate that the compiler
+/// was run on, with a file it must not load beside each one it loads: the file of the collapsed name,
+/// the child beside the collapsed name, and the child beside a link's target.
+#[test]
+fn a_path_attribute_loads_the_file_and_the_children_the_compiler_opens() {
+    // (label, the files, the links as (name, target), the tests as (test, name, text))
+    type Row<'r> = (
+        &'r str,
+        &'r [(&'r str, &'r str)],
+        &'r [(&'r str, &'r str)],
+        &'r [(&'r str, &'r str, &'r str)],
+    );
+    let rows: [Row<'_>; 5] = [
+        (
+            "a directory link before a parent step",
+            &[
+                ("mod.rs", "#[path = \"hop/../m.rs\"]\nmod m;\n"),
+                ("inside/m.rs", "mod child;\n// inside/m.rs\n"),
+                ("inside/child.rs", "// inside/child.rs\n"),
+                ("m.rs", "mod child;\n// the collapsed name\n"),
+                ("child.rs", "// beside the collapsed name\n"),
+                ("inside/deep/child.rs", "// inside the link's target\n"),
+            ],
+            &[("hop", "inside/deep")],
+            &[
+                ("m::t", "hop/../m.rs", "mod child;\n// inside/m.rs\n"),
+                ("m::child::t", "hop/../child.rs", "// inside/child.rs\n"),
+            ],
+        ),
+        (
+            "a file that is a link",
+            &[
+                ("mod.rs", "#[path = \"m.rs\"]\nmod m;\n"),
+                (
+                    "implementation/m.rs",
+                    "mod child;\n// implementation/m.rs\n",
+                ),
+                ("child.rs", "// beside the link\n"),
+                ("implementation/child.rs", "// beside the link's target\n"),
+            ],
+            &[("m.rs", "implementation/m.rs")],
+            &[
+                ("m::t", "m.rs", "mod child;\n// implementation/m.rs\n"),
+                ("m::child::t", "child.rs", "// beside the link\n"),
+            ],
+        ),
+        (
+            "a directory link before a parent step and a file that is a link",
+            &[
+                ("mod.rs", "#[path = \"hop/../m.rs\"]\nmod m;\n"),
+                ("inside/deep/x", ""),
+                (
+                    "inside/implementation/m.rs",
+                    "mod child;\n// the link's target\n",
+                ),
+                ("inside/child.rs", "// beside the link\n"),
+                (
+                    "inside/implementation/child.rs",
+                    "// beside the link's target\n",
+                ),
+                ("child.rs", "// beside the collapsed name\n"),
+            ],
+            &[
+                ("hop", "inside/deep"),
+                ("inside/m.rs", "implementation/m.rs"),
+            ],
+            &[
+                ("m::t", "hop/../m.rs", "mod child;\n// the link's target\n"),
+                ("m::child::t", "hop/../child.rs", "// beside the link\n"),
+            ],
+        ),
+        (
+            "a target whose text climbs out of the checkout and whose walk stays in the crate",
+            &[
+                (
+                    "mod.rs",
+                    "#[path = \"hop/../../../../../model.rs\"]\nmod m;\n",
+                ),
+                ("a/b/c/d/e/x", ""),
+                ("model.rs", "// the model\n"),
+            ],
+            &[("hop", "a/b/c/d/e")],
+            &[("m::t", "hop/../../../../../model.rs", "// the model\n")],
+        ),
+        (
+            "a directory before a parent step",
+            &[
+                ("mod.rs", "#[path = \"sub/../m.rs\"]\nmod m;\n"),
+                ("sub/x", ""),
+                ("m.rs", "// the model\n"),
+            ],
+            &[],
+            &[("m::t", "sub/../m.rs", "// the model\n")],
+        ),
+    ];
+    for (label, files, links, tests) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-compiler");
+        written(&crate_dir, files);
+        for (name, target) in links {
+            symlink(target, crate_dir.join(name)).expect("the link is made");
+        }
+        let read = |path: &str| read_source(&root, path);
+        for (test, name, text) in tests {
+            assert_eq!(
+                super::module_file(test, &root, &read).expect(label),
+                Some((format!("{}/{name}", super::CRATE), (*text).to_owned())),
+                "{label}: {test}"
+            );
+        }
+    }
+}
+
+/// A path attribute with a directory link before a parent step declares, for the classification, the
+/// file the compiler opens: that file stands as production, and the file of the collapsed name, which
+/// the crate does not build, is declared by no module file. In the control `hop` is a directory of the
+/// crate, so the collapsed name is the file the compiler opens, and the two standings change places.
+#[test]
+fn a_path_attribute_through_a_directory_link_declares_the_file_the_compiler_opens() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-declared-place");
+    written(
+        &crate_dir,
+        &[
+            ("mod.rs", "#[path = \"hop/../held.rs\"]\nmod held;\n"),
+            ("inside/deep/x", ""),
+            ("inside/held.rs", ""),
+            ("held.rs", ""),
+        ],
+    );
+    let classify = |included: &str| {
+        let kernel = format!("#[path = \"../../{included}\"]\nmod held;\n");
+        written(&root, &[("package/src/k.rs", kernel.as_str())]);
+        let read = |path: &str| read_source(&root, path);
+        let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .expect("the classification completes");
+        let refusals: Vec<String> = messages(scope.refusals())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (scope.included().to_vec(), refusals)
+    };
+    let opened = "crates/kestrike/src/inside/held.rs";
+    let collapsed = "crates/kestrike/src/held.rs";
+    let undeclared = |file: &str, (included, refusals): (Vec<String>, Vec<String>)| {
+        let head = format!("the kernel package includes {file} and no module file declares it");
+        assert_eq!(included, Vec::<String>::new(), "{file}");
+        assert!(
+            matches!(refusals.as_slice(), [refusal] if refusal.starts_with(&head)),
+            "{file}: {refusals:?}"
+        );
+    };
+    let hop = crate_dir.join("hop");
+    symlink("inside/deep", &hop).expect("the link is made");
+    assert_eq!(classify(opened), (vec![opened.to_owned()], vec![]));
+    undeclared(collapsed, classify(collapsed));
+    fs::remove_file(&hop).expect("the link is removed");
+    fs::create_dir(&hop).expect("the directory is made");
+    assert_eq!(classify(collapsed), (vec![collapsed.to_owned()], vec![]));
+    undeclared(opened, classify(opened));
+}
+
+/// The site of a loom failure carries the name the compiler records for its model source, which a
+/// panic prints: for a path attribute, its module file's directory joined with the target as written,
+/// each `..` kept. A panic that reports that name at the site's line is a kill, and one that reports
+/// the file's place by its links is none. The file of the collapsed name holds the assertion one line
+/// lower, so the site's line shows which file was read.
+#[test]
+fn a_loom_site_carries_the_name_a_panic_reports_for_a_path_attribute() {
+    use crate::orderings::verdicts::{Verdict, loom_result};
+    let (_scratch, root, crate_dir) = scratch_crate("sources-panic-name");
+    let failure = "the slot is held";
+    written(
+        &crate_dir,
+        &[
+            ("mod.rs", "#[path = \"hop/../m.rs\"]\nmod m;\n"),
+            ("inside/deep/x", ""),
+            (
+                "inside/m.rs",
+                "fn t() {\n    assert!(held, \"the slot is held\");\n}\n",
+            ),
+            (
+                "m.rs",
+                "fn t() {\n\n    assert!(held, \"the slot is held\");\n}\n",
+            ),
+        ],
+    );
+    symlink("inside/deep", crate_dir.join("hop")).expect("the link is made");
+    let read = |path: &str| read_source(&root, path);
+    let recorded = "crates/kestrike/src/hop/../m.rs";
+    let site = super::loom_site("m::t", failure, &root, &read).expect("the model stands inside");
+    assert_eq!(site, Some((recorded.to_owned(), 2)));
+    let judged = |file: &str| {
+        let output = format!(
+            "   Compiling kestrike v0.1.0\nrunning 1 test\ntest m::t ... FAILED\nthread 'm::t' (7) \
+             panicked at {file}:2:5:\n{failure}\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; \
+             0 measured; 0 filtered out\n"
+        );
+        let site = site.as_ref().map(|(name, line)| (name.as_str(), *line));
+        loom_result(&output, Some(101), failure, true, site)
+            .expect("the run is read")
+            .0
+    };
+    assert_eq!(judged(recorded), Verdict::Killed);
+    assert_eq!(
+        judged("crates/kestrike/src/inside/m.rs"),
+        Verdict::NoVerdict
+    );
 }

@@ -86,13 +86,23 @@ enum Leaves {
 }
 
 /// The refusal of a path that names no file under its root: what names the path, and the reason.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outside {
     named: String,
     leaves: Leaves,
 }
 
 impl Outside {
+    /// The refusal of the path `named` whose place under its root has no form as text, so no
+    /// repository path names where it leads.
+    #[must_use]
+    pub fn unnamed(named: String) -> Self {
+        Self {
+            named,
+            leaves: Leaves::Unknown,
+        }
+    }
+
     /// The refusal with `named` in place of the path's own text, for a caller that names the place a
     /// tracked file wrote the path.
     #[must_use]

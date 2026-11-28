@@ -21,8 +21,10 @@
 //! nothing and is refused.
 //!
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
-//! `.` components and keeps `..`, and a root of exactly two slashes stays; a path attribute's target is
-//! also normalized lexically, each `..` dropping the component before it. Paths sort component by
+//! `.` components and keeps `..`, and a root of exactly two slashes stays. A path attribute's target
+//! names its file by the place its walk reaches, each link followed before the `..` after it, as the
+//! compiler opens it, and a model source is named by the path the compiler records, the target joined
+//! to its module file's directory with each `..` kept. Paths sort component by
 //! component, and the include defects by their file's path as text. A refusal is the catalog check's
 //! `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
 //! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share, and
@@ -96,15 +98,35 @@ fn text_or_none(root: &Path, path: &str, read: Reader<'_>) -> Result<Option<Stri
     }
 }
 
-/// A path attribute as its module file wrote it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Attribute {
-    /// The line of the attribute in its module file.
-    line: usize,
-    /// The attribute's target as written.
-    written: String,
-    /// The target joined to the directory it loads from, with each `..` kept.
-    joined: String,
+/// The repository path of the place that `path` reaches under the checkout `root`, where `path` is a
+/// module file's path as the compiler records it, each `..` kept.
+///
+/// The path checked is `path` as the operating system opens it, each link followed before the `..`
+/// after it and a link at the file's own name last: it stands under `root`, and so does the directory
+/// it is opened in. The path returned is that directory, by the place its links lead to, joined with
+/// the file's name as written, so that a module's children load beside the name the compiler opened
+/// and a link at that name is the read's to follow. The path read is the one returned, which reaches
+/// the file the check admitted.
+///
+/// # Errors
+///
+/// The refusal, which names `path` or its lexical normal form, of a path that is absolute; of one
+/// whose walk leaves `root`, by its `..` components where its normal form climbs out too and else by
+/// its links; of one whose walk cannot be followed; and of one whose directory has no form as text.
+fn placed(root: &Path, path: &str) -> Result<String, Outside> {
+    if path.starts_with('/') {
+        plain(Path::new(path))?;
+    }
+    within(root, &root.join(path))
+        .map_err(|walked| plain(Path::new(&normpath(path))).err().unwrap_or(walked))?;
+    // A path that ends in `..` names a directory, which is walked whole and read as no file.
+    let file = Some(name(path)).filter(|&file| file != "..");
+    let directory = file.map_or_else(|| path.to_owned(), |_| parent(path));
+    let home = reached(root, &root.join(directory))?;
+    let home = home
+        .to_str()
+        .ok_or_else(|| Outside::unnamed(path.to_owned()))?;
+    Ok(joined(home, file.unwrap_or("")))
 }
 
 /// One refusal of the catalog's check, a `scope file` refusal with its sentence.
@@ -291,13 +313,19 @@ pub(super) fn mod_keywords(text: &str) -> impl Iterator<Item = usize> {
         })
 }
 
+/// One path attribute: the path the compiler records for its target, and the place of that path or
+/// its refusal.
+type Spelling = (String, Result<String, Outside>);
+
 /// What the module declarations of one module file load.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Loads {
     bare: BTreeSet<String>,
+    /// Each file a path attribute loads, by the place [`placed`] gives its target, with the names it
+    /// is declared under.
     attributed: BTreeMap<String, BTreeSet<String>>,
-    /// The first path attribute that loads each file of `attributed` under each name.
-    written: BTreeMap<(String, String), Attribute>,
+    /// Under each declared name, each path attribute in the module file's order.
+    written: BTreeMap<String, Vec<Spelling>>,
     refusals: Vec<Refusal>,
 }
 
@@ -320,10 +348,15 @@ impl Loads {
 /// `::`; `refusals` holds a declaration among a macro's tokens, a path attribute that holds an escape,
 /// and a path attribute the reading cannot pair with a declaration.
 ///
+/// A path attribute's file is the place its target reaches under the checkout `root`, as [`placed`]
+/// follows it from the directory the attribute loads from. An attribute whose target [`placed`]
+/// refuses loads no file of `attributed`, and `written` keeps its refusal, named by the module file,
+/// the attribute's line, the target's lexical normal form and its text as written.
+///
 /// Among a macro's tokens a path attribute or a `mod` keyword is refused and loads nothing: a
 /// definition's body declares only where it is invoked, and an invocation may drop its tokens or turn
 /// them into a declaration. A macro found among the tokens of an earlier one has no tokens of its own.
-fn loads(module: &str, child: &str, source: &str, live: bool) -> Loads {
+fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
     let (text, scanned) = if live {
         blanked(source)
     } else {
@@ -385,20 +418,24 @@ fn loads(module: &str, child: &str, source: &str, live: bool) -> Loads {
         } else {
             joined(child, &inside.join("/"))
         };
-        let attribute = Attribute {
-            line: line_of(text, start),
-            written: target.to_owned(),
-            joined: joined(&base, target),
-        };
-        let target = normpath(&attribute.joined);
+        let recorded = joined(&base, target);
+        let place = placed(root, &recorded).map_err(|outside| {
+            outside.named(format!(
+                "{module}:{}: the target {} of the path attribute {}",
+                line_of(text, start),
+                normpath(&recorded),
+                Text::from(target).repr()
+            ))
+        });
         let mut names = inside.clone();
         names.push(declared.name("name").expect("DECLARED has name").as_str());
         let name = names.join("::");
-        found
-            .written
-            .entry((target.clone(), name.clone()))
-            .or_insert(attribute);
-        found.attributed.entry(target).or_default().insert(name);
+        if let Ok(place) = &place {
+            let declared = found.attributed.entry(place.clone()).or_default();
+            declared.insert(name.clone());
+        }
+        let spellings = found.written.entry(name).or_default();
+        spellings.push((recorded, place));
     }
     if path_attributes(&view).len() != marked.len() {
         found.refusals.push(Refusal::scope(format!(
@@ -418,111 +455,80 @@ fn loads(module: &str, child: &str, source: &str, live: bool) -> Loads {
     found
 }
 
-/// (the repository path, the text) of the model source of loom test `test`, read down from the crate's
+/// (the name, the text) of the model source of loom test `test`, read down from the crate's
 /// `mod.rs` through `read`: each module the path names is loaded by a declaration the reading of module declarations finds in its
 /// parent with comments and literals passed over, and the last file reached declares the remaining
 /// module inline. `None` when a declaration or the file it loads is missing, or when a parent declares
-/// one module more than once, inline or by two files, which only a `cfg` this lookup does not evaluate
-/// tells apart. A read error counts as a missing file, so `name/mod.rs` stands for a `name.rs` that
-/// cannot be read.
+/// one module more than once, inline, by two files or by path attributes that reach two places, which
+/// only a `cfg` this lookup does not evaluate tells apart. A read error counts as a missing file, so
+/// `name/mod.rs` stands for a `name.rs` that cannot be read.
 ///
-/// Each file is read where it stands under the checkout `root`, as [`confined_text`] decides it. A
-/// path attribute's target is followed as the compiler opens it, each link before the `..` after it:
-/// the file read, and the path returned, is the one that walk reaches.
+/// The name is the path the compiler records for the file, which a panic in it reports: a module
+/// file's directory joined with a path attribute's target as written or with a bare declaration's file
+/// name, each `..` kept. Where several path attributes of one module reach one place, the first names
+/// it. Each file is read at the place [`placed`] gives its name under the checkout `root`, and a
+/// module's children load from the directory of its name.
 ///
 /// # Errors
 ///
-/// A module file outside the checkout, which is not read: the refusal names the path attribute that
-/// loads the file, by its module file, its line and its text, or else the file's own path.
+/// A module file outside the checkout, which is not read: the refusal of [`placed`] for the file's
+/// name, and for each path attribute that declares a module of the test's path the refusal `loads`
+/// names by the attribute, whichever of them the compiler's `cfg` selects.
 pub fn module_file(
     test: &str,
     root: &Path,
     read: Reader<'_>,
 ) -> Result<Option<(String, String)>, Outside> {
+    let text_at = |path: &str| text_or_none(root, &placed(root, path)?, read);
     let mut names: Vec<&str> = test.split("::").collect();
     names.pop();
     let mut names = names.as_slice();
     let mut home = CRATE.to_owned();
     let mut path = joined(&home, "mod.rs");
-    let mut text = text_or_none(root, &path, read)?;
+    let mut text = text_at(&path)?;
     while let (Some(current), Some((&first, rest))) = (&text, names.split_first()) {
         let scanned = code(current);
-        let declared = loads(&path, &home, current, false);
-        let paths: Vec<&str> = declared
-            .attributed
-            .iter()
-            .filter(|(_, names)| names.contains(first))
-            .map(|(target, _)| target.as_str())
-            .collect();
+        let declared = loads(root, &path, &home, current, false);
+        let mut places = BTreeSet::new();
+        let spellings = declared.written.get(first).map_or(&[][..], Vec::as_slice);
+        for (_, place) in spellings {
+            places.insert(place.clone()?);
+        }
         let inline = opens_inline(&scanned, first);
         let bare = declared
             .bare
             .contains(&joined(&home, &format!("{first}.rs")));
-        if paths.len() + usize::from(bare) + usize::from(inline) != 1 {
+        if places.len() + usize::from(bare) + usize::from(inline) != 1 {
             return Ok(None);
         }
         if inline {
             break;
         }
-        let files: Vec<String> = match paths.first() {
+        let files: Vec<String> = match spellings.first() {
             None => vec![
                 joined(&home, &format!("{first}.rs")),
                 joined(&home, &format!("{first}/mod.rs")),
             ],
-            Some(target) => {
-                let attribute = &declared.written[&((*target).to_owned(), first.to_owned())];
-                vec![attributed(root, &path, target, attribute)?]
-            }
+            Some((recorded, _)) => vec![recorded.clone()],
         };
         let mut chosen = None;
         for file in &files {
-            if text_or_none(root, file, read)?.is_some() {
+            if text_at(file)?.is_some() {
                 chosen = Some(file.clone());
                 break;
             }
         }
         let chosen = chosen.unwrap_or_else(|| files[0].clone());
-        home = if !paths.is_empty() || name(&chosen) == "mod.rs" {
+        home = if !spellings.is_empty() || name(&chosen) == "mod.rs" {
             parent(&chosen)
         } else {
             with_suffix(&chosen, "").expect("a declared module file has a name")
         };
-        text = text_or_none(root, &chosen, read)?;
+        text = text_at(&chosen)?;
         path = chosen;
         names = rest;
     }
     Ok(text.map(|text| (path, text)))
-}
-
-/// The repository path of the file that `attribute`, a path attribute of the module file `module` whose
-/// target collapses to `target`, loads under the checkout `root`: `target` where its joined target and
-/// `target` reach one place, and else the place the joined target reaches with each link followed before
-/// the `..` after it, as the compiler opens it.
-///
-/// # Errors
-///
-/// The refusal, named by the attribute, of a target that is absolute, that climbs out of the checkout
-/// by its text, that leaves it through a link, or whose place has no form as text.
-fn attributed(
-    root: &Path,
-    module: &str,
-    target: &str,
-    attribute: &Attribute,
-) -> Result<String, Outside> {
-    let named = |outside: Outside| {
-        outside.named(format!(
-            "{module}:{}: the target {target} of the path attribute {}",
-            attribute.line,
-            Text::from(attribute.written.as_str()).repr()
-        ))
-    };
-    plain(Path::new(target)).map_err(named)?;
-    let place = reached(root, &root.join(&attribute.joined)).map_err(named)?;
-    let collapsed = reached(root, &root.join(target));
-    match place.to_str() {
-        Some(text) if collapsed.as_ref().ok() != Some(&place) => Ok(pure(text)),
-        _ => Ok(target.to_owned()),
-    }
 }
 
 /// Whether `scanned` opens an inline module named `name`: `mod` with no word character before it, white
@@ -941,6 +947,7 @@ impl Scope {
 
 /// The state of one classification: the texts read, the readings made and the standings found.
 struct Classifier<'r> {
+    root: &'r Path,
     read: Reader<'r>,
     roots: [String; 3],
     texts: BTreeMap<String, Source>,
@@ -991,7 +998,7 @@ impl Classifier<'_> {
             let Some(Source::Text(text)) = self.texts.get(module) else {
                 unreachable!("a module file is parsed after its text is read");
             };
-            let found = loads(module, child, text, live);
+            let found = loads(self.root, module, child, text, live);
             for refusal in found.refusals.clone() {
                 self.once(refusal.message);
             }
@@ -1154,6 +1161,7 @@ pub fn scope_files(
 ) -> io::Result<Scope> {
     let confining = |path: &str| confined_text(root, path, read);
     let mut classifier = Classifier {
+        root,
         read: &confining,
         roots: ["mod.rs", "lib.rs", "main.rs"].map(|name| joined(CRATE, name)),
         texts: BTreeMap::new(),
