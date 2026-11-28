@@ -95,7 +95,17 @@ command names in order, the sha256 of its command, output and exit code
 files, the revision, tree state and lock digest at that sample, and its start
 and end in seconds from `begin`; `timeout` records the batch at which the
 total ran out; `complete` marks the run complete only when every declared
-batch is recorded in order and no timeout is recorded. A malformed option or
+batch is recorded in order and no timeout is recorded. `begin` records the
+revision only as a commit object id, and a checkout whose HEAD names no commit
+as no revision on a changed tree. Every time is a float, every count an
+integer compared as one. Each action other than `begin` reads the record
+through the judge's own record check, refuses a batch or timeout after a
+timeout or completion, a batch after one whose exit file holds 124, 130 or
+143, a timeout at a recorded batch that exited otherwise than 124 or after one
+that exited 130 or 143, a completion between an exit of 124 and its timeout, a
+start later than the clock and a clock sample later than the host's clock, and
+checks the record it builds again, its stop included, before it writes it,
+with no non-finite number in the JSON. A malformed option or
 record refuses with exit 2 and leaves the record as it was. These samples show
 the tree's state at each sample, not between them; the receipt binds the
 bytes of every source at judgment. `begin` first refreshes the stat data of
@@ -135,7 +145,9 @@ that changed since the identity was taken is refused.
 the `--cargo-kani` and `--kani-home` the lane provisioned before it hashes
 or walks any of them. It reads `identity.json`, `cargo-config.json` (the merged cargo file
 configuration the lane recorded beside the package), `kani-list.json` (the
-harnesses `cargo kani list --format json` found in the package),
+harnesses `cargo kani list --format json` found in the package, an object
+whose `standard-harnesses` maps each file to its harness names and which lists
+no contract harness),
 `kani-run.json`, and each batch's command (one argument per line), output and
 exit code: `kani.argv`, `kani.txt` and `kani.exit` for a profile of one
 batch, `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N of a profile
@@ -144,11 +156,23 @@ revision, a tree that matched that revision at the start and at every batch's
 exit, the evidence's `Cargo.lock` at each of those samples, the declared
 batch count, a worker count within the recorded bound, and its batches
 numbered 1 to the count in order, each with the declared harness list and the
-digests of its files as they are; each batch file is read once, and the bytes
-whose digest matches are the bytes judged. A batch whose recorded exit is
-124, 130 or 143, or a recorded timeout, makes the run a timeout; otherwise the record must be marked
-complete, and the evidence must hold exactly the declared batch files, in one
-form. Each batch is then judged alone by the rules below, with its harness
+digests of its files as they are, and a boolean completion flag; each batch
+must start with a whole second of the total left and no earlier than the batch
+before it ended, the two relations the lane's start of a batch fixes, while
+its end, sampled after the lane stopped or drained the batch's process group,
+may lie past the total; the judged revision must be a commit object id. The evidence must hold exactly the batch
+files of the recorded batches, in one form, and each recorded batch, an
+interrupted one included, must hold the batch's command at the record's worker
+count and an exit code of 1 to 3 ASCII digits; each batch file is read once,
+and the bytes whose digest matches are the bytes judged. The run is a timeout
+in the three shapes in which the lane stops: its last recorded batch exited 124
+and the timeout names that batch; its last recorded batch exited 130 or 143 and
+no timeout is recorded; or the timeout names the batch after the last recorded
+one, which the total left no time to start. A recorded timeout or interrupt
+takes precedence over every recorded batch's outcome; a timeout at a recorded
+batch that exited otherwise than 124, an interrupt before the last recorded
+batch, and a 124 without its timeout or a 130 or 143 beside one are tool
+failures. A run that is no timeout must be marked complete. Each batch is then judged alone by the rules below, with its harness
 list as the profile's: one refused batch refuses the profile, its reason
 names the batch, and the refusal credits no harness. Cargo shapes Kani's build from its configuration files as well
 as its environment, and Kani forces `-C overflow-checks=on` and takes debug
@@ -246,8 +270,10 @@ start, a result, `Manual Harness Summary:` and the `Complete` line, and a
 missing, repeated or conflicting `Complete`
 line is a tool failure. A manifest, configuration, harness-listing,
 source-surface or unreadable-input refusal is a tool failure too, and so is
-evidence JSON of another shape than the judge reads or nested past the
-parser's depth.
+evidence JSON of another shape than the judge reads, nested past the parser's
+depth or holding an integer too large for a float. `inventory` checks the
+listing alone by the same rule and exits 2 for each of those refusals; only
+`record` takes an action.
 
 `judge` writes `report.json` and a receipt for `verify-receipts.py credit
 --receipt`, naming the profile as its module and binding the digests of every
@@ -315,6 +341,13 @@ NONZERO = r"([1-9][0-9]{0,17})"
 STATUS = rf"(?: \((?:{NONZERO} undetermined|{NONZERO} unreachable|{NONZERO} undetermined,{NONZERO} unreachable)\))?"
 # The lane's run record, which it writes as its batches run.
 RUN_RECORD = "kani-run.json"
+# The largest worker count a batch's `-j N` of 1 to 6 digits can state.
+WORKERS = 999_999
+# The actions of `record`, in the order the lane takes them.
+ACTIONS = ("begin", "remaining", "batch", "timeout", "complete")
+# The exceptions malformed evidence raises inside a command: a value of another type or shape than the command reads,
+# JSON nested past the parser's depth, and an integer too large to convert. Each is a tool failure.
+MALFORMED = (TypeError, ValueError, KeyError, AttributeError, IndexError, RecursionError, ArithmeticError)
 # The three files each batch writes: its command, one argument per line, its output and its exit code.
 KINDS = ("argv", "txt", "exit")
 # Every file name of either batch form, and any other name that spells a batch file of the form `kani-STEM.KIND`.
@@ -687,8 +720,23 @@ def kani_dependency(parsed):
 
 
 def check_inventory(expected, listing):
-    """Refuse a package whose harnesses differ from the declared ones."""
-    found = sorted(name for names in (listing.get("standard-harnesses") or {}).values() for name in names)
+    """Refuse a listing of another shape than `cargo kani list --format json` writes, one that reports a contract
+    harness, and a package whose harnesses differ from the declared ones.
+
+    The listing is an object whose `standard-harnesses` maps each file to the list of its harness names, and whose
+    `contract-harnesses`, when present, maps no file to a harness: the declaration names standard harnesses only, and
+    the command shape and source rule admit no function contract.
+    """
+    def groups(key):
+        found = listing.get(key, {})
+        if not isinstance(found, dict) or not all(isinstance(names, list) and all(isinstance(name, str) for name in names) for names in found.values()):
+            raise Refusal(TOOL_FAILURE, f"kani-list.json's {key} is {json.dumps(found)[:80]}, where `cargo kani list` writes a map of files to lists of harness names")
+        return found
+    if not isinstance(listing, dict):
+        raise Refusal(TOOL_FAILURE, f"kani-list.json holds a {type(listing).__name__}, where `cargo kani list` writes an object")
+    if contracts := sorted(name for names in groups("contract-harnesses").values() for name in names):
+        raise Refusal(TOOL_FAILURE, f"the package lists the contract harnesses {contracts[:3]}; the declaration names standard harnesses only")
+    found = sorted(name for names in groups("standard-harnesses").values() for name in names)
     declared = sorted(expected["harnesses"])
     if found != declared:
         missing, extra = sorted(set(declared) - set(found)), sorted(set(found) - set(declared))
@@ -916,35 +964,59 @@ def judge(evidence, expected, record, profile, revision, *, host=True, provision
     files = batch_files(len(planned))
     run = check_run(evidence, profile, len(planned))
     check_provenance(evidence, run, revision)
-    # An exit file counts as an interrupt only when the record binds it to its batch.
+    check_batch_files(evidence, profile, files[:len(run["runs"])])
+    recorded = []
     for number, entry in enumerate(run["runs"], 1):
-        path = evidence / files[number - 1]["exit"]
-        if path.is_file() and entry["digests"].get("exit") == sha256(path) and (code := exit_code(path)) in INTERRUPTED:
-            raise Refusal(INCOMPLETE, f"the {profile} run was interrupted (exit {code}){located_batch(number, len(files))}", "timeout")
-    if run["timeout"] is not None:
-        raise Refusal(INCOMPLETE, f"the {profile} run's total of {run['total']} s ran out at batch {run['timeout']} of {len(files)}", "timeout")
+        try:
+            recorded.append(read_batch(evidence, expected, planned[number - 1], files[number - 1], entry, run["workers"]))
+        except Refusal as refusal:
+            raise Refusal(refusal.code, f"{str(refusal).rstrip('.')}{located_batch(number, len(files))}", refusal.completion) from refusal
+    stopped = check_stop(run, [code for code, _ in recorded], profile, len(files))
+    if stopped is not None:
+        raise stopped
     if run["complete"] is not True:
         raise Refusal(TOOL_FAILURE, f"the {profile} run record is not marked complete: the lane stopped before its last batch exited")
-    check_batch_files(evidence, profile, files)
     results = {}
     for number, names in enumerate(planned, 1):
         try:
-            results.update(judge_batch(evidence, expected, record, names, files[number - 1], run["runs"][number - 1], run["workers"]))
+            results.update(judge_batch(expected, record, names, *recorded[number - 1]))
         except Refusal as refusal:
             raise Refusal(refusal.code, f"{str(refusal).rstrip('.')}{located_batch(number, len(files))}", refusal.completion) from refusal
     return results
 
 
+def check_stop(run, codes, profile, count):
+    """Return the refusal that makes a run the lane stopped a timeout, or None for a run it did not stop, refusing a
+    stop of another shape than the lane records. `codes` are the exit codes of the recorded batches, in order, with
+    None for a batch whose exit file holds none.
+
+    The lane stops in three places. A batch that exits 124 is the last it records, with the timeout at that batch; a
+    batch that exits 130 or 143 is the last it records, with no timeout; and a total that has run out before the
+    next batch starts records the timeout at that next batch, whose files the lane never writes. A recorded timeout
+    therefore takes precedence over every recorded batch's outcome.
+    """
+    timeout = run["timeout"]
+    interrupted = [number for number, code in enumerate(codes, 1) if code in INTERRUPTED]
+    if interrupted:
+        number, code = interrupted[0], codes[interrupted[0] - 1]
+        if number != len(codes):
+            raise Refusal(TOOL_FAILURE, f"batch {number} exited {code}, after which the lane stops, and {RUN_RECORD} records "
+                                        f"{len(codes) - number} batches after it")
+        if timeout != (number if code == 124 else None):
+            raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the timeout {timeout!r} beside batch {number}'s exit {code}; the lane "
+                                        "records the timeout at a batch that exits 124 and none at one that exits 130 or 143")
+        return Refusal(INCOMPLETE, f"the {profile} run was interrupted (exit {code}){located_batch(number, count)}", "timeout")
+    if timeout is None:
+        return None
+    if timeout == len(codes):
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the timeout at batch {timeout}, which exited {codes[-1]}; the lane records "
+                                    "the timeout at a recorded batch only when that batch exits 124")
+    return Refusal(INCOMPLETE, f"the {profile} run's total of {run['total']} s ran out at batch {timeout} of {count}", "timeout")
+
+
 def located_batch(number, count):
     """Return the suffix that names batch `number` in a refusal of a profile of `count` batches, or nothing for one batch."""
     return "" if count == 1 else f" (batch {number} of {count})"
-
-
-def exit_code(path):
-    try:
-        return int(path.read_text().strip())
-    except ValueError as error:
-        raise Refusal(TOOL_FAILURE, f"the run records no exit code in {path.name}: {error}") from error
 
 
 def counted(value, least=1):
@@ -953,55 +1025,80 @@ def counted(value, least=1):
 
 
 def instant(value):
-    """Whether `value` is a finite, non-negative number of seconds, not a boolean."""
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    """Whether `value` is a finite, non-negative float of seconds, the form in which `record` writes every time."""
+    return type(value) is float and math.isfinite(value) and value >= 0
 
 
 def check_run(evidence, profile, count):
-    """Refuse a run record of another shape than the lane writes for this judgment: an invocation, the judged
-    profile, its declared batch count, a worker count of at least 2 within the recorded worker bound, a positive
-    total, a timeout that names the batch after the last recorded one or the last itself, and one entry a recorded
-    batch, numbered from 1 in order, each with its harness list, the digests of its files and its start and end in
-    seconds; a record marked complete holds every batch and no timeout."""
+    """Return the run record of this judgment: one `check_record` accepts, of the judged profile and its declared
+    batch count."""
     path = evidence / RUN_RECORD
     if not path.is_file():
         raise Refusal(TOOL_FAILURE, f"the evidence holds no run record {RUN_RECORD}")
     run = read_json(path)
+    if isinstance(run, dict) and run.get("profile") != profile:
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records a run of the {run.get('profile')!r} profile, not {profile!r}")
+    check_record(run, count)
+    return run
+
+
+def check_record(run, count):
+    """Refuse a run record of another shape than the lane writes: an invocation, a batch count of `count`, a worker
+    count of 2 to `WORKERS` within the recorded worker bound, a positive total, a finite non-negative clock sample, a
+    timeout that names the batch after the last recorded one or the last itself, a boolean completion flag, and one
+    entry a recorded batch, numbered from 1 in order, each with its harness list, the digests of its files and its
+    start and end in seconds; a record marked complete holds every batch and no timeout. A batch starts with a whole
+    second of the total left and no earlier than the batch before it ended, as the lane starts it; its end, which
+    the lane samples after it has stopped or drained the batch's process group, has no bound against the total. The judge and
+    every `record` action that rewrites a record check it with this one function."""
     if not isinstance(run, dict) or not isinstance(run.get("invocation"), str) or not run["invocation"]:
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} names no invocation")
-    if run.get("profile") != profile:
-        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records a run of the {run.get('profile')!r} profile, not {profile!r}")
     if not counted(run.get("count")) or run["count"] != count:
-        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records {run.get('count')!r} batches; the {profile} profile declares {count}")
-    if not counted(run.get("workers"), 2):
-        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records workers {run.get('workers')!r}, where the lane records a count of at least 2")
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records {run.get('count')!r} batches; the {run.get('profile')} profile declares {count}")
+    if not counted(run.get("workers"), 2) or run["workers"] > WORKERS:
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records workers {run.get('workers')!r}, where the lane records a count of 2 to {WORKERS}")
     if not counted(run.get("total")):
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records total {run.get('total')!r}, where the lane records a positive count of seconds")
     if run.get("cap") is not None and (not counted(run["cap"]) or run["cap"] < run["workers"]):
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the worker bound {run['cap']!r} beside {run['workers']} workers")
+    if not instant(run.get("clock")):
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the clock sample {run.get('clock')!r}, where the lane records a finite, non-negative float")
     runs = run.get("runs")
     if not isinstance(runs, list) or not all(isinstance(entry, dict) for entry in runs):
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records no list of batches")
     indices = [entry.get("index") for entry in runs]
     if len(runs) > count or any(type(index) is not int or index != at for at, index in enumerate(indices, 1)):
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the batches {indices}, where the lane records 1 to at most {count} in order")
+    ended = 0.0
     for entry in runs:
         if not isinstance(entry.get("harnesses"), list) or not isinstance(entry.get("digests"), dict):
             raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records batch {entry['index']} without its harness list and file digests")
         if not (instant(entry.get("start")) and instant(entry.get("end")) and entry["start"] <= entry["end"]):
             raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records batch {entry['index']} from {entry.get('start')!r} to {entry.get('end')!r} s")
+        # `remaining` prints the whole seconds the total leaves beside the start the lane passes to `batch`, and the
+        # lane starts a batch only when that count is 1 or more, after it recorded the batch before.
+        if entry["start"] > run["total"] - 1:
+            raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records batch {entry['index']} from {entry['start']!r} s, where the total of {run['total']} s "
+                                        "leaves no whole second: the lane records the timeout at that batch")
+        if entry["start"] < ended:
+            raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records batch {entry['index']} from {entry['start']!r} s, before batch {entry['index'] - 1} "
+                                        f"ended at {ended!r} s")
+        ended = entry["end"]
     timeout = run.get("timeout")
     if timeout is not None and (type(timeout) is not int or timeout not in (len(runs), len(runs) + 1) or not 1 <= timeout <= count):
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the timeout {timeout!r}, where the lane records the last or the next batch of {len(runs)}")
-    if run.get("complete") is True and (len(runs) != count or timeout is not None):
+    if type(run.get("complete")) is not bool:
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the completion flag {run.get('complete')!r}, where the lane records true or false")
+    if run["complete"] and (len(runs) != count or timeout is not None):
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} is marked complete without its {count} batches or beside a timeout")
-    return run
 
 
 def check_provenance(evidence, run, revision):
     """Refuse a run record whose run, or any batch of it, ran at another revision than the judged one, on a tree that
     did not match it at each of the record's samples, or against another workspace lock file than the evidence's."""
     lock = sha256(evidence / "Cargo.lock")
+    if not isinstance(revision, str) or rc11.OBJECT_ID.fullmatch(revision) is None:
+        raise Refusal(TOOL_FAILURE, f"the judged revision {revision!r} is no commit object id; a judgment binds a resolved revision")
     if run.get("revision") != revision:
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records revision {run.get('revision')!r}, not the judged {revision!r}")
     if run.get("clean") is not True:
@@ -1017,19 +1114,23 @@ def check_provenance(evidence, run, revision):
 
 
 def check_batch_files(evidence, profile, files):
-    """Refuse an evidence directory whose batch files are other than the declared ones, in their one form."""
+    """Refuse an evidence directory whose batch files are other than those of the recorded batches `files`, in their
+    one form: every declared batch for a run the lane completed, and the batches it recorded before it stopped for
+    one it stopped."""
     declared = {name for batch in files for name in batch.values()}
     present = {path.name for path in evidence.iterdir() if BATCH_FILE.fullmatch(path.name)}
     if present != declared:
         missing, stray = sorted(declared - present), sorted(present - declared)
-        if not present & declared:
+        if declared and not present & declared:
             raise Refusal(TOOL_FAILURE, f"the {profile} profile has no recorded run; stray {stray}")
-        raise Refusal(TOOL_FAILURE, f"the {profile} run's batch files differ from its {len(files)} declared batches: missing {missing}, stray {stray}")
+        raise Refusal(TOOL_FAILURE, f"the {profile} run's batch files differ from its {len(files)} recorded batches: missing {missing}, stray {stray}")
 
 
-def judge_batch(evidence, expected, record, names, files, entry, workers):
-    """Return the results of one batch's harnesses from its own command, output and exit code, each read once: the
-    bytes whose digest matches the run record's entry are the bytes judged."""
+def read_batch(evidence, expected, names, files, entry, workers):
+    """Return one recorded batch's exit code and output text, each of its files read once: the bytes whose digest
+    matches the run record's entry are the bytes judged. Refuses a batch whose files differ from those digests, whose
+    command is not the batch's one `cargo kani` run at the record's worker count, whose recorded harness list is
+    another, or whose exit code is other than 1 to 3 ASCII digits."""
     read = {kind: (evidence / name).read_bytes() for kind, name in files.items()}
     if any(entry["digests"].get(kind) != hashlib.sha256(data).hexdigest() for kind, data in read.items()):
         raise Refusal(TOOL_FAILURE, f"the files of {files['txt'].removesuffix('.txt')} differ from the digests {RUN_RECORD} records for its batch")
@@ -1042,11 +1143,20 @@ def judge_batch(evidence, expected, record, names, files, entry, workers):
         raise Refusal(TOOL_FAILURE, f"the batch ran -j {jobs}; {RUN_RECORD} records {workers} workers")
     if entry["harnesses"] != names:
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records another harness list for the batch than the declaration's")
-    try:
-        code = int(read["exit"].decode("ascii").strip())
-    except (UnicodeDecodeError, ValueError) as error:
-        raise Refusal(TOOL_FAILURE, f"the run records no exit code in {files['exit']}: {error}") from error
-    text = read["txt"].decode("utf-8", errors="replace")
+    code = exit_status(read["exit"])
+    if code is None:
+        raise Refusal(TOOL_FAILURE, f"the run records no exit code in {files['exit']}: {read['exit'][:20]!r}")
+    return code, read["txt"].decode("utf-8", errors="replace")
+
+
+def exit_status(data):
+    """The exit code the bytes of a batch's exit file hold, 1 to 3 ASCII digits, or None."""
+    code = re.fullmatch(rb"[0-9]{1,3}", data.strip(b" \t\r\n"))
+    return int(code.group()) if code else None
+
+
+def judge_batch(expected, record, names, code, text):
+    """Return the results of one batch's harnesses from the exit code and output text `read_batch` returned."""
     # A harness whose CBMC process fails prints `CBMC` lines inside its result, which `judge_harness` refuses by name.
     header = list(takewhile(lambda line: not START.match(line.strip()), text.splitlines()))
     identified = record["version"].splitlines()[0]
@@ -1102,13 +1212,16 @@ def tree_state():
     """Return the checked-out revision and whether every tracked file shows its commit's bytes: none differs in the
     working tree or the index, and no assume-unchanged or skip-worktree flag hides one from that comparison. Git's
     output stays bytes, so a path in any encoding compares by its bytes, and the status names HEAD's object, which is
-    the revision."""
+    the revision. A checkout whose HEAD resolves to no commit object, an unborn branch among them, samples as
+    (None, False): a tree matches only a resolved revision."""
     def git(*args):
         return subprocess.run(["git", "--no-optional-locks", "-C", str(ROOT), *args], capture_output=True, check=False)
     status, flags = git("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=no"), git("ls-files", "-v", "-z")
     lines = status.stdout.splitlines()
     head = [line.split(b" ")[2].decode("ascii", errors="replace") for line in lines if line.startswith(b"# branch.oid ")]
     revision = head[0] if status.returncode == 0 and head and head[0] != "(initial)" else rc11.git_revision()
+    if revision is None or rc11.OBJECT_ID.fullmatch(revision) is None:
+        return None, False
     # `ls-files -v` tags an entry H when git compares it and with another letter when a flag hides it.
     hidden = any(entry and entry[:1] != b"H" for entry in flags.stdout.split(b"\0"))
     unchanged = status.returncode == 0 and len(head) == 1 and all(line.startswith(b"# ") for line in lines)
@@ -1123,67 +1236,101 @@ def lock_digest():
 
 def write_run(evidence, run):
     """Replace the run record whole, so a reader sees the record before or after one step."""
-    rc11.write_output(evidence / RUN_RECORD, json.dumps(run, indent=2, sort_keys=True) + "\n")
+    rc11.write_output(evidence / RUN_RECORD, json.dumps(run, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
-def number(value, name, kind: type = int, least=0):
-    """Return option `name` converted by `kind`, refusing a missing, malformed or smaller value."""
+def number(value, name, kind: type = int, least=0, most=None):
+    """Return option `name` converted by `kind`, refusing a boolean, a missing or malformed value, a float that is not
+    finite, and a value below `least` or above `most`. An integer is compared as an integer, so one of any size refuses
+    or passes without a conversion to float."""
     try:
+        if isinstance(value, bool):
+            raise TypeError(f"{value!r} is a boolean")
         converted = kind(value)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError) as error:
         raise Refusal(TOOL_FAILURE, f"record needs {name} as a number: {value!r}") from error
-    if not (math.isfinite(converted) and converted >= least):
-        raise Refusal(TOOL_FAILURE, f"record needs {name} of at least {least}: {value!r}")
+    if kind is float and not math.isfinite(converted):
+        raise Refusal(TOOL_FAILURE, f"record needs {name} as a finite number: {value!r}")
+    if converted < least or most is not None and converted > most:
+        bound = f"{least} to {most}" if most is not None else f"at least {least}"
+        raise Refusal(TOOL_FAILURE, f"record needs {name} of {bound}: {value!r}")
     return converted
 
 
 def record_run(args):
     """Write the lane's run record: `begin` before the first batch, `remaining` to print the whole seconds the total leaves and the seconds since `begin`,
     `batch` as each batch's child exits, `timeout` when the total runs out at a batch, and `complete` after the
-    last batch's child exits inside the total. Every time is taken on one monotonic clock from `begin`."""
+    last batch's child exits or the lane stops. Every time is taken on one monotonic clock from `begin`.
+
+    Each action that rewrites the record reads it, checks it with `check_record`, refuses an action the lane does not
+    take in that state, builds the new record and checks it again before it writes it, so a refusal leaves the record
+    as it was and every written record is one the judge reads. Each of them also passes the record it builds, with
+    the exit codes the recorded batches' exit files hold, through `check_stop`: the lane records no batch or timeout
+    after a timeout, no batch after one that exits 124, 130 or 143, a timeout only at a batch that exits 124 or at
+    the batch after one that exits otherwise, and no completion between an exit of 124 and its timeout."""
     evidence = Path(args.evidence)
     if args.action == "begin":
-        workers, total = number(args.workers, "--workers", least=2), number(args.total, "--total", least=1)
-        cap = number(args.cap, "--cap", least=1) if args.cap else None
+        workers, total = number(args.workers, "--workers", least=2, most=WORKERS), number(args.total, "--total", least=1)
+        cap = number(args.cap, "--cap", least=workers) if args.cap else None
         count = len(batches(declaration(), args.profile))
         refresh_index()
         revision, clean = tree_state()
-        write_run(evidence, {
+        run = {
             "invocation": uuid.uuid4().hex, "profile": args.profile, "revision": revision, "clean": clean, "lock": lock_digest(),
             "workers": workers, "cap": cap, "total": total, "started": time.time(), "clock": time.monotonic(),
             "count": count, "runs": [], "timeout": None, "complete": False,
-        })
+        }
+        check_record(run, count)
+        write_run(evidence, run)
         return CREDITED
-    run = read_json(evidence / RUN_RECORD)
-    if not isinstance(run, dict) or not counted(run.get("count")) or not isinstance(run.get("runs"), list) or type(run.get("clock")) is not float:
+    run, expected = read_json(evidence / RUN_RECORD), declaration()
+    if not isinstance(run, dict) or not isinstance(run.get("profile"), str) or run["profile"] not in expected["profiles"]:
         raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} is not a run record the lane began")
+    check_record(run, len(batches(expected, run["profile"])))
     elapsed = time.monotonic() - run["clock"]
+    if elapsed < 0:
+        raise Refusal(TOOL_FAILURE, f"{RUN_RECORD} records the clock sample {run['clock']!r}, which is later than this host's monotonic clock")
     if args.action == "remaining":
-        print(max(0, int(run["total"] - elapsed)), f"{elapsed:.3f}")
+        print(max(0, run["total"] - math.ceil(elapsed)), f"{elapsed:.3f}")
         return CREDITED
-    index = number(args.index, "--index", least=1) if args.action in ("batch", "timeout") else 0
+    recorded, index = len(run["runs"]), 0
     if args.action in ("batch", "timeout"):
-        recorded = len(run["runs"])
+        index = number(args.index, "--index", least=1)
         follows = index == recorded + 1 if args.action == "batch" else index in (recorded, recorded + 1)
-        if index > run["count"] or not follows:
-            raise Refusal(TOOL_FAILURE, f"record {args.action} --index {index} does not follow the {recorded} recorded of {run['count']} batches")
+        if index > run["count"] or not follows or run["complete"] or run["timeout"] is not None:
+            raise Refusal(TOOL_FAILURE, f"record {args.action} --index {index} does not follow the {recorded} recorded of {run['count']} batches"
+                                        f"{' beside a recorded timeout' if run['timeout'] is not None else ''}{' of a complete run' if run['complete'] else ''}")
     if args.action == "batch":
         files = batch_files(run["count"])[index - 1]
         argv = verus_call(verus.utf8_text, evidence / files["argv"]).splitlines() if (evidence / files["argv"]).is_file() else []
+        start, end = number(args.start, "--start", float), round(elapsed, 3)
+        if round(start, 3) > end:
+            raise Refusal(TOOL_FAILURE, f"record batch --start {args.start} is later than the {end} s since begin")
         revision, clean = tree_state()
         run["runs"].append({
             "index": index, "harnesses": [argv[at + 1] for at in range(len(argv) - 1) if argv[at] == "--harness"],
             "digests": {kind: sha256(evidence / name) if (evidence / name).is_file() else None for kind, name in files.items()},
-            "revision": revision, "clean": clean, "lock": lock_digest(),
-            "start": round(number(args.start, "--start", float), 3), "end": round(elapsed, 3),
+            "revision": revision, "clean": clean, "lock": lock_digest(), "start": round(start, 3), "end": end,
         })
     elif args.action == "timeout":
         run["timeout"] = index
     else:
-        indices = [entry["index"] for entry in run["runs"]]
-        run["complete"] = indices == list(range(1, run["count"] + 1)) and run["timeout"] is None
+        run["complete"] = recorded == run["count"] and run["timeout"] is None
+    check_record(run, run["count"])
+    # The lane stops at a batch that exits 124, 130 or 143, records the timeout at a batch that exits 124 or at the
+    # batch the total left no time to start, and completes after either. A batch is recorded before its own timeout,
+    # so the batch a `batch` action adds takes part without its exit code.
+    codes = recorded_codes(evidence, run)
+    check_stop(run, [*codes[:recorded], None] if args.action == "batch" else codes, run["profile"], run["count"])
     write_run(evidence, run)
     return CREDITED
+
+
+def recorded_codes(evidence, run):
+    """The exit code of each recorded batch as its exit file holds it now, or None where the file holds no exit code
+    of 1 to 3 ASCII digits, which the judge refuses when it reads the batch."""
+    paths = (evidence / files["exit"] for files in batch_files(run["count"])[:len(run["runs"])])
+    return [exit_status(path.read_bytes()) if path.is_file() else None for path in paths]
 
 
 def compiled_sources():
@@ -1271,7 +1418,7 @@ def derive(evidence, revision, profile, *, host=True, provisioned=None):
                         provisioned=provisioned)
     except Refusal as refusal:
         code, reason, completion = refusal.code, str(refusal), refusal.completion
-    except (TypeError, ValueError, KeyError, AttributeError, IndexError, RecursionError) as error:
+    except MALFORMED as error:
         code, reason, completion = TOOL_FAILURE, f"malformed evidence: {error!r}", "tool failure"
     except OSError as error:
         code, reason, completion = TOOL_FAILURE, f"the judgment cannot read an input: {error}", "tool failure"
@@ -1410,7 +1557,7 @@ def main(argv=None):
         formatter_class=partial(argparse.HelpFormatter, width=78),
     )
     parser.add_argument("command", choices=["cases", "batches", "arguments", "identity", "inventory", "judge", "record", "compare", "bands"])
-    parser.add_argument("action", nargs="?", choices=["begin", "remaining", "batch", "timeout", "complete"])
+    parser.add_argument("action", nargs="?", choices=ACTIONS, help="the record action; only record takes one")
     parser.add_argument("--profile")
     parser.add_argument("--kani-home")
     parser.add_argument("--cargo-kani")
@@ -1422,6 +1569,8 @@ def main(argv=None):
     parser.add_argument("--index")
     parser.add_argument("--start")
     args = parser.parse_args(argv)
+    if args.action and args.command != "record":
+        parser.error(f"{args.command} takes no action; {args.action} is an action of record")
     try:
         if args.command == "cases":
             print("\n".join(profile_cases(declaration(), args.profile)))
@@ -1450,15 +1599,18 @@ def main(argv=None):
             return CREDITED
         if args.command == "record":
             if not args.action or args.action == "begin" and not args.profile:
-                parser.error("record needs begin --profile NAME, batch, timeout or complete")
+                parser.error(f"record needs one of the actions {', '.join(ACTIONS)}, and begin needs --profile NAME")
             if args.action in ("batch", "timeout") and not args.index or args.action == "batch" and not args.start:
                 parser.error(f"record {args.action} needs --index{' and --start' if args.action == 'batch' else ''}")
             return record_run(args)
         if not args.profile or not args.kani_home or not args.cargo_kani:
             parser.error("judge needs --profile, --kani-home and --cargo-kani")
         return run_judge(args)
-    except (Refusal, OSError, KeyError) as error:
+    except (Refusal, OSError) as error:
         print(f"judge-kani: {error}", file=sys.stderr)
+        return TOOL_FAILURE
+    except MALFORMED as error:
+        print(f"judge-kani: malformed evidence: {error!r}", file=sys.stderr)
         return TOOL_FAILURE
 
 

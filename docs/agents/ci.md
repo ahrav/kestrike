@@ -169,12 +169,17 @@ when the step's test selection or the nightly pin changes.
   budget, one `cargo kani` process a batch, in order, in one target
   directory, under one shared deadline. A harness weighs 1 unless it
   declares a weight. A harness whose CBMC process reaches 2 GiB resident, or
-  whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget and
-  runs alone. Measure both from the CBMC command Kani prints for the harness
-  under `cargo kani -p kestrike --exact --harness NAME --verbose` (the
-  `[Kani] Running: cbmc ...` line): run that command as
-  `/usr/bin/time -f %M COMMAND` for the peak resident set in KiB, and as
-  `COMMAND --json-ui | wc -c` for the result's bytes. The judge reads only
+  whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget, so
+  it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
+  batch can hold several such harnesses beside weight-1 ones. Measure both
+  from the CBMC command Kani prints for the harness under the lane's own
+  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
+  with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
+  line names the command, which holds those arguments and ends with
+  `--json-ui`. Run that command once as `/usr/bin/time -f %M COMMAND > /dev/null`
+  for the peak resident set in KiB, and once as `COMMAND | wc -c` for the
+  result's bytes. The judge reads only
   Kani's terse output, which names neither size, so the weights rest on
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the

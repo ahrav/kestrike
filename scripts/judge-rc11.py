@@ -135,6 +135,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts/hit-gate.py"
+# Git spells a SHA-1 object id in 40 lowercase hexadecimal digits and a SHA-256 one in 64.
+OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 EXPECTED = ROOT / "verification/rc11/expected.json"
 LITMUS = ROOT / "verification/rc11/litmus"
 CREDITED, MISMATCH, TOOL_FAILURE, INCOMPLETE = 0, 1, 2, 3
@@ -629,8 +631,12 @@ def receipt(evidence, revision, completion, code, reason, results, expected):
 
 
 def git_revision():
-    result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
-    return result.stdout.strip() or None
+    """Return the object id of the commit HEAD names, or None when Git cannot resolve HEAD to a commit: an unborn
+    branch, a directory outside a repository or a failed Git all return None, never the text Git printed."""
+    result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], capture_output=True, text=True,
+                            check=False)
+    revision = result.stdout.strip()
+    return revision if result.returncode == 0 and OBJECT_ID.fullmatch(revision) else None
 
 
 def derive(evidence, revision, *, host=True):

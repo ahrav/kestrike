@@ -1882,9 +1882,11 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("the receipt binds no digest for kani-2.txt", reasons())
 
     def test_an_imported_kani_receipt_of_several_batches_credits_only_when_every_batch_derives_it(self):
-        """The workflow's import path: a judged scheduled run of several batches credits the pr and scheduled records,
-        and a credited receipt kept over a later batch that fails, its record's digests rewritten to match, is refused
-        as differing from the receipt the evidence derives."""
+        """The workflow's import path: a judged scheduled run of several batches credits the pr and scheduled records.
+        After the last batch fails as the lane records a failing batch, its output, exit code and record entry
+        rewritten to match, the import's own judgment, away from the host, refuses that batch by name; a credited
+        receipt kept over it, its every input digest rewritten to the current bytes, is then refused as differing from
+        the receipt the evidence derives, by its verdict alone."""
         fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
         case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
         case.setUp()
@@ -1910,9 +1912,23 @@ class VerifyReceipts(unittest.TestCase):
         name = planned[-1][0]
         failing = [line.replace(" ** 0 of", " ** 1 of", 1).replace("SUCCESSFUL", "FAILED") for line in fixture.verified(name)]
         (evidence / f"kani-{last}.txt").write_text(fixture.run_text(planned[-1], {name: failing}))
+        (evidence / f"kani-{last}.exit").write_text("1\n")
         case.write_record("scheduled", revision=REVISION)
         self.assertEqual(judged(), 1)
-        (evidence / "forged.json").write_text(credited)
+        # The import judges the evidence itself, away from the host, and sees the last batch's mismatch by name.
+        derived, reported = verify.derive_checker_receipt("kani", "scheduled", str(evidence), REVISION)
+        self.assertTrue(reported)
+        self.assertEqual((derived["completion"], derived["selection"]["credited"], derived["executed"]), ("completed", False, []))
+        self.assertIn(f"{name} fails 1 of ", derived["detail"])
+        self.assertTrue(derived["detail"].endswith(f"(batch {last} of {last})"), derived["detail"])
+        # The forged receipt binds every input it names at its current bytes, so only the derived verdict differs.
+        forged = json.loads(credited)
+        forged["inputs"] = {key: verify.sha256(evidence / key) if (evidence / key).is_file() else verify.sha256(ROOT / key)
+                            for key in forged["inputs"]}
+        self.assertEqual(forged["inputs"], derived["inputs"])
+        differing = sorted(key for key in derived if key != "ci" and forged.get(key) != derived[key])
+        self.assertEqual(differing, ["bounds", "detail", "executed", "executions", "selection"])
+        (evidence / "forged.json").write_text(json.dumps(forged))
         code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "forged.json"),
                                        "--evidence", str(evidence), "--revision", REVISION)
         self.assertEqual(code, 1, report)

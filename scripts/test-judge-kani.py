@@ -254,7 +254,7 @@ class JudgeKani(unittest.TestCase):
             (self.evidence / stems["exit"]).write_text(f"{own.get('exit_code', exit_code)}\n")
         self.write_record(cases)
 
-    def write_record(self, cases, invocation="a" * 32, revision="0" * 40, **changes):
+    def write_record(self, cases, invocation="a" * 32, revision: object = "0" * 40, **changes):
         """Write the run record the lane writes for the batch files present, every batch at `revision` on a clean
         tree and the run complete, then apply `changes` to its top-level keys."""
         count = len(judge_kani.batches(EXPECTED, cases))
@@ -1323,11 +1323,11 @@ class JudgeKani(unittest.TestCase):
                 self.write_record("scheduled", **changes)
             return write
 
-        def batch_entry(**changes):
+        def batch_entry(at=2, **changes):
             def write():
                 self.write_runs("scheduled")
                 run = json.loads((self.evidence / judge_kani.RUN_RECORD).read_text())
-                run["runs"][1].update(changes)
+                run["runs"][at - 1].update(changes)
                 (self.evidence / judge_kani.RUN_RECORD).write_text(json.dumps(run))
             return write
 
@@ -1342,13 +1342,30 @@ class JudgeKani(unittest.TestCase):
             run["runs"][0]["index"], run["runs"][1]["index"] = 2, 1
             (self.evidence / judge_kani.RUN_RECORD).write_text(json.dumps(run))
 
-        def timed_out(at):
+        def drop(first_dropped):
+            for later in range(first_dropped, count + 1):
+                for path in self.evidence.glob(f"kani-{later}.*"):
+                    path.unlink()
+
+        def stopped_at(at, code, own=None, timeout=None, complete=False):
+            """The lane's stop after batch `at` exits `code`: no later batch's files, and the record of batches 1 to `at`."""
             def write():
-                self.write_runs("scheduled", batches={at: {"exit_code": 124}} if at <= count else None)
-                for later in range(at + 1, count + 1):
-                    for path in self.evidence.glob(f"kani-{later}.*"):
-                        path.unlink()
-                self.write_record("scheduled", timeout=min(at, count), complete=False)
+                self.write_runs("scheduled", batches={at: {"exit_code": code, **(own or {})}})
+                drop(at + 1)
+                self.write_record("scheduled", timeout=timeout, complete=complete)
+            return write
+
+        def timed_out(at):
+            # A batch the total cuts off exits 124, and the lane records the timeout at that batch.
+            return stopped_at(at, 124, timeout=at)
+
+        def before(at):
+            # A total that has run out before batch `at` starts: batches 1 to `at - 1` recorded as they exited, the
+            # timeout at `at`, and no file of `at` or a later batch.
+            def write():
+                self.write_runs("scheduled")
+                drop(at)
+                self.write_record("scheduled", timeout=at, complete=False)
             return write
 
         cases = [
@@ -1377,7 +1394,35 @@ class JudgeKani(unittest.TestCase):
              "the run reports Kani ['Kani Rust Verifier 0.69.0 (cargo plugin)']"),
             (lambda: self.write_runs("scheduled", batches={2: {"text": run_text(second, {}).replace("CBMC 6.11.0\n", "")}}), 2, "the run reports CBMC []"),
             (timed_out(2), 3, "interrupted (exit 124) (batch 2"),
-            (timed_out(count + 1), 3, f"ran out at batch {count} of {count}"),
+            (timed_out(1), 3, f"interrupted (exit 124) (batch 1 of {count})"),
+            (timed_out(count), 3, f"interrupted (exit 124) (batch {count} of {count})"),
+            (before(1), 3, f"ran out at batch 1 of {count}"),
+            (before(2), 3, f"ran out at batch 2 of {count}"),
+            (before(count), 3, f"ran out at batch {count} of {count}"),
+            (stopped_at(2, 130), 3, "interrupted (exit 130) (batch 2"),
+            (stopped_at(count, 143, complete=True), 3, f"interrupted (exit 143) (batch {count}"),
+            # Every batch exited 0 and the record names the last one as the timeout: the lane writes no such record.
+            (recorded(timeout=count, complete=False), 2, f"records the timeout at batch {count}, which exited 0"),
+            # A timeout at a recorded batch that failed is no timeout of the lane's.
+            (stopped_at(2, 1, {"text": run_text(second, failing)}, timeout=2), 2, "records the timeout at batch 2, which exited 1"),
+            # An interrupted batch's command, harness list and other files are judged as a completed batch's are.
+            (stopped_at(2, 124, {"argv": self.command(first)}, timeout=2), 2, "the lane ran"),
+            (stopped_at(2, 124, {"argv": other}, timeout=2), 2, "kani-run.json records 2 workers"),
+            (lambda: (timed_out(2)(), (self.evidence / "kani-3.txt").write_text("")), 2, "stray ['kani-3.txt']"),
+            (lambda: (timed_out(2)(), (self.evidence / "kani.exit").write_text("0\n")), 2, "stray ['kani.exit']"),
+            (stopped_at(2, "\u0661\u0662\u0664", timeout=2), 2, "records no exit code in kani-2.exit"),
+            (stopped_at(2, "+124", timeout=2), 2, "records no exit code in kani-2.exit"),
+            (stopped_at(2, "12_4", timeout=2), 2, "records no exit code in kani-2.exit"),
+            # The lane stops at the first interrupted batch and records the timeout only beside an exit of 124.
+            (lambda: self.write_runs("scheduled", batches={1: {"exit_code": 130}}), 2, "batch 1 exited 130, after which the lane stops"),
+            (stopped_at(2, 124), 2, "records the timeout None beside batch 2's exit 124"),
+            (stopped_at(2, 130, timeout=2), 2, "records the timeout 2 beside batch 2's exit 130"),
+            (stopped_at(2, 143, timeout=3), 2, "records the timeout 3 beside batch 2's exit 143"),
+            (recorded(complete=1), 2, "records the completion flag 1"),
+            # The lane starts a batch only with a whole second of the total left, and after the batch before it ended.
+            (batch_entry(count, start=1799.001, end=1799.5), 2, f"records batch {count} from 1799.001 s, where the total of 1800 s leaves no whole second"),
+            (batch_entry(start=14.999), 2, "records batch 2 from 14.999 s, before batch 1 ended at 15.0 s"),
+            (recorded(complete=None), 2, "records the completion flag None"),
         ]
         def unbound_interrupt():
             self.write_runs("scheduled")
@@ -1394,6 +1439,14 @@ class JudgeKani(unittest.TestCase):
         cases += [
             (unbound_interrupt, 2, "the files of kani-2 differ from the digests"),
             (lambda: (timed_out(2)(), self.write_record("scheduled", timeout=2, complete=False, revision="1" * 40)), 2, "not the judged"),
+            (batch_entry(start=10**400, end=10**400), 2, "records batch 2 from 1000"),
+            (batch_entry(end=10**400), 2, "records batch 2 from 20.0 to 1000"),
+            (batch_entry(start=-(10**400)), 2, "records batch 2 from -1000"),
+            (batch_entry(start=20, end=25), 2, "records batch 2 from 20 to 25 s"),
+            (recorded(clock=10**400), 2, "records the clock sample 1000"),
+            (recorded(clock=float("inf")), 2, "records the clock sample inf"),
+            (recorded(workers=10**400), 2, "records workers 1000"),
+            (recorded(workers=judge_kani.WORKERS + 1), 2, f"records workers {judge_kani.WORKERS + 1}"),
             (recorded(clean=1), 2, "records a tree whose tracked files differed"),
             (batch_entry(clean=1), 2, "on a changed tree"),
             (batch_entry(lock="0" * 64), 2, "batch 2 against another Cargo.lock"),
@@ -1425,6 +1478,17 @@ class JudgeKani(unittest.TestCase):
                 self.assertEqual(report["code"], code, report)
                 self.assertIn(reason, report["reason"])
                 self.assertEqual((report["harnesses"], receipt["executed"], receipt["selection"]["credited"]), ({}, [], False))
+        # The boundaries pass: a batch that starts with exactly one whole second of the total left, or at the instant
+        # the batch before it ended, and a last batch whose end lies past the total, which the lane samples after it
+        # has drained the batch's process group.
+        for write in (batch_entry(count, start=1799.0, end=1801.0), batch_entry(count, start=1799.0, end=1830.0), batch_entry(start=15.0)):
+            write()
+            report, _ = self.judge("scheduled")
+            self.assertEqual(report["code"], 0, report)
+        # A total of any size is a count of seconds the judge compares as an integer.
+        recorded(total=10**400)()
+        report, _ = self.judge("scheduled")
+        self.assertEqual(report["code"], 0, report)
         # The worker count is compared as a number: -j 02 is the record's 2 workers.
         padded = self.command(second)
         padded[padded.index("-j") + 1] = "02"
@@ -1442,56 +1506,315 @@ class JudgeKani(unittest.TestCase):
                 self.assertEqual((printed.returncode, printed.stdout.split()), (0, profile(name)), printed.stderr)
 
     def test_the_run_record_follows_the_lane_batch_by_batch(self):
-        """`record` writes one invocation at the checked-out revision, each batch in order as it is recorded with the
-        digests of its files and the lock file, and marks the run complete only when every batch is recorded and no
-        timeout is; a malformed option or an index out of order refuses with exit 2 and leaves the record."""
+        """`record`, driven as the lane drives it on a fixed monotonic clock in an isolated checkout with a planted lock
+        file, writes one invocation at the checkout's revision on a clean tree, each batch in order with the digests of
+        its files, the lock file and the start the lane read from `remaining`, and marks the run complete only when
+        every batch is recorded and no timeout is. Each record it writes is one the judge reads: a completed run passes
+        `check_run`, `check_provenance` and `check_stop`, a batch cut off by the total and a total that runs out before
+        a batch starts each read as a timeout, and a malformed option or an index out of order refuses with exit 2 and
+        leaves the record. Once the lane has stopped, `record` refuses every step but the lane's own and leaves the
+        record: after an exit of 124 only the timeout at that batch, after 130 or 143 none, after an exit of 0 only
+        the timeout at the next batch, and after a timeout none; `complete` follows any of them but an exit of 124
+        whose timeout is not yet recorded."""
+        root, git = self.tree_repo()
+        (root / "Cargo.lock").write_text('[[package]]\nname = "kestrike"\nversion = "0.1.0"\n')
+        git("add", "Cargo.lock")
+        git("commit", "-qm", "lock")
+        revision = git("rev-parse", "HEAD").strip()
         evidence = self.evidence
         evidence.mkdir(parents=True)
+        shutil.copyfile(root / "Cargo.lock", evidence / "Cargo.lock")
         planned = judge_kani.batches(EXPECTED, "scheduled")
         files = judge_kani.batch_files(len(planned))
+        clock = iter(100.0 + 2.5 * tick for tick in range(10_000))
 
         def record(*args, code=0):
-            result = self.run_script("record", *args, "--evidence", str(evidence))
-            self.assertEqual(result.returncode, code, result.stderr)
-            return json.loads((evidence / judge_kani.RUN_RECORD).read_text())
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(judge_kani.main(["record", *args, "--evidence", str(evidence)]), code, args)
+            return json.loads((evidence / judge_kani.RUN_RECORD).read_text()), printed.getvalue()
 
-        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        for timeout, done in ((None, True), (len(planned), False)):
-            with self.subTest(timeout=timeout):
-                run = record("begin", "--profile", "scheduled", "--workers", "2", "--cap", "4", "--total", "1800")
-                self.assertEqual((run["profile"], run["revision"], run["workers"], run["cap"], run["count"], run["runs"], run["complete"]),
-                                 ("scheduled", revision, 2, 4, len(planned), [], False))
-                self.assertEqual(run["lock"], sha256(ROOT / "Cargo.lock") if (ROOT / "Cargo.lock").is_file() else None)
-                self.assertRegex(run["invocation"], "^[0-9a-f]{32}$")
-                remaining, elapsed = self.run_script("record", "remaining", "--evidence", str(evidence)).stdout.split()
-                self.assertLessEqual(int(remaining), 1800)
-                self.assertGreaterEqual(float(elapsed), 0)
-                for number, names in enumerate(planned, 1):
-                    (evidence / files[number - 1]["argv"]).write_text("\n".join(self.command(names)) + "\n")
-                    (evidence / files[number - 1]["txt"]).write_text(run_text(names, {}))
-                    (evidence / files[number - 1]["exit"]).write_text("0\n")
-                    run = record("batch", "--index", str(number), "--start", str(number))
-                    entry = run["runs"][-1]
-                    self.assertEqual((entry["index"], entry["harnesses"], entry["revision"], entry["lock"]), (number, names, revision, run["lock"]))
-                    self.assertEqual(entry["digests"], {kind: sha256(evidence / name) for kind, name in files[number - 1].items()})
-                    self.assertEqual(entry["start"], number)
-                    self.assertGreaterEqual(entry["end"], 0)
-                if timeout:
-                    record("timeout", "--index", str(timeout))
-                self.assertIs(record("complete")["complete"], done)
-        run = record("begin", "--profile", "scheduled", "--workers", "2", "--total", "1800")
-        self.assertIsNone(run["cap"])
-        for args in (("batch", "--index", "2", "--start", "0"), ("batch", "--index", "0", "--start", "0"), ("batch", "--index", "x", "--start", "0"),
-                     ("batch", "--index", "1", "--start", "nan"), ("timeout", "--index", str(len(planned) + 1)), ("timeout", "--index", "3")):
+        def run_batches(last, exit_of_last=0):
+            """Run batches 1 to `last` as the lane does: read `remaining`, write the batch's files, record the batch."""
+            run = None
+            for number, names in enumerate(planned[:last], 1):
+                _, printed = record("remaining")
+                remaining, begun = printed.split()
+                self.assertGreater(int(remaining), 0)
+                (evidence / files[number - 1]["argv"]).write_text("\n".join(self.command(names)) + "\n")
+                (evidence / files[number - 1]["txt"]).write_text(run_text(names, {}))
+                (evidence / files[number - 1]["exit"]).write_text(f"{exit_of_last if number == last else 0}\n")
+                run, _ = record("batch", "--index", str(number), "--start", begun)
+                entry = run["runs"][-1]
+                self.assertEqual((entry["index"], entry["harnesses"], entry["revision"], entry["clean"], entry["lock"]),
+                                 (number, names, revision, True, sha256(root / "Cargo.lock")))
+                self.assertEqual(entry["digests"], {kind: sha256(evidence / name) for kind, name in files[number - 1].items()})
+                self.assertEqual((entry["start"], entry["end"]), (float(begun), entry["start"] + 2.5))
+            return run
+
+        def judged(run):
+            """The judge's reading of the written record: its stop, or None for a completed run."""
+            self.assertEqual(judge_kani.check_run(evidence, "scheduled", len(planned)), run)
+            judge_kani.check_provenance(evidence, run, revision)
+            codes = [judge_kani.read_batch(evidence, EXPECTED, planned[n - 1], files[n - 1], entry, run["workers"])[0]
+                     for n, entry in enumerate(run["runs"], 1)]
+            return judge_kani.check_stop(run, codes, "scheduled", len(planned))
+
+        last = len(planned)
+        with mock.patch.object(judge_kani, "ROOT", root), mock.patch.object(judge_kani.rc11, "ROOT", root), \
+                mock.patch.object(judge_kani.time, "monotonic", lambda: next(clock)):
+            for shape in ("complete", "cut off", "before"):
+                with self.subTest(shape=shape):
+                    for path in evidence.iterdir():
+                        if judge_kani.BATCH_FILE.fullmatch(path.name):
+                            path.unlink()
+                    run, _ = record("begin", "--profile", "scheduled", "--workers", "2", "--cap", "4", "--total", "1800")
+                    self.assertEqual((run["profile"], run["revision"], run["clean"], run["workers"], run["cap"], run["count"], run["runs"],
+                                      run["complete"], run["lock"]), ("scheduled", revision, True, 2, 4, last, [], False, sha256(root / "Cargo.lock")))
+                    self.assertRegex(run["invocation"], "^[0-9a-f]{32}$")
+                    if shape == "complete":
+                        run_batches(last)
+                        run, _ = record("complete")
+                        self.assertIs(run["complete"], True)
+                        self.assertIsNone(judged(run))
+                    elif shape == "cut off":
+                        run_batches(2, exit_of_last=124)
+                        record("timeout", "--index", "2")
+                        run, _ = record("complete")
+                        self.assertEqual((run["complete"], run["timeout"]), (False, 2))
+                        self.assertIn("interrupted (exit 124) (batch 2", str(judged(run)))
+                    else:
+                        run_batches(2)
+                        record("timeout", "--index", "3")
+                        run, _ = record("complete")
+                        self.assertEqual((run["complete"], run["timeout"]), (False, 3))
+                        self.assertIn(f"ran out at batch 3 of {last}", str(judged(run)))
+            # Once the lane has stopped, `record` takes the one step the lane takes there and refuses every other.
+            def refused(*args, reason):
+                before = (evidence / judge_kani.RUN_RECORD).read_bytes()
+                said = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+                    self.assertEqual(judge_kani.main(["record", *args, "--evidence", str(evidence)]), 2, args)
+                self.assertIn(reason, said.getvalue(), args)
+                self.assertEqual((evidence / judge_kani.RUN_RECORD).read_bytes(), before, args)
+
+            def begin_again(total="1800"):
+                for path in evidence.iterdir():
+                    if judge_kani.BATCH_FILE.fullmatch(path.name):
+                        path.unlink()
+                record("begin", "--profile", "scheduled", "--workers", "2", "--total", total)
+
+            def next_batch():
+                # Batch 3 with the start the lane reads from `remaining`, so a refusal is for the stop alone.
+                return ("batch", "--index", "3", "--start", record("remaining")[1].split()[1])
+
+            second_timeout, next_timeout, recorded_timeout = ("timeout", "--index", "2"), ("timeout", "--index", "3"), "beside a recorded timeout"
+            with self.subTest(stopped=124):
+                begin_again()
+                run_batches(2, exit_of_last=124)
+                refused(*next_timeout, reason="records the timeout 3 beside batch 2's exit 124")
+                refused(*next_batch(), reason="batch 2 exited 124, after which the lane stops")
+                refused("complete", reason="records the timeout None beside batch 2's exit 124")
+                record(*second_timeout)
+                for args in (second_timeout, next_timeout, next_batch()):
+                    refused(*args, reason=recorded_timeout)
+            with self.subTest(stopped="124 at the last batch"):
+                begin_again()
+                run_batches(last, exit_of_last=124)
+                refused("complete", reason=f"records the timeout None beside batch {last}'s exit 124")
+                record("timeout", "--index", str(last))
+                run, _ = record("complete")
+                self.assertEqual((run["complete"], run["timeout"]), (False, last))
+                self.assertIn(f"interrupted (exit 124) (batch {last}", str(judged(run)))
+            for code in (130, 143):
+                with self.subTest(stopped=code):
+                    begin_again()
+                    run_batches(2, exit_of_last=code)
+                    refused(*second_timeout, reason=f"records the timeout 2 beside batch 2's exit {code}")
+                    refused(*next_timeout, reason=f"records the timeout 3 beside batch 2's exit {code}")
+                    refused(*next_batch(), reason=f"batch 2 exited {code}, after which the lane stops")
+                    self.assertIn(f"interrupted (exit {code}) (batch 2", str(judged(record("complete")[0])))
+            with self.subTest(stopped="total"):
+                begin_again()
+                run_batches(2)
+                refused(*second_timeout, reason="records the timeout at batch 2, which exited 0")
+                record(*next_timeout)
+                for args in (next_timeout, second_timeout, next_batch()):
+                    refused(*args, reason=recorded_timeout)
+            # The lane starts a batch only while `remaining` prints a whole second or more, so every recorded batch
+            # starts at or before the total less one second, and no earlier than the batch before it ended. The last
+            # batch's end has no such bound: the lane samples it after the batch's process group has drained.
+            # On this clock batch n starts at 5n - 2.5 s and ends at 5n s, whatever the count of batches.
+            end = 5.0 * last
+            with self.subTest(times="the last batch ends after the total"):
+                begin_again(total=str(int(end) - 1))
+                run = run_batches(last)
+                self.assertEqual((run["runs"][-1]["start"], run["runs"][-1]["end"]), (end - 2.5, end))
+                run, _ = record("complete")
+                self.assertIs(run["complete"], True)
+                self.assertIsNone(judged(run))
+            with self.subTest(times="no whole second left"):
+                begin_again(total=str(int(end) - 2))
+                run_batches(last - 1)
+                remaining, begun = record("remaining")[1].split()
+                self.assertEqual((remaining, begun), ("0", f"{end - 2.5:.3f}"))
+                refused("batch", "--index", str(last), "--start", begun,
+                        reason=f"records batch {last} from {end - 2.5} s, where the total of {int(end) - 2} s leaves no whole second")
+                run, _ = record("timeout", "--index", str(last))
+                self.assertIn(f"ran out at batch {last} of {last}", str(judged(record("complete")[0])))
+            with self.subTest(times="a start before the last end"):
+                begin_again()
+                run_batches(2)
+                refused("batch", "--index", "3", "--start", "9.999", reason="records batch 3 from 9.999 s, before batch 2 ended at 10.0 s")
+                self.assertEqual(record("batch", "--index", "3", "--start", "10.0")[0]["runs"][-1]["start"], 10.0)
+            run, _ = record("begin", "--profile", "scheduled", "--workers", "2", "--total", "1800")
+            self.assertIsNone(run["cap"])
+            for args in (("batch", "--index", "2", "--start", "0"), ("batch", "--index", "0", "--start", "0"), ("batch", "--index", "x", "--start", "0"),
+                         ("batch", "--index", "1", "--start", "nan"), ("timeout", "--index", str(last + 1)), ("timeout", "--index", "3")):
+                with self.subTest(args=args):
+                    self.assertEqual(record(*args, code=2)[0], run)
+            for total in ("0", "x"):
+                with self.subTest(total=total):
+                    self.assertEqual(record("begin", "--profile", "scheduled", "--workers", "2", "--total", total, code=2)[0], run)
+            record("timeout", "--index", "1")
+            self.assertEqual(record("complete")[0]["timeout"], 1)
+            self.assertIs(record("complete")[0]["complete"], False)
+
+    def test_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record(self):
+        """Every `record` action reads the record through the judge's own check: a non-finite, integer or future clock
+        sample, a total of another type, scalar batch entries, a non-boolean completion flag, JSON nested past the
+        parser's depth, a worker bound below the worker count, an integer too large for a float, a start later than the
+        clock, a start the total leaves no whole second for, a start before the last recorded batch ended, a batch
+        after a timeout and a batch or timeout after completion each refuse with exit 2 and no traceback, and leave
+        the record byte for byte as it was."""
+        self.evidence.mkdir(parents=True)
+        path = self.evidence / judge_kani.RUN_RECORD
+        huge = "9" * 400
+
+        def record(*args):
+            return self.run_script("record", *args, "--evidence", str(self.evidence))
+
+        def refused(*args, reason):
+            before = path.read_bytes() if path.is_file() else None
+            result = record(*args)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn(reason, result.stderr)
+            self.assertEqual(path.read_bytes() if path.is_file() else None, before)
+
+        for args, reason in ((("--workers", huge, "--total", "1800"), "--workers of 2 to"),
+                             (("--workers", "2", "--cap", "1", "--total", "1800"), "--cap of at least 2"),
+                             (("--workers", "2", "--total", "1e400"), "--total as a number"),
+                             (("--workers", "2", "--total", "1800", "--cap", huge), None)):
+            with self.subTest(begin=args):
+                path.unlink(missing_ok=True)
+                if reason is None:
+                    # A bound of any size above the worker count is a bound; the record keeps it as an integer.
+                    self.assertEqual(record("begin", "--profile", "pr", *args).returncode, 0)
+                    self.assertEqual(json.loads(path.read_text())["cap"], int(huge))
+                    continue
+                refused("begin", "--profile", "pr", *args, reason=reason)
+                self.assertFalse(path.exists())
+        self.assertEqual(record("begin", "--profile", "pr", "--workers", "2", "--total", "1800").returncode, 0)
+        good = json.loads(path.read_text())
+        actions = (("remaining",), ("batch", "--index", "1", "--start", "0"), ("timeout", "--index", "1"), ("complete",))
+        for change, reason in (({"clock": float("nan")}, "records the clock sample nan"), ({"clock": float("inf")}, "records the clock sample inf"),
+                               ({"clock": 5}, "records the clock sample 5"), ({"clock": 1e300}, "later than this host's monotonic clock"),
+                               ({"total": "1800"}, "records total '1800'"), ({"runs": [1]}, "records no list of batches"),
+                               ({"complete": 1}, "records the completion flag 1"), ({"cap": 1}, "records the worker bound 1"),
+                               ({"workers": 10**400}, "records workers 1000"), ({"profile": "nightly"}, "is not a run record the lane began")):
+            for action in actions:
+                with self.subTest(change=change, action=action[0]):
+                    path.write_text(json.dumps({**good, **change}))
+                    refused(*action, reason=reason)
+        path.write_text("[" * 100_000 + "]" * 100_000)
+        for action in actions:
+            with self.subTest(deep=action[0]):
+                refused(*action, reason="malformed evidence")
+        path.write_text(json.dumps(good))
+        for args, reason in ((("batch", "--index", huge, "--start", "0"), "does not follow"), (("batch", "--index", "1", "--start", huge), "--start as a finite number"),
+                             (("batch", "--index", "1", "--start", "1e9"), "is later than"), (("timeout", "--index", huge), "does not follow"),
+                             (("batch", "--index", "True", "--start", "0"), "--index as a number")):
             with self.subTest(args=args):
-                self.assertEqual(record(*args, code=2), run)
-        for total in ("0", "x"):
-            with self.subTest(total=total):
-                result = self.run_script("record", "begin", "--profile", "scheduled", "--workers", "2", "--total", total, "--evidence", str(evidence))
+                refused(*args, reason=reason)
+        self.assertEqual(record("timeout", "--index", "1").returncode, 0)
+        refused("batch", "--index", "1", "--start", "0", reason="beside a recorded timeout")
+        # A batch the total leaves no whole second for is the lane's timeout at that batch, not a batch.
+        path.write_text(json.dumps({**good, "total": 1}))
+        refused("batch", "--index", "1", "--start", "0.001", reason="where the total of 1 s leaves no whole second")
+        path.write_text(json.dumps(good))
+        planned = judge_kani.batches(EXPECTED, "pr")
+        for number in range(1, len(planned) + 1):
+            if number > 1:
+                refused("batch", "--index", str(number), "--start", "0", reason=f"before batch {number - 1} ended")
+            begun = record("remaining").stdout.split()[1]
+            self.assertEqual(record("batch", "--index", str(number), "--start", begun).returncode, 0)
+        self.assertEqual(record("complete").returncode, 0)
+        self.assertIs(json.loads(path.read_text())["complete"], True)
+        refused("timeout", "--index", str(len(planned)), reason="of a complete run")
+        self.assertNotIn("NaN", path.read_text())
+        with self.assertRaisesRegex(ValueError, "not JSON compliant"):
+            judge_kani.write_run(self.evidence, {**good, "clock": float("nan")})
+        self.assertEqual(json.loads(path.read_text())["complete"], True)
+
+    def test_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness(self):
+        """`inventory` refuses with exit 2 and no traceback a listing of another shape than `cargo kani list` writes,
+        nested past the parser's depth, or that lists a contract harness, and passes the declared listing; an action
+        given to a command other than `record` is an argument error."""
+        self.write_runs()
+        listing = self.evidence / "kani-list.json"
+        standard = json.loads(listing.read_text())["standard-harnesses"]
+        for text, reason in (("[]", "holds a list"), ("5", "holds a int"), ('{"standard-harnesses": [1]}', "standard-harnesses is [1]"),
+                             ('{"standard-harnesses": {"f": 5}}', 'standard-harnesses is {"f": 5}'),
+                             ('{"standard-harnesses": {"f": [5]}}', 'standard-harnesses is {"f": [5]}'),
+                             ('{"standard-harnesses": {"f": [[1]]}}', 'standard-harnesses is {"f": [[1]]}'),
+                             (json.dumps({"standard-harnesses": standard, "contract-harnesses": {"f": ["c::proof"]}}), "contract harnesses ['c::proof']"),
+                             (json.dumps({"standard-harnesses": standard, "contract-harnesses": [1]}), "contract-harnesses is [1]"),
+                             *((json.dumps({"standard-harnesses": standard, "contract-harnesses": empty}), f"contract-harnesses is {json.dumps(empty)},")
+                               for empty in ([], 0, False, None, "")),
+                             ('{"standard-harnesses": null}', "standard-harnesses is null,"), ('{"standard-harnesses": []}', "standard-harnesses is [],"),
+                             ('{"standard-harnesses": {"f": ["extra::proof"]}}', "undeclared ['extra::proof']"),
+                             ("[" * 100_000 + "]" * 100_000, "malformed evidence")):
+            with self.subTest(text=text[:40]):
+                listing.write_text(text)
+                result = self.run_script("inventory", "--evidence", str(self.evidence))
                 self.assertEqual(result.returncode, 2, result.stderr)
-        record("timeout", "--index", "1")
-        self.assertEqual(record("complete")["timeout"], 1)
-        self.assertIs(record("complete")["complete"], False)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn(reason, result.stderr)
+        for extra in ({}, {"contract-harnesses": {}}, {"contract-harnesses": {"f": []}}):
+            with self.subTest(extra=extra):
+                listing.write_text(json.dumps({"standard-harnesses": standard, **extra}))
+                result = self.run_script("inventory", "--evidence", str(self.evidence))
+                self.assertEqual(result.returncode, 0, result.stderr)
+        for args in (("cases", "begin", "--profile", "pr"), ("inventory", "complete", "--evidence", str(self.evidence)),
+                     ("judge", "batch", "--profile", "pr", "--evidence", str(self.evidence))):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("is an action of record", result.stderr)
+        result = self.run_script("record", "--evidence", str(self.evidence))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("begin, remaining, batch, timeout, complete", result.stderr)
+
+    def test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one(self):
+        """A checkout on an unborn branch samples as no revision on a changed tree, however clean its index, and Git's
+        revision lookup returns None there rather than the text Git printed; the judge refuses a judged revision that
+        is no commit object id, a record of none included."""
+        root = Path(self.temp.name) / "unborn"
+        root.mkdir()
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        (root / "untracked.txt").write_text("u\n")
+        with mock.patch.object(judge_kani, "ROOT", root), mock.patch.object(judge_kani.rc11, "ROOT", root):
+            self.assertIsNone(judge_kani.rc11.git_revision())
+            self.assertEqual(judge_kani.tree_state(), (None, False))
+        self.write_runs()
+        for revision in (None, "HEAD", "", "0" * 39, "0" * 40 + "\n", "G" * 40):
+            with self.subTest(revision=revision):
+                run = self.write_record("pr", revision=revision)
+                with self.assertRaisesRegex(judge_kani.Refusal, "is no commit object id"):
+                    judge_kani.check_provenance(self.evidence, run, revision)
+        self.assertEqual(judge_kani.rc11.git_revision(), subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
+                                                                      text=True, check=True).stdout.strip())
 
     def tree_repo(self):
         """Return a repository holding the committed files `a.txt`, the empty `e.txt` and `d/x.txt`, and a `git` that
@@ -1499,8 +1822,12 @@ class JudgeKani(unittest.TestCase):
         root = Path(self.temp.name) / "repo"
         (root / "d").mkdir(parents=True)
 
+        # The fixture's Git reads no user or system configuration, so no ambient signing key, hook or template applies.
+        isolated = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": ""}
+
         def git(*args):
-            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True, text=True).stdout
+            return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", *args],
+                                  capture_output=True, check=True, text=True, env=isolated).stdout
         git("init", "-q")
         git("config", "user.email", "test@example.invalid")
         git("config", "user.name", "test")
@@ -1681,7 +2008,10 @@ class JudgeKani(unittest.TestCase):
             self.assertGreaterEqual(count, 2)
             for number in range(1, count + 1):
                 (root / "a.txt").write_text("edited\n" if number == 1 else "a\n")
-                record("batch", "--index", str(number), "--start", "0")
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed):
+                    record("remaining")
+                record("batch", "--index", str(number), "--start", printed.getvalue().split()[1])
             record("complete")
         run = json.loads((evidence / judge_kani.RUN_RECORD).read_text())
         self.assertEqual([run["clean"], *(entry["clean"] for entry in run["runs"])], [True, False, *[True] * (count - 1)])
@@ -1698,7 +2028,8 @@ class JudgeKani(unittest.TestCase):
         # A record that names the scheduled profile beside the pr run's files still credits nothing.
         count = len(judge_kani.batches(EXPECTED, "scheduled"))
         self.write_record("pr", profile="scheduled", count=count, complete=True, runs=[
-            {**entry, "index": number} for number, entry in enumerate((self.write_record("pr")["runs"] * count)[:count], 1)])
+            {**entry, "index": number, "start": 10.0 * number, "end": 10.0 * number + 5}
+            for number, entry in enumerate((self.write_record("pr")["runs"] * count)[:count], 1)])
         report, _ = self.judge("scheduled")
         self.assertEqual(report["code"], 2, report)
         self.assertRegex(report["reason"], "no recorded run|batch files differ")
@@ -1778,7 +2109,6 @@ class JudgeKani(unittest.TestCase):
              1, f"satisfies {covers - 1} of {covers} covers, declared {covers}"),
             ({"results": {name: [line for line in verified(name) if "cover properties" not in line]}}, 1, f"satisfies 0 of 0 covers, declared {covers}"),
             ({"results": {name: verified(name, checks=0, unreachable=0)}}, 2, "checked no property"),
-            ({"exit_code": 124}, 3, "interrupted"),
             ({"exit_code": 101}, 2, "exited 101"),
             ({"results": {name: dropped}}, 2, "VERIFICATION:- SUCCESSFUL lines"),
             ({"text": run_text(names, {}).replace(f"Checking harness {name}...", "Checking harness other::proof...")}, 2, "no result for"),
@@ -1901,7 +2231,7 @@ class JudgeKani(unittest.TestCase):
         deep = "[" * 100_000 + "]" * 100_000
         version = json.dumps(f"Kani Rust Verifier {EXPECTED['kani']} (cargo plugin)")
         # These two shapes reach a check's own refusal; every other one raises inside the judgment.
-        checked = {'{"version": "", "cargo_kani": []}': "Kani reports ''", '{"standard-harnesses": {"f": [5]}}': "undeclared [5]",
+        checked = {'{"version": "", "cargo_kani": []}': "Kani reports ''",
                    f'{{"version": {version}, "cargo_kani": "x"}}': "the Kani identity names no path for cargo_kani",
                    f'{{"version": {version}, "cargo_kani": {{"path": 5}}}}': "the Kani identity names no path for cargo_kani"}
         for name, texts in (("identity.json", ("[]", '{"version": 5}', '{"version": "", "cargo_kani": []}', f'{{"version": {version}, "cargo_kani": "x"}}',
@@ -1917,7 +2247,8 @@ class JudgeKani(unittest.TestCase):
                     (self.evidence / name).write_text(text)
                     report, receipt = self.judge()
                     self.assertEqual(report["code"], judge_kani.TOOL_FAILURE, report)
-                    self.assertIn(checked.get(text, "malformed evidence"), report["reason"])
+                    listing = name == "kani-list.json" and text != deep
+                    self.assertIn(checked.get(text, "kani-list.json" if listing else "malformed evidence"), report["reason"])
                     self.assertEqual((receipt["executed"], receipt["selection"]["credited"]), ([], False))
             (self.evidence / name).write_text(original)
         report, _ = self.judge()
