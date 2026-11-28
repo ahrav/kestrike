@@ -47,6 +47,13 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 /// The longest run of the tool in a case.
 pub const RUN_LIMIT: Duration = Duration::from_secs(120);
 
+/// The fixture starts the tool through this shell line, so `STUB_TOOL` holds the tool's own process id.
+const TOOL: &str = r#"STUB_TOOL=$$ && export STUB_TOOL && exec "$@""#;
+
+pub fn signal_tool() -> &'static str {
+    r#"if [ "$PPID" = "${STUB_TOOL-}" ]; then kill -TERM "$PPID"; else printf 'the parent %s is not the tool %s\n' "$PPID" "${STUB_TOOL-}" >> "$STUB_LOG.unsent"; fi"#
+}
+
 const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 
 const PYTHON: &str = r#"#!/bin/sh
@@ -186,9 +193,15 @@ pub struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.temp)
-            && !std::thread::panicking()
-        {
+        let unsent = fs::read_to_string(self.logged(".unsent")).ok();
+        let removed = fs::remove_dir_all(&self.temp);
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some(unsent) = unsent {
+            panic!("a stand-in sent its parent no signal: {unsent}");
+        }
+        if let Err(error) = removed {
             panic!("{}: {error}", self.temp.display());
         }
     }
@@ -434,8 +447,9 @@ impl Fixture {
     /// `tool` prepares the built binary as `pre-push-checks origin url` in the repository, with the
     /// fixture's environment alone.
     pub fn tool(&self) -> Command {
-        let mut command = self.command(BINARY);
+        let mut command = self.command("/bin/sh");
         command
+            .args(["-c", TOOL, "sh", BINARY])
             .arg(&self.top)
             .args(["pre-push-checks", "origin", "url"]);
         command
@@ -498,8 +512,9 @@ impl Fixture {
             &format!(
                 "#!/bin/sh\nadd=no\n\
                  if [ \"$1\" = worktree ] && [ \"$2\" = add ]; then add=yes; shift 2; set -- worktree add --lock \"$@\"; fi\n\
-                 \"{}\" \"$@\"\nstatus=$?\nif [ \"$add\" = yes ]; then kill -TERM \"$PPID\"; fi\nexit \"$status\"\n",
-                git.display()
+                 \"{}\" \"$@\"\nstatus=$?\nif [ \"$add\" = yes ]; then {}; fi\nexit \"$status\"\n",
+                git.display(),
+                signal_tool()
             ),
         );
     }

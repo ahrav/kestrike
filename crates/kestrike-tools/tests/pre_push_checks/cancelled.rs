@@ -13,7 +13,7 @@ use std::time::Instant;
 use super::chaos_checks::contract;
 use super::push::{
     BINARY, Fixture, LIMIT, STUB, alive, executable, finished, group_ended, process_id, signal,
-    spawn_with_input, top, waited, which,
+    signal_tool, spawn_with_input, top, waited, which,
 };
 
 /// `announced` is the line the tool prints before it starts `check` at `head`.
@@ -332,7 +332,10 @@ fn an_ignored_signal_is_still_recorded() {
 fn a_signal_while_a_ref_line_is_planned_ends_the_push() {
     let fx = Fixture::new();
     let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
-    fx.wrap_git_around("if [ \"$1\" = rev-list ]; then kill -TERM \"$PPID\"; fi");
+    fx.wrap_git_around(&format!(
+        "if [ \"$1\" = rev-list ]; then {}; fi",
+        signal_tool()
+    ));
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     assert!(run.stderr.is_empty(), "{}", run.stderr);
@@ -347,7 +350,10 @@ fn a_signal_while_a_ref_line_is_planned_ends_the_push() {
 fn a_signal_during_a_git_read_that_fails_exits_with_the_signal() {
     let fx = Fixture::new();
     let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
-    fx.wrap_git_around("if [ \"$1\" = rev-list ]; then kill -TERM \"$PPID\"; exit 1; fi");
+    fx.wrap_git_around(&format!(
+        "if [ \"$1\" = rev-list ]; then {}; exit 1; fi",
+        signal_tool()
+    ));
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     assert!(run.stderr.is_empty(), "{}", run.stderr);
@@ -549,7 +555,10 @@ fn a_signal_during_the_first_read_of_a_ref_line_starts_no_later_read() {
     let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
     logging_git(
         &fx,
-        "case \"$1 $3\" in 'cat-file '*'^{commit}') kill -TERM \"$PPID\" ;; esac",
+        &format!(
+            "case \"$1 $3\" in 'cat-file '*'^{{commit}}') {} ;; esac",
+            signal_tool()
+        ),
     );
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
@@ -568,7 +577,7 @@ fn a_signal_during_the_first_read_of_the_guard_starts_no_later_read() {
     let head = fx.commit(&[("chaos/receipts/run/row.json", r#"{"a": 1}"#)]);
     logging_git(
         &fx,
-        "if [ \"$1\" = ls-tree ]; then kill -TERM \"$PPID\"; fi",
+        &format!("if [ \"$1\" = ls-tree ]; then {}; fi", signal_tool()),
     );
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
@@ -602,7 +611,7 @@ fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
     let clean = fx.git(&["rev-parse", "HEAD"]);
     logging_git(
         &fx,
-        "if [ \"$1\" = diff-tree ]; then kill -TERM \"$PPID\"; fi",
+        &format!("if [ \"$1\" = diff-tree ]; then {}; fi", signal_tool()),
     );
     let run = fx.push(&[(&clean, &base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
@@ -624,7 +633,10 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     let fx = Fixture::new();
     let head = hanging(&fx, "", "");
     fx.wrap_git_around(
-        "if [ \"$1 $2\" = 'worktree remove' ]; then printf 'remove\\n' >> \"$STUB_LOG.git\"; kill -TERM \"$PPID\"; fi",
+        &format!(
+            "if [ \"$1 $2\" = 'worktree remove' ]; then printf 'remove\\n' >> \"$STUB_LOG.git\"; {}; fi",
+            signal_tool()
+        ),
     );
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
@@ -654,7 +666,10 @@ fn a_signal_during_the_first_of_two_scans_starts_no_second_scan() {
     let second = fx.commit(&[("notes/b.txt", "b\n")]);
     logging_git(
         &fx,
-        "if [ \"$1 $2\" = 'rev-list --count' ] && [ ! -e \"$STUB_LOG.sent\" ]; then : > \"$STUB_LOG.sent\"; kill -TERM \"$PPID\"; fi",
+        &format!(
+            "if [ \"$1 $2\" = 'rev-list --count' ] && [ ! -e \"$STUB_LOG.sent\" ]; then : > \"$STUB_LOG.sent\"; {}; fi",
+            signal_tool()
+        ),
     );
     let run = fx.push(&[(&first, &fx.base), (&second, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
@@ -671,4 +686,53 @@ fn a_signal_during_the_first_of_two_scans_starts_no_second_scan() {
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
+}
+
+#[test]
+fn a_stand_in_signals_its_parent_only_where_the_parent_is_the_tool() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let fx = Fixture::new();
+    let stand_in = fx.bin.join("stand-in");
+    executable(&stand_in, &format!("#!/bin/sh\n{}\n", signal_tool()));
+    let body = r#""$1"; : > "$STUB_LOG.returned"; n=0; while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done"#;
+    let own = format!("STUB_TOOL=$$ && export STUB_TOOL; {body}");
+    let other = std::process::id().to_string();
+    let mut parent = fx
+        .command("/bin/sh")
+        .args(["-c", body, "sh"])
+        .arg(&stand_in)
+        .env("STUB_TOOL", &other)
+        .spawn()
+        .expect("the parent starts");
+    assert!(
+        waited(|| fx.logged(".returned").exists()),
+        "the stand-in returns"
+    );
+    let unsent = fs::read_to_string(fx.logged(".unsent")).expect("the stand-in logs its refusal");
+    assert_eq!(
+        unsent,
+        format!("the parent {} is not the tool {other}\n", parent.id())
+    );
+    assert_eq!(
+        parent.try_wait().expect("the parent is polled"),
+        None,
+        "the parent still runs"
+    );
+    fs::write(fx.logged(".release"), "").expect("the parent is released");
+    let status = parent.wait().expect("the parent is reaped");
+    assert_eq!(status.code(), Some(0), "{status}");
+    fx.clear();
+    fs::remove_file(fx.logged(".unsent")).expect("the refusal's line is removed");
+    fs::remove_file(fx.logged(".returned")).expect("the mark is removed");
+    let mut parent = fx
+        .command("/bin/sh")
+        .args(["-c", &own, "sh"])
+        .arg(&stand_in)
+        .spawn()
+        .expect("the parent starts");
+    let status = parent.wait().expect("the parent is reaped");
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert!(!fx.logged(".returned").exists());
+    assert!(!fx.logged(".unsent").exists());
 }
