@@ -5,7 +5,8 @@
 //! target directory `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
 //! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
 //! changes. The verdict check is the staged helper's own: once the helpers are copied, and after each
-//! rerun that exits 0 or 1, the run asks the copy. A setup that fails, an apply or a reset of the proof's
+//! rerun that exits 0 or 1, the run asks the helper, loaded with its selector from the bytes the setup
+//! read once. A setup that fails, an apply or a reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
 //! rerun that prints no UTF-8 text gets that no verdict first, and the next proof still reruns.
@@ -107,6 +108,10 @@ impl Run<'_> {
         self.proof_place().join("scripts").join(HELPER[0])
     }
 
+    fn selector(&self) -> PathBuf {
+        self.proof_place().join("scripts").join(HELPER[1])
+    }
+
     /// `applies` adds the plant's worktree, stages the patch bytes read at the start in the plant's
     /// directory and checks them with `git apply --check --index`. It returns the worktree once they
     /// apply, and `None` once Git refuses them (exit 1), which settles the plant as `does not apply`.
@@ -157,29 +162,27 @@ impl Run<'_> {
                 super::files::strerror(&error)
             ))
         })?;
-        let mut sources = Vec::new();
-        for name in HELPER {
-            let copied =
-                copy(&tree.join("scripts").join(name), &scripts.join(name)).map_err(|error| {
-                    NoVerdict::plain(text!(
-                        "the head's scripts/",
-                        name,
-                        " cannot be copied: ",
-                        super::files::strerror(&error)
-                    ))
-                })?;
-            sources.push(copied);
-        }
-        let source = sources.swap_remove(0);
+        let copied = |name: &str| {
+            copy(&tree.join("scripts").join(name), &scripts.join(name)).map_err(|error| {
+                NoVerdict::plain(text!(
+                    "the head's scripts/",
+                    name,
+                    " cannot be copied: ",
+                    super::files::strerror(&error)
+                ))
+            })
+        };
+        let held = [copied(HELPER[0])?, copied(HELPER[1])?];
         self.interrupt.check()?;
+        let (helper, selector) = (self.helper(), self.selector());
         let staged = Staged {
             env: self.inputs.env(),
             dir: &place,
-            helper: &self.helper(),
-            source: &source,
+            helper: (&helper, &held[0]),
+            selector: (&selector, &held[1]),
         };
         let answer = verdict_texts(&staged, self.interrupt);
-        self.helper_source = source;
+        self.held = held;
         self.interrupt.check()?;
         match answer {
             Ok(results) => self.results = Some(results),
@@ -292,12 +295,12 @@ impl Run<'_> {
             .results
             .as_ref()
             .expect("a rerun follows the helper's setup");
-        let helper = self.helper();
+        let (helper, selector) = (self.helper(), self.selector());
         let staged = Staged {
             env: self.inputs.env(),
             dir: &place,
-            helper: &helper,
-            source: &self.helper_source,
+            helper: (&helper, &self.held[0]),
+            selector: (&selector, &self.held[1]),
         };
         let judged = judge_rerun(&rerun, |code, line| {
             let expected = results[usize::from(code == 1)].clone();

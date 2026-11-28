@@ -46,7 +46,8 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    of its own, which Cargo resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`).
    Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
    copies under `<work>/proof/scripts/`, outside the tree a patch changes,
-   and the run asks that copy, which `python3` loads, for the verdict texts
+   and the run asks the helper, which `python3` loads with its selector from
+   the bytes the run read once when it made the copies, for the verdict texts
    of exits 0 and 1 in its `RESULTS` and whether its `reported` counts each
    rerun's last line beside its exit. Each rerun and each of those questions
    starts the first `python3` on `PATH`; a run that reaches no proof rerun

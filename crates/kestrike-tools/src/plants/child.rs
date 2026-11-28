@@ -14,6 +14,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -33,28 +34,43 @@ use crate::text::{Text, newlines, text};
 /// The program the run starts for the head's helper and for the question to it.
 pub(crate) const PYTHON: &str = "python3";
 
-/// The question to the staged helper, given its path and, for a rerun, the exit; standard input holds
-/// the helper's source as read once at the proof's setup, framed by its length in decimal and a line
-/// feed, then a rerun's last line. It runs that source as the helper's module, checks that its
-/// `reported` is callable, and prints as JSON the texts of the verdicts of exits 0 and 1, or whether
-/// `reported` counts the exit beside the line. The helper's writes to descriptor 1 and its prints go
-/// to standard error in the order it makes them, leaving standard output for the JSON answer alone.
-const QUESTION: &str = "import importlib.util, json, os, sys
+/// The question to the staged helper. Its arguments are the helper's path, the descriptor of the helper's
+/// source, the selector's path, the descriptor of the selector's source and, for a rerun, the exit;
+/// standard input holds a rerun's last line. Each source is the bytes read once at the proof's setup.
+/// The question serves every load of either path through `SourceFileLoader` from those bytes and reads
+/// no bytecode cache for them, loads the helper's module from its path, checks that its `reported` is
+/// callable, and prints as JSON the texts of the verdicts of exits 0 and 1, or whether `reported` counts
+/// the exit beside the line. The helper's writes to descriptor 1 and its prints go to standard error in
+/// the order it makes them, leaving standard output for the JSON answer alone.
+const QUESTION: &str = "import importlib.machinery, importlib.util, json, os, sys
 answer_out = os.dup(1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
-size, _, given = sys.stdin.buffer.read().partition(b'\\n')
-source, line = given[:int(size)], given[int(size):]
+line = sys.stdin.buffer.read()
+held = {}
+for path, descriptor in (sys.argv[1:3], sys.argv[3:5]):
+    with open(int(descriptor), 'rb') as sent:
+        held[os.path.abspath(path)] = sent.read()
+loader = importlib.machinery.SourceFileLoader
+read, stats = loader.get_data, loader.path_stats
+def get_data(self, path):
+    source = held.get(os.path.abspath(path))
+    return read(self, path) if source is None else source
+def path_stats(self, path):
+    if os.path.abspath(path) in held:
+        raise OSError('the source is held')
+    return stats(self, path)
+loader.get_data, loader.path_stats = get_data, path_stats
 spec = importlib.util.spec_from_loader('staged_reproduce_test', loader=None, origin=sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 module.__file__ = sys.argv[1]
-exec(compile(source, sys.argv[1], 'exec'), module.__dict__)
+exec(compile(held[os.path.abspath(sys.argv[1])], sys.argv[1], 'exec'), module.__dict__)
 if not callable(module.reported):
     raise TypeError('its `reported` is not callable')
-if len(sys.argv) == 2:
+if len(sys.argv) == 5:
     answer = [str(module.RESULTS[code]) for code in (0, 1)]
 else:
-    answer = bool(module.reported(int(sys.argv[2]), line.decode()))
+    answer = bool(module.reported(int(sys.argv[5]), line.decode()))
 os.write(answer_out, (json.dumps(answer) + '\\n').encode())
 ";
 
@@ -238,10 +254,39 @@ fn sampled(file: &File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// `sent` is a new file with no name in `dir` that holds `bytes`, its offset at the start; the soft file
+/// size limit judges `bytes` alone.
+fn sent(dir: &Path, bytes: &[u8]) -> io::Result<File> {
+    let mut file = unnamed(dir)?;
+    crate::fixtures::fits(bytes.len())?;
+    file.write_all(bytes)?;
+    file.rewind()?;
+    Ok(file)
+}
+
+/// `inherited` makes the child keep each of `descriptors` open across its `exec`; the parent's copies
+/// stay close-on-exec.
+fn inherited(command: &mut Command, descriptors: [RawFd; 2]) {
+    // SAFETY: the hook runs in the forked child before `exec` and calls only `fcntl`, which is
+    // async-signal-safe; the error path reads `errno` alone. The closure owns its two integers.
+    unsafe {
+        command.pre_exec(move || {
+            for descriptor in descriptors {
+                if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 /// `asked` starts the question to the `staged` helper in a `python3 -B` child and returns its answer
-/// once the child has exited. The question's three streams are files with no name in the staged
-/// directory, so the wait
-/// ends at the child's exit even while a descendant holds a stream open. Each output stream is read
+/// once the child has exited. The question's input and output are files with no name in the staged
+/// directory: the rerun's last line as standard input, the helper's source and the selector's source
+/// on two descriptors the child inherits, and the two output streams. Each input file holds one of the
+/// three alone, so the soft file size limit judges each on its own, and the wait ends at the child's
+/// exit even while a descendant holds a stream open. Each output stream is read
 /// from its start up to its length after the child's exit; standard error is read only when the child
 /// gives no accepted answer. An answer is accepted when the child exits 0 and its standard output is
 /// UTF-8 text that holds one JSON value of the shape `shape` takes. A signal recorded in `interrupt`
@@ -256,7 +301,7 @@ fn sampled(file: &File) -> io::Result<Vec<u8>> {
 fn asked<T>(
     staged: &Staged<'_>,
     code: Option<i32>,
-    input: &[u8],
+    line: &[u8],
     interrupt: &Interrupt,
     shape: impl FnOnce(Value) -> Option<T>,
 ) -> Result<T, Text> {
@@ -264,23 +309,24 @@ fn asked<T>(
         env,
         dir,
         helper,
-        source,
+        selector,
     } = *staged;
     let failed = |error: io::Error| text!("`python3` did not run: ", strerror(&error));
-    let framed = format!("{}\n", source.len());
-    let mut stdin = unnamed(dir).map_err(failed)?;
-    crate::fixtures::fits(framed.len() + source.len() + input.len())
-        .and_then(|()| stdin.write_all(framed.as_bytes()))
-        .and_then(|()| stdin.write_all(source))
-        .and_then(|()| stdin.write_all(input))
-        .and_then(|()| stdin.rewind())
-        .map_err(failed)?;
+    let stdin = sent(dir, line).map_err(failed)?;
+    let sources = [
+        sent(dir, helper.1).map_err(failed)?,
+        sent(dir, selector.1).map_err(failed)?,
+    ];
     let stdout = unnamed(dir).map_err(failed)?;
     let stderr = unnamed(dir).map_err(failed)?;
+    let descriptors = [sources[0].as_raw_fd(), sources[1].as_raw_fd()];
     let mut command = Command::new(PYTHON);
     command
         .args(["-B", "-c", QUESTION])
-        .arg(helper)
+        .arg(helper.0)
+        .arg(descriptors[0].to_string())
+        .arg(selector.0)
+        .arg(descriptors[1].to_string())
         .env_clear()
         .envs(env.iter().cloned())
         .stdin(stdin)
@@ -290,6 +336,7 @@ fn asked<T>(
         command.arg(code.to_string());
     }
     defaults(&mut command, false);
+    inherited(&mut command, descriptors);
     if interrupt.check().is_err() {
         return Err(Text::from("`python3` did not start: a signal was recorded"));
     }
@@ -297,6 +344,7 @@ fn asked<T>(
         .spawn()
         .and_then(|mut child| child.wait())
         .map_err(failed)?;
+    drop(sources);
     let exit = exit_code(status);
     let printed = sampled(&stdout).map_err(failed)?;
     let answer =
@@ -315,13 +363,14 @@ fn asked<T>(
     }
 }
 
-/// The staged helper the question loads: its path, its source as read once, and the directory that
-/// holds the question's streams.
+/// The staged helper the question loads and the selector that helper loads, each with its path and its
+/// source as read once at the proof's setup, and the directory that holds the question's files.
+#[derive(Clone, Copy)]
 pub(crate) struct Staged<'a> {
     pub env: &'a Environ,
     pub dir: &'a Path,
-    pub helper: &'a Path,
-    pub source: &'a [u8],
+    pub helper: (&'a Path, &'a [u8]),
+    pub selector: (&'a Path, &'a [u8]),
 }
 
 /// `verdict_texts` returns the helper's verdict texts in exit-code order: 0, then 1.

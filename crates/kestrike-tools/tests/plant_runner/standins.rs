@@ -7,8 +7,9 @@
 //! one outcome; it logs each call's arguments as a JSON array in `STANDIN_LOG`. A sweep adds 200 to each
 //! profile's `next`, and 100 to that of `slow`, and 50 fewer to its counted `runs` and passes; a seed check passes only on the archive of mode `base` and only for a
 //! seed other than 665, 666, 777 and 555. The `python3` stand-in either runs the head's staged helper,
-//! reading the tree's mode, or answers the question to it from the staged file's text: the verdict texts
-//! of its `RESULTS` line, and `reported` where the file defines it.
+//! reading the tree's mode, or answers the question to it from the two sources the question passes on
+//! descriptors: the verdict texts of the helper's `RESULTS` line, and `reported` where the helper
+//! defines it. With a null text, `STANDIN_REWRITE` removes its path.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -886,6 +887,8 @@ pub const HOLDS: &str = "# the question holds\n";
 pub const RAISES_PLANTED: &str = "# reported raises on a rerun that exited 1\n";
 /// A helper line that makes the question of a rerun that exited 1 wait for its release.
 pub const HOLDS_PLANTED: &str = "# the question of a rerun that exited 1 holds\n";
+/// A selector line that fails every question that loads it, as a selector that raises at its load does.
+pub const BROKEN_SELECTOR: &str = "raise RuntimeError('a selector that does not load')\n";
 
 /// `results` reads the verdict texts of the staged helper's `RESULTS` line: `CODE: "TEXT"` items.
 fn results(helper: &str) -> Vec<(i32, String)> {
@@ -922,30 +925,39 @@ fn python(args: &[String], out: &mut File) -> i32 {
     helper(args, out)
 }
 
+/// `question` answers the question whose arguments are the helper's path, the descriptor of its source,
+/// the selector's path, the descriptor of its source and, for a rerun, the exit; standard input holds
+/// the rerun's last line. A steering line acts from either source.
 fn question(args: &[String], out: &mut File) -> i32 {
-    let mut given = Vec::new();
+    let held = |at: usize| {
+        let descriptor: i32 = args[at].parse().expect("a source's descriptor is a number");
+        assert_ne!(
+            descriptor, 3,
+            "the wrapper took descriptor 3 for the stand-in's output"
+        );
+        // SAFETY: the question passes this descriptor open to its child, and nothing else in this
+        // process owns it.
+        let mut source = unsafe { File::from_raw_fd(descriptor) };
+        let mut text = String::new();
+        source
+            .read_to_string(&mut text)
+            .expect("a source is read as text");
+        text
+    };
+    let (helper, selector) = (held(1), held(3));
+    let mut given_line = String::new();
     std::io::stdin()
-        .read_to_end(&mut given)
-        .expect("the question's input is read");
-    let at = given
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .expect("the source's length leads the input");
-    let size: usize = std::str::from_utf8(&given[..at])
-        .expect("a decimal length")
-        .parse()
-        .expect("a decimal length");
-    let rest = &given[at + 1..];
-    let helper = String::from_utf8(rest[..size].to_vec()).expect("the helper is text");
-    let given_line = String::from_utf8(rest[size..].to_vec()).expect("the line is text");
+        .read_to_string(&mut given_line)
+        .expect("the rerun's line is read as text");
+    let steered = |line: &str| helper.contains(line) || selector.contains(line);
     let place = PathBuf::from(var("STANDIN_LOG").expect("the call log is named"))
         .parent()
         .expect("the log lies in the scratch directory")
         .to_path_buf();
     seen_replacement(&place, "question");
     append(&place.join("helpers"), &format!("question {}\n", args[0]));
-    let planted = args.get(1).is_some_and(|code| code == "1");
-    if helper.contains(HOLDS) || (planted && helper.contains(HOLDS_PLANTED)) {
+    let planted = args.get(4).is_some_and(|code| code == "1");
+    if steered(HOLDS) || (planted && steered(HOLDS_PLANTED)) {
         write(&place.join("question-ready"), "");
         let release = place.join("question-release");
         for _ in 0..600 {
@@ -956,13 +968,18 @@ fn question(args: &[String], out: &mut File) -> i32 {
         }
         write(&place.join("question-answered"), "");
     }
+    if steered(BROKEN_SELECTOR) {
+        eprintln!("Traceback (most recent call last):");
+        eprintln!("RuntimeError: a selector that does not load");
+        return 1;
+    }
     if !helper.contains("\ndef reported(") {
         eprintln!("Traceback (most recent call last):");
         eprintln!("AttributeError: module 'staged_reproduce_test' has no attribute 'reported'");
         return 1;
     }
     let results = results(&helper);
-    match args.get(1) {
+    match args.get(4) {
         None => {
             let texts = Value::Array(vec![
                 string(verdict_text(&results, 0)),
@@ -973,12 +990,12 @@ fn question(args: &[String], out: &mut File) -> i32 {
         Some(code) => {
             let code: i32 = code.parse().expect("the question names an exit");
             let line = given_line;
-            if helper.contains(RAISES) || (planted && helper.contains(RAISES_PLANTED)) {
+            if steered(RAISES) || (planted && steered(RAISES_PLANTED)) {
                 eprintln!("Traceback (most recent call last):");
                 eprintln!("ValueError: no count");
                 return 1;
             }
-            let counted = helper.contains(COUNTS_EVERY)
+            let counted = steered(COUNTS_EVERY)
                 || (matches!(code, 0 | 1 | 6) && line.starts_with(verdict_text(&results, code)));
             say(out, &json::text(&Value::Bool(counted)));
         }
@@ -1095,10 +1112,15 @@ fn helper(args: &[String], out: &mut File) -> i32 {
             let Ok(Value::Array(pair)) = json::parse(&rewrite) else {
                 panic!("STANDIN_REWRITE holds a pair");
             };
-            let [Value::String(path), Value::String(text)] = &pair[..] else {
-                panic!("STANDIN_REWRITE holds a path and a text");
-            };
-            write(Path::new(&path.to_string()), &text.to_string());
+            match &pair[..] {
+                [Value::String(path), Value::String(text)] => {
+                    write(Path::new(&path.to_string()), &text.to_string());
+                }
+                [Value::String(path), Value::Null] => {
+                    fs::remove_file(path.to_string()).expect("the named path is removed");
+                }
+                _ => panic!("STANDIN_REWRITE holds a path and a text or null"),
+            }
         }
     }
     let test = option(args, "--test").to_owned();

@@ -1328,3 +1328,70 @@ fn a_rerun_that_rewrites_the_staged_helper_changes_later_reruns_and_not_their_ju
         std::fs::read_to_string(fx.work.join("proof/plant-p-miss.out")).expect("the log reads");
     assert!(out.starts_with("broken"), "{out}");
 }
+
+/// `selector_changed_by_a_head_rerun` runs `p-miss` with a head rerun that writes `text` to the staged selector, or removes it
+/// for `None`, and returns the fixture after the run with its exit and error output asserted.
+fn selector_changed_by_a_head_rerun(text: Option<&str>) -> Fixture {
+    let mut fx = Fixture::new();
+    let staged = fx.work.join("proof/scripts/select-tests.py");
+    let pair = format!(
+        "[{}, {}]",
+        super::fixture::json_text(&staged.display().to_string()),
+        text.map_or_else(|| "null".to_owned(), super::fixture::json_text)
+    );
+    let done = fx.run(
+        &["p-miss"],
+        &[("STANDIN_REWRITE", &pair), ("STANDIN_REWRITE_IN", "base")],
+    );
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert!(
+        done.stderr
+            .contains("p-miss: proof {'head': 0, 'plant': 1}\n"),
+        "{}",
+        done.stderr
+    );
+    fx.verdict("p-miss", "missed", "each expected profile reached");
+    fx
+}
+
+/// A head rerun that rewrites the staged selector with one that does not load changes no judgment: the
+/// question of that rerun and of the plant's rerun load the selector's bytes read at the setup, so both
+/// reruns count and the plant goes on to its sweeps. The staged file holds the rewritten text after
+/// the run.
+#[test]
+fn a_rerun_that_rewrites_the_staged_selector_changes_no_judgment() {
+    let fx = selector_changed_by_a_head_rerun(Some(super::standins::BROKEN_SELECTOR));
+    assert_eq!(
+        std::fs::read_to_string(fx.work.join("proof/scripts/select-tests.py"))
+            .expect("the staged selector reads"),
+        super::standins::BROKEN_SELECTOR
+    );
+}
+
+/// A head rerun that removes the staged selector changes no judgment: each later question loads the
+/// selector's bytes read at the setup, and the staged file stays removed.
+#[test]
+fn a_rerun_that_removes_the_staged_selector_changes_no_judgment() {
+    let fx = selector_changed_by_a_head_rerun(None);
+    assert!(!fx.work.join("proof/scripts/select-tests.py").exists());
+}
+
+/// A head whose selector does not load gives no verdict check: the question loads the selector the
+/// setup read, and its failure is every plant's reason.
+#[test]
+fn a_head_whose_selector_does_not_load_gives_no_verdict_check() {
+    let mut fx = Fixture::new();
+    super::repository::write(
+        &fx.repo.join("scripts/select-tests.py"),
+        super::standins::BROKEN_SELECTOR,
+    );
+    fx.commit("a selector that raises");
+    let done = fx.run(&["p-miss"], &[]);
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    fx.verdict(
+        "p-miss",
+        "no verdict",
+        "the head's scripts/reproduce-test.py gives no verdict check: RuntimeError: a selector that \
+         does not load",
+    );
+}

@@ -123,18 +123,13 @@ fn the_question_reads_the_helper_s_answer_or_its_last_error_line() {
     let scratch = Scratch::new("question");
     let script = r#"#!/bin/sh
 case "$#" in
-4) echo '["held", "failed"]' ;;
-*) read -r size; read -r line; if [ "$line" = yes ]; then echo true; else echo 'Traceback' >&2; echo 'TypeError: no' >&2; exit 1; fi ;;
+7) echo '["held", "failed"]' ;;
+*) read -r line; if [ "$line" = yes ]; then echo true; else echo 'Traceback' >&2; echo 'TypeError: no' >&2; exit 1; fi ;;
 esac
 "#;
     let env = stand_in(&scratch.0, script);
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let none = Interrupt::new();
     let results = verdict_texts(&staged, &none).expect("an answer");
     assert_eq!(results, [Text::from("held"), Text::from("failed")]);
@@ -156,6 +151,54 @@ esac
         [OsString::from("python3")],
         "the question's streams leave no name"
     );
+}
+
+/// The question passes the helper's source and the selector's source on two descriptors and the
+/// rerun's line on standard input, each as the bytes given, and names both paths; the stand-in, shell
+/// builtins alone, writes what it reads beside itself.
+#[test]
+fn the_question_passes_each_source_on_a_descriptor_of_its_own() {
+    let scratch = Scratch::new("question-sources");
+    let script = r#"#!/bin/sh
+IFS= read -r helper < "/dev/fd/$5" && IFS= read -r selector < "/dev/fd/$7" || exit 1
+IFS= read -r line
+printf '%s\n' "$4" "$6" "$helper" "$selector" "$line" > "${0%/*}/seen" || exit 1
+echo true
+"#;
+    let env = stand_in(&scratch.0, script);
+    let names = names(&scratch.0);
+    let sources: [&[u8]; 2] = [b"the helper\n", b"the selector\n"];
+    let staged = staged(&env, &scratch.0, &names, sources);
+    let line = Text::from("the line");
+    assert_eq!(counts(&staged, 1, &line, &Interrupt::new()), Ok(true));
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("seen")).expect("the stand-in's copy reads"),
+        format!(
+            "{}\n{}\nthe helper\nthe selector\nthe line\n",
+            names[0].display(),
+            names[1].display()
+        )
+    );
+}
+
+/// `names` are the paths of the helper and of the selector in `dir`, which need not stand there.
+fn names(dir: &Path) -> [PathBuf; 2] {
+    [dir.join("reproduce-test.py"), dir.join("select-tests.py")]
+}
+
+/// `staged` is the helper and the selector at `names` with the two sources given, its files in `dir`.
+fn staged<'a>(
+    env: &'a crate::environ::Environ,
+    dir: &'a Path,
+    names: &'a [PathBuf; 2],
+    sources: [&'a [u8]; 2],
+) -> Staged<'a> {
+    Staged {
+        env,
+        dir,
+        helper: (&names[0], sources[0]),
+        selector: (&names[1], sources[1]),
+    }
 }
 
 /// `stand_in` writes `script` as the `python3` of `dir` and returns an environment whose `PATH` holds
@@ -180,13 +223,8 @@ fn an_answer_that_is_no_utf_8_is_no_answer() {
         &scratch.0,
         "#!/bin/sh\nprintf '[\"held\", \"fa\\377iled\"]\\n'; echo 'printed bytes' >&2\n",
     );
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     assert_eq!(
         verdict_texts(&staged, &Interrupt::new()),
         Err(Text::from("printed bytes"))
@@ -201,13 +239,8 @@ fn a_signal_recorded_before_the_question_starts_no_python3() {
     let scratch = Scratch::new("question-signal");
     let env = stand_in(&scratch.0, "#!/bin/sh\necho true\n");
     let opens = Opens::of(&scratch.0.join("python3"));
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let interrupt = Interrupt::new();
     assert_eq!(
         counts(&staged, 0, &Text::from("line"), &interrupt),
@@ -338,13 +371,8 @@ fn a_descendant_holding_the_question_s_streams_does_not_hold_the_answer() {
     let scratch = Scratch::new("question-descendant");
     let turns = Turns::at(&scratch.0);
     let env = stand_in(&scratch.0, HELD);
-    let helper = scratch.0.join("reproduce-test.py");
-    let staged = Staged {
-        env: &env,
-        dir: &scratch.0,
-        helper: &helper,
-        source: b"",
-    };
+    let names = names(&scratch.0);
+    let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let (sent, answered) = std::sync::mpsc::channel();
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
