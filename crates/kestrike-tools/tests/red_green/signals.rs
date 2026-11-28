@@ -177,6 +177,7 @@ fn a_signal_during_the_final_cleanup_lets_the_run_finish() {
         ..Call::default()
     });
     assert!(delivered.exists());
+    assert!(fx.signalled().exists(), "the stand-in's kill succeeded");
     assert_eq!(done.code, 0, "{}", done.shown());
     assert!(done.stdout.starts_with("red-green: "), "{}", done.shown());
     let (path, receipt) = fx.receipt(&done);

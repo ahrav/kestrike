@@ -598,33 +598,49 @@ impl Fixture {
     /// `red_green` runs `call` in the role to its end with `call.input` on its standard input, within
     /// the bound of [`Running::finish`].
     pub fn red_green(&self, call: &Call) -> Done {
-        let running = Running::start_with(self.start(call), &call.input);
-        self.name_tool(&running);
-        running.finish()
+        self.launch(self.start(call), &call.input).finish()
     }
 
     /// `tool` runs `call` through the built binary to its end with `call.input` on its standard input,
     /// within the bound of [`Running::finish`].
     pub fn tool(&self, call: &Call) -> Done {
-        let running = Running::start_with(self.start_tool(call), &call.input);
-        self.name_tool(&running);
-        running.finish()
+        self.launch(self.start_tool(call), &call.input).finish()
     }
 
     /// `spawn_tool` starts `call` through the built binary with an empty standard input and both
     /// output streams read by threads of their own.
     pub fn spawn_tool(&self, call: &Call) -> Running {
-        let running = Running::start(self.start_tool(call));
-        self.name_tool(&running);
-        running
+        self.launch(self.start_tool(call), &[])
     }
 
-    /// `name_tool` publishes the process ID of `running`, the tool under test, as the file
-    /// [`Fixture::tool_pid`], written beside it and renamed into place.
-    fn name_tool(&self, running: &Running) {
+    /// `spawn_tool_after` starts the command of [`Fixture::start_tool_after`] with an empty standard
+    /// input and publishes its process ID as every start of the tool does.
+    pub fn spawn_tool_after(&self, call: &Call, script: &str) -> Running {
+        self.launch(self.start_tool_after(call, script), &[])
+    }
+
+    /// `launch` is the one start of the tool under test: it removes [`Fixture::tool_pid`] and its
+    /// signal mark, starts `command` with `input`, and publishes the new process ID as that file,
+    /// written beside it and renamed into place, so no sender reads an earlier start's ID.
+    fn launch(&self, command: Command, input: &[u8]) -> Running {
+        for stale in [self.tool_pid(), self.signalled()] {
+            match fs::remove_file(&stale) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    panic!("{}: {error}", stale.display())
+                }
+                _ => {}
+            }
+        }
+        let running = Running::start_with(command, input);
         let next = self.state.join("tool.pid.next");
         write(&next, running.pid().to_string());
         fs::rename(&next, self.tool_pid()).expect("the tool's process ID is published");
+        running
+    }
+
+    /// `signalled` is the mark a sender of [`Fixture::signal_tool`] creates once its `kill` succeeds.
+    pub fn signalled(&self) -> PathBuf {
+        self.state.join("tool.pid.signalled")
     }
 
     /// `tool_pid` is the file that names the process ID of the tool under test.
@@ -1049,6 +1065,6 @@ pub fn signal_named(named: &Path, signal: &str) -> String {
         "i=0; while [ ! -s '{named}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; \
          tool=$(cat '{named}' 2>/dev/null); parent=$(cut -d' ' -f4 /proc/$$/stat); \
          if [ -n \"$tool\" ] && [ \"$tool\" = \"$PPID\" ] && [ \"$tool\" = \"$parent\" ]; then \
-         kill -{signal} \"$tool\"; fi; "
+         kill -{signal} \"$tool\" && : > '{named}.signalled'; fi; "
     )
 }

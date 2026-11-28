@@ -34,8 +34,9 @@ fn ignored_of(path: &Path) -> Vec<u64> {
 #[test]
 fn a_file_size_limit_refuses_the_leg_and_the_worktrees_go() {
     let fx = Fixture::new();
-    let limited = fx.start_tool_after(&Call::default(), "trap - XFSZ; ulimit -f 40 || exit 99");
-    let done = Running::start(limited).finish();
+    let done = fx
+        .spawn_tool_after(&Call::default(), "trap - XFSZ; ulimit -f 40 || exit 99")
+        .finish();
     assert_eq!(done.code, 1, "{}", done.shown());
     let line = done.line();
     assert!(
@@ -48,8 +49,9 @@ fn a_file_size_limit_refuses_the_leg_and_the_worktrees_go() {
     assert!(text(at(&receipt, "result")).starts_with("refused: a leg could not run: "));
     assert_eq!(fx.build_legs(), Vec::<String>::new());
     fx.assert_checkout_unchanged();
-    let unlimited = fx.start_tool_after(&Call::default(), "trap - XFSZ");
-    let done = Running::start(unlimited).finish();
+    let done = fx
+        .spawn_tool_after(&Call::default(), "trap - XFSZ")
+        .finish();
     assert_eq!(done.code, 0, "{}", done.shown());
 }
 
@@ -222,8 +224,7 @@ fn a_start_with_a_handled_signal_ignored_still_records_it() {
         );
         let fx = Fixture::new();
         fx.plan(r#"{"base": {"attempt": "hang"}}"#);
-        let running =
-            Running::start(fx.start_tool_after(&Call::default(), &format!("trap '' {name}")));
+        let running = fx.spawn_tool_after(&Call::default(), &format!("trap '' {name}"));
         let grandchild = fx.state.join("grandchild.pid");
         wait_for(&grandchild);
         assert_alive(pid_in(&grandchild));
@@ -445,8 +446,9 @@ fn a_result_line_that_cannot_be_written_exits_120() {
     ] {
         let fx = Fixture::new();
         fx.plan(plan);
-        let full = fx.start_tool_after(&Call::default(), "exec 1>/dev/full");
-        let done = Running::start(full).finish();
+        let done = fx
+            .spawn_tool_after(&Call::default(), "exec 1>/dev/full")
+            .finish();
         assert_eq!(done.code, 120, "{}", done.shown());
         assert!(
             done.stderr

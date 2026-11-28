@@ -193,9 +193,12 @@ if __name__ == "__main__":
 "#;
 
 /// The feeder takes the named pipe, the artifact's bytes beside it, the file in which the test names the
-/// tool's process ID, and a marker path. Once the tool has opened the pipe to read the artifact, it sends
-/// SIGTERM to the process that file names, and to no other, and creates `MARKER.sent`, then writes the bytes, creates `MARKER.written` and closes the pipe; a write the tool
-/// no longer reads fails and leaves no `MARKER.written`.
+/// tool's process ID, and a marker path. Once the tool has opened the pipe to read the artifact, it waits
+/// up to 10 s for a non-empty ID file and sends SIGTERM to the process it names only where that process
+/// is alive and holds the pipe open, and creates `MARKER.sent` once the kill succeeds; otherwise it sends
+/// nothing. It then writes the bytes, creates `MARKER.written` and closes the pipe; a write the tool no
+/// longer reads fails and leaves no `MARKER.written`. The tool cannot end its read before the feeder
+/// writes or closes, so the feeder's one signal comes while the tool is unreaped.
 const FEEDER: &str = r#"
 import errno, os, signal, sys, time
 fifo, held, named, marker = sys.argv[1:]
@@ -209,8 +212,32 @@ while True:
         if error.errno != errno.ENXIO or time.monotonic() > deadline:
             raise
         time.sleep(0.01)
-os.kill(int(open(named).read()), signal.SIGTERM)
-open(marker + ".sent", "w").close()
+
+def named_pid():
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        try:
+            text = open(named).read().strip()
+        except FileNotFoundError:
+            text = ""
+        if text:
+            return int(text)
+        time.sleep(0.02)
+    return None
+
+def holds_fifo(pid):
+    try:
+        if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+            return False
+        target = os.path.realpath(fifo)
+        return any(os.readlink(f"/proc/{pid}/fd/{entry}") == target for entry in os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        return False
+
+pid = named_pid()
+if pid is not None and holds_fifo(pid):
+    os.kill(pid, signal.SIGTERM)
+    open(marker + ".sent", "w").close()
 time.sleep(0.2)
 os.set_blocking(fd, True)
 view = memoryview(data)
