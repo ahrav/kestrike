@@ -941,23 +941,13 @@ impl Running {
     }
 
     /// `signal_at` sends `signal` to the run while a stand-in holds `place`. It waits up to 120 s for the
-    /// stand-in's `reached` mark. Where that mark names a file, it then waits up to 10 s until the run
-    /// has that file open. It sends the signal through [`Running::signal`] and creates the `signalled`
+    /// stand-in's `reached` mark. Where the stand-in left a `pipe` mark that names a file, it then
+    /// waits up to 10 s until the run has that file open. It sends the signal through [`Running::signal`] and creates the `signalled`
     /// mark, which lets the stand-in go on. The one send is this case's: `self` holds the run unreaped
     /// from its start to [`Running::finish`], so the ID names the run at the send.
     pub fn signal_at(&self, place: &Place, signal: i32) {
-        let reached = place.reached();
-        let start = Instant::now();
-        while fs::symlink_metadata(&reached).is_err() {
-            assert!(
-                start.elapsed() < FINISH,
-                "{} never appeared",
-                reached.display()
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let held = read(&reached);
-        if !held.is_empty() {
+        place.await_reached();
+        if let Ok(held) = fs::read_to_string(place.mark("pipe")) {
             let descriptors = format!("/proc/{}/fd", self.pid());
             let holds = || {
                 fs::read_dir(&descriptors).is_ok_and(|entries| {
@@ -977,6 +967,33 @@ impl Running {
         }
         self.signal(signal);
         write(&place.signalled(), "");
+    }
+
+    /// `signal_ahead_of_exit` sends `signal` to the run so that the run finds it recorded when the step
+    /// of the shell stand-in at `place` has ended. It stops the run with SIGSTOP, sends `signal`, which
+    /// stays pending, creates the `signalled` mark, waits up to 30 s until the stand-in's shell has
+    /// exited, and continues the run. The stopped run reaps no child, so the shell's ID in the `reached`
+    /// mark names that shell or its zombie throughout.
+    pub fn signal_ahead_of_exit(&self, place: &Place, signal: i32) {
+        place.await_reached();
+        let shell = pid_in(&place.reached());
+        let reaches = |pid: i32, state: char, bound: u64| {
+            let start = Instant::now();
+            while state_of(pid) != Some(state) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(bound),
+                    "process {pid} never read {state}: {:?}",
+                    state_of(pid)
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        self.signal(libc::SIGSTOP);
+        reaches(self.pid(), 'T', 10);
+        self.signal(signal);
+        write(&place.signalled(), "");
+        reaches(shell, 'Z', 30);
+        self.signal(libc::SIGCONT);
     }
 
     /// `first_stderr_line` is the first line of standard error, or `None` when none arrives within 30 s.
@@ -1081,10 +1098,10 @@ pub fn wait_for(path: &Path) {
 }
 
 /// The extensions of a [`Place`]'s marks.
-const PLACE_MARKS: [&str; 3] = ["reached", "signalled", "released"];
+const PLACE_MARKS: [&str; 4] = ["pipe", "reached", "signalled", "released"];
 
 /// A place in a run where a stand-in waits for the case's signal. The stand-in creates the mark
-/// `reached` and waits. The case sends the signal with [`Running::signal_at`] and creates the mark
+/// `reached`, which holds a shell stand-in's process ID, and waits. The case sends the signal with [`Running::signal_at`] and creates the mark
 /// `signalled`. The stand-in creates the mark `released` once it sees `signalled` and goes on, so
 /// `released` shows that the signal was sent while the stand-in held the place.
 pub struct Place(PathBuf);
@@ -1095,6 +1112,20 @@ impl Place {
         path.push(".");
         path.push(kind);
         PathBuf::from(path)
+    }
+
+    /// `await_reached` waits up to 120 s for the `reached` mark and fails the case otherwise.
+    fn await_reached(&self) {
+        let reached = self.reached();
+        let start = Instant::now();
+        while fs::symlink_metadata(&reached).is_err() {
+            assert!(
+                start.elapsed() < FINISH,
+                "{} never appeared",
+                reached.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn reached(&self) -> PathBuf {
@@ -1110,12 +1141,12 @@ impl Place {
     }
 
     /// `hold` is shell text for a stand-in. The first shell to run it creates `reached` exclusively
-    /// and waits up to 30 s for `signalled`, then creates `released` where `signalled` is there. A
+    /// with its process ID and waits up to 30 s for `signalled`, then creates `released` where `signalled` is there. A
     /// later shell passes at once.
     pub fn hold(&self) -> String {
         let base = self.0.display();
         format!(
-            "if (set -C; : > '{base}.reached') 2>/dev/null; then i=0; \
+            "if (set -C; echo $$ > '{base}.reached') 2>/dev/null; then i=0; \
              while [ ! -e '{base}.signalled' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; \
              [ -e '{base}.signalled' ] && : > '{base}.released'; fi; "
         )

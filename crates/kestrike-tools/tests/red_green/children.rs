@@ -192,10 +192,11 @@ fn a_signal_recorded_by_the_end_of_a_git_step_ends_the_run_ahead_of_its_result()
                 ..Call::default()
             });
             if signalled {
-                running.signal_at(&place, libc::SIGTERM);
+                running.signal_ahead_of_exit(&place, libc::SIGTERM);
             }
             let done = running.finish();
             if signalled {
+                assert!(place.released().exists(), "{step}");
                 stopped(&fx, &done, libc::SIGTERM);
             } else {
                 assert_eq!(done.code, code, "{step}: {}", done.shown());

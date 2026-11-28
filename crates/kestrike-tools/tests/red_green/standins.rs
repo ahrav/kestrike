@@ -193,8 +193,9 @@ if __name__ == "__main__":
 
 /// The feeder takes the named pipe, the artifact's bytes beside it and the path of a place's marks. It
 /// opens the pipe to write once the tool has opened it to read the artifact, writes the pipe's real
-/// path as `MARKER.reached` and waits up to 60 s for `MARKER.signalled`, which the case creates once it
-/// has sent its signal. Where that mark is there it creates `MARKER.released`. It then writes the bytes,
+/// path as `MARKER.pipe`, creates `MARKER.reached` and waits up to 60 s for `MARKER.signalled`, which
+/// the case creates once it has sent its signal. Where that mark is there it creates
+/// `MARKER.released`. It then writes the bytes,
 /// creates `MARKER.written` and closes the pipe; a write the tool no longer reads fails and leaves no
 /// `MARKER.written`. The tool's read lasts until the feeder writes or closes, so the case's signal
 /// arrives inside that read.
@@ -211,9 +212,9 @@ while True:
         if error.errno != errno.ENXIO or time.monotonic() > deadline:
             raise
         time.sleep(0.01)
-with open(marker + ".reached.next", "w") as reached:
-    reached.write(os.path.realpath(fifo))
-os.rename(marker + ".reached.next", marker + ".reached")
+with open(marker + ".pipe", "w") as pipe:
+    pipe.write(os.path.realpath(fifo))
+open(marker + ".reached", "w").close()
 until = time.monotonic() + 60
 while not os.path.exists(marker + ".signalled") and time.monotonic() < until:
     time.sleep(0.01)
