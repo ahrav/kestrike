@@ -61,32 +61,24 @@ use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, TOOLS_TARGET, argument, short};
 use crate::ownership::{
-    self, Opened, SHARED, foreign_toolchain_paths, ignored, real_uid, status, traversed,
+    self, Opened, SHARED, TOOLCHAIN_FILES, foreign_toolchain_paths, ignored, real_uid, status,
+    traversed,
 };
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Unwaited};
-use super::lock::{self, Unheld};
-use super::{Exit, NAME, fail, say};
+use super::lock::{self, Held, Unheld};
+use super::{Exit, NAME, fail, say, shown};
 
 const PREFIX: &str = "kestrike-pre-push-";
 const LETTERS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 const NAME_LENGTH: usize = 8;
 const NAME_ATTEMPTS: usize = 10_000;
 
-/// The name of the tool's directory under [`TOOLS_TARGET`]. A Cargo profile's name holds letters, digits,
-/// `-` and `_`. The dot distinguishes `pre-push.d` from Cargo profile names.
 pub(super) const OWN: &str = "pre-push.d";
 
 /// [`OWN`] contains the lock file named by [`LOCK`].
 pub(super) const LOCK: &str = "lock";
-
-const CONFIGURATION: [&str; 4] = [
-    ".cargo/config.toml",
-    ".cargo/config",
-    "rust-toolchain",
-    "rust-toolchain.toml",
-];
 
 /// The most bytes of one configuration file that [`differs`] compares.
 const CONFIGURATION_LIMIT: u64 = 1 << 20;
@@ -124,6 +116,9 @@ enum Ended {
 /// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 ///
+/// When [`placed`] holds for any check, `run_checks` holds the
+/// lock of [`row_lock`] from before the worktree is added until the checks have ended.
+///
 /// # Errors
 ///
 /// The exit code where the push ends here: `128 + n` for a recorded signal, after a line that names the
@@ -138,15 +133,21 @@ pub(super) fn run_checks(
     tip: &Text,
     checks: &[Check],
 ) -> Result<Vec<String>, Exit> {
-    let shared = checks.iter().any(|check| check.row().tools_target);
-    let tree = match make_tree(shared.then_some(top)) {
-        Ok(tree) => tree,
-        Err(error) => {
-            cancel::check()?;
-            return Err(error.exit());
-        }
+    let refused = |error: Unusable| match cancel::check() {
+        Ok(()) => error.exit(),
+        Err(code) => code,
     };
-    let ran = checks_in(environ, top, &tree, tip, checks);
+    let linux = cfg!(target_os = "linux");
+    let (parent, lock) = if checks.iter().any(|check| placed(*check, linux)) {
+        let parent = own(top).map_err(refused)?;
+        let lock = row_lock(&parent, tip)?;
+        (Some(parent), Some(lock))
+    } else {
+        (None, None)
+    };
+    let tree = make_tree(parent.as_deref()).map_err(refused)?;
+    let ran = checks_in(environ, top, &tree, tip, checks, lock.as_ref());
+    drop(lock);
     let removed = remove(environ, &tree);
     let cleared = match fs::remove_dir_all(&tree) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -190,6 +191,7 @@ fn checks_in(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
+    lock: Option<&Result<Held, String>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     add(environ, tree, tip)?;
@@ -208,19 +210,28 @@ fn checks_in(
             continue;
         }
         let mut started = git::command(environ, program);
-        let mut held = None;
         if row.tools_target {
+            match lock {
+                Some(Ok(_)) => {}
+                Some(Err(reason)) => {
+                    failures.push(format!("{command}: {reason}"));
+                    continue;
+                }
+                None => unreachable!(
+                    "run_checks takes the lock for each tip whose row placed holds for"
+                ),
+            }
             let target = top.join(TOOLS_TARGET);
             if let Some(reason) = refusal(tree, &target)? {
                 failures.push(format!("{command}: {reason}"));
                 continue;
             }
             copy_lock(top, tree)?;
-            for name in CONFIGURATION {
+            for name in TOOLCHAIN_FILES.iter().filter(|name| **name != ".cargo") {
                 if differs(&top.join(name), &tree.join(name)) {
                     let said = say(&format!(
-                        "pre-push: {}: the working copy's {name} differs from the tip's, and the \
-                         row's build reads it beside the tip's",
+                        "pre-push: {}: the working copy's {name} differs from the tip's; the row's \
+                         build reads the working copy's configuration beside the tip's",
                         short(tip)
                     ));
                     cancel::check().map_err(Ended::Cancelled)?;
@@ -231,24 +242,7 @@ fn checks_in(
                 .env("CARGO_TARGET_DIR", &target)
                 .env("CARGO_BUILD_BUILD_DIR", &target)
                 .env("CARGO_CACHE_RUSTC_INFO", "0");
-            let path = tree.parent().unwrap_or(tree).join(LOCK);
-            let waiting = || {
-                say(&format!(
-                    "pre-push: {}: waiting for the lock {}, which another push of this checkout holds",
-                    short(tip),
-                    shown(&path)
-                ))
-            };
-            held = match lock::take(&path, waiting) {
-                Ok(lock) => Some(lock),
-                Err(Unheld::Refused(reason)) => {
-                    failures.push(format!("{command}: {reason}"));
-                    continue;
-                }
-                Err(Unheld::Cancelled(code)) => return Err(Ended::Cancelled(code)),
-                Err(Unheld::Unsaid(code)) => return Err(Ended::Stream(code)),
-                Err(Unheld::Fault(message)) => return Err(Ended::Fault(message)),
-            };
+            cancel::check().map_err(Ended::Cancelled)?;
         }
         let mut child = started
             .args(args)
@@ -258,7 +252,6 @@ fn checks_in(
             .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
         let status =
             cancel::wait(&mut child, || true).map_err(|unwaited| ended(program, unwaited))?;
-        drop(held);
         if !status.success() {
             failures.push(command);
         }
@@ -274,24 +267,64 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     )
 }
 
+/// `placed` identifies rows that run Cargo on this host.
+fn placed(check: Check, linux: bool) -> bool {
+    check.row().tools_target && unrunnable(check, linux).is_none()
+}
+
+/// `row_lock` distinguishes a lock refusal, which carries a reason, from a failure that carries an exit code.
+fn row_lock(parent: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
+    let path = parent.join(LOCK);
+    let waiting = || {
+        say(&format!(
+            "pre-push: {}: waiting for the lock {}, which another push of this checkout holds",
+            short(tip),
+            shown(&path)
+        ))
+    };
+    match lock::take(&path, waiting) {
+        Ok(held) => Ok(Ok(held)),
+        Err(Unheld::Refused(reason)) => Ok(Err(reason)),
+        Err(Unheld::Cancelled(code)) => Err(code),
+        Err(Unheld::Unsaid(code)) => Err(cancel::check().map_or_else(|signal| signal, |()| code)),
+        Err(Unheld::Fault(message)) => Err(fail(&format!("{NAME}: {message}"), 1)),
+    }
+}
+
 /// A `tools_target` row fails before Cargo starts if [`foreign_toolchain_paths`] finds a path another
 /// user owns or can write for the worktree's parent, or if `target` holds a brace, which Cargo reads in a
 /// build directory as a template.
+/// The ownership check starts at the resolved parent because ancestor directories can supply Cargo or rustup configuration for the worktree.
+/// A `tools_target` row requires a regular `Cargo.toml` at the worktree root to keep Cargo from selecting an ancestor's manifest.
 ///
 /// # Errors
 ///
 /// The ownership check fails to read a path.
 fn refusal(tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
     let parent = tree.parent().unwrap_or(tree);
-    let foreign = foreign_toolchain_paths(parent)
+    let parent = crate::paths::resolve(parent)
+        .map_err(|error| Ended::Fault(format!("{}: {error}", shown(parent))))?;
+    let foreign = foreign_toolchain_paths(&parent)
         .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
     if !foreign.is_empty() {
         let named: Vec<Text> = foreign.iter().map(|path| shown(path)).collect();
         return Ok(Some(format!(
             "another user owns or can write {}, and so can configure Cargo or rustup in the tip's \
-             worktree, which stands under the checkout",
+             worktree, which stands under the checkout; clear the group and other write bits of \
+             each named path that you own, or push from a checkout below directories that only \
+             you can write",
             Text::join(", ", &named)
         )));
+    }
+    let manifest = tree.join("Cargo.toml");
+    let held = ownership::is_file(&manifest)
+        .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
+    if !held {
+        return Ok(Some(
+            "the tip holds no Cargo.toml at its top, and Cargo would build the workspace of the \
+             checkout above the worktree"
+                .to_owned(),
+        ));
     }
     let bytes = target.as_os_str().as_bytes();
     if bytes.contains(&b'{') || bytes.contains(&b'}') {
@@ -474,11 +507,6 @@ fn remove(environ: &Environ, tree: &Path) -> Result<bool, Exit> {
     Ok(started)
 }
 
-/// `shown` writes `path` as a line names it, each byte outside UTF-8 as `\udcXX`.
-fn shown(path: &Path) -> Text {
-    Text::from_os(path.as_os_str())
-}
-
 /// Why a scratch parent is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Exposure {
@@ -516,12 +544,14 @@ pub(super) fn planted(owner: u32, holder: u32, user: u32) -> bool {
 }
 
 /// `foreign_entry` resolves the absolute `path` from the root with `lstat`, following each link through
-/// its target, and returns the first eligible link or intermediate directory whose owner and containing
+/// its target, and returns the first link or directory whose owner and containing
 /// directory's mode satisfy [`planted`].
 /// It returns a link with [`Exposure::Linked`].
-/// It returns a directory that has a later name on the path with [`Exposure::Planted`].
+/// `foreign_entry` returns qualifying directories, including the final directory, with [`Exposure::Planted`].
+/// A `..` component participates only in path resolution.
 /// `foreign_entry` treats `trusted` and its ancestors as trusted entries.
 /// `foreign_entry` returns `None` when it encounters an absent name or exhausts the path.
+/// It also returns `None` after it has followed `MAX_LINKS + 1` links.
 ///
 /// # Errors
 ///
@@ -547,11 +577,10 @@ pub(super) fn foreign_entry(
                 Err(error) if ignored(&error) => return Ok(None),
                 Err(error) => return Err(fault(&entry, error)),
             };
-            let passed = found.is_dir() && !names.as_path().as_os_str().is_empty();
             let exposure = if found.is_symlink() {
                 Some(Exposure::Linked)
             } else {
-                (passed && name != Component::ParentDir).then_some(Exposure::Planted)
+                (found.is_dir() && name != Component::ParentDir).then_some(Exposure::Planted)
             };
             if let Some(exposure) = exposure
                 && !trusted.starts_with(&entry)
@@ -606,8 +635,9 @@ fn own(top: &Path) -> Result<PathBuf, Unusable> {
         let fault =
             |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
         let target = top.join(TOOLS_TARGET);
-        let at = target.join(OWN);
-        fs::create_dir_all(&target).map_err(|error| fault(&target, error))?;
+        let beside = target.parent().unwrap_or(top);
+        let at = beside.join(OWN);
+        fs::create_dir_all(beside).map_err(|error| fault(beside, error))?;
         match DirBuilder::new().mode(0o700).create(&at) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                 return Err(fault(&at, error));
@@ -615,22 +645,38 @@ fn own(top: &Path) -> Result<PathBuf, Unusable> {
             _ => {}
         }
         let found = fs::symlink_metadata(&at).map_err(|error| fault(&at, error))?;
-        let state = if found.is_symlink() {
-            Taken::Link
-        } else if !found.is_dir() {
-            Taken::Other
-        } else if found.uid() != real_uid() {
-            Taken::Owned
-        } else if found.mode() & SHARED != 0 {
-            Taken::Writable
-        } else {
-            return Ok(at);
-        };
-        Err(Unusable::Taken { at, state })
+        match taken(
+            found.is_symlink(),
+            found.is_dir(),
+            found.uid(),
+            found.mode(),
+            real_uid(),
+        ) {
+            Some(state) => Err(Unusable::Taken { at, state }),
+            None => Ok(at),
+        }
     };
     let read = read();
     cancel::check().map_err(Unusable::Cancelled)?;
     read
+}
+
+pub(super) fn taken(
+    link: bool,
+    directory: bool,
+    owner: u32,
+    mode: u32,
+    user: u32,
+) -> Option<Taken> {
+    if link {
+        Some(Taken::Link)
+    } else if !directory {
+        Some(Taken::Other)
+    } else if owner != user {
+        Some(Taken::Owned)
+    } else {
+        (mode & SHARED != 0).then_some(Taken::Writable)
+    }
 }
 
 impl Unusable {
@@ -750,6 +796,11 @@ pub(super) fn judged(trusted: &Path, chosen: &OsStr, user: u32) -> Result<PathBu
             }
         }
         if let Some((at, exposure)) = foreign_entry(trusted, &parent, user)? {
+            let exposure = if exposure == Exposure::Planted && at == parent {
+                Exposure::Owned
+            } else {
+                exposure
+            };
             return Err(Unusable::Exposed {
                 parent,
                 at,
@@ -790,9 +841,9 @@ pub(super) fn scratch() -> Result<(), Exit> {
 /// [`own`] or [`parent`] refuses the directory, cannot read it, or detects a recorded signal, the random bytes cannot be
 /// read, a `mkdir` fails with another error than a taken name, or every name drawn is taken; the text
 /// names the path where a `mkdir` failed.
-fn make_tree(top: Option<&Path>) -> Result<PathBuf, Unusable> {
-    let parent = match top {
-        Some(top) => own(top)?,
+fn make_tree(own: Option<&Path>) -> Result<PathBuf, Unusable> {
+    let parent = match own {
+        Some(own) => own.to_path_buf(),
         None => parent()?,
     };
     let random = |error: io::Error| Unusable::Fault(format!("/dev/urandom: {error}"));

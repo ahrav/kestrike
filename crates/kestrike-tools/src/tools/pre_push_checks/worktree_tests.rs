@@ -1,7 +1,8 @@
 use std::io::Cursor;
 
 use super::{
-    Exposure, Taken, Unusable, exposed, foreign_entry, letters, planted, unrunnable, writable,
+    Exposure, Taken, Unusable, exposed, foreign_entry, letters, placed, planted, taken, unrunnable,
+    writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -143,9 +144,11 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
         ),
         (closed.join("through/inner"), linked(shared.join("own"))),
         (closed.join("direct/inner"), private.clone()),
-        (closed.join("direct"), None),
-        (shared.join("private/inner"), private),
-        (shared.join("private"), None),
+        (closed.join("direct"), private.clone()),
+        (shared.join("private/inner"), private.clone()),
+        (shared.join("private"), private),
+        (shared.join("../closed/loop"), None),
+        (closed.join("absent"), None),
         (shared.join("absent/inner"), None),
         (closed.join("loop/inner"), None),
     ];
@@ -265,7 +268,7 @@ fn a_directory_on_the_way_is_judged_by_its_owner_and_the_mode_of_the_directory_t
     let made = Some((layout.join("shared/made"), Exposure::Planted));
     for (row, parent, reader, expected) in [
         (1, "shared/made/parent", other, made),
-        (2, "closed/tmp/parent", other, None),
+        (2, "closed/tmp/absent", other, None),
         (3, "home/account/scratch/parent", other, None),
         (4, "shared/made/parent", me, None),
     ] {
@@ -337,14 +340,14 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         ),
     ] {
         let taken = Unusable::Taken {
-            at: "/work/target/tools/pre-push.d".into(),
+            at: "/work/target/pre-push.d".into(),
             state,
         };
         assert_eq!(
             line(taken),
             (
                 format!(
-                    "pre-push: the worktree directory /work/target/tools/pre-push.d {words}; remove \
+                    "pre-push: the worktree directory /work/target/pre-push.d {words}; remove \
                      it, and the next push makes it"
                 ),
                 2
@@ -356,4 +359,43 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         Unusable::Fault("x: y".to_owned()).line(),
         Ok(("pre-push-checks: x: y".to_owned(), 1))
     );
+}
+
+#[test]
+fn the_tool_s_directory_is_used_only_as_the_user_s_own_directory_that_no_one_else_can_write() {
+    let user = 1000;
+    for (link, directory, owner, mode, expected) in [
+        (false, true, 1000, 0o040_700, None),
+        (false, true, 1000, 0o040_755, None),
+        (false, true, 1000, 0o040_770, Some(Taken::Writable)),
+        (false, true, 1000, 0o041_777, Some(Taken::Writable)),
+        (false, true, 1000, 0o040_702, Some(Taken::Writable)),
+        (false, true, 1001, 0o040_700, Some(Taken::Owned)),
+        (false, true, 1001, 0o040_770, Some(Taken::Owned)),
+        (false, true, 0, 0o040_700, Some(Taken::Owned)),
+        (false, false, 1000, 0o100_600, Some(Taken::Other)),
+        (false, false, 1001, 0o100_666, Some(Taken::Other)),
+        (true, false, 1000, 0o120_777, Some(Taken::Link)),
+        (true, true, 1001, 0o120_777, Some(Taken::Link)),
+    ] {
+        assert_eq!(
+            taken(link, directory, owner, mode, user),
+            expected,
+            "{link} {directory} {owner} {mode:o}"
+        );
+    }
+    assert_eq!(taken(false, true, 0, 0o040_700, 0), None);
+}
+
+#[test]
+fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host() {
+    for row in ORDER {
+        assert_eq!(
+            placed(row.check, true),
+            row.check == Check::HostStop,
+            "{:?}",
+            row.check
+        );
+        assert!(!placed(row.check, false), "{:?}", row.check);
+    }
 }

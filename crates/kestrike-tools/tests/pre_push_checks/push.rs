@@ -288,6 +288,7 @@ impl Fixture {
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
             ("scripts/test-inventory.json", "{}"),
+            ("Cargo.toml", "[workspace]\n"),
         ]);
         let base = fixture.base.clone();
         fixture.git(&["update-ref", "refs/remotes/origin/main", &base]);

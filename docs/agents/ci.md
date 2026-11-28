@@ -1431,10 +1431,11 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip whose checks include the host stop controller's cases gets its worktree
-under `target/tools/pre-push.d` of the checkout in place of the scratch
+On Linux, a tip whose checks include the host stop controller's cases gets
+its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
-below states that directory's rules. CI
+below states that directory's rules. On another host that row is skipped and
+the tip keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 and its self-test run in the hook. The chaos contract check, the receipt
 replay, the judges' test and the game-day judge's self-test run in the hook
@@ -1515,63 +1516,94 @@ require:
   `tools` test executable compile again at each tip, whose worktree has a new
   path and new file times. While the row's `cargo` builds it holds the
   directory's build lock, so a `scripts/tool.sh` call in the same checkout
-  waits for it. Every push of one checkout builds this row into the same
-  `target/tools/debug`, and the row's cases start what the build left there,
-  so the row holds a lock of the checkout's own, the file
-  `target/tools/pre-push.d/lock`, from before `cargo` starts until `cargo`
-  has ended: one tip's build and its cases run as one unit. The tool takes
+  waits for it, with no bound of the row's. Where the push's configuration
+  names the host as the build target (`build.target` or `CARGO_BUILD_TARGET`),
+  the row's outputs stand at the launcher's path `target/tools/<host>/debug`,
+  and a launcher build of another call can replace the binary the row's cases
+  start. Every push of one checkout builds this row into the same
+  `target/tools`, and the row's cases start what the build left there, so a
+  tip with this row holds a lock of the checkout's own, the file
+  `target/pre-push.d/lock`, from before its worktree is added until its checks
+  have ended: one tip's checkout, its build and its cases run as one unit, and
+  every file of the worktree is newer than what an earlier tip's build left,
+  which is what Cargo compares. The tool takes
   the lock with a nonblocking `flock` on a descriptor that closes on exec,
   and the close releases it, also where the tool dies. A second push prints
   `pre-push: TIP: waiting for the lock PATH, which another push of this checkout holds`,
-  tries again at most 50 ms apart, reads the signal record between attempts,
+  tries again at most 50 ms apart, reads the signal record after each attempt,
   and fails the row with `another push held the lock PATH for 600 seconds`
-  once 600 seconds have passed on the monotonic clock since its first attempt.
-  A lock file that stands from an earlier push is used as it is, and the tool
-  reads and writes none of its bytes. A link or an entry that is no regular
-  file at the lock's name fails the row with `the lock PATH is a link` or
-  `the lock PATH is no regular file`. The row runs the integration cases of
+  once 600 seconds have passed on the monotonic clock since its first attempt;
+  the tip's other checks then still run. The waiting line is written as every
+  line is, so a standard error that cannot take a write holds the wait until
+  it can or a signal is recorded. A lock file that stands from an earlier push
+  is used as it is, and the tool reads and writes none of its bytes. A link or
+  an entry that is no regular file at the lock's name fails the row with
+  `the lock PATH is a link` or `the lock PATH is no regular file`, and a file
+  that another user owns, or that its group or other users can open, fails it
+  with `the lock PATH is owned by another user` or
+  `the lock PATH is open to its group or to other users` and the advice to
+  remove it once no push holds it. The row runs the integration cases of
   `--test tools`
   and leaves the modules' unit cases to the `workspace` job. The worktree of a
-  tip with this row stands under `target/tools/pre-push.d` of the checkout,
+  tip with this row stands under `target/pre-push.d` of the checkout,
   which Git ignores with `/target`, and every check of that tip runs there:
   under the scratch directory the row would fail with the default `/tmp`,
   since Cargo and rustup search each directory above their working directory
-  for configuration. Cargo makes no entry named `pre-push.d` in a target
-  directory: its entries there are `CACHEDIR.TAG`, `tmp`, a profile's
-  directory, whose name holds letters, digits, `-` and `_` alone, a target's
-  directory, and names that start with a dot. The tool makes the directory
-  with mode 0700 where it is absent, after `target/tools` where that is
-  absent, and uses a directory there that the pushing user owns and that its
-  group and other users cannot write. Any other entry there ends the push
-  with exit 2 and
+  for configuration. The directory stands beside the row's build directory
+  `target/tools` and not inside it: Cargo records a source file that stands
+  inside its build directory by its path there, so an earlier tip's worktree
+  left inside it could make a later tip's build script count as built. No
+  Cargo run with `target` or `target/tools` as its target directory makes an
+  entry named `pre-push.d`: its entries there are `CACHEDIR.TAG`, `tmp`, `doc`,
+  `package`, a profile's directory, whose name holds letters, digits, `-` and
+  `_` alone, a target's directory, and names that start with a dot. The tool
+  makes the directory with mode 0700 where it is absent, after `target` where
+  that is absent, and uses a directory there that the pushing user owns and
+  that its group and other users cannot write. Any other entry there ends the
+  push with exit 2 and
   `pre-push: the worktree directory PATH STATE; remove it, and the next push makes it`,
   where STATE is `is a link`, `is no directory`, `is owned by another user`
   or `is writable by its group or by other users`. The tool trusts the
   checkout's top and the directories above it for that place, as the launcher
   that built it does. Before `cargo`
-  starts, the row fails where another user owns or can write a directory
-  above the worktree, the checkout's own lineage included, or a Cargo or
-  rustup configuration entry there, and the failure names the paths. Under
+  starts, and with the lock held, the row fails where another user owns or can
+  write a directory above the worktree, the checkout's own lineage included,
+  or a Cargo or rustup configuration entry there, and the failure names the
+  paths. The check follows the physical path, so a `target` that is a link to
+  another volume is judged by the directories above the link's target. A
+  directory with a group write bit counts as one another user can write,
+  whoever is in its group, so a checkout made under a umask of 002 fails the
+  row until the group and other write bits of the named paths are cleared;
+  the failure says so. The row also fails where the tip holds no `Cargo.toml`
+  at its top, since Cargo would then build the workspace of the checkout above
+  the worktree. Under
   the checkout the row's build reads what a `cargo test` in the working copy
   reads: the working copy's `.cargo/config.toml` beside the tip's (a key both
   files hold takes the tip's value; a key the tip lacks and every array take
   the working copy's too), a toolchain file of the working copy where the tip
   tracks none, and a rustup directory override of the checkout, as the
-  launcher's own build of the tool does. Before `cargo` starts the row prints
-  `pre-push: TIP: the working copy's FILE differs from the tip's, and the row's build reads it beside the tip's`
+  launcher's own build of the tool does. It also reads a Cargo or rustup entry
+  that the pushing user keeps in `target` or `target/pre-push.d`. Before
+  `cargo` starts the row prints
+  `pre-push: TIP: the working copy's FILE differs from the tip's; the row's build reads the working copy's configuration beside the tip's`
   for each of `.cargo/config.toml`, `.cargo/config`, `rust-toolchain` and
   `rust-toolchain.toml` whose bytes differ between the checkout's top and the
   tip's worktree, and then runs as it would. A file absent on both sides is
   equal, and a file that cannot be read, is no regular file or is longer than
   1 MiB counts as differing. That line does not show a rustup directory
-  override. `git worktree add` and `git worktree remove` behave under the
-  checkout as under the scratch directory, a recorded signal included. A tool
+  override or an entry in `target`. `git worktree add` and
+  `git worktree remove` behave under the checkout as under the scratch
+  directory, a recorded signal included. A tool
   that SIGKILL ends leaves the lock free and its worktree under
-  `target/tools/pre-push.d`, registered, while its `cargo` can run on; no
-  system cleaner removes that worktree. `git worktree list` shows it, and
-  `git worktree remove --force --force PATH` removes it; with no push running,
-  deleting `target/tools/pre-push.d` or the whole `target` and then running
-  `git worktree prune` clears every such worktree.
+  `target/pre-push.d`, registered, while its `cargo` can run on and can still
+  write the build directory a later push reads; no system cleaner removes that
+  worktree. `git worktree list` shows it, and
+  `git worktree remove --force --force PATH` removes it; with no push running
+  and no `cargo` of a killed push left, deleting `target/pre-push.d` or the
+  whole `target` and then running `git worktree prune` clears every such
+  worktree. `cargo clean`, or removing `target`, while a push runs this row
+  deletes that push's worktree, its build and the lock file, so that push
+  fails and a later push takes a new lock beside it.
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing. A change at or under
   `crates/kestrike-tools/src/host_stop/`,
@@ -1674,7 +1706,7 @@ scratch directory's status, where the working directory of a relative
 `TMPDIR` cannot be read or the `stat` fails for another reason than an absent
 path, reading
 standard input, making or removing the worktree's directory, making or
-reading the tool's directory under `target/tools`, opening or locking the
+reading the tool's directory under `target`, opening or locking the
 row's lock file, starting or
 waiting for a check or for `git worktree add`, starting Git where the start
 fails with a system error, or reading or
@@ -1683,7 +1715,7 @@ for Git that cannot start for the worktree's removal, by the line that names
 the worktree; 2 is every other refusal before the checks, printed as
 `pre-push: ` and its text: a scratch directory that another user can reach
 by ownership, a write bit, or a link or a directory on the way, as stated
-above, an entry in the place of `target/tools/pre-push.d` that the tool
+above, an entry in the place of `target/pre-push.d` that the tool
 refuses, a malformed ref
 line, a Git read whose start fails with an error that has no system error
 code, as the standard library gives for an argument it refuses, a Git read

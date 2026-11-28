@@ -234,7 +234,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     let mut words = vec![HOST_STOP_ARGS.len().to_string()];
     words.extend(HOST_STOP_ARGS.iter().map(|word| (*word).to_owned()));
     assert_eq!(fx.cargo_args(), words);
-    let own = fs::canonicalize(fx.top.join("target/tools/pre-push.d"))
+    let own = fs::canonicalize(fx.top.join("target/pre-push.d"))
         .expect("the tool's directory under the checkout resolves");
     let dirs = fx.cargo_dirs();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
@@ -335,7 +335,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.
 /// A checkout below such a directory fails the row before `cargo` starts, and the failure names the directory.
 #[test]
-fn a_shared_worktree_parent_fails_the_host_stop_row_before_cargo_starts() {
+fn the_host_stop_row_runs_with_a_shared_tmpdir_and_fails_in_a_checkout_below_a_shared_directory() {
     let mut fx = Fixture::new();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[("scripts/host-stop-fixtures/operator.json", "{}\n")]);
@@ -357,7 +357,9 @@ fn a_shared_worktree_parent_fails_the_host_stop_row_before_cargo_starts() {
     assert!(
         run.stderr.contains(&format!(
             "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
-             or rustup in the tip's worktree, which stands under the checkout\n",
+             or rustup in the tip's worktree, which stands under the checkout; clear the group and \
+             other write bits of each named path that you own, or push from a checkout below \
+             directories that only you can write\n",
             shared.display()
         )),
         "{}",

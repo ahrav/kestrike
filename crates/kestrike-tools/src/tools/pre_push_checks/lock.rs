@@ -3,17 +3,16 @@
 //! Dropping [`Held`] closes its descriptor. The kernel releases the `flock` when the last descriptor for the locked open file description closes.
 //! A forked child inherits the close-on-exec descriptor; the kernel closes that descriptor on successful `exec`.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::text::Text;
+use crate::ownership::real_uid;
 
-use super::cancel;
+use super::{cancel, shown};
 
 #[cfg(test)]
 #[path = "lock_tests.rs"]
@@ -95,10 +94,23 @@ fn open(path: &Path) -> Result<File, Unheld> {
         }
     };
     let found = file.metadata().map_err(|error| fault(&error))?;
-    if found.is_file() {
-        Ok(file)
+    if !found.is_file() {
+        return Err(other());
+    }
+    match exposed(found.uid(), found.mode(), real_uid()) {
+        Some(state) => Err(Unheld::Refused(format!(
+            "the lock {} {state}; remove it once no push holds it, and the next push makes it",
+            shown(path)
+        ))),
+        None => Ok(file),
+    }
+}
+
+fn exposed(owner: u32, mode: u32, user: u32) -> Option<&'static str> {
+    if owner != user {
+        Some("is owned by another user")
     } else {
-        Err(other())
+        (mode & 0o077 != 0).then_some("is open to its group or to other users")
     }
 }
 
@@ -115,7 +127,7 @@ fn waited(
     let mut pause = FIRST_PAUSE;
     loop {
         match attempt(file) {
-            Ok(true) => return Ok(()),
+            Ok(true) => return cancelled().map_err(Unheld::Cancelled),
             Ok(false) => {}
             Err(error) => return Err(Unheld::Fault(format!("{}: {error}", shown(path)))),
         }
@@ -140,19 +152,11 @@ fn waited(
 
 fn attempt(file: &File) -> io::Result<bool> {
     loop {
-        // SAFETY: `flock` takes an open descriptor and integer flags and touches no memory of the caller.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EWOULDBLOCK) => return Ok(false),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(TryLockError::Error(error)) => return Err(error),
         }
     }
-}
-
-fn shown(path: &Path) -> Text {
-    Text::from_os(path.as_os_str())
 }

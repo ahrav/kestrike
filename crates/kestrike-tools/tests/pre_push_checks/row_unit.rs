@@ -1,42 +1,17 @@
 use std::fs::{self, DirBuilder, File};
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, symlink};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::Path;
 use std::process::Stdio;
 
 use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
     BINARY, Fixture, Tool, alive, finished, group_ended, process_id, signal, waited,
 };
+use super::row_place::{INPUT, entries, own, row};
 
-const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 const WAITING: &str = "waiting for the lock";
-
-fn row(fx: &Fixture) -> (String, String) {
-    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
-    let head = fx.commit(&[(INPUT, "{}\n")]);
-    (held, head)
-}
-
-fn own(fx: &Fixture) -> PathBuf {
-    fx.top.join("target/tools/pre-push.d")
-}
-
-fn entries(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .expect("the directory lists")
-        .map(|entry| {
-            entry
-                .expect("the directory lists")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
 
 fn start(fx: &Fixture, top: &Path, input: &str, errors: &Path) -> Tool {
     let errors = File::options()
@@ -86,6 +61,7 @@ fn opened(fx: &Fixture) -> File {
         .write(true)
         .create(true)
         .truncate(false)
+        .mode(0o600)
         .open(own(fx).join("lock"))
         .expect("the lock file opens")
 }
@@ -215,16 +191,14 @@ fn a_push_that_waits_for_the_lock_ends_on_a_signal_or_runs_the_row_once_the_lock
     let run = finished(tool);
     assert_eq!(run.code, Some(0), "{}", written(&errors));
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
-    assert_eq!(
-        written(&errors).lines().last(),
-        Some(
-            format!(
-                "pre-push: {}: waiting for the lock {}, which another push of this checkout holds",
-                &head[..12],
-                own(&fx).join("lock").display()
-            )
-            .as_str()
-        )
+    assert!(
+        written(&errors).contains(&format!(
+            "pre-push: {}: waiting for the lock {}, which another push of this checkout holds\n",
+            &head[..12],
+            own(&fx).join("lock").display()
+        )),
+        "{}",
+        written(&errors)
     );
     assert_eq!(fx.worktrees(), 1);
     assert_eq!(entries(&own(&fx)), ["lock"]);
@@ -341,8 +315,84 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
         clear(&path, &elsewhere);
     }
     fs::write(&path, "kept\n").expect("the lock file is written");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.ends_with(&format!(
+            "pre-push: failed: {HOST_STOP_RUN}: the lock {} is open to its group or to other users; \
+             remove it once no push holds it, and the next push makes it\n",
+            path.display()
+        )),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("the mode is set");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     assert_eq!(fs::read(&path).expect("the lock file reads"), b"kept\n");
+}
+
+#[test]
+fn a_configuration_entry_planted_while_the_push_waits_fails_the_row_once_it_holds_the_lock() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let input = Fixture::input(&[(&head, &held)]);
+    let lock = opened(&fx);
+    assert!(locked(&lock), "the case takes the lock");
+    let errors = fx.temp.join("planted.err");
+    let tool = start(&fx, &fx.top, &input, &errors);
+    assert!(
+        waited(|| written(&errors).contains(WAITING)),
+        "{}",
+        written(&errors)
+    );
+    let planted = fx.top.join(".cargo/config.toml");
+    fs::create_dir(fx.top.join(".cargo")).expect("the directory is made");
+    fs::write(&planted, "[alias]\nplanted = \"version\"\n").expect("the entry is planted");
+    fs::set_permissions(&planted, fs::Permissions::from_mode(0o666)).expect("the mode is set");
+    drop(released(lock));
+    let run = finished(tool);
+    assert_eq!(run.code, Some(1), "{}", written(&errors));
+    assert!(
+        written(&errors).contains(&format!(
+            "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
+             or rustup in the tip's worktree",
+            planted.display()
+        )),
+        "{}",
+        written(&errors)
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    assert_eq!(fx.worktrees(), 1);
+    fs::set_permissions(&planted, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+}
+
+#[test]
+fn a_lock_file_that_cannot_be_opened_ends_the_push_with_exit_1_and_its_path() {
+    let fx = Fixture::new();
+    let owner = fs::metadata(&fx.temp).expect("the fixture's directory reads");
+    if owner.uid() == 0 {
+        return;
+    }
+    let (held, head) = row(&fx);
+    drop(opened(&fx));
+    let path = own(&fx).join("lock");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("the mode is set");
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = run.stderr.lines().last().expect("the fault has a line");
+    assert!(
+        line.starts_with(&format!("pre-push-checks: {}: ", path.display())),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), ["lock"]);
 }

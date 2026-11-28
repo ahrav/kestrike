@@ -303,31 +303,29 @@ fn only_an_exit_or_a_death_by_signal_ends_a_leader() {
     }
 }
 
-/// `pipe` returns the read and write ends of a new pipe, both close-on-exec.
 fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-    let mut ends = [0; 2];
-    // SAFETY: `pipe2` writes two descriptors into `ends`, which outlives the call.
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
-        0
-    );
-    // SAFETY: `pipe` writes two descriptors into `ends`, which outlives the call, and `fcntl` takes an
-    // open descriptor and integer flags.
-    #[cfg(not(target_os = "linux"))]
-    unsafe {
-        assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
-        for end in ends {
-            assert_eq!(libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    (reader.into(), writer.into())
+}
+
+fn unread(write: &std::os::fd::OwnedFd) -> bool {
+    use std::os::fd::AsRawFd;
+    let start = Instant::now();
+    loop {
+        let mut polled = libc::pollfd {
+            fd: write.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let ready = unsafe { libc::poll(&mut polled, 1, 0) };
+        if ready > 0 && polled.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            return true;
         }
-    }
-    // SAFETY: each descriptor is open and owned by nothing else.
-    unsafe {
-        use std::os::fd::FromRawFd;
-        (
-            std::os::fd::OwnedFd::from_raw_fd(ends[0]),
-            std::os::fd::OwnedFd::from_raw_fd(ends[1]),
-        )
+        if start.elapsed() >= LIMIT {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -423,6 +421,7 @@ fn a_stream_without_a_reader_fails_the_line_with_120() {
     let _serial = serial();
     let (read, write) = pipe();
     drop(read);
+    assert!(unread(&write), "the pipe has no reader");
     assert_eq!(super::super::said(write.as_fd(), "line\n"), Err(120));
 }
 
@@ -529,7 +528,11 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         .expect("the mode is set");
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
-    for path in [&private, &link] {
+    let below = private.join("below");
+    std::fs::create_dir(&below).expect("the directory is made");
+    std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    for path in [&private, &link, &below] {
         assert_eq!(judged(&scratch.0, path.as_os_str(), me), Ok(path.clone()));
     }
     if me == 0 {
@@ -545,4 +548,12 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
             })
         );
     }
+    assert_eq!(
+        judged(&scratch.0, below.as_os_str(), me + 1),
+        Err(Unusable::Exposed {
+            parent: below.clone(),
+            at: private.clone(),
+            exposure: Exposure::Planted
+        })
+    );
 }

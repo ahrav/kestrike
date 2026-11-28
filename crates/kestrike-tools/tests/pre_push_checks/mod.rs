@@ -14,7 +14,9 @@ pub(crate) mod push;
 mod reads;
 mod ref_lines;
 mod repository;
+#[cfg(target_os = "linux")]
 mod row_place;
+#[cfg(target_os = "linux")]
 mod row_unit;
 mod scanned;
 mod selected;

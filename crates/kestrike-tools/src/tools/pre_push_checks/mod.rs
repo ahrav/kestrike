@@ -76,8 +76,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let top = match std::path::absolute(top) {
         Ok(top) => top,
         Err(error) => {
-            let shown = Text::from_os(top.as_os_str());
-            return fail(&format!("{NAME}: the checkout's top {shown}: {error}"), 2);
+            return fail(
+                &format!("{NAME}: the checkout's top {}: {error}", shown(top)),
+                2,
+            );
         }
     };
     push(&top, destination).unwrap_or_else(|code| code)
@@ -110,6 +112,10 @@ fn said(stream: BorrowedFd<'_>, text: &str) -> Result<(), Exit> {
         rest = after;
     }
     Ok(())
+}
+
+fn shown(path: &Path) -> Text {
+    Text::from_os(path.as_os_str())
 }
 
 /// `fail` writes `line` to standard error and returns `code`, or 120 where the write fails. A signal
