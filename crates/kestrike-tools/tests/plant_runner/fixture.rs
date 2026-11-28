@@ -9,11 +9,14 @@
 //! replaced by files of the fixture. The tool runs as `kestrike-tools TOP plant-runner ARGS`, a child
 //! process, with the checkout as its directory.
 //!
-//! A stand-in signals one process, the tool its case started. The fixture publishes the id of each tool
-//! it starts in the file [`TOOL`] of the scratch directory, and a stand-in sends a signal through the
-//! shell function of [`signal_guard`] alone, which sends to that id only while the process is the
-//! stand-in's parent. A stand-in whose starter has ended is a child of the process that adopts orphans,
-//! and sends nothing.
+//! A stand-in that signals another process signals one, the tool its case started, through the shell
+//! function of [`signal_guard`] alone. [`Fixture::run_with`] publishes the id of the tool it starts in
+//! the file [`TOOL`] of the scratch directory; a tool a case starts another way is handed over by the
+//! case, or not at all. The function reads the id of its shell's parent at the send and sends, by that
+//! number, only where the parent is the process the file names, so a stand-in whose starter has ended,
+//! a child of the process that adopts orphans, sends nothing. The check and the send are two steps: a
+//! tool that ends between them leaves the signal addressed to its id, which names that tool until its
+//! starter has reaped it.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -44,7 +47,8 @@ def reported(code, verdict):
 /// signal, as decimal digits and a line end.
 pub const TOOL: &str = "tool.pid";
 
-/// The shell function `signal_tool`, which reads the file that `guard_file` names.
+/// The shell functions `signal_tool` and `must_signal_tool`, which read the file that `guard_file`
+/// names and write a refusal to the file that `guard_failed` names.
 const GUARD: &str = r#"signal_tool() {
   guard_tries=0
   while [ ! -f "$guard_file" ] && [ "$guard_tries" -lt 200 ]; do
@@ -52,26 +56,62 @@ const GUARD: &str = r#"signal_tool() {
     guard_tries=$((guard_tries + 1))
   done
   guard_tool=
+  guard_self=
   guard_parent=
   [ -f "$guard_file" ] && read -r guard_tool < "$guard_file"
-  while read -r guard_key guard_value; do
-    case $guard_key in PPid:) guard_parent=$guard_value;; esac
-  done < /proc/$$/status
   case $guard_tool in '' | *[!0-9]* | 0 | 1) return 1;; esac
+  while read -r guard_key guard_value; do
+    case $guard_key in NStgid:) guard_self=$guard_value; break;; esac
+  done < /proc/self/status
+  if [ "$guard_self" != "$$" ]; then
+    echo "signal_tool: /proc/self/status names this shell '$guard_self', not $$" >&2
+    return 2
+  fi
+  while read -r guard_key guard_value; do
+    case $guard_key in PPid:) guard_parent=$guard_value; break;; esac
+  done < /proc/self/status
   [ "$guard_parent" = "$guard_tool" ] || return 1
   kill -"$1" "$guard_tool"
 }
+must_signal_tool() {
+  signal_tool "$1"
+  guard_status=$?
+  [ "$guard_status" -eq 0 ] && return 0
+  echo "a stand-in sent no $1: signal_tool returned $guard_status, the file names '$guard_tool', the parent is '$guard_parent'" >> "$guard_failed"
+  exit 1
+}
 "#;
 
-/// `signal_guard` is shell text that defines the function `signal_tool` for the stand-ins of `place`.
-/// `signal_tool NAME` waits at most 10 s for the file [`TOOL`] of `place`, reads the id it holds, reads
-/// the id of the shell's parent from `/proc` at that moment, and sends the signal `NAME` to the id of
-/// the file where the two are equal; it then returns the status of `kill`. It sends nothing and returns
-/// 1 where the file is absent after the wait, where its line is no decimal number above 1, and where
-/// the shell's parent is another process or cannot be read. The function keeps its values in variables
-/// whose names start with `guard_`.
+/// `quoted` is `path` as one word of shell text.
+fn quoted(path: &Path) -> String {
+    let text = path.to_str().expect("a scratch path is UTF-8");
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// `signal_guard` is shell text that defines the functions `signal_tool` and `must_signal_tool` for the
+/// stand-ins of `place`. A stand-in calls them in its own shell, not in a subshell.
+///
+/// `signal_tool NAME` waits at most 10 s for the file [`TOOL`] of `place` and reads the id it holds. It
+/// then reads the id of its shell's parent from `/proc/self/status` and, where that is the id of the
+/// file, sends the signal `NAME` to that id and returns the status of `kill`. The comparison is the one
+/// step between the read of the parent and the send. It sends nothing and returns 1 where the file is
+/// absent after the wait, where its line is no decimal number above 1, and where the parent is another
+/// process. It sends nothing and returns 2 where `/proc/self/status` does not name the shell by the one
+/// id the shell has for itself, as under a `/proc` of another process namespace, whose parent ids are
+/// that namespace's.
+///
+/// `must_signal_tool NAME` is `signal_tool NAME` for a stand-in whose case needs the signal: where
+/// nothing is sent it appends the status, the id of the file and the parent to the file
+/// [`super::standins::FAILED`] of `place` and ends the stand-in with status 1.
+///
+/// The functions keep their values in variables whose names start with `guard_`; `guard_tool` and
+/// `guard_parent` hold the two ids the last call read.
 pub fn signal_guard(place: &Path) -> String {
-    format!("guard_file='{}'\n{GUARD}", place.join(TOOL).display())
+    format!(
+        "guard_file={}\nguard_failed={}\n{GUARD}",
+        quoted(&place.join(TOOL)),
+        quoted(&place.join(super::standins::FAILED))
+    )
 }
 
 /// `hand_over` names the process `id` as the one the stand-ins of `place` may signal: it writes the id
@@ -95,12 +135,10 @@ pub fn hand_over(place: &Path, id: u32) -> std::io::Result<()> {
 /// `withdraw` removes the id that [`hand_over`] published in `place`, so a stand-in that starts before
 /// the next id is handed over waits for it.
 pub fn withdraw(place: &Path) {
-    for name in [TOOL.to_owned(), format!("{TOOL}.new")] {
-        match fs::remove_file(place.join(&name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("{name}: {error}"),
-        }
+    match fs::remove_file(place.join(TOOL)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{TOOL}: {error}"),
     }
 }
 
@@ -108,22 +146,68 @@ pub fn withdraw(place: &Path) {
 /// hand-over that fails kills the child, waits for it and fails the case.
 pub fn named(place: &Path, mut child: Child) -> Child {
     if let Err(error) = hand_over(place, child.id()) {
-        let _ = child.kill();
-        let _ = child.wait();
+        end(&mut child);
         panic!("the process id is handed over: {error}");
     }
     child
 }
 
-/// A child process a case holds: the drop kills a child that still runs and waits for it.
-pub struct Held(pub Child);
+/// `end` kills a child that still runs and waits for it.
+fn end(child: &mut Child) {
+    if let Ok(None) = child.try_wait() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// A child process a case holds, which leads a process group of its own. The drop of a child the case
+/// has not reaped sends SIGKILL to that group, whose id is the child's while the child is unreaped, and
+/// waits for the child, so the child's own children end with it.
+pub struct Held {
+    child: Child,
+    reaped: bool,
+}
+
+impl Held {
+    /// `leader` starts `command` as the leader of a process group of its own.
+    pub fn leader(command: &mut Command) -> Self {
+        use std::os::unix::process::CommandExt;
+        Self {
+            child: command.process_group(0).spawn().expect("the child starts"),
+            reaped: false,
+        }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// `ended` is the child's status once it has ended, which reaps it.
+    pub fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        let status = self.child.try_wait().expect("the wait succeeds");
+        self.reaped |= status.is_some();
+        status
+    }
+
+    /// `kill` sends the child SIGKILL and returns the status it ended with.
+    pub fn kill(&mut self) -> std::process::ExitStatus {
+        self.child.kill().expect("the child is killed");
+        let status = self.child.wait().expect("the child ends");
+        self.reaped = true;
+        status
+    }
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if let Ok(None) = self.0.try_wait() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+        if self.reaped {
+            return;
         }
+        if let Ok(group) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: `killpg` takes integers and touches no memory of the caller.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        end(&mut self.child);
     }
 }
 
@@ -617,8 +701,7 @@ impl Fixture {
     }
 
     /// `spawn` starts the tool on the plants `names`, after `prefix` when one is given, with both
-    /// streams in files of the scratch directory, and hands over the id of the process it starts; with
-    /// `group` it leads a process group of its own.
+    /// streams in files of the scratch directory; with `group` it leads a process group of its own.
     pub fn spawn(&mut self, names: &[&str], prefix: &[&str], group: bool) -> Runner {
         self.spawn_with(names, prefix, group, |_| {})
     }
@@ -654,10 +737,8 @@ impl Fixture {
         }
         defaults(&mut command);
         configure(&mut command);
-        withdraw(&self.scratch);
-        let child = command.spawn().expect("the tool starts");
         Runner {
-            child: named(&self.scratch, child),
+            child: command.spawn().expect("the tool starts"),
             err,
         }
     }
@@ -817,8 +898,9 @@ impl Fixture {
     }
 
     /// `git_shim` writes a `git` first on `PATH` that runs the shell text `action` in place of each Git
-    /// command one of whose arguments is `word`, with the real Git as `$real` and the function of
-    /// [`signal_guard`] as `signal_tool`, and returns that `PATH`.
+    /// command one of whose arguments is `word`, with the real Git as `$real` and the functions of
+    /// [`signal_guard`], and returns that `PATH`. An action that signals the tool runs under
+    /// [`Fixture::run_with`], which hands the tool's id over.
     pub fn git_shim(&self, word: &str, action: &str) -> (&'static str, String) {
         fs::create_dir_all(&self.bin).expect("the shim's directory is made");
         let real = which("git", &self.path());
@@ -920,10 +1002,7 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        end(&mut self.child);
     }
 }
 
