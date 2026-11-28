@@ -11,6 +11,7 @@ mod loss;
 pub(crate) mod observe;
 mod reclaim;
 mod replace;
+mod retention;
 mod slot_host;
 mod survey;
 mod tick;

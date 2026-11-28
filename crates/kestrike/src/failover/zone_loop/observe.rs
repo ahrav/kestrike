@@ -572,13 +572,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let own = |writer: Host| keys.report(writer).filter(|_| writer == host);
             let tag = tag(&bytes);
-            match self.reader.accept(&bytes, own) {
-                Ok(report) => {
+            match self.reader.accept_boot(&bytes, own) {
+                Ok((report, admission)) => {
                     if let Some(tag) = tag {
                         self.tags.insert(host, tag);
                     }
                     self.telemetry.accepted(host);
-                    self.reports.accepted(report, now_us);
+                    self.reports.accepted(report, admission, now_us);
                 }
                 Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {}
                 Err(ReportError::Duplicate) => {

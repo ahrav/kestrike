@@ -3,22 +3,29 @@
 //! - LOST-NEEDS-TWO-CLASSES: [`host_evidence`] returns [`HostEvidence::Lost`] only for a directory retirement,
 //!   or for report silence together with control-plane instance evidence: the instance terminated or shutting down,
 //!   stopping or stopped for the stopped dwell, its status checks impaired for the impaired dwell, or absent from
-//!   consecutive complete listings. Silence alone gives [`HostEvidence::Unknown`], as does a silent host whose
-//!   running instance shows no impaired dwell. A nonretired host also reads `Unknown` when the tick lacks instance
-//!   evidence for it, fresh report or not. A fresh report beside an instance that is ended, stopping, stopped or
-//!   absent gives [`HostEvidence::Conflict`].
+//!   `max(1, absent_ticks)` consecutive complete listings, with `absent_ticks` from the zone's configuration.
+//!   Silence alone gives [`HostEvidence::Unknown`], as does a silent host whose running instance shows no impaired
+//!   dwell. A nonretired host also reads `Unknown` when the tick lacks instance evidence for it, fresh report or
+//!   not: no complete listing on the tick, or an absence counted over zero complete listings. A fresh report, an
+//!   advance stamped at most the fresh window back, gives [`HostEvidence::Conflict`] beside an instance that is
+//!   ended, stopping, stopped or absent from at least one complete listing, and [`HostEvidence::Live`] beside an
+//!   instance listed in any other state, impaired checks included.
 //! - Silence is the elapsed loop time since the host's last stamped advance or, before the first advance, since its
 //!   baseline: the host's first accepted report, or the start of tracking until one arrives. A host the directory
 //!   adds and a host whose first report arrives late each get the whole silent window; a stale first read
 //!   postpones a loss by up to one silent window. The loop stamps each advance with its own time at intake.
-//! - After the host's first accepted report, an advance is a higher sequence of the host's current boot, a report
-//!   of a boot new to the memory's record, or the second higher sequence of a returning boot; the new boot and the
-//!   returning boot each become current. A recorded earlier boot becomes the returning boot on a higher sequence,
-//!   and that report preserves the current boot and the last stamp. An advance clears the returning mark, and a
-//!   higher sequence from another earlier boot moves it. Reports alternating between two recorded boots stamp on
-//!   each advance of the current boot. A delayed report of a boot the memory dropped or never recorded stamps once.
-//! - The memories track the hosts of the directory's own zone. A host of another zone reads as unknown, or as lost
-//!   when the directory retired it.
+//! - The memory keeps each host's boots in the slots the `report::Reader` keeps them in, each with the highest
+//!   sequence the memory recorded from it, and takes each report with the [`BootAdmission`] that
+//!   `Reader::accept_boot` returned for it. After the host's first accepted report, an advance is a higher sequence
+//!   of the current boot, a report of a boot the reader admitted as [`BootAdmission::New`], or the second higher
+//!   sequence since the last advance of another boot the reader keeps; the new boot and the promoted boot each
+//!   become current. The first such higher sequence marks its boot and restarts `answered_us`, and leaves the
+//!   current boot and the last stamp. Each kept boot holds its own mark, and every advance clears them all, so
+//!   between two higher sequences of one boot the memory stamps an advance, on the second at the latest. A report of
+//!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
+//!   too; a delayed report of a boot the reader admits as new stamps once.
+//! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
+//!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
 //!   stopping or stopped clears its stopped dwell, as does one that shows it stopping after it showed it stopped;
 //!   one whose status checks read other than impaired clears its impaired dwell; one that leaves the instance out
@@ -54,7 +61,7 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, HostReport};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 
@@ -368,14 +375,23 @@ pub struct ReportMemory {
 struct Seen {
     instance: InstanceId,
     baseline_us: u64,
-    // The last boot is current: each higher sequence of it stamps an advance.
-    boots: Vec<([u8; 16], u64)>,
-    // The recorded earlier boot that most recently sent a higher sequence since the last stamp. Its next higher
-    // sequence makes it current and stamps.
-    returning: Option<[u8; 16]>,
+    // The host's boots in the slots the `report::Reader` keeps them in.
+    boots: [Option<Boot>; BOOTS],
+    // The slot of the current boot: each higher sequence of it stamps an advance.
+    current: Option<usize>,
     latest: Option<Arc<HostReport>>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Boot {
+    boot: [u8; 16],
+    /// The highest sequence recorded from the boot.
+    sequence: u64,
+    /// The boot sent a higher sequence since the last stamp while another boot was current. Its next higher
+    /// sequence makes it current and stamps.
+    rose: bool,
 }
 
 impl ReportMemory {
@@ -387,8 +403,8 @@ impl ReportMemory {
             let untracked = || Seen {
                 instance: entry.instance,
                 baseline_us: now_us,
-                boots: Vec::with_capacity(BOOTS),
-                returning: None,
+                boots: [None; BOOTS],
+                current: None,
                 latest: None,
                 advanced_us: None,
                 unanswered_us: None,
@@ -398,12 +414,18 @@ impl ReportMemory {
         self.hosts = directory.zone_hosts().map(&mut seen).collect();
     }
 
-    pub fn accepted(&mut self, report: HostReport, now_us: u64) {
+    /// Records `report`, which a `report::Reader` accepted with `admission`. The caller tracks the report's host
+    /// with [`ReportMemory::track`] before the reader admits the report: the reader records the report's sequence in
+    /// any case, and the memory records nothing of a report of an untracked host.
+    pub fn accepted(&mut self, report: HostReport, admission: BootAdmission, now_us: u64) {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
-        Self::advance(seen, &report, now_us);
-        if seen.boots.last() == Some(&(report.writer.boot, report.sequence)) {
+        Self::advance(seen, &report, admission, now_us);
+        let current = seen.current.and_then(|slot| seen.boots[slot]);
+        if current
+            .is_some_and(|kept| (kept.boot, kept.sequence) == (report.writer.boot, report.sequence))
+        {
             seen.latest = Some(Arc::new(report));
         }
     }
@@ -431,42 +453,52 @@ impl ReportMemory {
         now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))
     }
 
-    fn advance(seen: &mut Seen, report: &HostReport, now_us: u64) {
+    fn advance(seen: &mut Seen, report: &HostReport, admission: BootAdmission, now_us: u64) {
         let (boot, sequence) = (report.writer.boot, report.sequence);
-        let Some((current, earlier)) = seen.boots.split_last_mut() else {
-            seen.boots.push((boot, sequence));
+        let (BootAdmission::New { slot } | BootAdmission::Kept { slot }) = admission;
+        let Some(held) = seen.boots.get_mut(slot) else {
+            return;
+        };
+        let arrived = Boot {
+            boot,
+            sequence,
+            rose: false,
+        };
+        let recorded = held.filter(|kept| kept.boot == boot);
+        if let Some(kept) = recorded
+            && sequence <= kept.sequence
+        {
+            return;
+        }
+        *held = Some(arrived);
+        for (other, kept) in seen.boots.iter_mut().enumerate() {
+            if other != slot && kept.is_some_and(|kept| kept.boot == boot) {
+                *kept = None;
+            }
+        }
+        let Some(current) = seen.current else {
+            seen.current = Some(slot);
             seen.baseline_us = now_us;
             return;
         };
-        if current.0 == boot {
-            if sequence > current.1 {
-                current.1 = sequence;
-                seen.returning = None;
-                seen.advanced_us = Some(now_us);
+        let promoted = match (admission, recorded) {
+            (BootAdmission::New { .. }, _) => true,
+            (BootAdmission::Kept { .. }, _) if slot == current => recorded.is_some(),
+            (BootAdmission::Kept { .. }, Some(kept)) => kept.rose,
+            (BootAdmission::Kept { .. }, None) => false,
+        };
+        if promoted {
+            seen.current = Some(slot);
+            for kept in seen.boots.iter_mut().flatten() {
+                kept.rose = false;
             }
-            return;
-        }
-        match earlier.iter().position(|&(earlier, _)| earlier == boot) {
-            Some(at) if sequence <= earlier[at].1 => {}
-            Some(at) if seen.returning == Some(boot) => {
-                seen.boots.remove(at);
-                seen.boots.push((boot, sequence));
-                seen.returning = None;
-                seen.advanced_us = Some(now_us);
-            }
-            Some(at) => {
-                earlier[at].1 = sequence;
-                seen.returning = Some(boot);
-                seen.unanswered_us = Some(now_us);
-            }
-            None => {
-                if seen.boots.len() == BOOTS {
-                    seen.boots.remove(0);
-                }
-                seen.boots.push((boot, sequence));
-                seen.returning = None;
-                seen.advanced_us = Some(now_us);
-            }
+            seen.advanced_us = Some(now_us);
+        } else {
+            seen.boots[slot] = Some(Boot {
+                rose: true,
+                ..arrived
+            });
+            seen.unanswered_us = Some(now_us);
         }
     }
 

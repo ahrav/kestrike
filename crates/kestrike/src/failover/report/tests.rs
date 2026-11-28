@@ -3898,6 +3898,37 @@ fn a_boot_outside_the_window_drops_until_its_clock_passes_the_oldest_kept_boot()
     );
 }
 
+/// `accept_boot` names the slot of each accepted report's boot: a new boot takes the next slot until [`BOOTS`] are
+/// kept, then the slot of the lowest seal time, the first on a tie, and a kept boot's higher sequence keeps its slot.
+#[test]
+fn accept_boot_names_the_slot_the_reader_keeps_the_boot_in() {
+    let (state, entries) = standby_unavailable();
+    let report = |boot: u8, next, at| {
+        fixed(host(WRITER_HOST), [boot; 16], next)
+            .seal(&state, &entries, at, 0)
+            .unwrap()
+    };
+    let mut reader = Reader::default();
+    let mut admitted = |bytes: Vec<u8>| reader.accept_boot(&bytes, key_of).unwrap().1;
+    let new = |slot| BootAdmission::New { slot };
+    let kept = |slot| BootAdmission::Kept { slot };
+    for (slot, (boot, at)) in [(0x52, 300), (0x53, 200), (0x54, 400), (0x55, 200)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(admitted(report(boot, 1, at)), new(slot));
+    }
+    assert_eq!(
+        admitted(report(0x56, 1, 500)),
+        new(1),
+        "the first of two slots sealed at 200"
+    );
+    assert_eq!(admitted(report(0x57, 1, 600)), new(3));
+    assert_eq!(admitted(report(0x54, 2, 410)), kept(2));
+    assert_eq!(admitted(report(0x52, 2, 310)), kept(0));
+    assert_eq!(admitted(report(0x58, 1, 700)), new(0));
+}
+
 /// A boot's `sealed_at_us` stays nondecreasing across wall-clock steps, so a delayed lower sequence of a kept boot
 /// drops by its high-water, and after the boot leaves the window its earlier reports, including a replay of an
 /// accepted one, drop by the lowest kept seal time.

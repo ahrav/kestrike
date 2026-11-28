@@ -2277,6 +2277,17 @@ pub struct Reader {
     seen: BTreeMap<Host, Vec<KeptBoot>>,
 }
 
+/// How a [`Reader`] held the boot of a report it accepted, and the slot it keeps the boot in, below [`BOOTS`]. A
+/// kept boot keeps its slot. A boot new to the reader takes the next slot while fewer than [`BOOTS`] boots are
+/// kept, and otherwise the slot of the boot it replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootAdmission {
+    /// The boot joined the boots the reader keeps with this report.
+    New { slot: usize },
+    /// The reader already kept the boot, and the report raised the boot's sequence high-water.
+    Kept { slot: usize },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeptBoot {
     boot: [u8; 16],
@@ -2302,17 +2313,30 @@ impl Reader {
         bytes: &[u8],
         key: impl FnOnce(Host) -> Option<ReportKey>,
     ) -> Result<HostReport, ReportError> {
+        self.accept_boot(bytes, key).map(|(report, _)| report)
+    }
+
+    /// Accepts `bytes` as [`Reader::accept`] does, and also returns how the reader held the report's boot.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Reader::accept`], in its order.
+    pub fn accept_boot(
+        &mut self,
+        bytes: &[u8],
+        key: impl FnOnce(Host) -> Option<ReportKey>,
+    ) -> Result<(HostReport, BootAdmission), ReportError> {
         let layout = |bytes: &[u8]| layout(bytes, TAG_LEN).map(drop);
         let key = |host| key(host).map(|key| key.0);
         let body = authenticated(bytes, (MAGIC, SCHEMA, DOMAIN), layout, key)?;
         let report = decode_body(body)?;
-        admit(
+        let admission = admit(
             &mut self.seen,
             report.writer,
             report.sequence,
             report.sealed_at_us,
         )?;
-        Ok(report)
+        Ok((report, admission))
     }
 }
 
@@ -2356,7 +2380,9 @@ pub(crate) fn authenticated<'a>(
 }
 
 /// Records an authenticated record of `writer` with `sequence` and `sealed_at_us` in `seen`, the boots a reader keeps
-/// per host (WRITER-SEQUENCE); `seen` changes only when the record is admitted.
+/// per host (WRITER-SEQUENCE); `seen` changes only when the record is admitted. It returns
+/// [`BootAdmission::Kept`] when `seen` already kept the record's boot and [`BootAdmission::New`] otherwise, each
+/// with the boot's slot in `seen`.
 ///
 /// # Errors
 ///
@@ -2367,7 +2393,7 @@ pub(crate) fn admit(
     writer: WriterId,
     sequence: u64,
     sealed_at_us: u64,
-) -> Result<(), ReportError> {
+) -> Result<BootAdmission, ReportError> {
     let boots = seen.entry(writer.host).or_default();
     let at = boots.iter().position(|kept| kept.boot == writer.boot);
     let oldest = boots
@@ -2393,11 +2419,19 @@ pub(crate) fn admit(
             let kept = &mut boots[at];
             kept.sealed_at_us = kept.sealed_at_us.max(sealed_at_us);
             kept.sequence = sequence;
+            Ok(BootAdmission::Kept { slot: at })
         }
-        (None, None) => boots.push(arrived),
-        (None, Some((oldest, _))) => boots[oldest] = arrived,
+        (None, None) => {
+            boots.push(arrived);
+            Ok(BootAdmission::New {
+                slot: boots.len() - 1,
+            })
+        }
+        (None, Some((oldest, _))) => {
+            boots[oldest] = arrived;
+            Ok(BootAdmission::New { slot: oldest })
+        }
     }
-    Ok(())
 }
 
 /// Follows the last owner-requested exit of one shard's owner host by its operation identity. Its status is an
