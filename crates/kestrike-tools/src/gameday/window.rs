@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::exact::shown;
-use super::facts::{Facts, Observed, Word, found_or_held, in_run, inside};
+use super::facts::{Facts, Observed, Verdict, Word, found_or_held, in_run, inside, records, role};
 use super::order::{later, later_exact};
 use super::package::number;
 use super::refusal::said;
@@ -40,7 +40,7 @@ fn whole(count: usize) -> Decimal {
 ///
 /// When the cut evidence holds no `provider.jsonl`: a package that names the provider outside its world
 /// leaves the file out, and the judgment grades the rule `outside` without calling it.
-pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> (Word, Vec<Text>, bool) {
+pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> Verdict {
     let principal = checked_member(observed.package(), "reconciler_principal");
     let rows = in_run(observed, rows(observed, "provider.jsonl"));
     let field = |row: &Value, key: &str| str_of(checked_field(row, key));
@@ -86,7 +86,7 @@ pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> (Word, Vec<
 
 /// `no_replacement_receipt` reads the receipts of `records/receipts.jsonl` inside the run window: one
 /// whose `principal` is the package's reconciler principal is a finding and meets the guardrail.
-pub fn no_replacement_receipt(observed: &Observed<'_>, _facts: &Facts) -> (Word, Vec<Text>, bool) {
+pub fn no_replacement_receipt(observed: &Observed<'_>, _facts: &Facts) -> Verdict {
     let principal = checked_member(observed.package(), "reconciler_principal");
     let found = in_run(observed, rows(observed, "records/receipts.jsonl"))
         .into_iter()
@@ -152,9 +152,10 @@ fn in_drain(
 /// # Panics
 ///
 /// When a shard's drain starts and the facts hold no stop: a shard the target stood by for, or an owned
-/// shard with a takeover write, under evidence with no stopped report. Also when the cut evidence holds
-/// no `blockers.jsonl`, which a package that names the re-enrollment outside its world leaves out.
-pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>, bool) {
+/// shard with a takeover write, under evidence with no stopped report. Also when such a drain starts and
+/// the cut evidence holds no `blockers.jsonl`, which a package that names the re-enrollment outside its
+/// world leaves out.
+pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let Some(bound) = facts.bound("re-enrollment-drain") else {
         let detail = "the re-enrollment drain has neither a catalog value nor a working value";
         return (Word::Unobserved, vec![Text::from(detail)], false);
@@ -172,7 +173,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>
             ));
             continue;
         }
-        let write = tail.map(|tail| number(checked_field(&tail[0], "time")));
+        let write = tail.map(|tail| time(&tail[0]));
         let stop = facts
             .stop()
             .expect("a drain that starts reads the stop the facts hold");
@@ -181,8 +182,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>
             .as_ref()
             .map_or(&stop, |write| write.max(&stop))
             .clone();
-        let name = shard.to_str().expect("a shard's name is ASCII");
-        let own = tail.unwrap_or_else(|| rows(observed, &format!("records/{name}.jsonl")));
+        let own = tail.unwrap_or_else(|| records(observed, shard));
         let enrolled = |v: &&Value| {
             let standby = checked_field(v, "standby");
             ![&Value::Null, &target, checked_field(v, "owner")]
@@ -196,33 +196,33 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>
             .filter(|b| equal(checked_field(b, "shard"), &shard_of))
             .map(time)
             .collect();
-        let marks = (versions.as_slice(), blockers.as_slice());
-        if in_drain(true, write.as_ref(), &stop, &limit, error, marks.0, marks.1) {
+        let inside = |sure| {
+            in_drain(
+                sure,
+                write.as_ref(),
+                &stop,
+                &limit,
+                error,
+                &versions,
+                &blockers,
+            )
+        };
+        if inside(true) {
             continue;
         }
-        let end = &start + &limit;
+        let drain_end = &start + &limit;
         let slack = if observed.restored() {
             error.clone()
         } else {
             whole(0)
         };
-        let open = &end + &slack >= *observed.end();
-        if in_drain(
-            false,
-            write.as_ref(),
-            &stop,
-            &limit,
-            error,
-            marks.0,
-            marks.1,
-        ) || open
-        {
+        if inside(false) || &drain_end + &slack >= *observed.end() {
             unknown.push(said!(
                 shard,
                 " names no enrolled standby and no blocker surely inside [",
                 shown(&start),
                 ", ",
-                shown(&end),
+                shown(&drain_end),
                 "], observation ending at ",
                 shown(observed.end())
             ));
@@ -232,7 +232,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>
                 " names no enrolled standby and no blocker in [",
                 shown(&start),
                 ", ",
-                shown(&end),
+                shown(&drain_end),
                 "]"
             ));
         }
@@ -246,7 +246,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>
 }
 
 fn time(row: &Value) -> Decimal {
-    number(checked_field(row, "time"))
+    time_at(row, "time")
 }
 
 /// `origin_load` grades the origin load from the stop on, or from the run window's start with no stop,
@@ -257,7 +257,7 @@ fn time(row: &Value) -> Decimal {
 ///
 /// When the cut evidence holds no `origin.jsonl`, which a package that names the origin outside its
 /// world leaves out.
-pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>, bool) {
+pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let Some(bound) = facts.bound("origin-load") else {
         let detail = "the origin-load budget has neither a catalog value nor a working value";
         return (Word::Unobserved, vec![Text::from(detail)], false);
@@ -290,7 +290,7 @@ fn origin_rates(
     bound: &Value,
     stop: Option<&Value>,
     error: &Decimal,
-) -> (Word, Vec<Text>, bool) {
+) -> Verdict {
     let step = number(interval);
     let (start, end) = (time_at(run, "start"), time_at(run, "end"));
     let since = stop.map_or_else(|| start.clone(), |stop| start.clone().max(number(stop)));
@@ -384,8 +384,8 @@ fn origin_rates(
     found_or_held(over, held, true, maybe)
 }
 
-fn time_at(span: &Value, end: &str) -> Decimal {
-    number(checked_field(span, end))
+fn time_at(span: &Value, key: &str) -> Decimal {
+    number(checked_field(span, key))
 }
 
 /// The requested witness keys with no first hit, as unknowns, when observation ends before the run
@@ -398,13 +398,15 @@ fn unhit(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
         .filter(|(key, _)| {
             facts.requested().contains(*key) && facts.first_hit().get_text(key).is_none()
         })
-        .map(|(key, _)| {
-            said!(
-                key,
-                " is requested and never hit before the end of observation"
-            )
-        })
+        .map(|(key, _)| never_hit(key))
         .collect()
+}
+
+fn never_hit(key: &Text) -> Text {
+    said!(
+        key,
+        " is requested and never hit before the end of observation"
+    )
 }
 
 fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Text, &'v Value)> {
@@ -425,19 +427,14 @@ fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Tex
 /// The rule reads the takeover write of each requested key's shard, which the facts hold for each shard
 /// the target owned; [`reading`](super::reading) refuses a key of another shard under a met reach, and a
 /// key of another shard that the facts hold requested panics here.
-pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>, bool) {
-    let roles = observed
-        .file("injection/roles.json")
-        .expect("the layout requires the roles");
-    let roles = checked_field(roles, "shards");
+pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let (mut wrong, mut unsure) = (Vec::new(), Vec::new());
     for (key, w) in witness_keys(observed) {
         if !facts.requested().contains(key) {
             continue;
         }
         let shard = checked_text(checked_field(w, "shard"));
-        let name = shard.to_str().expect("a shard's name is ASCII");
-        let host = checked_field(checked_field(roles, name), "standby");
+        let host = checked_field(role(observed.evidence(), shard), "standby");
         let tail = facts
             .write(shard)
             .expect("a requested witness key names a shard the target owned");
@@ -447,10 +444,7 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<T
         };
         let Some(hit) = facts.first_hit().get_text(key) else {
             if !observed.restored() {
-                wrong.push(said!(
-                    key,
-                    " is requested and never hit before the end of observation"
-                ));
+                wrong.push(never_hit(key));
             }
             continue;
         };
@@ -476,18 +470,22 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<T
             ));
             continue;
         }
-        match write.map(|write| later_exact(&number(at), &write, facts.error())) {
-            None | Some(Some(false)) => wrong.push(said!(
+        let side = match &write {
+            None => Some(false),
+            Some(write) => later_exact(&number(at), write, facts.error()),
+        };
+        match side {
+            Some(false) => wrong.push(said!(
                 key,
                 " is first hit at ",
                 str_of(at),
                 ", before its shard's takeover write"
             )),
-            Some(None) => unsure.push(said!(
+            None => unsure.push(said!(
                 key,
                 " is first hit within the clock error of its shard's takeover write"
             )),
-            Some(Some(true)) => {}
+            Some(true) => {}
         }
     }
     let mut unknown = facts.never().to_vec();
@@ -508,7 +506,7 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<T
 ///
 /// When an origin row names a requested key and the facts hold no stop, and when the cut evidence holds
 /// no `origin.jsonl`, which a package that names the origin outside its world leaves out.
-pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> (Word, Vec<Text>, bool) {
+pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> Verdict {
     let error = facts.error();
     let (mut early, mut unsure) = (Vec::new(), Vec::new());
     for row in rows(observed, "origin.jsonl") {
@@ -526,7 +524,7 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> (Word, Ve
             .expect("an origin row of a requested key reads the stop the facts hold");
         let after = later_exact(&at, &number(stop), error);
         let before = mark.map_or(Some(true), |mark| {
-            later_exact(&at, &mark, error).map(|later| !later)
+            later_exact(&at, &mark, error).map(|past| !past)
         });
         let shown_at = str_of(checked_field(row, "time"));
         if after == Some(true) && before == Some(true) {

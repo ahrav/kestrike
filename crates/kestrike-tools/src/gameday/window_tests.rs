@@ -7,8 +7,8 @@ use super::{
     standby_again, witness_first_hit,
 };
 use crate::decimal::Decimal;
-use crate::gameday::constants::MAX_INTERVALS;
-use crate::gameday::facts::{Facts, Observed, Word, reading};
+use crate::gameday::constants::{MAX_INTERVALS, WRITTEN_GUARDRAILS};
+use crate::gameday::facts::{Facts, Observed, Verdict, Word, reading};
 use crate::gameday::test_support::{Edit, Fixture, budgets, held, object, tree, value};
 use crate::gameday::window_controls::{
     FLOOD, FLOOD_FIRST, FLOOD_LAST, K1_GONE, K3_UNHIT, controls,
@@ -18,7 +18,7 @@ use crate::json::Value;
 use crate::python::repr;
 use crate::text::Text;
 
-type Rule = fn(&Observed<'_>, &Facts) -> (Word, Vec<Text>, bool);
+type Rule = fn(&Observed<'_>, &Facts) -> Verdict;
 
 const RULES: [(&str, Rule); 6] = [
     ("no-volume-created", no_volume_created),
@@ -35,7 +35,7 @@ fn rule(name: &str) -> Rule {
 }
 
 /// Python's `repr` of a rule's `(result, detail, guardrail met)`.
-fn said((word, detail, met): (Word, Vec<Text>, bool)) -> String {
+fn said((word, detail, met): Verdict) -> String {
     let detail = repr(&Value::Array(
         detail.into_iter().map(Value::String).collect(),
     ));
@@ -182,6 +182,12 @@ fn each_control_reads_disproven_with_the_judges_detail_and_leaves_the_other_rule
         check(label, &control.edits, &expected);
         let met = disproven.ends_with("True)");
         assert_eq!(met, control.guardrail.is_some(), "{label}: the guardrail");
+        if let Some(guardrail) = control.guardrail {
+            assert!(
+                WRITTEN_GUARDRAILS.contains(&guardrail),
+                "{label}: {guardrail}"
+            );
+        }
     }
 }
 
@@ -318,6 +324,111 @@ fn states() -> Vec<State> {
             ],
         ),
         state(
+            "a blocker of an owned shard before its takeover write",
+            vec![Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 118, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('disproven', ['s1 names no enrolled standby and no blocker in [125, 245]'], True)"#),
+            ],
+        ),
+        state(
+            "a blocker of an owned shard after its takeover write",
+            vec![Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 126, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "an enrollment inside the drain by the takeover write's clock alone",
+            vec![Edit::Set("records/s1.jsonl", "2:time", "240")],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "an enrollment at the drain's end by the takeover write's clock",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "2:time", "245")],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "an enrollment past the drain's end by the takeover write's clock",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "2:time", "245.5")],
+            &[
+                ("standby-again", r#"('disproven', ['s1 names no enrolled standby and no blocker in [125, 245]'], True)"#),
+            ],
+        ),
+        state(
+            "a takeover write before the stop and an enrollment within the clock error of the stop",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "1:time", "108"), Edit::Set("records/s1.jsonl", "2:time", "112.5")],
+            &[
+                ("standby-again", r#"('unobserved', ['s1 names no enrolled standby and no blocker surely inside [112, 232], observation ending at 400'], False)"#),
+            ],
+        ),
+        state(
+            "an enrollment of a stood-by shard before the stop",
+            vec![TARGET_S4, Edit::Insert("records/s4.jsonl", "", 1, r#"{"time": 108, "owner": "h2", "standby": "h3", "generation": 3, "volume": "vol-s4", "attempts": 1}"#)],
+            &[
+                ("standby-again", r#"('disproven', ['s4 names no enrolled standby and no blocker in [112, 232]'], True)"#),
+            ],
+        ),
+        state(
+            "an enrollment of a stood-by shard within the clock error of the stop",
+            vec![ERROR, TARGET_S4, Edit::Insert("records/s4.jsonl", "", 1, r#"{"time": 111.5, "owner": "h2", "standby": "h3", "generation": 3, "volume": "vol-s4", "attempts": 1}"#)],
+            &[
+                ("standby-again", r#"('unobserved', ['s4 names no enrolled standby and no blocker surely inside [112, 232], observation ending at 400'], False)"#),
+            ],
+        ),
+        state(
+            "a drain ending within the clock error of the run window's end",
+            vec![ERROR, TARGET_S4, Edit::Set("package.json", "working_budgets:re-enrollment-drain", "287.5")],
+            &[
+                ("standby-again", r#"('disproven', ['s4 names no enrolled standby and no blocker in [112, 399.5]'], True)"#),
+            ],
+        ),
+        state(
+            "an enrollment at the takeover write",
+            vec![Edit::Set("records/s1.jsonl", "1:standby", r#""h4""#), Edit::Set("records/s1.jsonl", "2:standby", "null")],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "no stop and a null drain budget",
+            vec![NO_STOP, Edit::Remove("package.json", "working_budgets:re-enrollment-drain")],
+            &[
+                ("standby-again", r#"('unobserved', ['the re-enrollment drain has neither a catalog value nor a working value'], False)"#),
+            ],
+        ),
+        state(
+            "no stop and no origin request of a requested key",
+            vec![NO_STOP, Edit::Remove("origin.jsonl", "14"), Edit::Remove("origin.jsonl", "2")],
+            &[
+                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+            ],
+        ),
+        state(
+            "an enrollment within the clock error of the drain's end by the takeover write's clock",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "2:time", "244.5")],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "a blocker of an owned shard within the clock error of its takeover write",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 113.5, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('disproven', ['s1 names no enrolled standby and no blocker in [125, 245]'], True)"#),
+            ],
+        ),
+        state(
+            "a blocker of an owned shard past the clock error after its takeover write",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 126.5, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
             "no stop",
             vec![NO_STOP],
             &[
@@ -343,7 +454,7 @@ fn states() -> Vec<State> {
         ),
         state(
             "a first hit at the clock error before the takeover write",
-            [&K1_GONE[..], &[ERROR, Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 124, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)]].concat(),
+            [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 124, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ["img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
                 ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
@@ -351,7 +462,7 @@ fn states() -> Vec<State> {
         ),
         state(
             "a first hit at the clock error after the takeover write",
-            [&K1_GONE[..], &[ERROR, Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 126, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)]].concat(),
+            [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 126, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ["img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
                 ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
@@ -359,7 +470,7 @@ fn states() -> Vec<State> {
         ),
         state(
             "a first hit past the clock error before the takeover write",
-            [&K1_GONE[..], &[ERROR, Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 123.5, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)]].concat(),
+            [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 123.5, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('disproven', ["img/k1 is first hit at 123.5, before its shard's takeover write"], False)"#),
                 ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
@@ -367,7 +478,7 @@ fn states() -> Vec<State> {
         ),
         state(
             "a key never hit",
-            [&K3_UNHIT[..], &[Edit::Insert("origin.jsonl", "", 20, r#"{"time": 250, "key": "img/k3"}"#)]].concat(),
+            [&K3_UNHIT[..], &[Edit::Insert("origin.jsonl", "", 20, r#"{"time": 250, "key": "img/k3"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('disproven', ['img/k3 is requested and never hit before the end of observation'], False)"#),
                 ("no-origin-before-hit", r#"('disproven', ['img/k3 is requested from the origin at 250, before its first hit'], False)"#),
@@ -375,7 +486,7 @@ fn states() -> Vec<State> {
         ),
         state(
             "a key never hit under restored",
-            [&K3_UNHIT[..], &[Edit::Insert("origin.jsonl", "", 20, r#"{"time": 250, "key": "img/k3"}"#), Edit::Set("injection/restoration.json", "time", "390")]].concat(),
+            [&K3_UNHIT[..], &[Edit::Insert("origin.jsonl", "", 20, r#"{"time": 250, "key": "img/k3"}"#), Edit::Set("injection/restoration.json", "time", "390")][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ['img/k3 is requested and never hit before the end of observation'], False)"#),
                 ("no-origin-before-hit", r#"('disproven', ['img/k3 is requested from the origin at 250, before its first hit'], False)"#),
@@ -383,44 +494,52 @@ fn states() -> Vec<State> {
         ),
         state(
             "a shard with no takeover write under restored",
-            [&NO_WRITE_S1[..], &[Edit::Set("injection/restoration.json", "time", "390")]].concat(),
+            [&NO_WRITE_S1[..], &[Edit::Set("injection/restoration.json", "time", "390")][..]].concat(),
             &[
                 ("witness-first-hit", r#"('disproven', ["img/k1 is first hit at 140, before its shard's takeover write"], False)"#),
             ],
         ),
         state(
             "a first hit within the clock error of a restored end with no takeover write",
-            [
-                &[ERROR][..],
-                &NO_WRITE_S1,
-                &[Edit::Set("injection/restoration.json", "time", "141.5")],
-            ]
-            .concat(),
-            &[(
-                "witness-first-hit",
-                r#"('unobserved', ['witness key img/k3 is never requested', 'img/k2 is requested and never hit before the end of observation', "img/k1 is first hit within the clock error of its shard's takeover write"], False)"#,
-            )],
+            [&[ERROR][..], &NO_WRITE_S1[..], &[Edit::Set("injection/restoration.json", "time", "141.5")][..]].concat(),
+            &[
+                ("witness-first-hit", r#"('unobserved', ['witness key img/k3 is never requested', 'img/k2 is requested and never hit before the end of observation', "img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
+            ],
         ),
         state(
             "an origin request within the clock error of a restored end before any hit",
-            [
-                &[ERROR][..],
-                &K3_UNHIT,
-                &[
-                    Edit::Insert("origin.jsonl", "", 20, r#"{"time": 249.5, "key": "img/k3"}"#),
-                    Edit::Set("injection/restoration.json", "time", "251"),
-                ],
-            ]
-            .concat(),
+            [&[ERROR][..], &K3_UNHIT[..], &[Edit::Insert("origin.jsonl", "", 20, r#"{"time": 249.5, "key": "img/k3"}"#), Edit::Set("injection/restoration.json", "time", "251")][..]].concat(),
             &[
-                (
-                    "witness-first-hit",
-                    r#"('unobserved', ['img/k3 is requested and never hit before the end of observation'], False)"#,
-                ),
-                (
-                    "no-origin-before-hit",
-                    r#"('unobserved', ['img/k3 is requested and never hit before the end of observation', 'img/k3 is requested from the origin at 249.5, within the clock error of the stop or its first hit'], False)"#,
-                ),
+                ("witness-first-hit", r#"('unobserved', ['img/k3 is requested and never hit before the end of observation'], False)"#),
+                ("no-origin-before-hit", r#"('unobserved', ['img/k3 is requested and never hit before the end of observation', 'img/k3 is requested from the origin at 249.5, within the clock error of the stop or its first hit'], False)"#),
+            ],
+        ),
+        state(
+            "a first hit at its shard's takeover write",
+            [&K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 125, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
+            &[
+                ("witness-first-hit", r#"('held', ['each witness key is first hit on its successor with its pinned digest'], False)"#),
+            ],
+        ),
+        state(
+            "an origin request at the stop",
+            vec![Edit::Insert("origin.jsonl", "", 12, r#"{"time": 112, "key": "img/k2"}"#)],
+            &[
+                ("no-origin-before-hit", r#"('disproven', ['img/k2 is requested from the origin at 112, before its first hit'], False)"#),
+            ],
+        ),
+        state(
+            "an origin request at its key's first hit",
+            vec![Edit::Insert("origin.jsonl", "", 13, r#"{"time": 141, "key": "img/k2"}"#)],
+            &[
+                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+            ],
+        ),
+        state(
+            "an origin request between another key's first hit and its own",
+            vec![Edit::Insert("origin.jsonl", "", 13, r#"{"time": 140.5, "key": "img/k2"}"#)],
+            &[
+                ("no-origin-before-hit", r#"('disproven', ['img/k2 is requested from the origin at 140.5, before its first hit'], False)"#),
             ],
         ),
         state(
@@ -476,7 +595,7 @@ fn rates(
     times: &[&str],
     stop: Option<&str>,
     error: &str,
-) -> (Word, Vec<Text>, bool) {
+) -> Verdict {
     let stop = stop.map(value);
     let error = exact(&value(error)).expect("a clock error is a number");
     let rows = origin_rows(times);
@@ -548,6 +667,44 @@ fn an_interval_index_past_three_hundred_digits_is_graded_exactly() {
 }
 
 #[test]
+fn a_rate_at_the_bound_exactly_stays_within_it() {
+    // 11 / 10 - 1 / 10 is 1 exactly, where the doubles give 1.0000000000000002.
+    let mut times = vec!["5"];
+    let run: Vec<String> = (10..20).map(|t| t.to_string()).collect();
+    times.extend(run.iter().map(String::as_str));
+    times.push("19.5");
+    let found = rates(
+        &window("0", "10"),
+        &window("10", "40"),
+        "10",
+        &times,
+        None,
+        "0",
+    );
+    assert_eq!(
+        said(found),
+        r#"('held', ["each interval from 10 stays within 1 requests/s above the baseline's 1 requests in 10 s"], False)"#
+    );
+    // 11 / 1 - 3 / 0.3 is 1 exactly; in doubles both the rate and the multiplied form read over it.
+    let times = [
+        "0.1", "0.2", "0.3", "0.5", "0.55", "0.6", "0.65", "0.7", "0.75", "0.8", "0.85", "0.9",
+        "0.95", "1.0",
+    ];
+    let found = rates(
+        &window("0.1", "0.4"),
+        &window("0.4", "3.4"),
+        "1",
+        &times,
+        None,
+        "0",
+    );
+    assert_eq!(
+        said(found),
+        r#"('held', ["each interval from 0.4 stays within 1 requests/s above the baseline's 3 requests in 0.3 s"], False)"#
+    );
+}
+
+#[test]
 fn the_origin_rule_compares_rates_exactly_whatever_their_size() {
     let judged_origin = |base: &Value, run: &Value, interval: &str, times: &[&str]| {
         let start = object(run)
@@ -574,9 +731,17 @@ fn the_origin_rule_compares_rates_exactly_whatever_their_size() {
         detail.iter().all(|text| !text.contains(&Text::from("inf"))),
         "{detail:?}"
     );
+    assert_eq!(
+        said((result, detail, met)),
+        r#"('disproven', ["[1e-310, 2e-310) holds 2 origin requests in 1e-310 s against the baseline's 1 in 1e-310 s"], True)"#
+    );
     let held = judged_origin(&base, &run, "1e-310", &["0.0", "1e-310"]);
-    assert_eq!(held.0, Word::Held);
-    // A whole number of intervals is read from the decimal values, at epoch scale too.
+    assert_eq!(
+        said(held),
+        r#"('held', ["each interval from 1e-310 stays within 1 requests/s above the baseline's 1 requests in 1e-310 s"], False)"#
+    );
+    // The package check, which bounds the intervals the rule indexes, counts whole intervals from the
+    // decimal values of the windows' ends, at epoch scale too.
     let bounds = FleetBounds::new(&tree(), FILE_LIMIT).expect("the top holds no NUL");
     let mut package = object(&held_package()).clone();
     package.insert("baseline", window("1700000000", "1700000100.1"));

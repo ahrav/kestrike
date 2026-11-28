@@ -36,6 +36,9 @@ fn a_product_is_exact_with_the_sign_of_its_factors() {
     let product = &tiny * &number("-3e-310");
     assert!(product < number("0"));
     assert_eq!(product.floor_quotient(&(&tiny * &tiny)), number("-3"));
+    // Fraction("1e-310") * Fraction("-3e-310") // (Fraction("1e-310") * Fraction("-1e-310")) == 3
+    let negative = &tiny * &number("-1e-310");
+    assert_eq!(product.floor_quotient(&negative), number("3"));
 }
 
 #[test]
@@ -82,4 +85,32 @@ fn a_floor_quotient_has_every_digit_past_three_hundred() {
 #[should_panic(expected = "a floor quotient needs a nonzero divisor")]
 fn a_floor_quotient_by_zero_panics() {
     number("1").floor_quotient(&number("0"));
+}
+
+/// The decimal `mantissa * 10 ** exponent`, written as a JSON number.
+fn scaled(mantissa: i128, exponent: i32) -> Decimal {
+    number(&format!("{mantissa}e{exponent}"))
+}
+
+/// Over every small dividend and nonzero divisor at exponents from -2 to 2, the product and the floor
+/// quotient agree with `i128` arithmetic on the operands brought to the common exponent -2.
+#[test]
+fn the_product_and_the_floor_quotient_agree_with_whole_arithmetic_at_each_exponent() {
+    let common = |mantissa: i128, exponent: i32| mantissa * 10_i128.pow((exponent + 2) as u32);
+    for a in -30_i128..=30 {
+        for b in (-12_i128..=12).filter(|b| *b != 0) {
+            for (ea, eb) in [(-2, 0), (0, -2), (-1, 1), (2, -2), (1, 1), (-2, -2)] {
+                let (x, y) = (scaled(a, ea), scaled(b, eb));
+                let (wx, wy) = (common(a, ea), common(b, eb));
+                assert_eq!(&x * &y, scaled(wx * wy, -4), "{a}e{ea} * {b}e{eb}");
+                let rounded = wx % wy != 0 && (wx < 0) != (wy < 0);
+                let quotient = wx / wy - i128::from(rounded);
+                assert_eq!(
+                    x.floor_quotient(&y),
+                    scaled(quotient, 0),
+                    "{a}e{ea} // {b}e{eb}"
+                );
+            }
+        }
+    }
 }

@@ -203,16 +203,16 @@ impl Decimal {
         let dividend = shifted(&self.digits, self.exponent - low);
         let by = shifted(&divisor.digits, divisor.exponent - low);
         let (mut quotient, mut remainder) = (Vec::with_capacity(dividend.len()), Vec::new());
-        for &digit in &dividend {
-            remainder.push(digit);
+        for &next in &dividend {
+            remainder.push(next);
             stripped(&mut remainder);
-            let mut times = 0;
+            let mut digit = 0;
             while compare_whole(&remainder, &by) != Ordering::Less {
                 remainder = sub_whole(&remainder, &by);
                 stripped(&mut remainder);
-                times += 1;
+                digit += 1;
             }
-            quotient.push(times);
+            quotient.push(digit);
         }
         let negative = self.negative != divisor.negative;
         let magnitude = Self::normal(negative, quotient, 0);

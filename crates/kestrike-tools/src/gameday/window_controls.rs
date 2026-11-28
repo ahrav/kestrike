@@ -6,7 +6,7 @@
 use std::sync::LazyLock;
 
 use super::exact::exact;
-use super::test_support::{Edit, tree, value};
+use super::test_support::{Edit, object, tree, value};
 use crate::json::{Object, Value, line};
 use crate::python::repr_float;
 use crate::text::Text;
@@ -33,11 +33,9 @@ fn flood(start: u32, count: u32) -> String {
         row.insert("key", Value::String(Text::from(format!("img/flood-{i}"))));
         rows.push(Value::Object(row));
     }
-    let time = |row: &Value| match row {
-        Value::Object(row) => exact(row.get("time").expect("a row's time")),
-        _ => None,
-    };
-    rows.sort_by_key(|row| time(row).expect("a row's time is a number"));
+    rows.sort_by_key(|row| {
+        exact(object(row).get("time").expect("a row's time")).expect("a row's time is a number")
+    });
     let rows: Vec<String> = rows.iter().map(line).collect();
     format!("[{}]", rows.join(", "))
 }
