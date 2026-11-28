@@ -826,7 +826,9 @@ fn mask_holds(signal: i32) -> bool {
 /// handler records it once the mask is set back; the mask set back is the one the thread held before, so
 /// SIGINT, blocked before, stays blocked. The handlers stand in this test executable started again in a
 /// role with SIGHUP at its default, so the other tests keep their dispositions; the role's own exit code
-/// tells its checks from a filter that matched no test.
+/// tells its checks from a filter that matched no test. The role's output is captured, since its test
+/// harness prints the start of a result line and the role exits before the line ends; a failure shows
+/// the role's standard error.
 #[test]
 fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
     if std::env::var_os(BLOCKED_ROLE).is_some() {
@@ -886,11 +888,13 @@ fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
             Ok(())
         });
     }
-    let status = role.status().expect("the role runs");
+    let output = role.output().expect("the role runs");
     assert_eq!(
-        status.code(),
+        output.status.code(),
         Some(42),
-        "the role ran and its checks held: {status:?}"
+        "the role ran and its checks held: {:?}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Launch, execute, stop};
@@ -72,7 +72,8 @@ const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
 
 /// A run whose handlers stand gets SIGTERM while its test runs; the test's group is stopped before the
 /// run ends, so no process of it stays, its worker that ignores SIGTERM included. The run is this test
-/// executable started again in that role.
+/// executable started again in that role, with its standard output discarded: the role's test harness
+/// prints the start of a result line there and the role exits before the line ends.
 #[test]
 fn an_interrupted_command_leaves_no_process_behind() {
     if let Some(marker) = std::env::var_os(ROLE) {
@@ -102,6 +103,7 @@ fn an_interrupted_command_leaves_no_process_behind() {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"))
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(ROLE, &scratch.0)
+        .stdout(Stdio::null())
         .spawn()
         .expect("the role starts");
     wait_for(&scratch.0.join("leader"));
