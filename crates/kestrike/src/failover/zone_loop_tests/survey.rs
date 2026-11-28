@@ -6690,3 +6690,270 @@ fn a_named_standby_slot_at_a_full_pair_set_holds_no_inflight_unit() {
     assert_eq!(plan.inflight, 1, "{:?}", plan.steps);
     assert!(reserves(&plan).is_empty(), "{:?}", plan.steps);
 }
+
+/// The plan of `scene` at `START` with the entries `stuck` aged past their stuck bounds.
+fn plan_stuck(scene: &Scene, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
+    let exposure = Exposure::default();
+    let bounds = bounds_with(|_| {});
+    let context = Context {
+        bounds: &bounds,
+        now_us: START,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure: &exposure,
+        stuck,
+        overdue: &BTreeSet::new(),
+        withheld: &BTreeSet::new(),
+    };
+    plan(&scene.observation(), &context)
+}
+
+/// Shard 1 names standby 13, whose unenrolled attach of the active volume is live, while its census entry names host
+/// 12 at the record's target and host 12 reads `Lost`.
+fn displaced_from_a_lost_slot_host() -> Scene {
+    let mut scene = Scene::new(vec![reattached(1, OWNER, 13)]);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    scene.verdicts.insert(12, HostEvidence::Lost);
+    scene
+}
+
+/// The loop's sighting clock starts on the named standby's unenrolled entry while the census entry names another host,
+/// so `attach_stuck_us` later that entry is stuck; the named standby still takes back the entry of the failed slot host.
+#[test]
+fn a_named_standby_whose_unenrolled_entry_is_stuck_reserves_the_failed_slot_hosts_entry() {
+    let scene = displaced_from_a_lost_slot_host();
+    let observation = scene.observation();
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let entry = (volume(1), scene.shards[0].active.live(host(13)).unwrap());
+    assert!(!cell.zone.stuck(&observation, START).contains(&entry));
+    let stuck = cell.zone.stuck(&observation, START + stuck_us);
+    assert!(stuck.contains(&entry), "{stuck:?}");
+    let plan = plan_stuck(&scene, &stuck);
+    assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
+    assert!(!plan.shards[0].protected);
+}
+
+/// A draining named standby keeps the role it holds, so it takes back the entry of a failed slot host.
+#[test]
+fn a_draining_named_standby_reserves_the_failed_slot_hosts_entry() {
+    let mut scene = displaced_from_a_lost_slot_host();
+    let draining = scene
+        .listing
+        .hosts
+        .iter_mut()
+        .find(|entry| entry.host == host(13));
+    draining.unwrap().state = DirectoryState::Draining;
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
+    // Control: host 13 holds the shard's census entry at a stale target and the record names no standby, so
+    // `choose` reads 13 as the fixed entry host and only the record's naming decides whether a draining host passes.
+    let mut other = scene;
+    other.shards[0].record.standby = None;
+    other.shards[0].record.attempts = 2;
+    other.census = census_of(&[(shard_record(1, OWNER, None), 13)]);
+    let plan = other.plan();
+    assert!(reserves(&plan).is_empty(), "{:?}", plan.steps);
+    assert_eq!(
+        state_of(&plan, 1),
+        (ShardState::NoCandidate, Some(Blocker::NoEligibleHost))
+    );
+}
+
+/// Standby 13 is named by shards 1 and 2 and reclaims both entries in one plan: each reclaim turns a role it holds
+/// into a census entry, so under a two-role limit, and under a limit of two census entries, the second reclaim fits.
+#[test]
+fn a_named_standby_reclaims_two_failed_slot_hosts_entries_in_one_plan_under_a_two_role_limit() {
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, Some(13), volume_record()),
+        records(2, OWNER, Some(13), volume_record()),
+    ]);
+    scene.census = census_of(&[
+        (shard_record(1, OWNER, None), 12),
+        (shard_record(2, OWNER, None), 14),
+    ]);
+    scene.verdicts.insert(12, HostEvidence::Lost);
+    scene.verdicts.insert(14, HostEvidence::Lost);
+    scene.listing.host_roles_max = 2;
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(1, 13), (2, 13)], "{:?}", plan.shards);
+    scene.listing.host_roles_max = 10;
+    let two = bounds_with(|config| config.standbys_per_host_max = 2);
+    let plan = scene.plan_under(&two);
+    assert_eq!(reserves(&plan), [(1, 13), (2, 13)], "{:?}", plan.shards);
+}
+
+/// A host whose census entries and off-entry standby designations reach `standbys_per_host_max` takes no new census
+/// entry, so the shard whose slot host it was displaced by can reserve it when that host reads `Lost`. Host 16
+/// ranks first for the new entry through its live attach.
+#[test]
+fn a_new_entry_leaves_a_displaced_standby_the_place_to_reclaim_its_entry() {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let held = 2..=cap;
+    let mut shards = vec![records(1, OWNER, Some(16), volume_record())];
+    shards.extend(
+        held.clone()
+            .map(|n| records(n, OWNER, Some(16), volume_record())),
+    );
+    let fresh = cap + 1;
+    let mut open = records(fresh, OWNER, None, volume_record());
+    open.active.push(EventKind::Attach, host(16), ERA).unwrap();
+    bind(&mut open.active, 16);
+    shards.push(open);
+    let mut scene = Scene::new(shards);
+    scene.listing.host_roles_max = 4 * cap;
+    let mut slots = vec![(shard_record(1, OWNER, None), 12)];
+    slots.extend(held.map(|n| (shard_record(n, OWNER, Some(16)), 16)));
+    scene.census = census_of(&slots);
+    let plan = scene.plan();
+    let fresh_reserves: Vec<u64> = (reserves(&plan).into_iter())
+        .filter(|&(shard, _)| shard == fresh)
+        .map(|(_, named)| named)
+        .collect();
+    assert_eq!(fresh_reserves.len(), 1, "{:?}", plan.shards);
+    let mut reserved = scene;
+    let mut slots = vec![(shard_record(1, OWNER, None), 12)];
+    slots.extend((2..=cap).map(|n| (shard_record(n, OWNER, Some(16)), 16)));
+    slots.push((shard_record(fresh, OWNER, None), fresh_reserves[0]));
+    reserved.census = census_of(&slots);
+    reserved.verdicts.insert(12, HostEvidence::Lost);
+    let plan = reserved.plan();
+    assert!(reserves(&plan).contains(&(1, 16)), "{:?}", plan.shards);
+    assert_ne!(fresh_reserves, [16]);
+}
+
+/// On a tick that leaves a shard's records unread, the planner cannot tell whether that shard's record names a host
+/// standby off its census entry, so each unread shard counts as one such designation of every host. Host 16 holds
+/// one entry fewer than `standbys_per_host_max` and shard 1's unread record names it standby while the census entry
+/// names host 12: the fresh shard, whose best candidate is 16 through its live attach, reserves another host.
+#[test]
+fn an_unread_shard_counts_as_a_displaced_designation_of_every_host() {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let held = 2..=cap;
+    let mut shards = vec![records(1, OWNER, Some(16), volume_record())];
+    shards.extend(
+        held.clone()
+            .map(|n| records(n, OWNER, Some(16), volume_record())),
+    );
+    let fresh = cap + 1;
+    let mut open = records(fresh, OWNER, None, volume_record());
+    open.active.push(EventKind::Attach, host(16), ERA).unwrap();
+    bind(&mut open.active, 16);
+    shards.push(open);
+    let mut scene = Scene::new(shards);
+    scene.listing.host_roles_max = 4 * cap;
+    let mut slots = vec![(shard_record(1, OWNER, None), 12)];
+    slots.extend(held.map(|n| (shard_record(n, OWNER, Some(16)), 16)));
+    scene.census = census_of(&slots);
+    let mut observation = scene.observation();
+    let unavailable = Source::Store(StoreError::Unavailable);
+    observation.zone.as_mut().unwrap().shards[0].records = Err(unavailable);
+    let plan = plan_with(&observation, &bounds_with(|_| {}));
+    let fresh_reserves: Vec<u64> = (reserves(&plan).into_iter())
+        .filter(|&(shard, _)| shard == fresh)
+        .map(|(_, named)| named)
+        .collect();
+    assert_eq!(fresh_reserves.len(), 1, "{:?}", plan.shards);
+    assert_ne!(fresh_reserves, [16], "{:?}", plan.shards);
+}
+
+/// A reclaim turns a designation into a census entry and leaves the host's count of both unchanged, so it is held to
+/// the host's census entries alone. Host 16 holds one entry fewer than `standbys_per_host_max` and two designations
+/// whose census entries name the lost host 12, one more than the limit leaves room for: the first shard takes its
+/// entry back and the second reads `PerHostCap`.
+#[test]
+fn a_host_past_the_standby_limit_by_its_displaced_designations_reclaims_up_to_the_limit() {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let held = 3..=cap + 1;
+    let mut shards = vec![
+        records(1, OWNER, Some(16), volume_record()),
+        records(2, OWNER, Some(16), volume_record()),
+    ];
+    shards.extend(
+        held.clone()
+            .map(|n| records(n, OWNER, Some(16), volume_record())),
+    );
+    let mut scene = Scene::new(shards);
+    scene.listing.host_roles_max = 4 * cap;
+    let mut slots = vec![
+        (shard_record(1, OWNER, None), 12),
+        (shard_record(2, OWNER, None), 12),
+    ];
+    slots.extend(held.map(|n| (shard_record(n, OWNER, Some(16)), 16)));
+    scene.census = census_of(&slots);
+    scene.verdicts.insert(12, HostEvidence::Lost);
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(1, 16)], "{:?}", plan.shards);
+    assert_eq!(
+        state_of(&plan, 2),
+        (ShardState::NoCandidate, Some(Blocker::PerHostCap))
+    );
+}
+
+/// A re-reservation of the host's own census entry at a bumped target adds no entry, so the host's displaced
+/// designations do not count against it. Host 16 holds five entries, shard 1's at a stale target, and two
+/// designations whose census entries name host 12.
+#[test]
+fn a_host_past_the_standby_limit_by_its_displaced_designations_re_reserves_its_own_entry() {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let held = 4..=cap + 1;
+    let mut shards = vec![
+        reattached(1, OWNER, 16),
+        records(2, OWNER, Some(16), volume_record()),
+        records(3, OWNER, Some(16), volume_record()),
+    ];
+    shards.extend(
+        held.clone()
+            .map(|n| records(n, OWNER, Some(16), volume_record())),
+    );
+    let mut scene = Scene::new(shards);
+    scene.listing.host_roles_max = 4 * cap;
+    let mut slots = vec![
+        (shard_record(1, OWNER, Some(16)), 16),
+        (shard_record(2, OWNER, None), 12),
+        (shard_record(3, OWNER, None), 12),
+    ];
+    slots.extend(held.map(|n| (shard_record(n, OWNER, Some(16)), 16)));
+    scene.census = census_of(&slots);
+    scene.shards[0].record.attempts = 2;
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(1, 16)], "{:?}", plan.shards);
+}
+
+/// One plan holds a reclaim and a new entry for host 16 in either queue order. With four entries both fit under a
+/// limit of six. With five the reclaim takes the sixth and the new shard, whose best candidate is 16 through its
+/// live attach, reserves another host.
+#[test]
+fn a_reclaim_and_a_new_entry_of_one_host_share_the_standby_limit_in_either_order() {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let plan_of = |reclaim: u32, fresh: u32, entries: u32| {
+        let held = 10..10 + entries;
+        let mut open = records(fresh, OWNER, None, volume_record());
+        open.active.push(EventKind::Attach, host(16), ERA).unwrap();
+        bind(&mut open.active, 16);
+        let mut shards = vec![records(reclaim, OWNER, Some(16), volume_record()), open];
+        shards.sort_by_key(|records| records.record.shard);
+        shards.extend(
+            held.clone()
+                .map(|n| records(n, OWNER, Some(16), volume_record())),
+        );
+        let mut scene = Scene::new(shards);
+        scene.listing.host_roles_max = 4 * cap;
+        let mut slots = vec![(shard_record(reclaim, OWNER, None), 12)];
+        slots.extend(held.map(|n| (shard_record(n, OWNER, Some(16)), 16)));
+        scene.census = census_of(&slots);
+        scene.verdicts.insert(12, HostEvidence::Lost);
+        scene.plan()
+    };
+    for (reclaim, fresh) in [(1, 2), (2, 1)] {
+        let plan = plan_of(reclaim, fresh, cap - 2);
+        let mut both = reserves(&plan);
+        both.sort_unstable();
+        assert_eq!(both, [(1, 16), (2, 16)], "{:?}", plan.shards);
+        let plan = plan_of(reclaim, fresh, cap - 1);
+        let reserved = reserves(&plan);
+        assert!(reserved.contains(&(reclaim, 16)), "{:?}", plan.shards);
+        let other = reserved.iter().find(|&&(shard, _)| shard == fresh);
+        assert!(other.is_some_and(|&(_, named)| named != 16), "{reserved:?}");
+    }
+}

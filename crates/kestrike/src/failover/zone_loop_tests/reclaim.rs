@@ -3060,3 +3060,93 @@ fn under_the_zone_host_hold_an_ended_entry_whose_pair_is_recorded_takes_no_detac
     assert!(detaches(&cell).is_empty());
     clean(&cell);
 }
+
+/// A named standby whose last attach request ages past `attach_stuck_us` under the operator hold takes its census
+/// entry back at the target an owner bump sets, and its attach requests go on until it enrolls.
+#[test]
+fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_owner_bump() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let standby = cell.shard(1).standby.unwrap();
+    let mut client = owner(cell.store());
+    let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
+    let mut ended = read.value().clone();
+    let seq = ended.live(standby).unwrap();
+    let entry = ended.events.iter_mut().find(|event| event.seq == seq);
+    entry.unwrap().kind = EventKind::Ended;
+    let read = client.replace(&read, ended).unwrap();
+    let mut dropped = read.value().clone();
+    dropped.pairs.retain(|pair| pair.host != standby);
+    client.replace(&read, dropped).unwrap();
+    cell.fixture
+        .world
+        .detach(volume(1), instance(standby.get()));
+    let listed = cell.listed(1);
+    let settle = cell.bounds.config().detach_settle_us;
+    let clean = |at: u64| Listing {
+        at,
+        instances: &listed,
+    };
+    let two = [clean(cell.now_us), clean(cell.now_us + settle)];
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let witness = other.detachable(volume(1), standby).unwrap();
+    let timing = crate::failover::reconcile::Settle {
+        requested: 0,
+        settle,
+    };
+    other.release_attach(&gate, &witness, &two, timing).unwrap();
+    assert!(gone(&cell, 1, standby));
+
+    let hold = |cell: &mut Cell, on: bool| {
+        let mut held = cell.fixture.listing.clone().unwrap();
+        held.version += 1;
+        held.zone_hold = on;
+        cell.fixture.listing = Some(held);
+    };
+    cell.fixture
+        .world
+        .faults
+        .attach
+        .extend([AttachFault::Unlanded; 3]);
+    cell.run_until(40, |cell| !cell.zone.requests.is_empty());
+    let entry = (volume(1), cell.volume(1).live(standby).unwrap());
+    assert!(cell.volume(1).enrolled(standby).is_none());
+    hold(&mut cell, true);
+    let last = cell.zone.requests[&entry].last_us;
+    cell.run_until(80, |cell| cell.now_us >= last + stuck_us);
+    let survey = cell.survey();
+    let stuck = cell.zone.stuck(&survey.observation, cell.now_us);
+    assert!(stuck.contains(&entry), "{stuck:?}");
+    assert_eq!(cell.zone.requests[&entry].last_us, last);
+
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    client.bump(&read).unwrap();
+    let bumped = cell.shard(1);
+    assert_eq!(bumped.standby, Some(standby));
+    hold(&mut cell, false);
+    let reserve = Step::Reserve {
+        shard: shard(1),
+        host: standby,
+        target: Target::of(&bumped),
+    };
+    let mut reserved = false;
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        let (survey, _) = cell.tick();
+        reserved |= survey.plan.steps.contains(&reserve);
+        seen.push(survey.plan.shards[0]);
+        if cell.volume(1).enrolled(standby).is_some() {
+            break;
+        }
+    }
+    assert!(reserved, "{seen:?}");
+    assert!(cell.volume(1).enrolled(standby).is_some(), "{seen:?}");
+    assert_eq!(slot_host(&cell), standby);
+    let (survey, _) = cell.tick();
+    assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
+    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+}

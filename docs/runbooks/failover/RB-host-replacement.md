@@ -181,11 +181,14 @@ For the shard of each role, the named host:
 5. holds no device-failure hold for the shard's active volume in its report (an entry for that shard and volume
    held at a device check, the state `hold-device` pages on);
 6. has role room, counting the roles this list has already given it: fewer standby roles than
-   `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default) and fewer roles in all than
+   `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
+   census entry that names it or a record that names it standby while the shard's census entry names another
+   host, and fewer roles in all than
    the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry that
-   names it, one for each shard record that names it owner, one for each record that names it standby with no
-   census entry, and one for each pending replacement whose created volume's first attach event names it (read
-   the zone's replacement receipts and the replacement or spare volume record each names);
+   names it, one for each shard record that names it owner, one for each record that names it standby while the
+   shard has no census entry or its entry names another host, and one for each pending replacement whose created
+   volume's first attach event names it (read the zone's replacement receipts and the replacement or spare volume
+   record each names);
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
    `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every

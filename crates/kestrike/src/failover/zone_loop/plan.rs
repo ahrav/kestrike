@@ -29,7 +29,11 @@
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
-//!   headroom against the census plus the reservations it admitted before.
+//!   headroom against the census plus the reservations it admitted before. A host's displaced designations, those
+//!   whose census entry names another host, and the tick's unread shards count toward its `standbys_per_host_max`
+//!   for a reservation that raises the sum of its entries and displaced designations. A reservation of the host's
+//!   own entry at a new target and a reclaim keep that sum and are held to its entries alone, and a reservation that
+//!   turns the host's designation into its census entry counts once toward each limit.
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
 //!   counts toward `Roles::named` for the host it names.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
@@ -420,11 +424,17 @@ struct Roles {
     named: usize,
     owned: usize,
     designated: usize,
+    /// The designations among `designated` whose shard's census entry names another host.
+    displaced: usize,
 }
 
 #[derive(Default)]
 struct Tally {
     named: BTreeMap<Host, usize>,
+    /// The reservations among `named` that turn the host's designation by their shard into its census entry.
+    converted: BTreeMap<Host, usize>,
+    /// The reservations among `converted` whose shard's census entry names another host.
+    reclaimed: BTreeMap<Host, usize>,
     owed: BTreeMap<Host, u64>,
     added: usize,
 }
@@ -432,6 +442,14 @@ struct Tally {
 impl Tally {
     fn named(&self, host: Host) -> usize {
         self.named.get(&host).copied().unwrap_or_default()
+    }
+
+    fn converted(&self, host: Host) -> usize {
+        self.converted.get(&host).copied().unwrap_or_default()
+    }
+
+    fn reclaimed(&self, host: Host) -> usize {
+        self.reclaimed.get(&host).copied().unwrap_or_default()
     }
 
     fn owed(&self, host: Host) -> u64 {
@@ -471,7 +489,9 @@ impl<'a> Zone<'a> {
             roles.entry(record.owner).or_default().owned += 1;
             let slot = census.slot(record.shard).map(|slot| slot.host);
             if let Some(standby) = record.standby.filter(|&standby| slot != Some(standby)) {
-                roles.entry(standby).or_default().designated += 1;
+                let roles = roles.entry(standby).or_default();
+                roles.designated += 1;
+                roles.displaced += usize::from(slot.is_some());
                 designations.insert((record.shard, standby));
             }
             if let Some(host) = attacher(records).filter(|&host| host != record.owner) {
@@ -525,17 +545,37 @@ impl<'a> Zone<'a> {
         }
         if self.designations.contains(&(shard, host)) {
             roles.designated -= 1;
+            roles.displaced -= usize::from(self.census.slot(shard).is_some());
         }
         roles
     }
 
+    /// Whether `host` takes the census entry of `shard` under `standbys_per_host_max` and `host_roles_max`. A
+    /// reservation that turns the host's designation into its census entry counts once toward each limit.
+    ///
+    /// `standbys_per_host_max` counts the host's entries and the tally's reservations. For a reservation that raises
+    /// the sum of the host's entries and displaced designations, those whose census entry names another host, the
+    /// limit also counts the displaced designations and every unread shard, whose record may hold one. A reservation
+    /// of the host's own entry at a new target and a reclaim keep that sum, so they are held to the entries alone.
     fn fits(&self, host: Host, shard: Shard, tally: &Tally) -> bool {
         let config = self.bounds.config();
         let roles_max = self.view.directory.host_roles_max().get() as usize;
         let roles = self.roles(host, shard);
         let named = roles.named + tally.named(host);
-        named < config.standbys_per_host_max as usize
-            && named + roles.owned + roles.designated + self.unread < roles_max
+        let own = (self.census.slot(shard)).is_some_and(|slot| slot.host == host);
+        let kept = if own || self.reclaims(host, shard) {
+            0
+        } else {
+            roles.displaced.saturating_sub(tally.reclaimed(host)) + self.unread
+        };
+        let held = (named + roles.owned + roles.designated).saturating_sub(tally.converted(host));
+        named + kept < config.standbys_per_host_max as usize && held + self.unread < roles_max
+    }
+
+    /// Whether a reservation of `shard`'s census entry for `host` is a reclaim: the shard's record names `host` its
+    /// standby while the census entry names another host.
+    fn reclaims(&self, host: Host, shard: Shard) -> bool {
+        self.census.slot(shard).is_some() && self.designations.contains(&(shard, host))
     }
 
     fn headroom(&self, view: &HostView, shard: Shard, attach: Attach, tally: &Tally) -> bool {
@@ -1037,8 +1077,14 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let shard = record.shard;
         let none = |blocker| (ShardState::NoCandidate, blocker, None);
+        // A draining named standby keeps its role, so it takes back its shard's census entry.
+        let keeps = |host| fixed == Some(host) && record.standby == Some(host);
         let mut hosts: Vec<&HostView> = (self.view.hosts.iter())
-            .filter(|view| view.entry.state == DirectoryState::Active)
+            .filter(|view| {
+                let state = view.entry.state;
+                state == DirectoryState::Active
+                    || (state == DirectoryState::Draining && keeps(view.entry.host))
+            })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.stuck(records, view.entry.host))
@@ -1117,11 +1163,17 @@ impl<'a> Zone<'a> {
             .collect()
     }
 
+    /// Whether `host`'s live unenrolled entry of the active volume is in the context's stuck set. The named standby's
+    /// entry is exempt while its shard holds a census entry: its own, which it reserves again at a new target, or a
+    /// failed entry host's, which it alone takes back. With no census entry, a stuck entry bars the named standby as
+    /// it bars any other host.
     fn stuck(&self, records: &ShardRecords, host: Host) -> bool {
+        let record = &records.record;
         let volume = &records.active;
+        let keeps = record.standby == Some(host) && self.census.slot(record.shard).is_some();
         let seq = volume
             .live(host)
-            .filter(|_| volume.enrolled(host).is_none());
+            .filter(|_| !keeps && volume.enrolled(host).is_none());
         seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))
     }
 
@@ -1506,10 +1558,18 @@ impl<'a> Zone<'a> {
         }
     }
 
-    /// The tally counts a new census role on `host` for `record`'s shard. If `host`'s report lists that shard in the
-    /// standby role on `record`'s active volume, the tally counts zero attachments owed; otherwise, it counts one.
+    /// The tally counts a new census role on `host` for `record`'s shard, and marks it converted when the record
+    /// names `host` its standby, reclaimed as well when the shard's census entry names another host. If `host`'s
+    /// report lists that shard in the standby role on `record`'s active volume, the tally counts zero attachments
+    /// owed; otherwise, it counts one.
     fn charge(&self, tally: &mut Tally, host: Host, record: &ShardRecord) {
         *tally.named.entry(host).or_default() += 1;
+        if self.designations.contains(&(record.shard, host)) {
+            *tally.converted.entry(host).or_default() += 1;
+            if self.reclaims(host, record.shard) {
+                *tally.reclaimed.entry(host).or_default() += 1;
+            }
+        }
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
         let listed = |report: &HostReport| lists_standby(report, record.shard.get(), record.active);
         if !report.is_some_and(|report| listed(report)) {
@@ -1620,6 +1680,9 @@ pub(crate) fn hold_due(records: &ShardRecords) -> bool {
     lost && judged.others > 0 && unheld
 }
 
+/// The plan of one observation under `context`. Each shard's [`ShardRecords::active`] is the volume record of its
+/// record's active volume, which the survey reads under that volume's key; the plan reads every attach of the active
+/// volume from it.
 pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut holds = Holds {
         warm_up: context.warming,

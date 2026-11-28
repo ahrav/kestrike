@@ -176,7 +176,8 @@ pub enum Blocker {
     OwnerNotReady,
     /// Every candidate shares the owner's partition or color.
     Placement,
-    /// Every candidate holds `standbys_per_host_max` census entries or `host_roles_max` roles.
+    /// Every candidate holds `standbys_per_host_max` census entries, counting for an entry that adds to the host's
+    /// entries and displaced designations those designations and the tick's unread shards, or `host_roles_max` roles.
     PerHostCap,
     /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
     /// tick's verdicts and a retired host's instance and report evidence, span fewer than
