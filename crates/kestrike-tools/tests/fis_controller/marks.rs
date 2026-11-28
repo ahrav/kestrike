@@ -495,8 +495,8 @@ fn an_event_is_the_first_of_its_name_past_the_ordinal_of_the_lane_s_role() {
 }
 
 /// An event up to the one found that is no object, and one of the name with no ordinal or with one
-/// of no order, is refused; the same shapes past the event found, or under another name, are not
-/// read.
+/// of no order, is refused; the same shapes past the event found, or under another name, are decoded
+/// with the rest of the log and their members are not checked.
 #[test]
 fn an_event_of_another_shape_before_the_one_found_is_refused() {
     let scratch = Scratch::new("event-refused");
@@ -655,7 +655,9 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
 /// A frontier a caller took from the log compares by exact value as an ordinal does: an infinite
 /// ordinal is past every whole frontier, a float equal to the frontier is not past it, a boolean or
 /// a float frontier compares by its value, nothing is past a NaN or an infinite frontier, two
-/// strings compare by code point, and a string beside a number is refused at the first comparison.
+/// strings compare by code point and an equal one is not past, integers past 2^53 compare exactly
+/// beside a float, a whole ordinal is past a fractional frontier below it and not past an equal
+/// float, and a string beside a number, or two arrays, are refused at the first comparison.
 #[test]
 fn a_frontier_compares_by_exact_value_or_by_code_point() {
     let scratch = Scratch::new("event-numbers");
@@ -666,6 +668,10 @@ fn a_frontier_compares_by_exact_value_or_by_code_point() {
         r#"{"name": "u", "ordinal": 2.0, "profile": "p", "role": "r"}"#,
         r#"{"name": "u", "ordinal": 3, "profile": "p", "role": "r"}"#,
         r#"{"name": "s", "ordinal": "b", "profile": "p", "role": "r"}"#,
+        r#"{"name": "w", "ordinal": 9007199254740993, "profile": "p", "role": "r"}"#,
+        r#"{"name": "x", "ordinal": 9007199254740996.0, "profile": "p", "role": "r"}"#,
+        r#"{"name": "z", "ordinal": 0, "profile": "p", "role": "r"}"#,
+        r#"{"name": "a", "ordinal": [2], "profile": "p", "role": "r"}"#,
     ];
     let queries = [
         ("t", "0", "r"),
@@ -680,17 +686,40 @@ fn a_frontier_compares_by_exact_value_or_by_code_point() {
         ("u", r#""x""#, "r"),
         ("s", r#""a""#, "r"),
         ("s", r#""c""#, "r"),
+        ("s", r#""b""#, "r"),
+        ("w", "9007199254740992.0", "r"),
+        ("x", "9007199254740995", "r"),
+        ("z", "-0.5", "r"),
+        ("u", "3.0", "r"),
+        ("a", "[1]", "r"),
     ];
     let (got, _) = found_json(&scratch, "numbers", &lines, &queries);
     assert_eq!(
         got,
         [
-            "inf", "inf", "3", "2.0", "3", "2.0", "None", "None", "2.0", "error", "'b'", "None"
+            "inf",
+            "inf",
+            "3",
+            "2.0",
+            "3",
+            "2.0",
+            "None",
+            "None",
+            "2.0",
+            "error",
+            "'b'",
+            "None",
+            "None",
+            "9007199254740993",
+            "9007199254740996.0",
+            "0",
+            "None",
+            "error",
         ]
     );
 }
 
-/// A lock another holder keeps past the lane's 5 s is the refused attempt's system error, worded as
+/// A lock another holder keeps past the observer's 5 s limit is the refused attempt's system error, worded as
 /// the wait, with the clock read until the limit passed; a log line that is no JSON is refused as
 /// unreadable by a mark's append and by an event's read alike; and a log that cannot seek is the
 /// system error naming no file. Each leaves the section without a window.
@@ -737,16 +766,33 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     let directory = scratch.path().join("malformed");
     fs::create_dir_all(directory.join("obs")).expect("the directory is made");
     let mut clock = Clock::at(100.0).patient();
-    fs::write(
-        directory.join("obs/e1.jsonl"),
-        "{\"name\": \"t\", \"ordinal\": 1}\nnot json\n",
-    )
-    .expect("the log is written");
+    let matching = "{\"name\": \"t\", \"ordinal\": 1, \"profile\": \"p\", \"role\": \"r\"}\n";
+    fs::write(directory.join("obs/e1.jsonl"), matching).expect("the log is written");
     let log = observer(
         directory.join("obs").as_os_str(),
         OsStr::new("e1"),
         text("p"),
     );
+    let alone = event(
+        &log,
+        &mut clock,
+        &mut record,
+        "t",
+        &Value::Integer(Integer::from(0u64)),
+        &text("p"),
+        &text("r"),
+    )
+    .expect("the read ends")
+    .expect("the control finds the event");
+    assert_eq!(
+        alone.get("ordinal"),
+        Some(&Value::Integer(Integer::from(1u64)))
+    );
+    fs::write(
+        directory.join("obs/e1.jsonl"),
+        format!("{matching}not json\n"),
+    )
+    .expect("the log is written");
     let marks = Marks::new(&directory.join("art"), OsStr::new("e1")).expect("resolves");
     let marked = marks.start(
         &Disk,
@@ -768,7 +814,7 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     );
     assert!(
         matches!(read, Err(Failure::Unreadable(_))),
-        "a line past the match fails the read: {read:?}"
+        "a line past a real match fails the read: {read:?}"
     );
     assert!(!section.contains("effect_window"));
 

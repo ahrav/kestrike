@@ -1,5 +1,6 @@
-//! The whole-file write: each state of the name, a failure at each of steps 3 to 6 and at step 8, and
-//! the directories a write makes and syncs. Each row's error text, the file's text and the
+//! The whole-file write: each state of the name, a failure at steps 3, 5 and 6 and at step 8, and
+//! the directories a write makes and syncs. The failures of step 4 and of the close are unit rows
+//! beside the write. Each row's error text, the file's text and the
 //! directory's entries after the write are the write's steps' on each arrangement.
 
 use std::fs;
@@ -79,7 +80,7 @@ fn a_write_puts_the_new_text_whole_at_the_name() {
 }
 
 /// A link at the name, to a file or to nothing, is the error `ELOOP`: the link and its target stay
-/// and no partial file is made.
+/// and no partial file is made; a stale partial file beside it stays as it was.
 #[test]
 fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
     let scratch = Scratch::new("write-link");
@@ -108,6 +109,31 @@ fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
     );
     let refusal = "[Errno 40] Too many levels of symbolic links: '<d>/write-dangling/f.json'";
     assert_eq!(got, expected(Some(refusal), None, &["f.json@"]));
+    let (directory, target) = place(&scratch, "stale");
+    fs::write(directory.join("target"), "kept").expect("the target is written");
+    symlink(directory.join("target"), &target).expect("the link is made");
+    let partial = directory.join("f.json.partial");
+    fs::write(&partial, b"stale prefix").expect("the partial is planted");
+    let got = outcome(
+        &scratch,
+        &directory,
+        &target,
+        written(&Steps::default(), &target),
+    );
+    let refusal = "[Errno 40] Too many levels of symbolic links: '<d>/write-stale/f.json'";
+    assert_eq!(
+        got,
+        expected(
+            Some(refusal),
+            None,
+            &["f.json.partial", "f.json@", "target"]
+        ),
+        "the refusal comes before the stale partial file is removed"
+    );
+    assert_eq!(
+        fs::read(&partial).expect("the partial remains").as_slice(),
+        b"stale prefix"
+    );
 }
 
 /// A failure at step 3 (a directory at the partial name), step 5 (the file's sync) or step 6 (a
@@ -190,10 +216,19 @@ fn a_directory_another_maker_made_first_is_taken() {
         let result = written(&files, &target);
         if made {
             assert_eq!(result, Ok(()));
-            assert_eq!(
-                files.opened.borrow().first(),
-                Some(&base),
-                "the parent is synced"
+            let steps = files.steps(scratch.path());
+            let raced = format!(
+                "mkdir {}",
+                scratch.norm(&base.join("sub").display().to_string())
+            );
+            let synced = format!("sync {}", scratch.norm(&base.display().to_string()));
+            let after = steps
+                .iter()
+                .position(|step| *step == raced)
+                .expect("the raced mkdir is logged");
+            assert!(
+                steps[after..].contains(&synced),
+                "the parent is synced after the raced mkdir: {steps:?}"
             );
             assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
         } else {
@@ -247,21 +282,6 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
     let target = base.join("write-deep/a/b/f.json");
     let files = Steps::default();
     assert_eq!(written(&files, &target), Ok(()));
-    let synced: Vec<String> = files
-        .opened
-        .borrow()
-        .iter()
-        .map(|path| scratch.norm(&path.display().to_string()))
-        .collect();
-    assert_eq!(
-        synced,
-        [
-            "<d>",
-            "<d>/write-deep",
-            "<d>/write-deep/a",
-            "<d>/write-deep/a/b"
-        ]
-    );
     assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
     assert_eq!(
         files.steps(scratch.path()),

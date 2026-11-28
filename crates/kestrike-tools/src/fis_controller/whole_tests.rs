@@ -279,3 +279,28 @@ fn a_pure_path_has_python_s_parent_and_partial_name() {
         assert_eq!(error.errno(), Some(libc::EINVAL), "{nameless}");
     }
 }
+
+/// Under `SIGXFSZ` ignored and a soft `RLIMIT_FSIZE` of 512 bytes, a write past the limit fails with
+/// `EFBIG`, the previous version stands and no partial file is left. Control: a text under the limit
+/// is written. The limit and the disposition are process-wide, so the case runs again in a child
+/// that `/bin/sh` starts after `trap '' XFSZ` and `ulimit -f 1`.
+#[test]
+fn a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_version() {
+    if std::env::var_os(CHILD).is_none() {
+        let scratch = Scratch::new("fis-whole-fsize-parent");
+        return in_child(
+            "a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_version",
+            "trap '' XFSZ && ulimit -f 1",
+            &scratch.0,
+        );
+    }
+    let scratch = Scratch::new("fis-whole-fsize");
+    let (directory, target) = place(&scratch, "large");
+    let error = write_file(&Disk, &target, &"x".repeat(2048)).expect_err("past the limit");
+    assert_eq!(error.errno(), Some(libc::EFBIG));
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
+    assert_eq!(names(&directory), ["f.json"], "no partial file is left");
+    let (_, small) = place(&scratch, "small");
+    write_file(&Disk, &small, &"x".repeat(100)).expect("under the limit");
+    assert_eq!(fs::read(&small).expect("reads").len(), 100);
+}

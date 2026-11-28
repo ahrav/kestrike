@@ -20,17 +20,32 @@ fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
     let state = scratch.path().join("state");
     fs::create_dir(&state).expect("the state directory is made");
     let target = state.join("deep/er/file.json");
-    let files = Steps::default();
+    let files = Steps {
+        at_sync: Some(target.clone()),
+        ..Steps::default()
+    };
     write_file(&files, &target, "one\n").expect("the file is written");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "one\n");
     assert_eq!(
-        *files.opened.borrow(),
+        files.steps(scratch.path()),
         [
-            state.clone(),
-            state.join("deep"),
-            target.parent().expect("a parent").to_path_buf()
+            "mkdir <d>/state/deep",
+            "open <d>/state",
+            "sync <d>/state",
+            "mkdir <d>/state/deep/er",
+            "open <d>/state/deep",
+            "sync <d>/state/deep",
+            "write 4",
+            "fsync",
+            "open <d>/state/deep/er",
+            "sync <d>/state/deep/er",
         ],
-        "each new parent, then the file's"
+        "each new parent is synced after its mkdir, then the file's directory after the write"
+    );
+    assert_eq!(
+        *files.seen_at_sync.borrow(),
+        [Some(b"one\n".to_vec())],
+        "the new text stood at the name when its directory was synced"
     );
     let failing = Steps {
         file_sync: true,
@@ -56,7 +71,7 @@ fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
 }
 
 /// A poll wider than a window asks for no more sleep than the window's deadline or the run's leaves:
-/// each sleep is cut at the earliest of them, and a deadline already past means no sleep.
+/// each sleep is cut at the earliest of them, and a deadline already past asks for a sleep of zero.
 #[test]
 fn a_polling_sleep_is_cut_at_the_deadline_it_polls_toward() {
     let delivered = Delivered::new();
@@ -80,19 +95,19 @@ fn a_polling_sleep_is_cut_at_the_deadline_it_polls_toward() {
     let sleeps = clock.sleeps();
     assert!(
         sleeps[0] <= duration(0.2) + Duration::from_nanos(1),
-        "the sleep ends at the window's deadline: {sleeps:?}"
+        "the sleep asks for no more than the window's deadline leaves: {sleeps:?}"
     );
     assert!(
         sleeps[1] <= duration(0.2) + Duration::from_nanos(1),
-        "the sleep ends at the run deadline: {sleeps:?}"
+        "the sleep asks for no more than the run's deadline leaves: {sleeps:?}"
     );
     assert_eq!(
         sleeps[2],
         Duration::ZERO,
-        "a deadline already passed means no sleep"
+        "a deadline already passed asks for a sleep of zero"
     );
     assert!(
         sleeps[0] >= Duration::from_millis(199),
-        "the first sleep runs to the window's deadline"
+        "the first sleep asks for what the window's deadline leaves"
     );
 }

@@ -563,8 +563,8 @@ fn left(released: bool, quarantine: impl Into<String>, names: &[&str]) -> Left {
 }
 
 /// The removal's outcome for the episode: a removal's error leaves the section as it was, which this
-/// asserts, and the episode then records that the marker stays. Returns that outcome and the
-/// directories opened to be synced.
+/// asserts, and the episode then records that the marker stays. Returns that outcome and the count
+/// of directories synced.
 fn removal(directory: &Path, marker: &Marker, files: &Steps, scratch: &Scratch) -> (Left, usize) {
     let mut section = section(&[]);
     section
@@ -591,8 +591,7 @@ fn removal(directory: &Path, marker: &Marker, files: &Steps, scratch: &Scratch) 
         None => "<absent>".to_owned(),
         other => panic!("{other:?} is a quarantine"),
     };
-    let opened = files.opened.borrow().len();
-    ((released, quarantine, listing(directory)), opened)
+    ((released, quarantine, listing(directory)), files.syncs())
 }
 
 const BOOTED: &str = "{\"boot\": \"0123abcd-0123-4567-89ab-0123456789ab\", \"custody\": \"x\", \"episode\": \
@@ -705,11 +704,16 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
         plant(&directory, marker.path());
         let files = Steps {
             directory_sync: failing_sync.then(|| directory.clone()),
+            at_sync: Some(marker.path().to_path_buf()),
             ..Steps::default()
         };
         let (got, synced) = removal(&directory, &marker, &files, &scratch);
         assert_eq!(got, want, "{name}");
         assert_eq!(synced, opened, "{name}: the directories synced");
+        assert!(
+            files.seen_at_sync.borrow().iter().all(Option::is_none),
+            "{name}: the unlink stood before the directory's sync"
+        );
     }
 }
 
@@ -860,4 +864,66 @@ fn the_marker_s_path_is_pure() {
     );
     assert_eq!(marker.shown(), &text("custody/fis-e1.json"));
     assert_eq!(marker.path(), Path::new("custody/fis-e1.json"));
+}
+
+/// A marker the stat finds where `exists` read no entry is removed: the existence check takes the
+/// stat's answer. Control: with `exists` reading the entry the same marker is removed.
+#[test]
+fn a_marker_the_stat_finds_after_a_missed_lookup_is_removed() {
+    let scratch = Scratch::new("marker-unseen");
+    for unseen in [true, false] {
+        let directory = scratch.path().join(format!("unseen-{unseen}"));
+        fs::create_dir(&directory).expect("the directory is made");
+        let marker = marker(&directory, directory.join("boot_id"));
+        fs::write(marker.path(), "{}\n").expect("the marker is planted");
+        let files = Steps {
+            unseen: unseen.then(|| marker.path().to_path_buf()),
+            ..Steps::default()
+        };
+        let mut section = section(&[("quarantine", Value::String(marker.shown().clone()))]);
+        assert_eq!(marker.remove(&files, &mut section), Ok(()), "{unseen}");
+        assert!(
+            listing(&directory).is_empty(),
+            "{unseen}: the marker is unlinked"
+        );
+        assert!(!section.contains("quarantine"), "{unseen}");
+        assert_eq!(files.syncs(), 1, "{unseen}: the directory is synced");
+    }
+}
+
+/// A refused open of the directory after the unlink is the removal's error naming the directory: the
+/// marker is gone and the section is unchanged. Control: with the open passing the removal ends.
+#[test]
+fn a_refused_open_after_the_unlink_is_the_removal_s_error() {
+    let scratch = Scratch::new("marker-open");
+    for refused in [true, false] {
+        let directory = scratch.path().join(format!("open-{refused}"));
+        fs::create_dir(&directory).expect("the directory is made");
+        let marker = marker(&directory, directory.join("boot_id"));
+        fs::write(marker.path(), "{}\n").expect("the marker is planted");
+        let files = Steps {
+            open: refused.then(|| directory.clone()),
+            ..Steps::default()
+        };
+        let mut section = section(&[("quarantine", Value::String(marker.shown().clone()))]);
+        let before = section.clone();
+        let removed = marker.remove(&files, &mut section);
+        assert!(
+            listing(&directory).is_empty(),
+            "{refused}: the unlink stood"
+        );
+        if refused {
+            let Err(Unremoved::Removal(error)) = removed else {
+                panic!("{removed:?} is the removal's error");
+            };
+            assert_eq!(
+                scratch.norm(&error.to_string()),
+                "[Errno 13] Permission denied: '<d>/open-true'"
+            );
+            assert_eq!(section, before, "the section is unchanged");
+        } else {
+            assert_eq!(removed, Ok(()));
+            assert!(!section.contains("quarantine"));
+        }
+    }
 }

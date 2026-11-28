@@ -428,7 +428,7 @@ fn the_cuts_read_the_clock_phase_first() {
     }
 }
 
-/// A poll whose sleep passes the interpreter's range of 2^63 - 1 nanoseconds is refused with no
+/// A poll whose sleep passes the clock's range of 2^63 - 1 nanoseconds is refused with no
 /// sleep. Control: the same poll cut by a deadline sleeps to it.
 #[test]
 fn a_sleep_past_the_clock_s_range_is_refused() {

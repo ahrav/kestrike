@@ -16,8 +16,7 @@
 //!
 //! Each function returns a value or a typed error and prints nothing; [`Failure`] is the error of a
 //! phase's step, and the narrower errors ([`SystemError`], [`Unremoved`]) convert into it or carry
-//! the system's error. The calling process ignores `SIGXFSZ`, as the interpreter does from its start,
-//! so a write past the soft `RLIMIT_FSIZE` returns `EFBIG` and takes the write's cleanup; under the
+//! the system's error. The calling process ignores `SIGXFSZ`, so a write past the soft `RLIMIT_FSIZE` returns `EFBIG` and takes the write's cleanup; under the
 //! signal's default action the process ends in the write. The module makes no call and starts no
 //! process of its own; a phase makes those through a [`Seam`], and [`call`] and [`start`] read the
 //! signal record before they ask it.
