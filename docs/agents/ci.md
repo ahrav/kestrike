@@ -1297,9 +1297,19 @@ qualifies each alarm to signal the loss of its source within
 `observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
 path writes `abort.json` and sends no call that changes an instance. The abort
-path starts once `roles.json` stands: a failure before that removes
-`injection/` again and ends as a refusal, so the controller writes
-`abort.json` only beside `roles.json`. The abort mark's `detail` ends with the
+path starts once `roles.json` stands: a failure before that ends as a
+refusal, so the controller writes `abort.json` only beside `roles.json`. A
+run that holds the lock of `injection/` then attempts to remove the directory
+again and to sync `DIR` before it frees the lock; where the removal or the
+sync fails, its refusal names `injection/` as possibly standing. A run that
+never held the lock, since another command took it first or the directory
+cannot be opened, leaves `injection/` and names it in its refusal. The
+operator removes that directory before another run, once no run, restore or
+seal on `DIR` holds it, and starts no command on `DIR` until it is removed.
+The abort mark's `detail` holds each lone surrogate of its text,
+from a reply's field or a byte of `DIR` with no UTF-8 form, as the six
+characters `\udXXX`, written before the detail is cut to its length, so the
+mark has a UTF-8 form. The `detail` ends with the
 SHA-256 of the restoration steps text the run printed: the digest stands at
 the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
@@ -1326,7 +1336,10 @@ CLI reference ("the time that the instance was last launched"); the cases'
 stand-in pins the field, and no test reads a real control plane.
 `restore` reads and writes the marks by the pathname
 `DIR/injection`, so the operator keeps that directory under that name until
-`restore` ends. `seal --operator F --evidence DIR`, run once the run window
+`restore` ends. Once it holds the lock, `restore` refuses where a lookup of
+that name finds another entry than the directory it locked, or fails. No
+command of the controller changes the name under a `restore`, so that refusal
+covers a change made outside the controller. `seal --operator F --evidence DIR`, run once the run window
 has ended and every collection named in `DIR/coverage.json` is in DIR, writes
 `collected.json`: the SHA-256 of `coverage.json`, of each collected file and
 of each mark under `injection/`, dated by the wall clock at its start, and prints the mark's own SHA-256,
@@ -1351,7 +1364,10 @@ simulation export seals its own files), a second seal, a held lock and a time
 before the run window's end, when a collection may still grow. A signal
 before the mark's write is held ends it with nothing written; one during the
 write waits for the write's end. `seal` checks for an existing mark and writes its own by
-the pathname `DIR/injection`, as `restore` does. The judge refuses a file
+the pathname `DIR/injection`, as `restore` does, and refuses in the same way
+once it holds the lock, before it reads a file: a run that holds the lock can
+remove its new, empty `injection/` between a seal's open of the directory and
+its `flock`. A signal that stands at that refusal is raised in its place. The judge refuses a file
 whose bytes differ from the seal, so a row removed after the seal with its
 count lowered to match is refused. A collection that was short when sealed
 is the collector's declaration, and a seal removed and written again reads
@@ -1402,19 +1418,31 @@ change. A skipped proof lane is not proof credit.
 
 ## Pre-push checks
 
-With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` runs
-`bash scripts/tool.sh pre-push-checks REMOTE` with Git's ref lines on standard
-input, then the user-wide hook. The tool `pre-push-checks` runs the checks
+With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
+Git's ref lines from its standard input once and holds them in the shell,
+its only copy of them. It runs `bash scripts/tool.sh pre-push-checks REMOTE` and then
+the user-wide hook, each with those bytes on its standard input through a
+pipe. An exit status of the tool other than 0 ends the hook with that status
+before the user-wide hook starts, and the user-wide hook's exit status is the
+hook's. A reader that exits before it has read the lines decides with its
+exit status as one that read them. A writer of the lines that fails
+otherwise, or that a signal ends, fails the push where its reader exits 0.
+A reader that leaves a process holding its standard input open and unread
+holds the hook as it would hold Git, once the lines are more than a pipe
+holds. Before it starts the tool, the hook refuses with
+exit 2 an input that holds a NUL byte, which Git writes in none of its ref
+lines, and with exit 1 an input whose read ends before the input does. The tool
+`pre-push-checks` runs the checks
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
 commit pushed under a new name included. A failed check blocks the push. The
-hook spools the ref lines in the same directory. Before it reads its standard
+tool trusts no more of the directory `TMPDIR` names than its checks show. Before it reads its standard
 input, the tool refuses with exit 2 a directory there that a user other than
 the pushing user and root owns, and one whose mode, or the mode of a
 directory its path is reached through, from the root down and through links,
 gives its group or every user write access without the sticky bit: such a
-user could swap the spool, a worktree or a directory on the way between the
+user could swap a worktree or a directory on the way between the
 steps that name them. It also refuses a directory there whose path passes
 through a link or a directory that such a user owns in a directory its group
 or every user can write, a sticky one included, since that user can replace
@@ -1792,8 +1820,8 @@ waits for it. Dying of a signal, Git
 2.50.1 to 2.53 signals no hook process (run on 2.50.1), and Git 2.54.0 to
 2.56.1 signals the hook's own process id alone (read in Git's
 `run-command.c`). The hook's bash then dies, or waits on SIGINT, and the tool
-with its check runs to its end. While the launcher builds the tool at line 6
-of the hook, the same holds for Cargo (read, not run).
+with its check runs to its end. While the hook's launcher builds the tool,
+the same holds for Cargo (read, not run).
 
 CI runs the same scanner in the `Weakened-test scan` step of
 the `comment-policy` job, after `Obligation catalog admission`. On a pull
@@ -1928,7 +1956,7 @@ pull request that cites a mutation report, follow
   `ASAN_OPTIONS=detect_leaks=0`, as `scripts/rust-lane.sh asan` sets them.
 - A change to a site that `verification/orderings/expected.json` catalogs,
   or to a test one of its rows names, reruns those rows with the `run`
-  command of `scripts/weaken-orderings.py` on an aarch64 host. The pull
+  command of `bash scripts/tool.sh weaken-orderings` on an aarch64 host. The pull
   request cites the run's report: its revision, the tool pins and host,
   each result's command, exit, output digest and result, and each row's
   agreement. A decided row records the revision of the run that set it.

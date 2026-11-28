@@ -67,6 +67,44 @@ fn each_python_form_reads_and_writes_back_compactly() {
     assert!(matches!(parse("NaN"), Ok(Value::Float(value)) if value.is_nan()));
 }
 
+/// For these tokens, the decimal exponent of the value equals the written exponent less the number of
+/// fraction digits, leading zeros included. The tokens of 64 and 65 bytes hold an exponent of seven digits.
+#[test]
+fn a_long_exponent_reads_as_the_value_it_spells() {
+    for (expression, token, value) in [
+        (
+            "json.loads('0.' + '0' * 53 + '1e6553600')",
+            format!("0.{}1e6553600", "0".repeat(53)),
+            f64::INFINITY,
+        ),
+        (
+            "json.loads('0.' + '0' * 54 + '1e6553600')",
+            format!("0.{}1e6553600", "0".repeat(54)),
+            f64::INFINITY,
+        ),
+        (
+            "json.loads('0.' + '0' * 52 + '1e-6553600')",
+            format!("0.{}1e-6553600", "0".repeat(52)),
+            0.0,
+        ),
+        (
+            "json.loads('0.' + '0' * 65535 + '1e655360')",
+            format!("0.{}1e655360", "0".repeat(65_535)),
+            f64::INFINITY,
+        ),
+        (
+            "json.loads('0.' + '0' * 655359 + '1e655360')",
+            format!("0.{}1e655360", "0".repeat(655_359)),
+            1.0,
+        ),
+    ] {
+        let Ok(Value::Float(read)) = parse(&token) else {
+            panic!("{expression} reads as a float")
+        };
+        assert_eq!(read.to_bits(), value.to_bits(), "{expression}");
+    }
+}
+
 #[test]
 fn integers_keep_their_digits_up_to_the_conversion_limit() {
     let digits = "9".repeat(MAX_INTEGER_DIGITS);
@@ -422,4 +460,29 @@ fn indented_in_order_keeps_members_in_document_order() {
     let python = "{\n  \"b\": [\n    1,\n    {}\n  ],\n  \"a\": {\n    \"y\": [],\n    \"x\": NaN\n  },\n  \
                   \"c\": \"\\u00e9\",\n  \"d\": Infinity\n}";
     assert_eq!(indented_in_order(&value), python);
+}
+
+/// Each expected line was recorded from Python 3.9's `json.dumps` of the same value.
+#[test]
+fn line_writes_python_s_default_separators_on_one_line() {
+    let rows = [
+        (
+            r#"{"report": "/w/report.json", "mismatched": [], "no verdict": ["a", "b"]}"#,
+            r#"{"report": "/w/report.json", "mismatched": [], "no verdict": ["a", "b"]}"#,
+        ),
+        ("[]", "[]"),
+        ("{}", "{}"),
+        (
+            "{\"a\": {\"b\": [1, 2.5, null, true, false]}, \"\u{e9}\": \"\u{2028}\u{1f600}\"}",
+            r#"{"a": {"b": [1, 2.5, null, true, false]}, "\u00e9": "\u2028\ud83d\ude00"}"#,
+        ),
+        (
+            "[NaN, Infinity, -Infinity, 1e100, -0.0]",
+            "[NaN, Infinity, -Infinity, 1e+100, -0.0]",
+        ),
+    ];
+    for (source, expected) in rows {
+        let value = super::parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(super::line(&value), expected, "{source}");
+    }
 }
