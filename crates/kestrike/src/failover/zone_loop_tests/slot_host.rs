@@ -246,6 +246,7 @@ fn moved_inside_the_designation(cell: &mut Cell) -> (Host, Host) {
                 zone.bounds(),
                 ZONE,
                 shard(1),
+                crate::storage::store_tests::target_now(&store, shard(1)),
                 &report,
                 |_| None,
                 lost,

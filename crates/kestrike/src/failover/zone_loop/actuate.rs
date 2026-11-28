@@ -776,7 +776,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let zone = self.bounds.config().zone;
         let view = tick.view;
         match step {
-            Step::Reserve { shard, host, .. } => {
+            Step::Reserve {
+                shard,
+                host,
+                target,
+            } => {
                 let Some(report) = report(view, host) else {
                     return (Verdict::Wait(Reason::Unreported), None, None);
                 };
@@ -792,6 +796,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     bounds,
                     zone,
                     shard,
+                    target,
                     report,
                     known,
                     lost,

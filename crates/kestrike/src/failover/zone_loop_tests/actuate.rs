@@ -581,6 +581,7 @@ impl Cell {
             zone.bounds(),
             ZONE,
             shard(1),
+            crate::storage::store_tests::target_now(self.store(), shard(1)),
             &report,
             |_| None,
             lost,
@@ -1269,6 +1270,7 @@ fn a_slot_moved_inside_a_designation_leaves_a_named_standby_the_slots_host_repla
                 zone.bounds(),
                 ZONE,
                 shard(1),
+                crate::storage::store_tests::target_now(&store, shard(1)),
                 &report,
                 |_| None,
                 |h| h == first,
@@ -2333,6 +2335,7 @@ fn a_release_drops_the_owners_stale_slot_and_waits_on_a_retargeted_one() {
                 bounds().bounds(),
                 ZONE,
                 shard(1),
+                crate::storage::store_tests::target_now(cell.store(), shard(1)),
                 &report,
                 |_| None,
                 |_| false,
@@ -2539,6 +2542,7 @@ fn a_reservation_refused_by_a_full_or_taken_census_writes_nothing() {
             zone.bounds(),
             ZONE,
             at,
+            crate::storage::store_tests::target_now(cell.store(), at),
             &report,
             |_| None,
             |_| false,
@@ -2637,6 +2641,7 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
             zone.bounds(),
             ZONE,
             shard(1),
+            crate::storage::store_tests::target_now(cell.store(), shard(1)),
             &report,
             |_| None,
             |_| false,
@@ -2654,6 +2659,40 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
         assert_eq!(Target::of(&cell.shard(1)), bumped);
         cell.clean();
     }
+}
+
+/// A reservation planned at one `(g, owner, E)` writes no census entry once the shard record holds another: the
+/// survey judged the candidate for the target it read, and the reserve step waits `Moved` for the next survey.
+#[test]
+fn a_reserve_planned_before_an_owner_bump_writes_no_census_entry() {
+    let mut cell = Cell::new(6, 1);
+    let survey = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let planned = (survey.plan.steps.iter()).find_map(|step| match *step {
+        Step::Reserve { shard, target, .. } => Some((shard, target)),
+        _ => None,
+    });
+    let (at, target) = planned.unwrap();
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(at)).unwrap();
+    client.bump(&read).unwrap();
+    assert_ne!(
+        Target::of(
+            &client
+                .read::<ShardRecord>(Key::Shard(at))
+                .unwrap()
+                .into_value()
+        ),
+        target
+    );
+    let before = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
+    let outcomes = cell.actuate(&survey);
+    let reserved = outcomes
+        .iter()
+        .find(|o| matches!(o.step, Step::Reserve { .. }));
+    assert_eq!(reserved.unwrap().verdict, Verdict::Wait(Reason::Moved));
+    let after = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
+    assert_eq!(after, before);
+    cell.clean();
 }
 
 #[test]
@@ -2780,6 +2819,7 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
         &bounds,
         ZONE,
         shard(1),
+        crate::storage::store_tests::target_now(cell.store(), shard(1)),
         &report,
         |_| None,
         |_| false,

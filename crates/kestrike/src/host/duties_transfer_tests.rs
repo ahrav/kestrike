@@ -3305,6 +3305,7 @@ fn designate_through_the_reconciler(
             &bounds,
             Zone(1),
             shard,
+            crate::storage::store_tests::target_now(store, shard),
             &roomy(host),
             |_| None,
             |h| h != host,

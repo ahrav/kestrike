@@ -6985,7 +6985,11 @@ reservation's candidate report from `st.attached`, `st.outside` and the
 volume and shard records of the model's state at that reservation's volume
 read: the attachment gauge counts the host's attachments outside the modeled
 volumes and its completed attaches, and the report lists in the standby role
-each shard whose volume enrolls the host and names another owner. The
+each shard whose volume enrolls the host and names another owner. It
+passes as a reservation's judged target the `(g, owner, e)` of the model's
+shard record at that reservation's shard read, the record the model's
+reservation admits against, so the replay never reaches `reserve`'s `Stale`
+refusal. The
 replay reads no other variable: `st.gone`, `st.seen`, `st.failed`,
 `st.suspicions`, `st.occupied`, the rest of `en`, the other fields of a
 process, the history variables and `turn` stay unseen.

@@ -135,6 +135,18 @@ fn regresses<S: Store, L: WatermarkLog>(client: &mut Client<S, L>, key: Key) {
     withdrawn(client);
 }
 
+/// The `(g, owner, E)` of the shard record of `shard` that `store` holds now, read from the store directly, for a
+/// caller that reserves at the record's current target.
+pub(crate) fn target_now(store: &Shared, shard: Shard) -> crate::failover::retire::Target {
+    let item = store
+        .0
+        .borrow()
+        .current(&Key::Shard(shard))
+        .cloned()
+        .unwrap();
+    crate::failover::retire::Target::of(&ShardRecord::decode(&item.value).unwrap())
+}
+
 /// The shard record `store` holds now, read without consuming a scheduled arm.
 pub(crate) fn stored(store: &Shared) -> (Version, ShardRecord) {
     let item = store

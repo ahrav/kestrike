@@ -130,7 +130,8 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
     standby_ended,
 };
-use crate::net::ownership::{ActivatedEpoch, Shard};
+use crate::net::ownership::Shard;
+use crate::storage::Session;
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, WatermarkLog,
 };
@@ -942,11 +943,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(())
     }
 
-    /// Reserves the census slot of `shard` in `zone` for designating `candidate`'s writer at the `(g, owner, E)` the
-    /// shard record holds, under `population`'s cap (POPULATION-CAP, ONE-HOST-PER-SLOT, FEASIBLE-SLOT), with `lost`
-    /// the caller's evidence that a host is gone. It reads the census, then the shard record, then the record of its
-    /// active volume for the candidate's [`Attach`], so the entry it writes never names an earlier `(g, owner, E)`
-    /// than the entry it read; it creates the census when the AZ has none, and writes the reservation by an
+    /// Reserves the census slot of `shard` in `zone` for designating `candidate`'s writer at `target`, the
+    /// `(g, owner, E)` the caller judged the candidate for, under `population`'s cap (POPULATION-CAP,
+    /// ONE-HOST-PER-SLOT, FEASIBLE-SLOT), with `lost` the caller's evidence that a host is gone. It reads the census,
+    /// then the shard record, which must hold `target`, then the record of its active volume for the candidate's
+    /// [`Attach`], so the entry it writes names the judged `(g, owner, E)` and never an earlier one than the entry it
+    /// read; it creates the census when the AZ has none, and writes the reservation by an
     /// exact-version write. A census that already lists the slot for this host takes no write, so a retry after an
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
     /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
@@ -955,6 +957,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// The store client's errors, a lost version condition included, after which the caller retries on a fresh read;
+    /// [`ReconcileError::Stale`] before any write when the shard record holds another `(g, owner, E)` than `target`;
     /// [`ReconcileError::Conflict`] before any write when the active volume's record shows a creation other than
     /// provisioning, a lineage, a modification, a layout below the floor or a state other than fresh or active, which
     /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses.
@@ -966,6 +969,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         bounds: &Bounds,
         zone: Zone,
         shard: Shard,
+        target: Target,
         candidate: &HostReport,
         known: impl Fn(Shard) -> Option<ActiveVolume>,
         lost: impl Fn(Host) -> bool,
@@ -976,6 +980,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             held => Some(held?),
         };
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if Target::of(record.value()) != target {
+            return Err(ReconcileError::Stale);
+        }
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
@@ -2021,7 +2028,8 @@ fn owner_recorded(held: &VolumeRecord, tenure: &ShardRecord) -> bool {
 }
 
 /// Whether `held` passes [`owner_recorded`] and page 0's fence supplies activation evidence: its high word matches
-/// the tenure's generation and its low word is nonzero.
+/// the tenure's generation and the fence is a session [`Session::activate`] returns ([`Session::is_activated`]),
+/// so a generation of `2^32 - 1` or a low word that is no activated epoch shows no serving owner.
 fn serving<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     held: &VolumeRecord,
@@ -2035,8 +2043,7 @@ fn serving<S: Store, L: WatermarkLog>(
         .value()
         .fence;
     let generation = tenure.generation.get();
-    let epoch = ActivatedEpoch::new(fence as u32);
-    Ok(fence >> 32 == generation && epoch.is_some_and(ActivatedEpoch::is_activated))
+    Ok(fence >> 32 == generation && Session::is_activated(fence))
 }
 
 fn named(record: &ShardRecord, volume: VolumeId) -> bool {

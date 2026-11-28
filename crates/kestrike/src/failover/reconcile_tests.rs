@@ -1976,6 +1976,52 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     }
 }
 
+/// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
+/// [`crate::storage::recovery::session::Session::activate`] refuses, matches a shard record of that generation and
+/// carries an activated low word, and admits no standby.
+#[test]
+fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let last = ShardGeneration::new(u64::from(u32::MAX)).unwrap();
+    let store = Shared::new();
+    let exhausted = ShardRecord {
+        generation: last,
+        ..empty()
+    };
+    provisioner(&store).create_shard(exhausted).unwrap();
+    attach(&mut reconciler(&store), active, OWNER);
+    edit_volume(&store, active, |held| {
+        held.enroll(
+            host(OWNER),
+            crate::failover::evidence_tests::pair(1, 1, 1),
+            &wide(),
+        )
+        .unwrap()
+        .unwrap()
+    });
+    fence_page(&store, 0, (last.get() << 32) | 2);
+    bump(&store);
+    assert!(
+        !reconciler(&store)
+            .standby_ready(sid(), active, host(SPARE))
+            .unwrap(),
+        "an exhausted generation's fence shows no serving owner"
+    );
+    let before = commits(&store, Key::Volume(active));
+    let recorded = reconciler(&store).record_standby(
+        &gate,
+        sid(),
+        active,
+        host(SPARE),
+        ERA,
+        &wide(),
+        &crate::failover::sim::binding(host(SPARE)),
+    );
+    assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict));
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+}
+
 fn plant_fence(store: &Shared, fence: u64) {
     use crate::storage::store::{Store, Tracked, Write};
     let key = Key::Page(sid(), 0);
@@ -2424,6 +2470,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
             |_| false
@@ -2505,6 +2552,7 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
             |_| false
@@ -3784,6 +3832,7 @@ fn slot_for(store: &Shared, candidate: u64) -> Slot {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(candidate)),
             |_| None,
             |h| h != host(candidate),
@@ -3845,6 +3894,7 @@ fn report_claims_change_no_reservation() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(store, sid()),
             &report,
             known,
             |_| false,
@@ -4005,6 +4055,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
                 &wide(),
                 ZONE,
                 sid(),
+                crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(candidate)),
                 |_| None,
                 |h| h != host(candidate)
@@ -4073,6 +4124,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&unbumped, sid()),
             &roomy(host(first)),
             |_| None,
             |_| false
@@ -4164,6 +4216,7 @@ fn a_stale_reconciler_cannot_replace_a_newer_designation() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
             |h| Some(h.get()) == lost,
@@ -4209,6 +4262,7 @@ fn a_reserved_host_whose_attach_failed_releases_its_slot_on_the_callers_evidence
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
             |h| Some(h.get()) == failed,
@@ -4820,6 +4874,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(x)),
             |_| None,
             |h| h == host(y),
@@ -4845,6 +4900,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(z)),
             |_| None,
             gone
@@ -4957,7 +5013,17 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
         "an AZ with no census lists no shard"
     );
     assert_eq!(
-        reconciler(&store).reserve(&gate, &one, &wide(), ZONE, sid(), &starved, |_| None, live),
+        reconciler(&store).reserve(
+            &gate,
+            &one,
+            &wide(),
+            ZONE,
+            sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
+            &starved,
+            |_| None,
+            live
+        ),
         Err(ReconcileError::Population(PopulationRefusal::Headroom))
     );
     assert_eq!(commits(&store, Key::Standbys(ZONE)), 0);
@@ -4978,6 +5044,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -4992,6 +5059,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -5012,6 +5080,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
                 &wide(),
                 ZONE,
                 third,
+                crate::storage::store_tests::target_now(&racing, third),
                 &roomy(host(SPARE + 3)),
                 |_| None,
                 |_| false,
@@ -5026,6 +5095,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -5039,6 +5109,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -5102,6 +5173,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live,
@@ -5130,6 +5202,7 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
                 &wide(),
                 ZONE,
                 sid(),
+                crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(SPARE + 1)),
                 |_| None,
                 |_| false,
@@ -7710,6 +7783,7 @@ fn a_designation_racing_the_end_is_reported_and_retires_nothing() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(fresh)),
             |_| None,
             |_| false,

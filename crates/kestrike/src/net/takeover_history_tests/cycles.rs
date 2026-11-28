@@ -679,6 +679,7 @@ fn designated_as(world: &World, host: Host) -> Result<(), String> {
             &bounds,
             Zone(1),
             shard(),
+            crate::storage::store_tests::target_now(&world.records, shard()),
             &roomy(host),
             |_| None,
             |other| other != host,
