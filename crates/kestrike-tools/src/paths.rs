@@ -180,11 +180,7 @@ pub(crate) fn split(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
 /// `normalize` removes empty and `.` components and each `..` with the component before it, keeps a
 /// leading `//` and folds three or more leading slashes into one.
 pub(crate) fn normalize(path: &[u8]) -> Vec<u8> {
-    let slashes = if path.starts_with(b"//") && !path.starts_with(b"///") {
-        2
-    } else {
-        usize::from(path.starts_with(b"/"))
-    };
+    let slashes = root(path).len();
     let mut names: Vec<&[u8]> = Vec::new();
     for name in path.split(|&byte| byte == b'/') {
         if name.is_empty() || name == b"." {
@@ -206,10 +202,10 @@ pub(crate) fn normalize(path: &[u8]) -> Vec<u8> {
 }
 
 /// The root of `path`: `//` when exactly two slashes lead it, `/` for one or three or more, else none.
-pub(crate) fn root(path: &str) -> &'static str {
-    if path.starts_with("//") && !path.starts_with("///") {
+pub(crate) fn root(path: &[u8]) -> &'static str {
+    if path.starts_with(b"//") && !path.starts_with(b"///") {
         "//"
-    } else if path.starts_with('/') {
+    } else if path.starts_with(b"/") {
         "/"
     } else {
         ""
@@ -219,7 +215,7 @@ pub(crate) fn root(path: &str) -> &'static str {
 /// The root of a repository path's text and its other components, with empty and `.` components
 /// dropped.
 pub(crate) fn parts(path: &str) -> (&str, Vec<&str>) {
-    let root = root(path);
+    let root = root(path.as_bytes());
     let names = path
         .split('/')
         .filter(|name| !name.is_empty() && *name != ".")
@@ -235,10 +231,27 @@ pub(crate) fn assembled(root: &str, names: &[&str]) -> String {
     }
 }
 
-/// The text of `path` with empty and `.` components dropped, `..` kept.
+/// The text of `path` in the form of [`pure_bytes`].
 pub(crate) fn pure(path: &str) -> String {
-    let (root, names) = parts(path);
-    assembled(root, &names)
+    String::from_utf8(pure_bytes(path.as_bytes()))
+        .expect("UTF-8 split at `/` and joined again stays UTF-8")
+}
+
+/// `pure_bytes` is `path` with empty and `.` components dropped and `..` kept, each remaining component
+/// byte for byte: exactly two leading slashes stay as `//`, one or three or more stand as `/`, and a
+/// relative path with no component left is `.`.
+pub(crate) fn pure_bytes(path: &[u8]) -> Vec<u8> {
+    let root = root(path).as_bytes();
+    let names: Vec<&[u8]> = path
+        .split(|&byte| byte == b'/')
+        .filter(|name| !name.is_empty() && *name != b".")
+        .collect();
+    if names.is_empty() && root.is_empty() {
+        return b".".to_vec();
+    }
+    let mut pure = root.to_vec();
+    pure.extend_from_slice(&names.join(&b'/'));
+    pure
 }
 
 /// `name` joined to `base`; an absolute `name` replaces `base`.
@@ -259,6 +272,18 @@ pub(crate) fn parent(path: &str) -> String {
 /// `/` for one or three or more, the components with empty and `.` ones dropped and the last removed, and
 /// `.` where neither a root nor a component is left.
 pub(crate) fn parent_os(path: &[u8]) -> Vec<u8> {
+    let (root, mut names) = parts_os(path);
+    names.pop();
+    assembled_os(root, &names)
+}
+
+/// `pure_os` applies the same POSIX normalization as [`parent_os`] but retains the final component.
+pub(crate) fn pure_os(path: &[u8]) -> Vec<u8> {
+    let (root, names) = parts_os(path);
+    assembled_os(root, &names)
+}
+
+fn parts_os(path: &[u8]) -> (&'static [u8], Vec<&[u8]>) {
     let root: &[u8] = if path.starts_with(b"//") && !path.starts_with(b"///") {
         b"//"
     } else if path.starts_with(b"/") {
@@ -266,11 +291,14 @@ pub(crate) fn parent_os(path: &[u8]) -> Vec<u8> {
     } else {
         b""
     };
-    let mut names: Vec<&[u8]> = path
+    let names = path
         .split(|&byte| byte == b'/')
         .filter(|name| !name.is_empty() && *name != b".")
         .collect();
-    names.pop();
+    (root, names)
+}
+
+fn assembled_os(root: &[u8], names: &[&[u8]]) -> Vec<u8> {
     if names.is_empty() && root.is_empty() {
         return b".".to_vec();
     }

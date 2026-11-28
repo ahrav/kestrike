@@ -1,5 +1,5 @@
-//! A JSON reader that preserves document order, the writers [`text`], [`dump`], [`line`], [`indented`],
-//! [`indented_in_order`] and [`indented_by`], and the [`Integer`] of at most [`MAX_INTEGER_DIGITS`] digits,
+//! A JSON reader that preserves document order, the writers [`text`], [`text_sorted`], [`dump`],
+//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`] and [`indented_by`], and the [`Integer`] of at most [`MAX_INTEGER_DIGITS`] digits,
 //! which adds, steps down by one and sums without passing that bound.
 //!
 //! Beyond strict JSON, [`parse`] takes `NaN`, `Infinity` and `-Infinity` as non-finite floats, reads a float
@@ -672,12 +672,10 @@ impl<'a> Reader<'a> {
         }
         let text = std::str::from_utf8(&self.text[start..self.at]).expect("a number is ASCII");
         if self.at > integer {
+            let value = nearest_double(text);
             if self.mode == Mode::Strict {
-                let value = nearest_double(text);
                 double(text, value).map_err(StrictError::Number)?;
-                return Ok(Value::Float(value));
             }
-            let value = text.parse().expect("a JSON number parses as an f64");
             return Ok(Value::Float(value));
         }
         if integer - digits > MAX_INTEGER_DIGITS {
@@ -814,6 +812,18 @@ pub fn line(value: &Value) -> String {
     written(value, Layout::LINE)
 }
 
+/// `line_sorted` uses the layout of Python's `json.dumps(value, sort_keys=True)`: the layout of [`line`]
+/// with object keys sorted by code point.
+pub fn line_sorted(value: &Value) -> String {
+    written(value, Layout::LINE_SORTED)
+}
+
+/// `text_sorted` uses the layout of Python's `json.dumps(value, separators=(",", ":"), sort_keys=True)`:
+/// the layout of [`text`] with object keys sorted by code point.
+pub fn text_sorted(value: &Value) -> String {
+    written(value, Layout::COMPACT_SORTED)
+}
+
 /// `indented` uses the layout of Python's `json.dumps(value, indent=2, sort_keys=True)`: object keys sorted
 /// by code point, each member and item on its own line, two spaces per level, `: ` after a key, and `[]` and
 /// `{}` for empty containers.
@@ -907,6 +917,14 @@ impl Layout {
         spaced: true,
         sort_keys: false,
         finite_only: false,
+    };
+    const LINE_SORTED: Self = Self {
+        sort_keys: true,
+        ..Self::LINE
+    };
+    const COMPACT_SORTED: Self = Self {
+        sort_keys: true,
+        ..Self::COMPACT
     };
     const SORTED: Self = Self {
         depth: Some(0),
