@@ -531,7 +531,8 @@ const LATER_DIGITS: [(u32, u32); 10] = [
     (0x1e5f1, 0x1e5fa),
 ];
 
-/// Whether `code` is one of [`LATER_DIGITS`], a decimal digit Python 3.9 reads as no digit.
+/// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
+/// digit.
 pub(crate) fn is_later_digit(code: u32) -> bool {
     LATER_DIGITS
         .iter()
@@ -539,8 +540,8 @@ pub(crate) fn is_later_digit(code: u32) -> bool {
 }
 
 /// `text` with each non-ASCII decimal digit of Unicode 13.0 written as the ASCII digit of its value, the
-/// form in which Python 3.9's `int` reads a string's digits. A digit of [`LATER_DIGITS`] stays as it
-/// is, so [`int`] refuses the text that holds it.
+/// form in which Python 3.9's `int` reads a string's digits. A digit that Unicode assigned later stays
+/// as it is, so [`int`] refuses the text that holds it.
 pub fn ascii_digits(text: &str) -> String {
     text.chars()
         .map(|c| match digit_value(c) {
