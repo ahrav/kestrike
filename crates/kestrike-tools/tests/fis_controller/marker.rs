@@ -830,6 +830,7 @@ fn a_final_marker_whose_sync_fails_stands_unrecorded() {
         let before = section.clone();
         let files = Steps {
             directory_sync: failing.then(|| custody.clone()),
+            at_sync: Some(marker.path().to_path_buf()),
             ..Steps::default()
         };
         let written = marker.write(&files, &mut section, &progress, note, None, moment);
@@ -837,6 +838,11 @@ fn a_final_marker_whose_sync_fails_stands_unrecorded() {
             fs::read_to_string(marker.path()).expect("reads"),
             format!("{}\n", line("final-fault")),
             "the final line stands"
+        );
+        assert_eq!(
+            *files.seen_at_sync.borrow(),
+            [Some(format!("{}\n", line("final-fault")).into_bytes())],
+            "the final line stood at the name when the directory was synced"
         );
         if failing {
             let Err(Failure::System(error)) = written else {

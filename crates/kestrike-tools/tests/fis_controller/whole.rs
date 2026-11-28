@@ -250,6 +250,7 @@ fn a_failed_sync_of_the_directory_returns_with_the_new_file_in_place() {
     fs::write(&target, "old").expect("the file is written");
     let files = Steps {
         directory_sync: Some(directory.clone()),
+        at_sync: Some(target.clone()),
         ..Steps::default()
     };
     let got = outcome(&scratch, &directory, &target, written(&files, &target));
@@ -260,6 +261,11 @@ fn a_failed_sync_of_the_directory_returns_with_the_new_file_in_place() {
             Some("new\n"),
             &["f.json"]
         )
+    );
+    assert_eq!(
+        *files.seen_at_sync.borrow(),
+        [Some(b"new\n".to_vec())],
+        "the rename stood before the directory's sync"
     );
     let (directory, target) = place(&scratch, "step8-open");
     fs::write(&target, "old").expect("the file is written");
@@ -280,9 +286,17 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
     let scratch = Scratch::new("write-deep");
     let base = scratch.path();
     let target = base.join("write-deep/a/b/f.json");
-    let files = Steps::default();
+    let files = Steps {
+        at_sync: Some(target.clone()),
+        ..Steps::default()
+    };
     assert_eq!(written(&files, &target), Ok(()));
     assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
+    assert_eq!(
+        *files.seen_at_sync.borrow(),
+        [Some(b"new\n".to_vec())],
+        "the new text stood at the name when its directory was synced"
+    );
     assert_eq!(
         files.steps(scratch.path()),
         [
