@@ -1,14 +1,17 @@
 //! Exact decimal numbers: a sign, decimal digits and a power of ten, with the sum, the difference, the
-//! order and the whole-quotient test of Python's fractions.
+//! product, the order, the floor quotient and the whole-quotient test of Python's fractions.
 //!
 //! A [`Decimal`] holds its digits with no leading or trailing zero, and zero as no digits and no sign, so
 //! two decimals of one value are equal and [`Ord`] orders them by value. Its constructors take a JSON
 //! integer or a finite float's shortest form, so the exponent of a decimal they build lies from -324, the
 //! exponent of the shortest form of the least positive double, to
 //! [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS); sums and differences are exact, with their digit
-//! lists as long as the difference of the operands' exponents asks.
+//! lists as long as the difference of the operands' exponents asks. A product's digit list is as long as
+//! its operands' together, and a floor quotient's as long as the aligned dividend's.
 
 use std::cmp::Ordering;
+#[cfg(target_os = "linux")]
+use std::ops::Mul;
 use std::ops::{Add, Sub};
 
 #[cfg(target_os = "linux")]
@@ -180,6 +183,52 @@ impl Decimal {
             ..self.clone()
         }
     }
+
+    /// `floor_quotient` is the whole number `self / divisor` rounded toward minus infinity, at any size:
+    /// Python's `//` over two fractions. A negative quotient with a remainder rounds away from zero.
+    ///
+    /// # Panics
+    ///
+    /// When `divisor` is zero.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn floor_quotient(&self, divisor: &Self) -> Self {
+        assert!(
+            !divisor.is_zero(),
+            "a floor quotient needs a nonzero divisor"
+        );
+        if self.is_zero() {
+            return Self::zero();
+        }
+        let low = self.exponent.min(divisor.exponent);
+        let dividend = shifted(&self.digits, self.exponent - low);
+        let by = shifted(&divisor.digits, divisor.exponent - low);
+        let (mut quotient, mut remainder) = (Vec::with_capacity(dividend.len()), Vec::new());
+        for &digit in &dividend {
+            remainder.push(digit);
+            stripped(&mut remainder);
+            let mut times = 0;
+            while compare_whole(&remainder, &by) != Ordering::Less {
+                remainder = sub_whole(&remainder, &by);
+                stripped(&mut remainder);
+                times += 1;
+            }
+            quotient.push(times);
+        }
+        let negative = self.negative != divisor.negative;
+        let magnitude = Self::normal(negative, quotient, 0);
+        if negative && !remainder.is_empty() {
+            &magnitude - &Self::normal(false, vec![1], 0)
+        } else {
+            magnitude
+        }
+    }
+}
+
+/// `digits` with its leading zeros removed, so zero is the empty list.
+#[cfg(target_os = "linux")]
+fn stripped(digits: &mut Vec<u8>) {
+    let lead = digits.iter().take_while(|&&digit| digit == 0).count();
+    digits.drain(..lead);
 }
 
 /// The exponent of a literal's digits, saturated at [`SATURATED`] in either direction.
@@ -263,6 +312,50 @@ impl Sub for &Decimal {
     fn sub(self, other: &Decimal) -> Decimal {
         sum(self, &other.negated())
     }
+}
+
+#[cfg(target_os = "linux")]
+impl Mul for &Decimal {
+    type Output = Decimal;
+
+    fn mul(self, other: &Decimal) -> Decimal {
+        product(self, other)
+    }
+}
+
+/// The exact product of two decimals: the digits' product at the sum of the exponents.
+#[cfg(target_os = "linux")]
+fn product(this: &Decimal, other: &Decimal) -> Decimal {
+    if this.is_zero() || other.is_zero() {
+        return Decimal::zero();
+    }
+    let mut out = vec![0_u64; this.digits.len() + other.digits.len()];
+    for (i, &left) in this.digits.iter().rev().enumerate() {
+        let mut carry = 0_u64;
+        for (j, &right) in other.digits.iter().rev().enumerate() {
+            let at = i + j;
+            let sum = out[at] + u64::from(left) * u64::from(right) + carry;
+            out[at] = sum % 10;
+            carry = sum / 10;
+        }
+        let mut at = i + other.digits.len();
+        while carry > 0 {
+            let sum = out[at] + carry;
+            out[at] = sum % 10;
+            carry = sum / 10;
+            at += 1;
+        }
+    }
+    let digits = out
+        .iter()
+        .rev()
+        .map(|&digit| u8::try_from(digit).expect("a remainder of ten is a digit"))
+        .collect();
+    let exponent = this
+        .exponent
+        .checked_add(other.exponent)
+        .expect("a product's exponent fits an i64");
+    Decimal::normal(this.negative != other.negative, digits, exponent)
 }
 
 /// The exact sum of two decimals.
@@ -384,3 +477,7 @@ pub(crate) fn nearest_double(token: &str) -> f64 {
 pub(crate) fn spells_shortest(token: &str, value: f64) -> bool {
     Decimal::literal(token).is_some_and(|exact| Decimal::from_float(value) == Some(exact))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "decimal_tests.rs"]
+mod tests;
