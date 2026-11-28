@@ -124,10 +124,13 @@ fn a_file_published_with_a_creation_mode_takes_the_bits_of_a_file_created_beside
     );
 }
 
+/// The publishing thread holds a mask of its own that differs from the mask of the thread that starts
+/// it, so a score written under the starting thread's mask would take another mode.
 #[test]
 fn a_score_takes_the_publishing_thread_s_mask() {
     let scratch = Scratch::new("publish");
     let target = scratch.0.join("score.json");
+    let own: libc::mode_t = if umask() == 0o077 { 0o027 } else { 0o077 };
     let mode = std::thread::spawn(move || {
         // SAFETY: on success, `unshare(CLONE_FS)` gives the calling thread a private filesystem
         // context.
@@ -137,7 +140,7 @@ fn a_score_takes_the_publishing_thread_s_mask() {
             "the thread takes a filesystem context of its own"
         );
         // SAFETY: `umask` sets the mask of the private context unshared above.
-        unsafe { libc::umask(0o077) };
+        unsafe { libc::umask(own) };
         publish(&target, "{}\n", read_umask().expect("the mask reads"))
             .expect("the score is written");
         fs::symlink_metadata(&target)
@@ -148,7 +151,12 @@ fn a_score_takes_the_publishing_thread_s_mask() {
     })
     .join()
     .expect("the thread ends");
-    assert_eq!(mode, 0o600);
+    assert_eq!(mode, 0o666 & !u32::from(own));
+    assert_ne!(
+        mode,
+        0o666 & !umask(),
+        "the starting thread's mask gives another mode"
+    );
 }
 
 /// A staging name that is taken, by a regular file or by a link, is left as it is, and the next name

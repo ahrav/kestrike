@@ -856,8 +856,28 @@ fn a_work_line_that_cannot_be_written_ends_the_run_with_exit_4() {
     assert!(!fx.score.exists());
 }
 
-/// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, the
-/// plant's worktree removed and unlisted, and no score.
+/// `ended` waits at most 20 s for `child` and returns its status; past that it kills the child and
+/// fails with `what`.
+fn ended(child: &mut std::process::Child, what: &str) -> std::process::ExitStatus {
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + BOUND;
+    loop {
+        if let Some(status) = child.try_wait().expect("the wait succeeds") {
+            return status;
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{what} within {BOUND:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, each
+/// plant's worktree removed and unlisted, and no score. The line is that of `p-stale`, whose patch
+/// does not apply; `p-miss`, whose patch applies, waits for its proof, and the run starts no proof
+/// rerun and no `campaign` call after the refused line.
 #[test]
 fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
     let mut fx = Fixture::new();
@@ -867,7 +887,7 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
         &format!("while [ ! -e '{}' ]; do sleep 0.02; done", gate.display()),
     );
     let env = fx.environment(&[(name, path.as_str())]);
-    let args = fx.args(&["p-stale"], &[], None);
+    let args = fx.args(&["p-miss", "p-stale"], &[], None);
     let repo = fx.repo.clone();
     let mut child = fx
         .command(&args, &env, &repo)
@@ -881,11 +901,15 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
     assert!(line.starts_with("work: "), "{line}");
     drop(err);
     std::fs::write(&gate, "").expect("the gate opens");
-    let status = child.wait().expect("the tool ends");
+    let status = ended(&mut child, "the tool ends after the refused line");
     assert_eq!(status.code(), Some(4));
-    assert!(!fx.work.join("plants/p-stale/tree").exists());
     let listed = fx.git(&["worktree", "list", "--porcelain"]);
-    assert!(!listed.contains("p-stale"), "{listed}");
+    for plant in ["p-miss", "p-stale"] {
+        assert!(!fx.work.join("plants").join(plant).join("tree").exists());
+        assert!(!listed.contains(plant), "{listed}");
+    }
+    assert!(fx.proof_log().is_empty(), "no proof reran after the line");
+    assert!(fx.calls(&[]).is_empty(), "no `campaign` call followed");
     assert!(!fx.score.exists());
 }
 
@@ -974,20 +998,6 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
         )
         .spawn()
         .expect("the tool starts");
-    let ended = |child: &mut std::process::Child, what: &str| {
-        let end = Instant::now() + BOUND;
-        loop {
-            if let Some(status) = child.try_wait().expect("the wait succeeds") {
-                return status;
-            }
-            if Instant::now() > end {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{what} within {BOUND:?}");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
     let waited =
         |child: &mut std::process::Child, path: &std::path::Path, ready: &dyn Fn() -> bool| {
             let end = Instant::now() + BOUND;
@@ -1154,24 +1164,11 @@ fn a_standard_output_past_the_file_size_limit_refuses_the_score_s_lines_and_exit
         .append(true)
         .open(&sink)
         .expect("opens");
-    let output = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "ulimit -f 1000; exec \"$@\"",
-            "sh",
-            super::fixture::BINARY,
-        ])
-        .arg(&fx.repo)
-        .arg("plant-runner")
-        .args(&args)
-        .current_dir(&fx.repo)
-        .env_clear()
-        .envs(env.iter().cloned())
-        .stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .expect("the tool starts");
+    let repo = fx.repo.clone();
+    let mut command = fx.command(&args, &env, &repo);
+    command.stdout(out).stderr(std::process::Stdio::piped());
+    super::fixture::file_size_limit(&mut command, 500 * 1024);
+    let output = command.output().expect("the tool starts");
     assert_eq!(
         output.status.code(),
         Some(120),

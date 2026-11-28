@@ -529,15 +529,26 @@ fn an_empty_command_creates_no_log() {
     assert!(logged(&started(&log, &argv, &env, &scratch.0), &Interrupt::new()).is_ok());
 }
 
+/// The three signals a run handles, as the case of the child's mask names them itself.
+const HANDLED: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
 /// A logged child starts with SIGINT, SIGTERM and SIGHUP unblocked even when the thread that starts it
-/// holds them blocked.
+/// holds them blocked; the thread blocks the three by their numbers.
 #[test]
 fn a_logged_child_starts_with_the_handled_signals_unblocked() {
     let scratch = Scratch::new("logged-mask");
     let (log, env) = (scratch.0.join("sweep"), host_env());
     let work = scratch.0.clone();
     let blocked = std::thread::spawn(move || {
-        let handled = crate::process::handled_set();
+        // SAFETY: `sigemptyset` initializes the zeroed set and `sigaddset` adds valid signal numbers.
+        let handled = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for signal in HANDLED {
+                libc::sigaddset(&mut set, signal);
+            }
+            set
+        };
         // SAFETY: `handled` is an initialized set and a null old set makes the call write nothing back.
         let status =
             unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &handled, std::ptr::null_mut()) };
@@ -551,7 +562,7 @@ fn a_logged_child_starts_with_the_handled_signals_unblocked() {
     assert_eq!(code, 0);
     let mask = u64::from_str_radix(out.trim().trim_start_matches("SigBlk:").trim(), 16)
         .expect("a hexadecimal mask");
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+    for signal in HANDLED {
         assert_eq!(
             mask & (1 << (signal - 1)),
             0,
