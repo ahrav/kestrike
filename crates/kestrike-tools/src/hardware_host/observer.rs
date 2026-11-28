@@ -1,6 +1,3 @@
-//! The observer log of an episode: one JSON object per line, appended under an exclusive `flock`, read
-//! under a shared one, each lock's wait cut off at a deadline on the monotonic clock.
-
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fmt;
@@ -236,7 +233,8 @@ impl Observer {
     /// would pass [`json::MAX_DEPTH`] in the event's line refuses the append before anything is made.
     /// The directory is made with its parents; the log is opened for reading and appending, made with
     /// mode 0644 when absent, refused when it cannot seek, and locked exclusively. The event's
-    /// `ordinal` is one past the count of nonblank lines between `\n`, each of which must decode;
+    /// `ordinal` is one past the count of nonblank lines after `\r\n` and a lone `\r` are normalized to
+    /// `\n`;
     /// `monotonic_ns`, `wall_diagnostic` and `host` are read under the lock. The event holds `episode`,
     /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then each member of `fields`,
     /// which takes the place of a member of the same key, `ordinal` included. The line is the event as
