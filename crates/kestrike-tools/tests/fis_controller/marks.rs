@@ -106,7 +106,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
             .insert("effect_window", Value::Object(members))
             .expect("effect_window is the caller's");
     }
-    let clock = Clock::at(100.0);
+    let clock = Clock::at(100.0).patient();
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let experiment = text("EXP1");
@@ -159,7 +159,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
             .then(|| fs::read_to_string(&mark).expect("the mark reads")),
         events,
     };
-    (marked, clock.readings())
+    (marked, uncontended(&clock))
 }
 
 fn read_events(log: &Path) -> Vec<String> {
@@ -388,7 +388,7 @@ const LOG: &[&str] = &[
 ];
 
 /// The ordinal of each query's event as Python's `repr` writes it, `None` for no event and `error`
-/// for a refusal, with the count of the clock's readings.
+/// for a refusal, with the count of the clock's readings of an uncontended run.
 fn found(
     scratch: &Scratch,
     name: &str,
@@ -423,7 +423,7 @@ fn found_json(
         OsStr::new("e1"),
         text("p"),
     );
-    let mut clock = Clock::at(100.0);
+    let mut clock = Clock::at(100.0).patient();
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut got = Vec::new();
@@ -445,7 +445,7 @@ fn found_json(
             Err(other) => panic!("{other:?} is no refusal of an event"),
         });
     }
-    (got, clock.readings())
+    (got, uncontended(&clock))
 }
 
 /// Each query finds its event: the first of its name past the ordinal, of the lane's
@@ -554,7 +554,11 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
         let store = crate::fis_support::delivered();
         let mut record = Record::new(store);
         record.arm();
-        let mut clock = Clock::at(100.0);
+        let mut clock = if arm == "signal" {
+            Clock::at(100.0)
+        } else {
+            Clock::at(100.0).patient()
+        };
         let held = (arm == "signal").then(|| {
             store.deliver(kestrike_tools::host_stop::Signal::Terminate);
             fs::create_dir_all(log.join("deeper")).expect("the directory is made");
@@ -617,7 +621,7 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
     let marked = marks.start(
         &Disk,
         &observer,
-        &mut Clock::at(100.0),
+        &mut Clock::at(100.0).patient(),
         &mut record,
         &mut section,
         &text("EXP1"),
@@ -729,6 +733,7 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
 
     let directory = scratch.path().join("malformed");
     fs::create_dir_all(directory.join("obs")).expect("the directory is made");
+    let mut clock = Clock::at(100.0).patient();
     fs::write(
         directory.join("obs/e1.jsonl"),
         "{\"name\": \"t\", \"ordinal\": 1}\nnot json\n",
@@ -773,4 +778,10 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
         scratch.norm(&refused.to_string()),
         "[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'"
     );
+}
+
+/// The clock's readings less one for each sleep: a lock attempt that a child another case forked
+/// refuses for a moment adds one reading and one sleep, so this is the count an uncontended run reads.
+fn uncontended(clock: &Clock) -> usize {
+    clock.readings() - clock.sleeps().len()
 }
