@@ -404,3 +404,23 @@ fn a_link_too_deep_to_inspect_is_refused_and_the_same_chain_within_the_limit_pas
         }
     }
 }
+
+/// `pure_bytes` gives `pure`'s text for ASCII paths: a root of exactly two slashes stays, three or
+/// more fold to one, empty and `.` components drop, `..` stays, and an empty path is `.`.
+#[test]
+fn pure_bytes_holds_the_rules_of_pure() {
+    use crate::paths::{pure, pure_bytes};
+    for (path, expected) in [
+        ("//a", "//a"),
+        ("///a", "/a"),
+        ("a/./b//", "a/b"),
+        ("../a/..", "../a/.."),
+        ("", "."),
+        (".", "."),
+        ("/", "/"),
+    ] {
+        assert_eq!(pure_bytes(path.as_bytes()), expected.as_bytes(), "{path:?}");
+        assert_eq!(pure(path), expected, "{path:?}");
+    }
+    assert_eq!(pure_bytes(b"x/\xff/./y"), b"x/\xff/y");
+}
