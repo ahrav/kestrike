@@ -9,8 +9,8 @@ use kestrike_tools::text::Text;
 
 use super::signals::{stopped, stub_top};
 use super::support::{
-    Call, Fixture, Running, assert_alive, at, executable, kill, pid_in, private_dir, real_git,
-    state_of, text, wait_for, write,
+    Call, Fixture, Running, SPAWN, assert_alive, at, executable, kill, pid_in, private_dir,
+    real_git, state_of, text, wait_for, write,
 };
 
 fn quoted(path: &Path) -> String {
@@ -272,6 +272,32 @@ fn a_runner_that_exits_while_a_descendant_holds_its_pipe() {
             fx.assert_checkout_unchanged();
         }
     }
+}
+
+/// A signal recorded once a started runner has exited, while a descendant of it still holds a pipe,
+/// ends the run at once with 128 plus the signal: the stop finds the runner exited, so it neither
+/// signals it nor waits for the held pipe, and the descendant keeps running.
+#[test]
+fn a_signal_after_the_runner_exits_skips_the_held_pipe() {
+    let fx = Fixture::new();
+    fx.plan(r#"{"base": {"stub": "holder"}, "head": {"stub": "real"}}"#);
+    let env = fx.with_env(&[(SPAWN, std::ffi::OsStr::new("reaped"))]);
+    let running = Running::start(fx.start(&Call {
+        top: Some(stub_top(&fx)),
+        env: Some(env),
+        ..Call::default()
+    }));
+    let holder_file = fx.state.join("holder.pid");
+    wait_for(&holder_file);
+    let holder = Holder(pid_in(&holder_file));
+    let start = Instant::now();
+    let done = running.finish();
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "the stop returns while the pipe is held"
+    );
+    stopped(&fx, &done, libc::SIGTERM);
+    assert_alive(holder.0);
 }
 
 struct Holder(i32);
