@@ -1,0 +1,160 @@
+use kestrike_tools::fis_controller::{
+    Binding, Failure, Opening, Section, Template, check_operator, least_latency,
+};
+use kestrike_tools::json::{Object, Text, Value};
+use kestrike_tools::python::equal;
+
+use crate::fis_support::rows::{ABSENT, RAISES, changed, rows};
+use crate::fis_support::{VOLUME, member, operator, profiles, value};
+
+fn name(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("the row's text is UTF-8"),
+        other => panic!("a string, not {other:?}"),
+    }
+}
+
+fn section() -> Section {
+    Section::new(Opening {
+        profile: Text::from("fis-read-latency"),
+        episode: Text::from("unit"),
+        action: Value::Null,
+        attachment: Value::Null,
+        targets: Value::Null,
+        test_timeout_io_us: Value::Null,
+        production_timeout_io_us: Value::Null,
+        kernel_nvme_io_timeout: None,
+    })
+}
+
+fn built(function: &str, row: &Object) -> Value {
+    let contract = changed(&operator("2"), row, "operator");
+    let operator = check_operator(&contract).expect("the row's contract is admitted");
+    let file = changed(&profiles(), row, "profiles");
+    let profile_name = Text::from(row.get("profile").map_or("fis-read-latency", name));
+    let profile = member(
+        &file,
+        &["profiles", name(&Value::String(profile_name.clone()))],
+    );
+    let episode = Text::from(row.get("episode").map_or("unit", name));
+    let default = least_latency(&profiles()).expect("the checked-in file holds the default");
+    let least = row.get("least").unwrap_or(&default);
+    let template = Template::new(&operator, profile, &profile_name, &episode);
+    match function {
+        "template" => {
+            let request = Text::from(name(row.get("request").expect("the row's request")));
+            match template.document(&request, least) {
+                Ok(document) => document,
+                Err(Failure::Unreadable(_)) => Value::String(RAISES.into()),
+                Err(other) => panic!("the template ends with {other}"),
+            }
+        }
+        "bound" => Value::Bool(template.bound(least, row.get("experiment").expect("a sample"))),
+        "unbound" => {
+            let Some(Value::Array(experiments)) = row.get("experiments") else {
+                panic!("the row holds its samples");
+            };
+            let (mut binding, mut section) = (Binding::new(), section());
+            let answers = experiments
+                .iter()
+                .map(|sample| Value::Bool(binding.unbound(&mut section, &template, least, sample)))
+                .collect();
+            let mut got = Object::new();
+            got.insert("answers", Value::Array(answers));
+            let recorded = section.get("unbound_targets").cloned();
+            got.insert("targets", recorded.unwrap_or(Value::String(ABSENT.into())));
+            got.insert("checked", Value::Bool(binding.checked()));
+            Value::Object(got)
+        }
+        other => panic!("no function {other}"),
+    }
+}
+
+fn hold(function: &str, case: &str) -> Vec<(usize, Value)> {
+    rows(function, Some(case))
+        .into_iter()
+        .map(|(at, row)| {
+            let (got, want) = (
+                built(function, &row),
+                row.get("want").expect("the row's value"),
+            );
+            assert!(equal(&got, want), "row {at}: {got:?} is not {want:?}");
+            (at, got)
+        })
+        .collect()
+}
+
+#[test]
+fn the_disabled_direction_takes_the_target_type_s_least_latency() {
+    for (at, document) in hold("template", "least") {
+        let parameters = member(&document, &["actions", "fault", "parameters"]);
+        let read = |key| name(member(parameters, &[key])).to_owned();
+        assert_eq!(
+            (
+                read("readIOLatencyMilliseconds"),
+                read("writeIOPercentage"),
+                read("writeIOLatencyMilliseconds")
+            ),
+            ("1".to_owned(), "0.1".to_owned(), "1".to_owned()),
+            "row {at}"
+        );
+    }
+}
+
+#[test]
+fn the_target_arns_take_the_partition_of_the_operator_s_role() {
+    for (at, document) in hold("template", "partition") {
+        assert_eq!(
+            *member(&document, &["targets", "Volumes", "resourceArns"]),
+            value(&format!(
+                r#"["arn:aws-us-gov:ec2:us-gov-west-1:111122223333:volume/{VOLUME}"]"#
+            )),
+            "row {at}"
+        );
+    }
+}
+
+#[test]
+fn the_template_holds_the_contract_the_profile_the_episode_and_the_request() {
+    let held = hold("template", "template");
+    let refused = held
+        .iter()
+        .filter(|(_, got)| *got == Value::String(RAISES.into()))
+        .count();
+    assert_eq!(refused, 4, "a profile without a member the template reads");
+    assert!(held.len() > refused);
+}
+
+#[test]
+fn an_experiment_is_bound_by_its_action_its_targets_its_role_and_its_stop_conditions() {
+    let held = hold("bound", "binding");
+    let bound = held
+        .iter()
+        .filter(|(_, got)| *got == Value::Bool(true))
+        .count();
+    assert!(bound >= 4, "each template binds its own experiment");
+    assert!(
+        held.len() > 4 * bound,
+        "most rows change one member and are unbound"
+    );
+}
+
+#[test]
+fn the_binding_is_made_once_and_every_later_call_answers_from_the_record() {
+    assert!(hold("unbound", "binding").len() > 10);
+}
+
+#[test]
+fn unbound_targets_that_are_arrays_are_recorded_as_an_empty_list() {
+    let contract = operator("2");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let file = profiles();
+    let (profile_name, episode) = (Text::from("fis-read-latency"), Text::from("unit"));
+    let profile = member(&file, &["profiles", "fis-read-latency"]);
+    let template = Template::new(&operator, profile, &profile_name, &episode);
+    let least = least_latency(&file).expect("the file holds the default");
+    let sample = value(r#"{"targets": {"Volumes": {"resourceArns": [["b"], ["a"]]}}}"#);
+    let (mut binding, mut section) = (Binding::new(), section());
+    assert!(binding.unbound(&mut section, &template, &least, &sample));
+    assert_eq!(section.get("unbound_targets"), Some(&value("[]")));
+}

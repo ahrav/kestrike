@@ -154,11 +154,27 @@ fn run(
     }
     let command = find(call.env).map(|program| command(program, call));
     record.read().map_err(Ended::Interrupted)?;
-    let Some(mut command) = command else {
+    let Some(command) = command else {
         return Err(no_answer(&"no directory of PATH holds an executable aws"));
     };
+    output(record, command, call.argv, call.cut)
+}
+
+pub fn output(
+    record: &mut Record<'_>,
+    mut command: Command,
+    argv: &[&str],
+    cut: Duration,
+) -> Result<String, Ended> {
+    let no_answer = |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(argv, reason));
+    if ignored(libc::SIGCHLD).map_err(|error| no_answer(&error))? {
+        return Err(no_answer(
+            &"SIGCHLD is ignored, so the child's exit cannot be read",
+        ));
+    }
     let mut child = command.spawn().map_err(|error| no_answer(&error))?;
     let started = Instant::now();
+    drop(command);
     let abandoned = Arc::new(AtomicBool::new(false));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         let stopped = stop(&mut child, &abandoned);
@@ -185,13 +201,13 @@ fn run(
         &abandoned,
         &finished,
         started,
-        call.cut,
+        cut,
         Instant::now,
     )
     .map_err(|end| match end {
         Waited::Raised(raised) => Ended::Interrupted(raised),
         Waited::Cut(stopped) => no_answer(&unstopped(
-            format_args!("timed out after {:?}", call.cut),
+            format_args!("timed out after {cut:?}"),
             stopped,
         )),
         Waited::Failed(error) => no_answer(&error),
@@ -200,7 +216,7 @@ fn run(
     let stderr = joined(err).map_err(|error| no_answer(&error))?;
     let code = returncode(status);
     if code != 0 {
-        return Err(Ended::Failed(CallFailed::exited(call.argv, code, &stderr)));
+        return Err(Ended::Failed(CallFailed::exited(argv, code, &stderr)));
     }
     Ok(stdout)
 }

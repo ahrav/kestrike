@@ -1,0 +1,178 @@
+use std::ffi::OsString;
+use std::time::Duration;
+
+use kestrike_tools::fis_controller::{
+    Deadlines, TERMINAL, acknowledged, experiment, faulting, listed, observed, paged, partial,
+    readable, terminal,
+};
+use kestrike_tools::host_stop::{Delivered, Record};
+use kestrike_tools::json::{Object, Text, Value};
+use kestrike_tools::python::equal;
+
+use crate::fis_support::calls::Reply;
+use crate::fis_support::clock::Clock;
+use crate::fis_support::plane::Plane;
+use crate::fis_support::rows::{RAISES, rows};
+use crate::fis_support::value;
+
+fn args(row: &Object) -> &[Value] {
+    match row.get("args") {
+        Some(Value::Array(args)) => args,
+        _ => &[],
+    }
+}
+
+fn name(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("the row's text is UTF-8"),
+        other => panic!("a string, not {other:?}"),
+    }
+}
+
+fn flag(read: Option<bool>) -> Value {
+    read.map_or(Value::String(RAISES.into()), Value::Bool)
+}
+
+fn read(function: &str, row: &Object) -> Value {
+    let args = args(row);
+    let or_null = |found: Option<Value>| found.unwrap_or(Value::Null);
+    match function {
+        "paged" => Value::Bool(paged(&args[0])),
+        "acknowledged" => or_null(
+            acknowledged(&args[0], name(&args[1]))
+                .cloned()
+                .map(Value::String),
+        ),
+        "readable" => Value::Bool(readable(&args[0])),
+        "observed" => or_null(observed(&args[0]).cloned()),
+        "listed" => {
+            let objects: Vec<&str> = args[2..].iter().map(name).collect();
+            or_null(
+                listed(&args[0], name(&args[1]), &objects)
+                    .map(|entries| Value::Array(entries.to_vec())),
+            )
+        }
+        "faulting" => flag(faulting(&args[0])),
+        "partial" => flag(partial(&args[0])),
+        "terminal" => Value::Array(
+            TERMINAL
+                .iter()
+                .map(|state| Value::String((*state).into()))
+                .collect(),
+        ),
+        other => panic!("no reader {other}"),
+    }
+}
+
+fn hold(function: &str, case: Option<&str>) -> usize {
+    let found = rows(function, case);
+    for (at, row) in &found {
+        let (got, want) = (
+            read(function, row),
+            row.get("want").expect("the row's value"),
+        );
+        assert!(equal(&got, want), "row {at}: {got:?} is not {want:?}");
+    }
+    found.len()
+}
+
+#[test]
+fn a_listing_with_a_non_null_continuation_token_is_one_page_of_several() {
+    assert_eq!(hold("paged", Some("paged")), 13);
+    assert!(!paged(&value(
+        r#"{"experimentTemplates": [], "nextToken": null}"#
+    )));
+    assert!(paged(&value(
+        r#"{"experimentTemplates": [], "NextToken": ""}"#
+    )));
+}
+
+#[test]
+fn an_experiment_sample_is_read_only_in_the_documented_shape() {
+    assert_eq!(hold("observed", Some("sample")), 16);
+    let running = value(r#"{"experiment": {"id": "EXP1", "state": {"status": "running"}}}"#);
+    assert!(observed(&running).is_some());
+    let null_actions = r#"{"experiment": {"state": {"status": "running"}, "actions": null}}"#;
+    assert_eq!(observed(&value(null_actions)), None);
+}
+
+#[test]
+fn each_reader_gives_its_row_s_value() {
+    for function in [
+        "paged",
+        "acknowledged",
+        "observed",
+        "listed",
+        "faulting",
+        "partial",
+        "terminal",
+    ] {
+        assert!(hold(function, Some("readers")) > 0);
+    }
+    for state in TERMINAL {
+        assert!(terminal(&Text::from(state)));
+    }
+    for state in ["running", "stopping", "", "Completed"] {
+        assert!(!terminal(&Text::from(state)));
+    }
+}
+
+fn words() -> Vec<OsString> {
+    [
+        "fis",
+        "get-experiment",
+        "--id",
+        "EXP1",
+        "--region",
+        "r-1",
+        "--output",
+        "json",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect()
+}
+
+#[test]
+fn an_experiment_is_asked_for_three_times_with_a_poll_after_each_unread_reply() {
+    let running = value(r#"{"experiment": {"id": "EXP1", "state": {"status": "running"}}}"#);
+    let unread = value(r#"{"experiment": {"state": "running"}}"#);
+    let get = ["fis", "get-experiment", "--id", "EXP1"];
+    for (replies, found, calls, sleeps) in [
+        (vec![Some(running.clone())], true, 1, 0),
+        (vec![None, Some(running.clone())], true, 2, 1),
+        (
+            vec![Some(unread.clone()), None, Some(running.clone())],
+            true,
+            3,
+            2,
+        ),
+        (
+            vec![None, Some(unread.clone()), None, Some(running.clone())],
+            false,
+            3,
+            3,
+        ),
+    ] {
+        let clock = Clock::at(100.0);
+        let scripted = replies
+            .iter()
+            .map(|reply| Reply::to(&get, reply.clone(), Duration::ZERO))
+            .collect();
+        let mut plane = Plane::new(clock.clone(), scripted);
+        let deadlines = Deadlines::new(0.5, 10.0).expect("the seconds are admitted");
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let got = experiment(&mut plane, &deadlines, &mut record, &words(), Some(160.0))
+            .expect("the calls end");
+        let want = found.then(|| observed(&running).expect("the sample reads").clone());
+        assert_eq!(got, want, "{replies:?}");
+        assert_eq!(plane.calls.log.len(), calls, "{replies:?}");
+        assert_eq!(
+            clock.sleeps(),
+            vec![Duration::from_millis(500); sleeps],
+            "{replies:?}"
+        );
+        assert_eq!(plane.calls.left(), replies.len() - calls, "{replies:?}");
+    }
+}

@@ -13,8 +13,11 @@ pub(crate) mod case;
 pub(crate) mod clock;
 pub(crate) mod plane;
 pub(crate) mod rejections;
+pub(crate) mod rows;
+pub(crate) mod stand_in;
 pub(crate) mod starts;
 pub(crate) mod steps;
+pub(crate) mod takeover;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
