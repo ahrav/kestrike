@@ -9,8 +9,9 @@ use super::error::Rejected;
 use super::operator::Operator;
 use super::seconds::Seconds;
 use crate::hardware_lane::episode_name;
+use crate::host_stop_controller::list_repr;
 use crate::json::{Object, Value};
-use crate::python::{repr, texts_repr};
+use crate::python::repr;
 use crate::text::{Text, text};
 
 /// The action whose profiles hold direction flags and a latency.
@@ -47,7 +48,7 @@ impl<'a> Manifest<'a> {
     }
 }
 
-/// `check_manifest` admits a profiles file whose every profile the controller can run as declared. It
+/// `check_manifest` admits a profiles file only if every profile passes validation. It
 /// visits the profiles in document order and, in each, checks in this order: the profile's name, one
 /// plain file name component, since the campaign appends it to the episode name the marks, the receipt
 /// and the observer log are named after; its `attachment`, one of [`ATTACHMENT_MODES`]; its `action`, in
@@ -57,6 +58,7 @@ impl<'a> Manifest<'a> {
 ///
 /// # Errors
 ///
+/// `check_manifest` requires `manifest` to be a JSON object.
 /// The first failed check. Before it, in the order the checks read them: a file that holds no object
 /// under `profiles`, a profile that is no object, a file without `eligible_types`, an `eligible_types`
 /// that is no object, array or string, an action that is no string where `eligible_types` is a string,
@@ -100,41 +102,47 @@ pub fn check_manifest(manifest: &Value) -> Result<Manifest<'_>, Rejected> {
             ));
         }
         match action {
-            Some(Value::String(action)) if *action == LATENCY_ACTION => {}
-            Some(_) => continue,
-            None => return Err(of_profile(name, " holds no action")),
-        }
-        let mut enabled = false;
-        for key in ["read", "write"] {
-            match fields.get(key) {
-                Some(Value::Bool(flag)) => enabled |= *flag,
-                other => {
-                    return Err(of_profile(
-                        name,
-                        text!(" has ", key, " ", shown(other), ", not a JSON boolean"),
-                    ));
-                }
+            Some(Value::String(action)) if *action == LATENCY_ACTION => {
+                check_latency(name, fields)?
             }
-        }
-        if !enabled {
-            return Err(of_profile(
-                name,
-                " enables no direction; the template takes 100 percent of the direction under test",
-            ));
-        }
-        let latency = fields.get("latency_ms");
-        if !matches!(latency, Some(Value::Integer(_))) {
-            return Err(of_profile(
-                name,
-                text!(
-                    " has latency_ms ",
-                    shown(latency),
-                    ", not a whole number of milliseconds"
-                ),
-            ));
+            Some(_) => {}
+            None => return Err(of_profile(name, " holds no action")),
         }
     }
     Ok(Manifest { profiles })
+}
+
+fn check_latency(name: &Text, fields: &Object) -> Result<(), Rejected> {
+    let mut enabled = false;
+    for key in ["read", "write"] {
+        match fields.get(key) {
+            Some(Value::Bool(flag)) => enabled |= *flag,
+            other => {
+                return Err(of_profile(
+                    name,
+                    text!(" has ", key, " ", shown(other), ", not a JSON boolean"),
+                ));
+            }
+        }
+    }
+    if !enabled {
+        return Err(of_profile(
+            name,
+            " enables no direction; the template takes 100 percent of the direction under test",
+        ));
+    }
+    let latency = fields.get("latency_ms");
+    if !matches!(latency, Some(Value::Integer(_))) {
+        return Err(of_profile(
+            name,
+            text!(
+                " has latency_ms ",
+                shown(latency),
+                ", not a whole number of milliseconds"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// `check_attachments` admits a choice of profiles one volume can serve: profiles of one attachment mode,
@@ -159,7 +167,7 @@ pub fn check_attachments(
     if modes.len() > 1 {
         return Err(Rejected::new(text!(
             "the chosen profiles name the attachment modes ",
-            texts_repr(modes),
+            list_repr(modes),
             "; one volume serves one mode"
         )));
     }
@@ -175,7 +183,7 @@ pub fn check_attachments(
         if instances.len() != 1 {
             return Err(Rejected::new(text!(
                 "attachments declares ",
-                texts_repr(instances),
+                list_repr(instances),
                 " for ",
                 volume,
                 "; a multi-attach-one profile takes exactly one instance"
@@ -312,12 +320,12 @@ fn same_item(left: &Value, right: &Value) -> bool {
 }
 
 fn substring(text: &Text, part: &Text) -> bool {
-    let hay: Vec<u32> = text.code_points().collect();
-    let needle: Vec<u32> = part.code_points().collect();
+    let needle = part.as_bytes();
     needle.is_empty()
-        || hay
+        || text
+            .as_bytes()
             .windows(needle.len())
-            .any(|window| window == needle.as_slice())
+            .any(|window| window == needle)
 }
 
 fn is_mode(attachment: Option<&Value>) -> bool {
@@ -332,7 +340,7 @@ fn unknown_mode(name: &Text, attachment: Option<&Value>) -> Rejected {
             " declares attachment mode ",
             shown(attachment),
             "; the controller implements ",
-            texts_repr(&modes)
+            list_repr(&modes)
         ),
     )
 }

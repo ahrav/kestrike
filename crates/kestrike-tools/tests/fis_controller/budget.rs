@@ -1,7 +1,7 @@
 //! The campaign budget of the checked-in profiles under the controller's default.
 
 use kestrike_tools::fis_controller::{
-    ATTACHMENT_MODES, DEFAULT_BUDGET_SECONDS, check_operator, episode_bound,
+    ATTACHMENT_MODES, DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, check_operator, episode_bound,
 };
 use kestrike_tools::json::Value;
 
@@ -36,4 +36,10 @@ fn the_default_budget_holds_the_checked_in_profiles_under_a_minute_of_effect_tim
             "{mode}: {needed}"
         );
     }
+}
+
+#[test]
+fn the_default_budget_and_kill_grace_are_13000_and_900_seconds() {
+    assert_eq!(DEFAULT_BUDGET_SECONDS, 13000);
+    assert_eq!(KILL_GRACE_SECONDS, 900);
 }

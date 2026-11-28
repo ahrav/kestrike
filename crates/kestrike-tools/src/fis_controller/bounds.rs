@@ -18,7 +18,7 @@ use super::error::{Error, Rejected};
 use super::lane_role::close_seconds;
 use super::operator::Operator;
 use super::profiles::{Manifest, member};
-use super::seconds::{Seconds, plus, whole_float, whole_sum};
+use super::seconds::{Seconds, whole_float, whole_sum};
 use crate::hardware_lane::OBSERVER_SECONDS;
 use crate::json::Value;
 use crate::python::{format_g, repr, str_of};
@@ -48,7 +48,7 @@ pub fn run_bound(profile: &Value, operator: &Operator, aws_seconds: f64) -> Resu
             terms.extend(windows);
             whole_float(&whole_sum(&terms)?)?
         }
-        _ => plus(&ready, &duration)?.float()? + whole_float(&whole_sum(&windows)?)?,
+        _ => ready.float()? + duration.float()? + whole_float(&whole_sum(&windows)?)?,
     };
     Ok(run + f64::from(RUN_CALLS) * aws_seconds)
 }
@@ -114,7 +114,8 @@ pub fn cleanup_bound(
 }
 
 /// `check_profiles` admits chosen profiles whose cases' declared seconds hold the controller's phases under
-/// this contract: for each name of `names` in order, [`phase_bound`] is at most `case_seconds`.
+/// this contract: for each name of `names` in order, it rejects a [`phase_bound`] above `case_seconds`.
+/// For each profile, the comparison is false if either the phase bound or `case_seconds` is `nan`.
 ///
 /// # Errors
 ///
@@ -148,7 +149,8 @@ pub fn check_profiles(
 
 /// `check_grace` admits chosen profiles whose cleanup after a signal, with the close-out that writes the
 /// quarantine marker and the receipt after it, the caller's kill grace `grace` holds: for each name of
-/// `names` in order, [`cleanup_bound`] plus [`CLOSE_OUT_SECONDS`] is at most `grace`.
+/// `names` in order, it rejects a [`cleanup_bound`] plus [`CLOSE_OUT_SECONDS`] above `grace`.
+/// For each profile, the comparison is false if either the cleanup or `grace` is `nan`.
 ///
 /// # Errors
 ///

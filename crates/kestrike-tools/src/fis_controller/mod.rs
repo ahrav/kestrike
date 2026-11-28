@@ -17,8 +17,7 @@
 //! starts no timer. [`Error::Overflow`] stands for a whole number of seconds that converts to a float
 //! past the largest, and [`Error::OutOfRange`] for a lane whose whole number names no item of a
 //! list.
-//! The module makes no call, starts no process, reads no clock and writes nothing; its one effect is
-//! the read in [`close_seconds`] of the hardware manifest its caller names.
+//! [`close_seconds`] reads the hardware manifest at `hardware_manifest` as UTF-8.
 
 mod arguments;
 mod bounds;

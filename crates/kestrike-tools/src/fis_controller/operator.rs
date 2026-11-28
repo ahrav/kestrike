@@ -3,8 +3,9 @@
 
 use super::constants::OPERATOR_KEYS;
 use super::error::Rejected;
+use crate::host_stop_controller::list_repr;
 use crate::json::{Integer, Object, Value};
-use crate::python::{repr, texts_repr, type_name};
+use crate::python::{repr, type_name};
 use crate::text::{Text, text};
 
 /// An operator contract that [`check_operator`] admits: its strings, its lists of strings, its map from
@@ -53,7 +54,7 @@ impl Operator {
 
 /// `strings` holds for an array whose every item is a string, an empty one included.
 pub fn strings(value: &Value) -> bool {
-    string_items(value).is_some()
+    matches!(value, Value::Array(items) if items.iter().all(|item| matches!(item, Value::String(_))))
 }
 
 /// The strings of an array whose every item is a string, and none for any other value.
@@ -98,7 +99,7 @@ pub fn check_operator(operator: &Value) -> Result<Operator, Rejected> {
         keys.sort();
         return Err(Rejected::new(text!(
             "operator contract keys ",
-            texts_repr(keys)
+            list_repr(keys)
         )));
     }
     let account = string_field(contract, "account")?;
@@ -176,14 +177,10 @@ fn string_list(contract: &Object, name: &str) -> Result<Vec<Text>, Rejected> {
 /// Whether `role_arn` is six fields split at `:` of which the first is `arn`, the second is not empty,
 /// the third is `iam`, the fourth is empty and the sixth starts with `role/`.
 fn is_role_arn(role_arn: &Text) -> bool {
-    let codes: Vec<u32> = role_arn.code_points().collect();
-    let fields: Vec<&[u32]> = codes.split(|&code| code == u32::from(':')).collect();
-    let spells = |field: &[u32], word: &str| field.iter().copied().eq(word.chars().map(u32::from));
-    fields.len() == 6
-        && spells(fields[0], "arn")
-        && spells(fields[2], "iam")
-        && fields[3].is_empty()
-        && !fields[1].is_empty()
-        && fields[5].len() >= "role/".len()
-        && spells(&fields[5][.."role/".len()], "role/")
+    let fields: Vec<&[u8]> = role_arn.as_bytes().split(|&byte| byte == b':').collect();
+    matches!(
+        fields.as_slice(),
+        [b"arn", partition, b"iam", region, _, resource]
+            if !partition.is_empty() && region.is_empty() && resource.starts_with(b"role/")
+    )
 }
