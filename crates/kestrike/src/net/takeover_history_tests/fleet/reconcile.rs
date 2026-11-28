@@ -36,7 +36,7 @@ use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
     AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
 };
-use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::failover::zone_loop::status::{Blocker, ShardState, ZoneStatus};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
 use crate::storage::store::sim::{Arm, Armed, AsReconciler, Faulted, MemLog, Sent, Shared};
 use crate::storage::store::{
@@ -298,7 +298,7 @@ pub(crate) struct SettlePhase {
 /// `after_settle` (store writes, mutating calls) since the fixpoint count started; `breach` (store writes, mutating
 /// calls) of the first fixpoint count that held any when an unsettled sample ended it; `slot_moved` (shard, planned
 /// host, moved host); `effects` (store writes, mutating calls) of every loop over the run; `crash_aim` (shard, need)
-/// of the repair a crash-table cell aims at; `cap_below` (cap, shards) as the loop's status reports it.
+/// of the repair a crash-table cell aims at.
 /// `calls` counts reconciler turns, one tick each; `covered` and `booted` hold the zones whose census covered every
 /// live named standby and whose loop left its warm-up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -365,14 +365,16 @@ pub(crate) struct ReconLog {
     pub(crate) paused_ticks: u32,
     /// Whether a warmed survey of the standby-silence scenario read H5 live on a report it held.
     pub(crate) silent_live: bool,
-    pub(crate) zone_held: u32,
+    /// Each reconciler's consecutive ticks, ending at its latest, whose status reported the zone host hold, by actor.
+    pub(crate) zone_held: BTreeMap<usize, u32>,
     /// The rounds since the hosts started, the clock of [`Designation::round`], of the ticks whose status reported the
     /// zone host hold, over the whole run.
     pub(crate) zone_held_rounds: Vec<u64>,
     pub(crate) slot_moved: Option<(u32, u64, u64)>,
     pub(crate) retired: Vec<u64>,
     pub(crate) effects: (u64, u64),
-    pub(crate) cap_below: Option<(usize, usize)>,
+    /// The cap warning, (cap, shards), of each reconciler whose latest tick status reported one, by actor.
+    pub(crate) cap_below: BTreeMap<usize, (usize, usize)>,
     /// The ticks whose status part lists the exception row of cell 5's shard, the standby-target scenario's s5,
     /// with its standby past the zone's standby target ([`Fleet::count_past_target`]).
     pub(crate) past_target: u32,
@@ -397,6 +399,39 @@ impl ReconLog {
     pub(crate) fn enter(&mut self, shard: u32, refused: Refused, blocker: Blocker) {
         let refusal = self.refuse(shard, refused);
         self.block(shard, blocker, Some(refusal));
+    }
+
+    /// Records the cap warning of reconciler `r`'s tick status as `r`'s latest.
+    pub(super) fn cap_below_by(&mut self, r: usize, status: &ZoneStatus) {
+        match status.cap_below {
+            Some(below) => self.cap_below.insert(r, (below.cap, below.shards)),
+            None => self.cap_below.remove(&r),
+        };
+    }
+
+    /// Records whether reconciler `r`'s tick status reports the zone host hold, at `round` since the hosts started.
+    pub(super) fn held_by(&mut self, r: usize, status: &ZoneStatus, round: u64) {
+        let held = status.holds.zone_host;
+        let ticks = self.zone_held.entry(r).or_default();
+        *ticks = if held { *ticks + 1 } else { 0 };
+        if held {
+            self.zone_held_rounds.push(round);
+        }
+    }
+
+    /// The cap warning, (cap, shards), of reconciler `r`'s latest tick status.
+    pub(crate) fn cap_below_of(&self, r: usize) -> Option<(usize, usize)> {
+        self.cap_below.get(&r).copied()
+    }
+
+    /// The consecutive ticks of reconciler `r`, ending at its latest, whose status reports the zone host hold.
+    pub(crate) fn held_ticks_of(&self, r: usize) -> u32 {
+        self.zone_held.get(&r).copied().unwrap_or(0)
+    }
+
+    /// The longest [`ReconLog::held_ticks_of`] of any reconciler.
+    pub(crate) fn held_ticks(&self) -> u32 {
+        self.zone_held.values().copied().max().unwrap_or(0)
     }
 
     /// Starts or ends the fixpoint count at a settle sample. The count starts at the first sample that finds every
@@ -1839,13 +1874,8 @@ impl Fleet<'_> {
         if dead && let Some(taken) = taken {
             self.crashed(r, taken);
         }
-        let held = status.holds.zone_host;
-        self.recon.zone_held = if held { self.recon.zone_held + 1 } else { 0 };
-        if held {
-            self.recon
-                .zone_held_rounds
-                .push(self.round - self.host_start);
-        }
+        let round = self.round - self.host_start;
+        self.recon.held_by(r, &status, round);
         self.retire_lost();
         let warm = !status.holds.warm_up;
         if self.covers(zone) {
@@ -1946,7 +1976,7 @@ impl Fleet<'_> {
                 .any(|&(of, phase, _)| of == shard && phase == Reclaim::End),
             _ => false,
         };
-        let due = self.recon.zone_held >= RETIRE_TICKS && acted && self.recon.retired.is_empty();
+        let due = self.recon.held_ticks() >= RETIRE_TICKS && acted && self.recon.retired.is_empty();
         if !due {
             return;
         }
@@ -2312,7 +2342,7 @@ impl Fleet<'_> {
                 self.cells[at].planned.push((host, live));
             }
         }
-        self.recon.cap_below = (status.cap_below).map(|below| (below.cap, below.shards));
+        self.recon.cap_below_by(r, status);
         let (ended, gone) = {
             let mut effects = self.reconcilers[r].effects.borrow_mut();
             (

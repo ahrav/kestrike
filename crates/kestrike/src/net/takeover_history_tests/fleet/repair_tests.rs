@@ -458,6 +458,117 @@ fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_reco
     a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_recover_warm_on(1);
 }
 
+/// Two reconcilers of one zone whose tick statuses differ: reconciler 0's reports the cap below the shards and the
+/// zone host hold on every tick, and reconciler 1's, on the tick after each of reconciler 0's, reports neither. The log
+/// keeps each reconciler's latest cap warning and hold count apart: reconciler 0 reads (5, 6) and one more held tick a
+/// round up to [`reconcile::RETIRE_TICKS`], reconciler 1 reads none and zero, and the longest hold of any reconciler
+/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`.
+#[test]
+fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() {
+    use crate::failover::zone_loop::config::CapBelowShards;
+    use crate::failover::zone_loop::observe::Completeness;
+    use crate::failover::zone_loop::status::{Holds, ZoneStatus};
+    let status = |below: bool, held: bool| ZoneStatus {
+        shards: Vec::new(),
+        census: Some(5),
+        cap: 5,
+        cap_below: below.then_some(CapBelowShards { cap: 5, shards: 6 }),
+        inflight: Some(0),
+        holds: Holds {
+            zone_host: held,
+            ..Holds::default()
+        },
+        verdicts: None,
+        complete: Completeness {
+            reports: true,
+            instances: true,
+            volumes: true,
+            store: true,
+        },
+        unnamed: Some(0),
+        gate: None,
+        tick: 1,
+        started_us: 0,
+    };
+    let (warned, quiet) = (status(true, true), status(false, false));
+    let mut log = reconcile::ReconLog::default();
+    for round in 0..u64::from(reconcile::RETIRE_TICKS) {
+        log.cap_below_by(0, &warned);
+        log.held_by(0, &warned, 2 * round);
+        log.cap_below_by(1, &quiet);
+        log.held_by(1, &quiet, 2 * round + 1);
+    }
+    let read = (
+        (log.cap_below_of(0), log.cap_below_of(1)),
+        (log.held_ticks_of(0), log.held_ticks_of(1)),
+        log.held_ticks(),
+    );
+    let held = reconcile::RETIRE_TICKS;
+    assert_eq!(
+        read,
+        ((Some((5, 6)), None), (held, 0), held),
+        "warnings, hold counts, longest hold"
+    );
+    let rounds: Vec<u64> = (0..u64::from(reconcile::RETIRE_TICKS))
+        .map(|round| 2 * round)
+        .collect();
+    assert_eq!(log.zone_held_rounds, rounds);
+}
+
+/// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
+/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run stops stalled at its
+/// settle, and the report is the fleet's as the stall left it.
+fn stalled_on_reconciler_1(mut config: Config) -> Report {
+    config.shape.reconcilers = 2;
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut stalled = None;
+    let report = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.reconcilers[0].status = reconcile::Status::Down { until: u64::MAX };
+        match fleet.run_hosts(live, slots) {
+            Err(Stopped::Stalled(stall)) => {
+                stalled = Some(stall.waited);
+                Ok(())
+            }
+            other => other,
+        }
+    });
+    assert_eq!(stalled, Some("the host scenario's settle"));
+    report.expect("the stalled fleet's report")
+}
+
+/// The fleet's turns write the log under the reconciler that ticked, and the operator's retirement reads the longest
+/// hold of any reconciler. In the full census with a second loop under the cap plus one ([`Plant::WideCap`]),
+/// reconciler 0's status reports the cap below the shards and reconciler 1's reports none: the log ends with
+/// reconciler 0's warning alone. On two reconcilers under the cap of five, the log ends with the warning of each. In
+/// the exhausted-attach case on two reconcilers, each counts the zone host hold; with reconciler 0 down and
+/// reconciler 1 ticking alone, the hold is counted under reconciler 1 alone, and the operator retires the three lost
+/// hosts on that count.
+#[test]
+fn the_fleet_logs_each_reconciler_s_status_under_its_own_index_and_retires_on_the_longest_hold() {
+    let wide = planted(Config::census_full(1), Plant::WideCap, 0);
+    let warned = (wide.recon.cap_below_of(0), wide.recon.cap_below_of(1));
+    assert_eq!(warned, (Some((5, 6)), None), "caps 5 and 6");
+    let mut both = Config::census_full(1);
+    both.shape.reconcilers = 2;
+    let both = run_shared(&both).expect("a run inside the limits");
+    let warned = (both.recon.cap_below_of(0), both.recon.cap_below_of(1));
+    assert_eq!(warned, (Some((5, 6)), Some((5, 6))), "cap 5 twice");
+
+    let counted =
+        |report: &Report| -> Vec<usize> { report.recon.zone_held.keys().copied().collect() };
+    let mut both = Config::attach_closed(1);
+    both.shape.reconcilers = 2;
+    let both = run_shared(&both).expect("a run inside the limits");
+    assert_eq!(counted(&both), [0, 1], "each reconciler counts the hold");
+    let alone = stalled_on_reconciler_1(Config::attach_closed(1));
+    assert_eq!(counted(&alone), [1], "reconciler 1 alone counts the hold");
+    assert!(alone.recon.zone_held_rounds.len() >= reconcile::RETIRE_TICKS as usize);
+    let retired: BTreeSet<u64> = alone.recon.retired.iter().copied().collect();
+    assert_eq!(retired, BTreeSet::from([H0, H1, H5]));
+}
+
 /// Controls of the census-full witnesses over altered root-1 reports: s5's fresh designation and takeover credited to
 /// s1 read the fresh-host witness unrun, and s5's `CensusFull` rows removed read the refusal witness unrun.
 #[test]
@@ -498,7 +609,7 @@ fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_reco
     assert_eq!(report.verdicts.census, Some(Verdict::Pass));
     assert_eq!(report.verdicts.settles, Verdict::Pass);
     let recon = &report.recon;
-    assert_eq!(recon.cap_below, Some((5, 6)));
+    assert_eq!(recon.cap_below_of(0), Some((5, 6)));
     assert!(report.evidence.censuses.iter().all(|&len| len <= 5));
     assert!(recon.refused_full >= 2);
     let s5: Vec<_> = recon.fulls.iter().filter(|full| full.0 == 6).collect();
