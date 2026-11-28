@@ -438,6 +438,8 @@ pub struct Signals<'w, W, N, T> {
 ///   reads, so a record that changes after the role read costs at most one view period.
 ///   The takeover requires the enrolled pair, so the witness read from `signals.nominations` waits until after the
 ///   enrollment period.
+///   For a named standby, a missing attach, an ended attach, or a live unenrolled attach that fails
+///   `records_admit_standby` makes the role read the period's last request, and `pending` keeps the latest witness.
 ///   An enrolled named standby reads `signals.nominations` each period and runs the takeover a witness starts.
 /// - `Role::Standby`, when `signals.nominations` returns a witness that [`Takeover::nominated`] accepts at
 ///   `signals.now()`: [`Takeover::run`] in the same period through `fencer`, over the peers `instance` resolves in
@@ -580,6 +582,7 @@ where
                 None
             }
             Ok((Role::Unnamed, ..)) => None,
+            Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, _)) => {
                 let witness = witness()?;
                 let peers = inputs::peers(&holder, &volume, instance)?;
