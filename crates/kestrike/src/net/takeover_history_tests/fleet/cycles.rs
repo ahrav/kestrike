@@ -1935,7 +1935,13 @@ fn controls(report: &Report) -> Result<(), String> {
         super::hosts::expected(&report)
     };
     let unreached = [
-        (whole(&|report| report.hosts.fired[0] = None), CYCLE_ROUNDS),
+        (
+            whole(&|report| {
+                report.hosts.fired[0] = None;
+                report.degraded.firings.retain(|firing| firing.episode != 0);
+            }),
+            CYCLE_ROUNDS,
+        ),
         (
             whole(&|report| {
                 report.cycles.kinds.pop();
@@ -2075,10 +2081,15 @@ fn controls(report: &Report) -> Result<(), String> {
     }
     // Reversing the first episodes of rounds one and two preserves each boundary's episode count.
     let mut swapped = report.clone();
-    swapped
-        .hosts
-        .fired
-        .swap(0, report.cycles.kinds[0].0.episodes());
+    let other = report.cycles.kinds[0].0.episodes();
+    swapped.hosts.fired.swap(0, other);
+    for firing in &mut swapped.degraded.firings {
+        firing.episode = match firing.episode {
+            0 => other,
+            episode if episode == other => 0,
+            episode => episode,
+        };
+    }
     let verdict = super::hosts::expected(&swapped);
     if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
         return Err(format!(

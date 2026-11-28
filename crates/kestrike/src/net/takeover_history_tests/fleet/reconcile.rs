@@ -1878,11 +1878,15 @@ impl Fleet<'_> {
         self.recon.held_by(r, &status, round);
         self.retire_lost();
         let warm = !status.holds.warm_up;
-        if self.covers(zone) {
+        let booted = if self.covers(zone) {
             self.recon.covered.insert(zone.0);
-            self.recon.booted.insert(zone.0);
-        } else if warm {
-            self.recon.booted.insert(zone.0);
+            self.recon.booted.insert(zone.0)
+        } else {
+            warm && self.recon.booted.insert(zone.0)
+        };
+        if booted {
+            let round = self.round - self.host_start;
+            self.degraded.booted.push((zone.0, round));
         }
     }
 

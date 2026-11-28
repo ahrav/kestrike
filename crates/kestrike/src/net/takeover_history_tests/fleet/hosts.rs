@@ -1267,6 +1267,10 @@ impl HostActor {
 pub(crate) struct HostLog {
     /// The nominations the agents' detectors published, read from each detector's publication count.
     pub(crate) nominations: u32,
+    /// Each agent turn whose detector published nominations, as the round since the hosts started, the episodes'
+    /// firings the fault script had logged by then (`Faults::firings`) and the count it published; the counts sum
+    /// to [`HostLog::nominations`].
+    pub(crate) published: Vec<(u64, usize, u32)>,
     /// The nomination witnesses the agents addressed to standby processes, re-sends of a kept nomination included.
     pub(crate) addressed: u32,
     /// Each witness of [`HostLog::addressed`] in send order: the round since the hosts started, the host whose agent
@@ -1424,6 +1428,11 @@ pub(crate) struct Attempt {
     pub(crate) refused: Option<String>,
     /// The reservation commands the volume's table logged during the period, in order (`owners::commands_since`).
     pub(crate) commands: Vec<&'static str>,
+    /// The round since the hosts started in which the fleet logged the attempt, as its period ended.
+    pub(crate) round: u64,
+    /// The episodes' firings the fault script had logged when the fleet logged the attempt (`Faults::firings`): a
+    /// firing at a lower index read the takeover counts before the attempt.
+    pub(crate) firings: usize,
 }
 
 pub(crate) const TAKEOVERS: &str = "witness takeovers missing";
@@ -3037,6 +3046,8 @@ impl<'c> Fleet<'c> {
             let nominated = u32::try_from(nominated).unwrap_or(u32::MAX);
             self.log.nominations = self.log.nominations.saturating_add(nominated);
             let round = self.round - self.host_start;
+            let firings = self.faults.firings.len();
+            self.log.published.push((round, firings, nominated));
             self.recon.first_nomination.get_or_insert(round);
         }
         let crate::host::agent::Outputs {
@@ -4497,11 +4508,14 @@ impl<'c> Fleet<'c> {
             let wrote = acked.writes() > 0;
             self.log.lapsed_acted += u32::from(took || commands > 0 || wrote);
         }
+        let (ended, firings) = (self.round - self.host_start, self.faults.firings.len());
         let attempt = |refused| Attempt {
             shard: shard.get(),
             host: of.host.get(),
             refused,
             commands: super::owners::commands_since(&table, from),
+            round: ended,
+            firings,
         };
         let closed = self.restart_close(at, start);
         let mut closed = match &stood {

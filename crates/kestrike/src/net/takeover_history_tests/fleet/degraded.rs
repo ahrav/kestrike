@@ -252,6 +252,10 @@ pub(crate) struct DegradedLog {
     /// Each episode's firing as the driver logged it when the trigger held (`Faults::firings`), the record a
     /// window's firing round is judged against.
     pub(crate) firings: Vec<super::faults::Firing>,
+    /// Each zone whose loop booted, its census covering every live named standby or its loop past its warm-up
+    /// (`ReconLog::booted`), as the zone and the round since the hosts started of the tick that first booted it: a
+    /// row a window's `When` trigger reads.
+    pub(crate) booted: Vec<(u16, u64)>,
     pub(crate) ticks: Vec<Tick>,
     pub(crate) delayed: u32,
     pub(crate) charged: u64,

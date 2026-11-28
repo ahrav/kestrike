@@ -57,7 +57,8 @@ fn unreached(report: &Report, witness: &'static str) -> bool {
 
 /// Exchanges the stories of shards `a` and `b` in `report`: their record versions with their store versions,
 /// activations, incarnations with
-/// their requests, and recoveries, each kept on its own shard's key, volume and placement.
+/// their requests, logged takeovers with the witnesses addressed for them, and recoveries, each kept on its own
+/// shard's key, volume and placement.
 fn exchanged(report: &mut Report, a: u32, b: u32) {
     use crate::storage::store::Key;
     let row = |report: &Report, shard: u32| {
@@ -108,6 +109,16 @@ fn exchanged(report: &mut Report, a: u32, b: u32) {
                 key => key,
             };
         }
+    }
+    let renamed = |shard: u32| {
+        let shard = crate::net::ownership::Shard::new(shard).expect("a shard");
+        other(shard).get()
+    };
+    for attempt in &mut report.hosts.takeovers {
+        attempt.shard = renamed(attempt.shard);
+    }
+    for (_, _, shard, _) in &mut report.hosts.addressed_witnesses {
+        *shard = renamed(*shard);
     }
     let recoveries = std::mem::take(&mut report.shards[at_a].recoveries);
     let recoveries = std::mem::replace(&mut report.shards[at_b].recoveries, recoveries);
@@ -1292,17 +1303,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         Some(hosts::RETURN_AFTER_COMMIT)
     );
     // H3's takeover of s0 in a round after H0's wait for s0: the wait then read a count no takeover had left
-    // yet.
-    let early = |r: &mut Report| {
-        let round = r.degraded.restarts.incarnations[waits].round;
-        let incarnations = r.degraded.restarts.incarnations.iter_mut();
-        let mut takers = incarnations.filter(|of| of.shard == 1 && of.takeover && of.host == H3);
-        takers.next().expect("H3's takeover of s0").round = round + 1;
-    };
-    assert_eq!(
-        missing(&returning, &early),
-        Some(hosts::RETURN_AFTER_COMMIT)
-    );
+    // yet. The takeover is one the window's trigger counted, and its logged attempt keeps its round, so the firing
+    // judgment fails the report.
+    let mut early = returning.clone();
+    let round = early.degraded.restarts.incarnations[waits].round;
+    let incarnations = early.degraded.restarts.incarnations.iter_mut();
+    let mut takers = incarnations.filter(|of| of.shard == 1 && of.takeover && of.host == H3);
+    takers.next().expect("H3's takeover of s0").round = round + 1;
+    assert!(unreached(&early, hosts::RETURN_AFTER_COMMIT));
+    assert_eq!(judged(&early), Some(oracles::UNFIRED));
     // H3's takeover of s0 with its returned target, its commands and its shard-record requests cleared: its
     // ending alone says it committed before H0's wait.
     let hollow = |r: &mut Report| {

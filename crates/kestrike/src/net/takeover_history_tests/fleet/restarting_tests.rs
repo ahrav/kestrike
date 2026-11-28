@@ -3,7 +3,7 @@
 //! witnesses.
 
 use super::degraded::{FAULT_ROUNDS, LATENCY_ROUNDS};
-use super::degraded_tests::{judged, unrun};
+use super::degraded_tests::{judged, rerun_at, unrun};
 use super::faults::Window;
 use super::hosts;
 use super::oracles;
@@ -299,10 +299,10 @@ fn drop_reads(report: &mut Report, at: usize) {
 /// Moves incarnation `at`, the first of its kind after the heal, two rounds later, past the first recovery window
 /// and with its requests out of that window's counts, and logs in its round an incarnation of the other kind, a
 /// takeover for a restart and a restart for a takeover, that sent one read of the volume record and ended refused.
+/// A returned takeover the hosts logged for a moved takeover moves with it.
 fn delay(report: &mut Report, at: usize) {
     use super::faults::Close;
-    let log = &mut report.degraded.restarts;
-    let mut early = log.incarnations[at].clone();
+    let mut early = report.degraded.restarts.incarnations[at].clone();
     let (actor, volume) = (early.actor, Key::Volume(early.volume));
     early.takeover = !early.takeover;
     (early.to, early.returned, early.standby) = (early.from, None, None);
@@ -317,8 +317,8 @@ fn delay(report: &mut Report, at: usize) {
         ..Default::default()
     };
     let moved = std::mem::replace(&mut early.sent, vec![(volume, read)]);
-    log.incarnations[at].round += 2;
-    log.incarnations.insert(at, early);
+    rerun_at(report, at, early.round + 2);
+    report.degraded.restarts.incarnations.insert(at, early);
     total(report, actor, volume).reads += 1;
     let windows = report.degraded.windows.iter_mut();
     for window in windows.filter(|window| window.reach.holds(actor)) {
@@ -337,11 +337,12 @@ fn delay(report: &mut Report, at: usize) {
 }
 
 /// Moves incarnation `at` to `round`, past its actor's store window and first recovery window, and takes its
-/// requests out of the window's two snapshots; the whole-run counts keep them.
+/// requests out of the window's two snapshots; the whole-run counts keep them. A returned takeover the hosts logged
+/// for a moved takeover moves with it.
 fn move_past(report: &mut Report, at: usize, round: u64) {
     use super::faults::Close;
-    let of = &mut report.degraded.restarts.incarnations[at];
-    of.round = round;
+    rerun_at(report, at, round);
+    let of = &report.degraded.restarts.incarnations[at];
     let (actor, sent) = (of.actor, of.sent.clone());
     let windows = report.degraded.windows.iter_mut();
     for window in windows.filter(|window| window.reach.holds(actor)) {

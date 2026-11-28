@@ -1402,8 +1402,12 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
     low | (high << 16)
 }
 
+/// The object whose INVALIDATE each boot tenure acknowledges in the workload (`Fleet::workload`): its first
+/// checkpoint object.
+pub(crate) const BOOT_INVALIDATE: u8 = 1;
+
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v65-status-by-actor";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v66-trigger-evidence";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3745,7 +3749,7 @@ impl<'c> Fleet<'c> {
         let fill = self.config.shape.objects + 1;
         for at in 0..self.cells.len() {
             if live[at].is_some() {
-                self.cells[at].acknowledged = self.acknowledge(live, at, (fill, 1));
+                self.cells[at].acknowledged = self.acknowledge(live, at, (fill, BOOT_INVALIDATE));
             }
         }
     }

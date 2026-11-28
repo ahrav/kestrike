@@ -1760,6 +1760,8 @@ fn an_after_trigger_fires_at_its_occurrence_of_committed_takeovers_and_of_nomina
         host: H3,
         refused: refused.map(String::from),
         commands: Vec::new(),
+        round: 0,
+        firings: 0,
     };
     fleet.log.nominations = 1;
     fleet.log.takeovers = vec![

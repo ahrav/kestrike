@@ -1158,12 +1158,15 @@ fn triggers(report: &super::Report) -> Vec<super::faults::Trigger> {
     script.iter().map(|episode| episode.trigger).collect()
 }
 
-/// Whether the driver logged episode `episode`'s firing at round `fired` ([`DegradedLog::firings`]), the round the
+/// Whether the driver's log of firings ([`DegradedLog::firings`]) is the hosts' ([`firings_logged`]), and the driver
+/// logged episode `episode`'s firing at round `fired`, the round the
 /// hosts' log holds for that episode (`HostLog::fired`), with a read the episode's trigger, of `triggers`
-/// ([`triggers`]), gives in that round ([`Read::of_trigger`]): an `AtTime` trigger's own round, at or before
-/// `fired`; an `After` trigger's own pattern at a count at or past its occurrence and at or below the report's count
-/// of that pattern, the hosts' nominations or their takeovers that returned a session; and a `When` trigger's
-/// holding.
+/// ([`triggers`]), gives in that round ([`Read::of_trigger`]), and the rows the trigger read first make it hold in
+/// that round: an `AtTime` trigger's own round, at or before `fired`; an `After` trigger's own pattern at the count
+/// its rows give before the firing, with the count of the rounds before `fired` below its occurrence
+/// ([`counted_at`]); and a `When` trigger's
+/// holding, at the round its predicate's rows first make it hold ([`holds_from`]) where the scenario names that
+/// predicate ([`held_by`]).
 ///
 /// [`DegradedLog::firings`]: super::degraded::DegradedLog::firings
 /// [`Read::of_trigger`]: super::faults::Read::of_trigger
@@ -1173,7 +1176,10 @@ fn fired_by_trigger(
     episode: usize,
     fired: u64,
 ) -> bool {
-    use super::faults::{Pattern, Read};
+    use super::faults::{Read, Trigger};
+    if !firings_logged(report) {
+        return false;
+    }
     let mut logged = (report.degraded.firings.iter()).filter(|firing| firing.episode == episode);
     let (Some(firing), None) = (logged.next(), logged.next()) else {
         return false;
@@ -1185,13 +1191,214 @@ fn fired_by_trigger(
     let Some(trigger) = triggers.get(episode) else {
         return false;
     };
-    let returned = (report.hosts.takeovers.iter()).filter(|attempt| attempt.refused.is_none());
-    let counted = match firing.read {
-        Read::Count(Pattern::Nominated, count) => count <= report.hosts.nominations,
-        Read::Count(Pattern::TakeOver, count) => count as usize <= returned.count(),
-        Read::At(_) | Read::Held => true,
+    let index = (report.degraded.firings.iter()).position(|of| std::ptr::eq(of, firing));
+    let read = match (*trigger, firing.read, index) {
+        (Trigger::After(pattern, occurrence), Read::Count(read, count), Some(index)) => {
+            let counts = counted_at(report, pattern, (index, fired));
+            pattern == read
+                && counts.is_some_and(|(seen, earlier)| seen == count && earlier < occurrence)
+        }
+        (Trigger::After(..), ..) => false,
+        (Trigger::When(_), Read::Held, _) => held_by(report.config.scenario)
+            .is_none_or(|held| holds_from(report, held) == Some(fired)),
+        _ => true,
     };
-    counted && firing.read.of_trigger(trigger, fired)
+    read && firing.read.of_trigger(trigger, fired)
+}
+
+/// Whether the driver's log of firings holds, in round order, one row for each episode the hosts' log holds fired
+/// (`HostLog::fired`), at that episode's round, and no other row. A row's position in the log is then the number of
+/// episodes that fired before it, which [`counted_at`] reads.
+///
+/// [`DegradedLog::firings`]: super::degraded::DegradedLog::firings
+fn firings_logged(report: &super::Report) -> bool {
+    let (firings, fired) = (&report.degraded.firings, &report.hosts.fired);
+    let each = (fired.iter().enumerate()).all(|(episode, at)| {
+        let rows = firings.iter().filter(|firing| firing.episode == episode);
+        let mut rows = rows.map(|firing| Some(firing.round));
+        (rows.next(), rows.next()) == (at.map(Some), None)
+    });
+    let known = firings.iter().all(|firing| firing.episode < fired.len());
+    each && known && firings.is_sorted_by_key(|firing| firing.round)
+}
+
+/// The predicate a scenario's dependency-fault windows hold their `When` trigger on, for the scenarios whose script
+/// names one whose rows the report records: every cell acknowledged its boot workload (`Fleet::workload`), the
+/// trigger of a serving-fault and a restart cell's window (`hosts::owners`, `hosts::restart_script`); that with
+/// every zone's loop booted (`hosts::booted`), the trigger of a store-fault scenario's window (`degraded::window`);
+/// a lost standby's replacement reserved (`degraded::replacement_reserved`), the trigger of the control-plane
+/// outage; and the stuck cell's attach recorded (`degraded::attach_recorded`), the trigger of the stuck-enrollment
+/// outage.
+fn held_by(scenario: super::hosts::Scenario) -> Option<Held> {
+    use super::hosts::Scenario;
+    match scenario {
+        Scenario::ServingOutage
+        | Scenario::ServingLatency
+        | Scenario::ServingUnknown
+        | Scenario::Restart(_) => Some(Held::Acknowledged),
+        Scenario::StoreOutage | Scenario::StoreLatency => Some(Held::Booted),
+        Scenario::PlaneOutage => Some(Held::Reserved),
+        Scenario::EnrollOutage => Some(Held::AttachRecorded),
+        _ => None,
+    }
+}
+
+/// A `When` predicate of [`held_by`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Acknowledged,
+    Booted,
+    Reserved,
+    AttachRecorded,
+}
+
+/// The round since the hosts started at whose start the report's records first make `held` hold.
+///
+/// [`Held::Acknowledged`] holds from round 0: the workload runs before the hosts' first round, from which the
+/// report counts, and nothing sets a cell's acknowledgement after it. The boot tenures the duties' log counts
+/// acknowledged (`DutyLog::acknowledged`) number the report's shards, and each shard is one the hosts booted
+/// (`HostLog::boot`) whose acknowledged INVALIDATEs hold the workload's object (`ShardReport::invalidated`,
+/// `fleet::BOOT_INVALIDATE`). [`Held::Booted`] holds that and one booted row ([`DegradedLog::booted`]) for each
+/// zone of the shape, each a zone the loops' log holds booted (`ReconLog::booted`) and logged by a tick of that
+/// zone in its round (`DegradedLog::ticks`). [`Held::Reserved`] holds from the first tick, in run order, whose plan
+/// reserved a replacement, which is also the first tick whose requests hold a write of its zone's census: the
+/// replacement's reservation is the loops' first census write. [`Held::AttachRecorded`] holds from the first tick
+/// of the stuck cell's zone loop whose plan holds the recorded attach of the cell's shard
+/// (`degraded::STUCK_CELL`), which is also the loop's first tick whose requests hold a write of that cell's
+/// volume record: the replacement's recorded attach is the loop's first write of that record
+/// ([`planned_write`]). A tick runs in its round after that round's episodes, so a tick's record holds from the
+/// next round's start. `None` when a record is missing, repeated or unbound.
+///
+/// [`DegradedLog::booted`]: super::degraded::DegradedLog::booted
+fn holds_from(report: &super::Report, held: Held) -> Option<u64> {
+    use super::degraded::Kind;
+    let degraded = &report.degraded;
+    let mut ticks = ticks_in_order(degraded);
+    match held {
+        Held::Reserved => {
+            let census = |tick: &super::degraded::Tick| {
+                crate::storage::store::Key::Standbys(crate::failover::standbys::Zone(tick.zone))
+            };
+            return planned_write(&ticks, |&(kind, _)| kind == Kind::Reserve, census);
+        }
+        Held::AttachRecorded => {
+            let stuck = &report.shards.get(super::degraded::STUCK_CELL)?.placement;
+            let record = crate::storage::store::Key::Volume(stuck.volume);
+            let step = (Kind::RecordAttach, stuck.shard.get());
+            ticks.retain(|tick| of_loop(report, tick, stuck.zone.0));
+            return planned_write(&ticks, |of| *of == step, |_| record);
+        }
+        Held::Acknowledged | Held::Booted => {}
+    }
+    let acknowledged = report.shards.iter().all(|cell| {
+        let booted = report.hosts.boot.contains(&cell.placement.shard.get());
+        booted && cell.invalidated.contains(&super::BOOT_INVALIDATE)
+    });
+    let counted = report.duties.acknowledged as usize == report.shards.len();
+    (acknowledged && counted).then_some(())?;
+    let mut from = 0;
+    if held == Held::Booted {
+        let zones = report.config.shape.zones;
+        for zone in 1..=zones {
+            let mut rows = (degraded.booted.iter()).filter(|(of, _)| *of == zone);
+            let (Some(&(_, round)), None) = (rows.next(), rows.next()) else {
+                return None;
+            };
+            let ticked =
+                (degraded.ticks.iter()).any(|tick| (tick.zone, tick.round) == (zone, round));
+            (report.recon.booted.contains(&zone) && ticked).then_some(())?;
+            from = from.max(round.checked_add(1)?);
+        }
+        (degraded.booted.len() == usize::from(zones)).then_some(())?;
+    }
+    Some(from)
+}
+
+/// The round after the first of `ticks` whose plan holds a step `planned` passes, where that tick is also the first
+/// of `ticks` whose requests hold a write of the key `record` names for it (`Tick::sent`, which the store double
+/// counts). `None` when no tick plans such a step, none sent such a write, or the two are different ticks.
+fn planned_write(
+    ticks: &[&super::degraded::Tick],
+    planned: impl Fn(&(super::degraded::Kind, u32)) -> bool,
+    record: impl Fn(&super::degraded::Tick) -> crate::storage::store::Key,
+) -> Option<u64> {
+    let wrote = |tick: &&&super::degraded::Tick| {
+        let record = record(tick);
+        let mut sent = tick.sent.iter();
+        sent.any(|(key, sent)| *key == record && sent.writes > 0)
+    };
+    let step = ticks.iter().find(|tick| tick.steps.iter().any(&planned))?;
+    let write = ticks.iter().find(wrote)?;
+    std::ptr::eq(*step, *write).then(|| step.round.checked_add(1))?
+}
+
+/// The counts of `pattern` the hosts' rows give for the firing at `index` of the script's log in round `fired`:
+/// those the hosts logged before that firing, and those they logged in rounds before `fired`. A row logged before
+/// the firing ([`Attempt::firings`] at or below `index`) is logged at or before `fired`, and one logged after it at
+/// or after `fired`. The rows of [`Pattern::TakeOver`] are the takeovers that returned a session, each on a host
+/// its agent addressed a nomination witness for its shard at or before the takeover's round
+/// (`HostLog::addressed_witnesses`), and each the one returned takeover the hosts logged for the run of a takeover
+/// of its shard on its host that began in the takeover's round and ended with a tenure
+/// (`RestartLog::incarnations`); those of [`Pattern::Nominated`] are the
+/// nominations the agents published
+/// (`HostLog::published`), whose rows sum to the hosts' count (`HostLog::nominations`). `None` when a row is
+/// unbound.
+///
+/// [`Attempt::firings`]: super::hosts::Attempt::firings
+/// [`Pattern::TakeOver`]: super::faults::Pattern::TakeOver
+/// [`Pattern::Nominated`]: super::faults::Pattern::Nominated
+fn counted_at(
+    report: &super::Report,
+    pattern: super::faults::Pattern,
+    (index, fired): (usize, u64),
+) -> Option<(u32, u32)> {
+    use super::faults::Pattern;
+    let hosts = &report.hosts;
+    let rows: Vec<(u64, usize, u32)> = match pattern {
+        Pattern::TakeOver => {
+            let returned = (hosts.takeovers.iter()).filter(|attempt| attempt.refused.is_none());
+            let rows = returned.clone().map(|attempt| {
+                let mut witnesses = hosts.addressed_witnesses.iter();
+                let addressed = witnesses.any(|&(at, host, shard, _)| {
+                    (host, shard) == (attempt.host, attempt.shard) && at <= attempt.round
+                });
+                let of = (attempt.round, attempt.shard, attempt.host);
+                let logged =
+                    |other: &&super::hosts::Attempt| (other.round, other.shard, other.host) == of;
+                let once = returned.clone().filter(logged).count() == 1;
+                let mut runs = report.degraded.restarts.incarnations.iter();
+                let ran = runs.any(|run| {
+                    let tenure = matches!(run.ending, super::restarting::Ending::Tenure { .. });
+                    run.takeover && tenure && (run.round, run.shard, run.host) == of
+                });
+                (addressed && once && ran).then_some((attempt.round, attempt.firings, 1))
+            });
+            rows.collect::<Option<_>>()?
+        }
+        Pattern::Nominated => {
+            let total =
+                (hosts.published.iter()).try_fold(0u32, |sum, row| sum.checked_add(row.2))?;
+            (total == hosts.nominations).then_some(())?;
+            hosts.published.clone()
+        }
+    };
+    let (mut seen, mut earlier) = (0u32, 0u32);
+    for (round, firings, count) in rows {
+        let before = firings <= index;
+        let ordered = if before {
+            round <= fired
+        } else {
+            round >= fired
+        };
+        ordered.then_some(())?;
+        if before {
+            seen = seen.checked_add(count)?;
+        }
+        if round < fired {
+            earlier = earlier.checked_add(count)?;
+        }
+    }
+    Some((seen, earlier))
 }
 
 /// The failure of a run whose control-plane windows are not its script's: each names the zone of a plane-outage

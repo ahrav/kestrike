@@ -2327,3 +2327,352 @@ fn a_control_plane_window_holds_the_enrollment_checks_the_zone_double_logged_ins
     check(&mut fleet, host(3));
     assert!(held(&fleet).is_some());
 }
+
+/// `report` with the store window of episode `episode` `by` rounds later: its firing and its heal, the driver's logged
+/// firing of that episode and the hosts' round of that episode.
+fn moved_window(report: &Report, episode: usize, by: u64) -> Report {
+    let mut moved = report.clone();
+    let mut windows = moved.degraded.windows.iter_mut();
+    let window = windows.find(|window| window.episode == episode);
+    let window = window.expect("the episode's window");
+    window.fired += by;
+    if let Close::Healed { round, .. } = &mut window.close {
+        *round += by;
+    }
+    let mut firings = moved.degraded.firings.iter_mut();
+    let firing = firings.find(|firing| firing.episode == episode);
+    firing.expect("the episode's logged firing").round += by;
+    let fired = moved.hosts.fired.get_mut(episode).and_then(Option::as_mut);
+    *fired.expect("the hosts' round of the episode") += by;
+    moved
+}
+
+/// Moves incarnation `at` of `report` to `round`, and with a takeover the returned takeover the hosts logged for it
+/// in its round, which the firing judgment binds to the incarnation (`oracles::counted_at`).
+pub(super) fn rerun_at(report: &mut Report, at: usize, round: u64) {
+    let run = &mut report.degraded.restarts.incarnations[at];
+    let of = (run.round, run.shard, run.host);
+    run.round = round;
+    if run.takeover {
+        let returned = (report.hosts.takeovers.iter_mut()).filter(|attempt| {
+            attempt.refused.is_none() && (attempt.round, attempt.shard, attempt.host) == of
+        });
+        returned.for_each(|attempt| attempt.round = round);
+    }
+}
+
+/// Whether every judgment of the hosts and of the dependency faults passes `report`.
+fn passes(report: &Report) -> bool {
+    judged(report).is_none() && hosts::expected(report) == Verdict::Pass
+}
+
+/// A store window whose episode's trigger is a `When` predicate fires in the round at whose start the records that
+/// predicate reads first make it hold. A restart cell's and a serving-fault scenario's windows hold on every cell's
+/// boot acknowledgement, which holds from the hosts' first round, and a store-fault scenario's window also on every
+/// zone's booted loop (`DegradedLog::booted`). The restart-latency cell's and the two store-fault scenarios' windows
+/// moved one round later with their logged firing and the hosts' round of their episode fail the unfired rule:
+/// the restart-latency window since its predicate first held a round earlier, and the store-fault windows already
+/// at the firing log's round order, since their scripts' crash fired in the window's round and its row stays
+/// (`oracles::firings_logged`). So does each report whose duties' log counts one boot
+/// acknowledgement fewer or one more than its shards, whose first shard's acknowledged INVALIDATEs lack the
+/// workload's object, or whose hosts' boot list lacks a shard; and the store-fault report with its zone's booted row
+/// removed, moved to the round of a later tick, or moved to a round with no tick of that zone, or with the zone
+/// taken out of the loops' booted zones (`ReconLog::booted`).
+#[test]
+fn a_when_window_fires_in_the_round_its_predicates_rows_first_make_it_hold() {
+    // A serving-fault window's rounds are bound to the serving phase's counts, which a moved window leaves.
+    let reports = [
+        (Config::restart(1, super::restarting::Cell::Latency), true),
+        (Config::serving_outage(1), false),
+        (Config::store_outage(1), true),
+        (Config::store_latency(1), true),
+    ];
+    for (config, movable) in reports {
+        let report = run_shared(&config).expect("a run inside the limits");
+        let id = report.config.scenario;
+        assert!(passes(&report), "{id:?}");
+        let episode = report.degraded.windows[0].episode;
+        if movable {
+            let moved = moved_window(&report, episode, 1);
+            assert_eq!(judged(&moved), Some(oracles::UNFIRED), "{id:?}");
+        }
+        let unfired = Some(oracles::UNFIRED);
+        let altered = |alter: fn(&mut Report)| {
+            let mut altered = report.clone();
+            alter(&mut altered);
+            judged(&altered)
+        };
+        assert_eq!(
+            altered(|report| report.duties.acknowledged -= 1),
+            unfired,
+            "{id:?}"
+        );
+        assert_eq!(
+            altered(|report| report.duties.acknowledged += 1),
+            unfired,
+            "{id:?}"
+        );
+        let unacknowledged = altered(|report| {
+            report.shards[0].invalidated.remove(&BOOT_INVALIDATE);
+        });
+        assert_eq!(unacknowledged, unfired, "{id:?}");
+        assert_eq!(
+            altered(|report| report.hosts.boot.truncate(report.hosts.boot.len() - 1)),
+            unfired,
+            "{id:?}"
+        );
+    }
+
+    let store = run_shared(&Config::store_outage(1)).expect("a run inside the limits");
+    let [(zone, round)] = store.degraded.booted[..] else {
+        panic!("one booted zone, not {:?}", store.degraded.booted);
+    };
+    let ticks = (store.degraded.ticks.iter()).filter(|tick| tick.zone == zone);
+    let later = ticks.map(|tick| tick.round).find(|&at| at > round);
+    let later = later.expect("a later tick of the zone");
+    let unticked = (round + 1..later)
+        .next()
+        .expect("a round with no tick of the zone");
+    let booted = |rows: Vec<(u16, u64)>| {
+        let mut altered = store.clone();
+        altered.degraded.booted = rows;
+        judged(&altered)
+    };
+    assert_eq!(booted(vec![(zone, round)]), None);
+    for rows in [Vec::new(), vec![(zone, later)], vec![(zone, unticked)]] {
+        assert_eq!(booted(rows.clone()), Some(oracles::UNFIRED), "{rows:?}");
+    }
+    let mut unbooted = store.clone();
+    assert!(unbooted.recon.booted.remove(&zone));
+    assert_eq!(judged(&unbooted), Some(oracles::UNFIRED));
+}
+
+/// A store window whose episode's trigger counts takeovers fires at the episodes that first read the count at its
+/// occurrence: the takeovers that returned a session and that the hosts logged before the firing number the
+/// logged count, those of the rounds before the firing round number fewer than the occurrence, and each was
+/// addressed a nomination witness and is the run of a takeover that began in its round and ended with a tenure
+/// (`RestartLog::incarnations`). The returning successive cell's window, moved one round later with its logged
+/// firing and the hosts' round of its episode, fails the unfired rule, and so does that report with its second
+/// returned takeover's round moved with them. In the takeover-latency cell the second and a third takeover returned
+/// in the round the window fired, the third after the firing: the firing logged at the report's final count of
+/// three fails the unfired rule, and fails it too with the crash episode's firing logged twice ahead of it; the
+/// third takeover logged before the firing or the second after it each fail it,
+/// and so does a returned takeover whose shard's witnesses reached its host after its round, one logged twice in
+/// place of another, and one whose incarnation began in another round, ran as a restart or ended with no tenure.
+#[test]
+fn an_after_window_fires_at_the_episodes_that_first_read_its_count() {
+    use super::faults::{Pattern, Read};
+    let returning = Config::successive(1, super::successive::Cell::Returning);
+    let returning = run_shared(&returning).expect("a run inside the limits");
+    assert!(passes(&returning));
+    let episode = returning.degraded.windows[0].episode;
+    let moved = moved_window(&returning, episode, 1);
+    assert_eq!(judged(&moved), Some(oracles::UNFIRED));
+    let returned = (returning.hosts.takeovers.iter()).filter(|attempt| attempt.refused.is_none());
+    assert_eq!(returned.count(), 2);
+    let mut carried = moved.clone();
+    let mut returned = (carried.hosts.takeovers.iter_mut()).filter(|of| of.refused.is_none());
+    returned.nth(1).expect("a second returned takeover").round += 1;
+    assert_eq!(judged(&carried), Some(oracles::UNFIRED));
+
+    let cell = super::restarting::Takeover::Latency;
+    let latency = run_shared(&Config::takeover(1, cell)).expect("a run inside the limits");
+    assert!(passes(&latency));
+    let episode = latency.degraded.windows[0].episode;
+    let mut firings = latency.degraded.firings.iter().enumerate();
+    let firing = firings.find(|(_, firing)| firing.episode == episode);
+    let (index, firing) = firing.expect("the window's logged firing");
+    assert_eq!(firing.read, Read::Count(Pattern::TakeOver, 2));
+    let returned: Vec<usize> = (latency.hosts.takeovers.iter().enumerate())
+        .filter(|(_, attempt)| attempt.refused.is_none())
+        .map(|(at, _)| at)
+        .collect();
+    let [_, second, third, ..] = returned[..] else {
+        panic!("three returned takeovers, not {returned:?}");
+    };
+    let takeovers = &latency.hosts.takeovers;
+    assert_eq!(takeovers[third].round, firing.round);
+    assert!(takeovers[second].firings <= index && takeovers[third].firings > index);
+    let altered = |at: usize, alter: &dyn Fn(&mut super::hosts::Attempt)| {
+        let mut altered = latency.clone();
+        alter(&mut altered.hosts.takeovers[at]);
+        judged(&altered)
+    };
+    let unfired = Some(oracles::UNFIRED);
+    let mut final_count = latency.clone();
+    final_count.degraded.firings[index].read = Read::Count(Pattern::TakeOver, 3);
+    assert_eq!(judged(&final_count), unfired);
+    // The crash episode's firing logged twice ahead of the window's puts the third takeover before the window's row.
+    let mut relogged = final_count.clone();
+    let crash = relogged.degraded.firings[index - 1];
+    relogged.degraded.firings.insert(index, crash);
+    assert_eq!(judged(&relogged), unfired);
+    assert_eq!(altered(third, &|attempt| attempt.firings = index), unfired);
+    assert_eq!(
+        altered(second, &|attempt| attempt.firings = index + 1),
+        unfired
+    );
+    // The witnesses addressed for the first returned takeover moved past its round: the takeover keeps its round
+    // and its incarnation.
+    let taken = &latency.hosts.takeovers[returned[0]];
+    let mut unwitnessed = latency.clone();
+    let witnesses = unwitnessed.hosts.addressed_witnesses.iter_mut();
+    let mut moved = 0;
+    for (round, host, shard, _) in witnesses {
+        if (*host, *shard) == (taken.host, taken.shard) {
+            *round = taken.round + 1;
+            moved += 1;
+        }
+    }
+    assert!(moved > 0, "a witness addressed for the takeover");
+    assert_eq!(judged(&unwitnessed), unfired);
+    let run = |alter: &dyn Fn(&mut super::restarting::Incarnation)| {
+        let mut altered = latency.clone();
+        let of = &latency.hosts.takeovers[second];
+        let mut runs = altered.degraded.restarts.incarnations.iter_mut();
+        let run = runs.find(|run| run.takeover && (run.shard, run.host) == (of.shard, of.host));
+        alter(run.expect("the takeover's incarnation"));
+        judged(&altered)
+    };
+    // The first returned takeover's row replaced by a copy of the second's: one takeover backs both rows.
+    let mut doubled = latency.clone();
+    doubled.hosts.takeovers[returned[0]] = latency.hosts.takeovers[second].clone();
+    assert_eq!(judged(&doubled), unfired);
+    assert_eq!(run(&|run| run.round += 1), unfired);
+    assert_eq!(run(&|run| run.takeover = false), unfired);
+    assert_eq!(
+        run(&|run| run.ending = super::restarting::Ending::Waits),
+        unfired
+    );
+}
+
+/// A window held on a reconciler's plan fires in the round after the first logged tick whose plan holds the step
+/// the predicate reads: the control-plane outage on the first reservation of a lost standby's replacement
+/// (`degraded::replacement_reserved`), in the tick whose requests first wrote its zone's census, and the
+/// stuck-enrollment outage on the first recorded attach of the stuck cell's shard (`degraded::attach_recorded`),
+/// in the tick whose requests first wrote that cell's volume record. Each window moved one round later with its
+/// logged firing and the hosts' round of its episode fails the unfired rule, and so does each report whose first
+/// such step is dropped from its tick. Each report also fails it with the step moved to the loop's next tick and
+/// the window moved after that tick, and with the write taken from the requests of the tick that planned the
+/// step; the plane outage moved past its next tick fails already at the firing log's round order, since its row
+/// then follows the row of the crash the outage triggers (`oracles::firings_logged`), and the stuck-enrollment
+/// report reaches the step's binding. The stuck-enrollment report fails it too with the window moved after the shard's second recorded attach,
+/// once with the first one dropped from its plan and once with every earlier write of the record taken from the
+/// ticks' requests.
+#[test]
+fn a_window_held_on_a_plan_step_fires_in_the_round_after_its_first_tick() {
+    use super::degraded::Kind;
+    let unfired = Some(oracles::UNFIRED);
+    let dropped = |report: &Report, kind: Kind, shard: Option<u32>| {
+        let mut altered = report.clone();
+        let mut ticks = altered.degraded.ticks.iter_mut();
+        let of = |&(of, at): &(Kind, u32)| of == kind && shard.is_none_or(|shard| shard == at);
+        let tick = ticks.find(|tick| tick.steps.iter().any(of));
+        let tick = tick.expect("a tick with the step");
+        tick.steps.retain(|step| !of(step));
+        judged(&altered)
+    };
+
+    let plane = run_shared(&Config::plane_outage(1)).expect("a run inside the limits");
+    assert!(passes(&plane));
+    let (fired, healed, zone) = {
+        let row = &plane.degraded.planes[0];
+        (row.fired, row.healed.expect("a healed outage"), row.zone)
+    };
+    let episode = (plane.degraded.firings.iter()).find(|firing| firing.round == fired);
+    let episode = episode.expect("the outage's logged firing").episode;
+    // The outage `by` rounds later, with its loop's ticks from round `from` on, its firing and the hosts' round.
+    let later = |by: u64, from: u64| {
+        let mut moved = plane.clone();
+        let row = &mut moved.degraded.planes[0];
+        (row.fired, row.healed) = (fired + by, Some(healed + by));
+        for tick in &mut moved.degraded.ticks {
+            if tick.zone == zone && (from..healed + RECOVERY_ROUNDS).contains(&tick.round) {
+                tick.round += by;
+            }
+        }
+        let mut firings = moved.degraded.firings.iter_mut();
+        let firing = firings.find(|firing| firing.episode == episode);
+        firing.expect("the outage's logged firing").round += by;
+        let hosts_fired = moved.hosts.fired.get_mut(episode).and_then(Option::as_mut);
+        *hosts_fired.expect("the hosts' round of the outage") += by;
+        moved
+    };
+    assert_eq!(judged(&later(1, fired)), unfired);
+    assert_eq!(dropped(&plane, Kind::Reserve, None), unfired);
+    let reserves = |step: &(Kind, u32)| step.0 == Kind::Reserve;
+    let reserved = (plane.degraded.ticks.iter()).position(|tick| tick.steps.iter().any(reserves));
+    let reserved = reserved.expect("the tick that reserved the replacement");
+    let round = plane.degraded.ticks[reserved].round;
+    let mut ticks = plane.degraded.ticks.iter().enumerate();
+    let (next, by) = ticks
+        .find(|(_, tick)| tick.zone == zone && tick.round > round)
+        .map(|(at, tick)| (at, tick.round - round))
+        .expect("a later tick of the zone");
+    let mut carried = later(by, round + by + 1);
+    let ticks = &mut carried.degraded.ticks;
+    let steps: Vec<(Kind, u32)> = ticks[reserved]
+        .steps
+        .extract_if(.., |of| reserves(of))
+        .collect();
+    ticks[next].steps.extend(steps);
+    assert_eq!(judged(&carried), unfired);
+    let census = Key::Standbys(Zone(zone));
+    let mut unsent = plane.clone();
+    let mut sent = unsent.degraded.ticks[reserved].sent.iter_mut();
+    let row = sent.find(|(key, _)| *key == census);
+    row.expect("the tick's requests on the census").1.writes = 0;
+    assert_eq!(judged(&unsent), unfired);
+
+    let stuck = run_shared(&Config::enroll_outage(1)).expect("a run inside the limits");
+    assert!(passes(&stuck));
+    let episode = stuck.degraded.windows[0].episode;
+    assert_eq!(judged(&moved_window(&stuck, episode, 1)), unfired);
+    let shard = stuck.shards[super::degraded::STUCK_CELL]
+        .placement
+        .shard
+        .get();
+    assert_eq!(dropped(&stuck, Kind::RecordAttach, Some(shard)), unfired);
+    let step = (Kind::RecordAttach, shard);
+    let recorded = (stuck.degraded.ticks.iter()).position(|tick| tick.steps.contains(&step));
+    let recorded = recorded.expect("the tick that recorded the attach");
+    let (zone, round) = {
+        let tick = &stuck.degraded.ticks[recorded];
+        (tick.zone, tick.round)
+    };
+    let mut later = stuck.degraded.ticks.iter().enumerate();
+    let (next, by) = later
+        .find(|(_, tick)| tick.zone == zone && tick.round > round)
+        .map(|(at, tick)| (at, tick.round - round))
+        .expect("a later tick of the zone");
+    let mut carried = moved_window(&stuck, episode, by);
+    carried.degraded.ticks[recorded]
+        .steps
+        .retain(|of| *of != step);
+    carried.degraded.ticks[next].steps.push(step);
+    assert_eq!(judged(&carried), unfired);
+    let volume = Key::Volume(stuck.shards[super::degraded::STUCK_CELL].placement.volume);
+    let unwritten = |report: &mut Report, at: usize| {
+        let mut sent = report.degraded.ticks[at].sent.iter_mut();
+        if let Some((_, sent)) = sent.find(|(key, _)| *key == volume) {
+            sent.writes = 0;
+        }
+    };
+    let mut unsent = stuck.clone();
+    unwritten(&mut unsent, recorded);
+    assert_eq!(judged(&unsent), unfired);
+    // The shard's second recorded attach, whose tick wrote the record too.
+    let mut again = stuck.degraded.ticks.iter().enumerate().skip(recorded + 1);
+    let (second, by) = again
+        .find(|(_, tick)| tick.steps.contains(&step))
+        .map(|(at, tick)| (at, tick.round - round))
+        .expect("a second recorded attach of the shard");
+    let mut unplanned = moved_window(&stuck, episode, by);
+    unplanned.degraded.ticks[recorded]
+        .steps
+        .retain(|of| *of != step);
+    assert_eq!(judged(&unplanned), unfired);
+    let mut unsent = moved_window(&stuck, episode, by);
+    (0..second).for_each(|at| unwritten(&mut unsent, at));
+    assert_eq!(judged(&unsent), unfired);
+}
