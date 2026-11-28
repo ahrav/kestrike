@@ -10,7 +10,7 @@ use kestrike_tools::json::{Object, Value};
 
 use super::plane::{ALARMS, Action, CALLER, RECORD, STATUS, STOP, string};
 use super::steps::{Step, errno, links, syncs};
-use super::{CHILD, COPY, Case, child, guardrails, listing, member, set, text_of};
+use super::{CHILD, COPY, Case, child, guardrails, listing, member, set, started_again, text_of};
 use crate::host_stop_support::{TARGET, object, package, value};
 
 pub(crate) fn int(n: i64) -> Value {
@@ -915,7 +915,7 @@ fn changed_environment() {
 /// its own, since it changes that process's environment.
 #[test]
 fn an_environment_changed_after_the_caller_check_does_not_reach_the_stop() {
-    if std::env::var_os(CHILD).is_some() {
+    if started_again(CHILD).is_some() {
         changed_environment();
         return;
     }
