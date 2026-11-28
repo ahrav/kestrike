@@ -584,6 +584,43 @@ fn an_alive_reading_rests_on_a_recent_heartbeat_of_the_current_generation() {
         tick(&mut w, t + 5);
     }
     assert!(alive(&w) && !w.hears(host(11), 40), "three stalled windows");
+
+    // The newest admitted heartbeat decides: an unhealthy one withdraws the evidence at once, a refused one leaves it,
+    // and the next healthy one restores it from its own receipt.
+    let unhealthy = |sequence| {
+        let header = Header {
+            healthy: false,
+            ..header(11, 7, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let mut w = watch(&[record(1, 11, 2)]);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 10).unwrap();
+    w.heartbeat(&unhealthy(2), key, 10).unwrap();
+    assert!(alive(&w) && !w.hears(host(11), 10), "unhealthy");
+    // The healthy heartbeat's receipt at 6 precedes the receipts at 10, and h + jitter = 15 counts from 6.
+    w.heartbeat(&beat(11, 7, 3, &[]), key, 6).unwrap();
+    assert!(w.hears(host(11), 21) && !w.hears(host(11), 22));
+    assert_eq!(
+        w.heartbeat(&unhealthy(2), key, 7),
+        Err(WatchRefusal::Replay)
+    );
+    assert!(
+        w.hears(host(11), 21),
+        "a refused heartbeat leaves the evidence"
+    );
+    // At 38, the healthy heartbeat's age is 14, within the freshness limit of 15.
+    let mut w = watch(&[record(1, 11, 2)]);
+    for t in [10, 20] {
+        tick(&mut w, t);
+    }
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 24).unwrap();
+    tick(&mut w, 30);
+    w.heartbeat(&unhealthy(2), key, 34).unwrap();
+    assert!(
+        alive(&w) && !w.hears(host(11), 38),
+        "the newest heartbeat reports the peer unhealthy"
+    );
 }
 
 #[test]

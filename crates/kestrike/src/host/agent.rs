@@ -39,13 +39,16 @@
 //!   [`Watch::liveness`] holds, echoing the request's boot nonce; while it suspects itself or reads itself unhealthy
 //!   a DEAD reading answers UNKNOWN. It suspects itself from a tick that returns a repair demand until a tick that
 //!   returns none, which is a tick at or after the demand's deadline. An ALIVE reading answers UNKNOWN unless
-//!   [`Watch::hears`] holds at the turn's time: the detector admitted a heartbeat in the suspect's current
-//!   observation generation at most `h + jitter` and less than `D·h - tau - jitter` earlier, and fewer than `D`
-//!   stalled windows stand. The reading a track or a retrack starts with therefore vetoes nothing at the observer,
-//!   and neither does the reading of a prober whose windows trail the observer's or that paused: a silent suspect's
-//!   last heartbeat, received here at most `jitter` after the observer received it, is at least
-//!   `D·h - tau - jitter` old by this host's clock when the observer's first request can be answered. A suspect that sends heartbeats with stalled counters reads
-//!   ALIVE here until `D` stalled windows, so a trailing prober still vetoes a gray suspicion's cycle.
+//!   [`Watch::hears`] holds at the turn's time: the newest heartbeat the detector admitted from the suspect reported
+//!   it healthy and arrived in its current observation generation, the latest receipt among the healthy heartbeats
+//!   admitted since the last unhealthy one is at most `h + jitter` and less than `D·h - tau - jitter` earlier, and
+//!   fewer than `D` stalled windows stand. The reading a track or a retrack starts with therefore vetoes nothing at
+//!   the observer, and neither does the reading of a prober whose windows trail the observer's or that paused: a
+//!   silent suspect's last heartbeat, received here at most `jitter` after the observer received it, is at least
+//!   `D·h - tau - jitter` old by this host's clock when the observer's first request can be answered. A prober whose
+//!   windows trail an observer's declaration, or whose new-peer grace holds the declaration back, answers UNKNOWN
+//!   while the suspect's newest heartbeat reports it unhealthy. A suspect that sends healthy heartbeats with stalled
+//!   counters reads ALIVE here until `D` stalled windows, so a trailing prober still vetoes a gray suspicion's cycle.
 //! - PROBE-REPLY-BOUND: a reply reaches [`Watch::probe`] only after it verifies under its prober's probe key and
 //!   matches every field of a request the agent sent to that prober in its current boot and holds no answer to,
 //!   with [`PROBER_CLASS`] as its observer class. Each sent request takes one answer per prober and is kept for one
@@ -558,8 +561,8 @@ impl Agent {
     /// Answers `requester`'s request, echoing the boot nonce it carried, with the detector's reading of its suspect.
     /// While this host suspects itself or reads itself unhealthy a DEAD reading answers UNKNOWN, so a degraded
     /// observer lends no DEAD vote and still relays an ALIVE one. It suspects itself from a tick that returns a
-    /// repair demand until a tick that returns none. An ALIVE reading that rests on no recent heartbeat at `now`
-    /// ([`Watch::hears`]) answers UNKNOWN.
+    /// repair demand until a tick that returns none. An ALIVE reading that rests on no recent healthy heartbeat at
+    /// `now` ([`Watch::hears`]) answers UNKNOWN.
     fn answer(
         &mut self,
         (requester, boot): (Host, [u8; 16]),

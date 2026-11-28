@@ -2547,6 +2547,88 @@ fn a_prober_whose_windows_trail_the_observers_answers_unknown_until_its_own_susp
     );
 }
 
+/// Prober 50 uses `trail` as its sync time and `watch` as its detector bounds. The observer and the prober admit
+/// suspect 11's heartbeats at 18, 28 and 38, each reporting the suspect unhealthy, and tick at each of their window
+/// closes. At 40 the observer closes its third declaring window and asks prober 50. Returns the readings of the
+/// prober's replies at 41 and the observer's probe requests open after it admits them.
+fn replies_about_an_unhealthy_suspect(trail: u64, watch: WatchBounds) -> (Vec<Reading>, usize) {
+    use crate::failover::detect::{Failure, Suspicion};
+    let mut observer = probing_agent(OWN);
+    let mut prober = late_prober(trail, watch);
+    for t in 1..40 {
+        if t % H == 0 {
+            at(&mut observer, t, &[]);
+        }
+        if t > trail && (t - trail).is_multiple_of(H) {
+            at(&mut prober, t, &[]);
+        }
+        if t >= 18 && t % H == 8 {
+            let beat = Header {
+                healthy: false,
+                ..header(11, 1, t / H)
+            };
+            for (agent, to) in [(&mut observer, OWN), (&mut prober, 50)] {
+                let out = agent.turn(
+                    t,
+                    Inputs {
+                        heartbeats: &[&sealed(&beat, &[], to)],
+                        clock: clock(t),
+                        ..Inputs::NONE
+                    },
+                );
+                assert!(out.refused.is_empty(), "{:?}", out.refused);
+            }
+        }
+    }
+    let first = at(&mut observer, 40, &[]);
+    assert!(
+        matches!(
+            observer.watch().liveness(host(11)),
+            Some(Liveness::Dead(Suspicion {
+                failure: Failure::Declared,
+                ..
+            }))
+        ),
+        "the close at 40 reads three declaring windows"
+    );
+    if trail.is_multiple_of(H) {
+        at(&mut prober, 40, &[]);
+    }
+    let asked: Vec<Vec<u8>> = (first.probes.iter())
+        .filter(|(to, _)| *to == host(50))
+        .map(|(_, bytes)| bytes.to_vec())
+        .collect();
+    let turn = at(&mut prober, 41, &asked);
+    let (replies, readings): (Vec<Vec<u8>>, Vec<Reading>) = (turn.probes.iter())
+        .filter(|(to, _)| *to == host(OWN))
+        .filter_map(
+            |(_, bytes)| match probe::decode(bytes, host(OWN), |h| Some(probe_key(h))) {
+                Ok((_, _, Message::Reply { reading, .. })) => Some((bytes.to_vec(), reading)),
+                _ => None,
+            },
+        )
+        .unzip();
+    let bound = at(&mut observer, 42, &replies);
+    assert!(bound.probes_refused.is_empty() && bound.refused.is_empty());
+    (readings, observer.watch().probes().count())
+}
+
+/// A prober whose windows trail the observer's has closed two of the three declaring windows when the observer
+/// asks, and a prober inside new-peer grace has closed three with its suspicion held back. Each answers UNKNOWN
+/// about a suspect whose heartbeats report it unhealthy, and the observer's probe cycle stays open.
+#[test]
+fn a_prober_answers_unknown_while_the_suspects_heartbeats_report_it_unhealthy() {
+    let mut graced = bounds();
+    graced.detect.peer_grace = 100;
+    let answers = [(5, bounds()), (0, graced)]
+        .map(|(trail, watch)| replies_about_an_unhealthy_suspect(trail, watch));
+    assert_eq!(
+        answers,
+        [(vec![Reading::Unknown], 1), (vec![Reading::Unknown], 1)],
+        "the trailing prober, then the prober in grace"
+    );
+}
+
 #[test]
 fn a_sent_request_unanswered_past_its_vote_lifetime_takes_no_reply() {
     let (mut agent, out) = probing();
