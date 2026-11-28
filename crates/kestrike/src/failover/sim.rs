@@ -6,16 +6,20 @@
 //! record, and the store double fails reads only as unavailable.
 //!
 //! The simulated reconciler is a store client. It serves an admitted request for the active volume with one
-//! `Client::flip` write only after the operator's release of that request, an event of its own ([`World::release`]): in
-//! the release's step when the spare passes the pre-flip check, and on a later [`World::tick`] otherwise. Under
-//! [`Gate::Release`] the request waits in `World::awaiting` until the operator releases it. [`World::unreleased`]
-//! compares the store's flip log with the release log and lists each committed flip that displaces a volume before the
-//! operator releases a request from the displaced volume's tenure; a correct world yields an empty list. Under the
-//! planted [`Gate::WithoutRelease`], the reconciler checks the spare when it admits the request and flips at once if
-//! the spare passes. Under [`Operator::Releases`], the default, the operator releases each such request right after its
-//! alarm; under [`Operator::Silent`] each request stays pending. A fresh host parks while its request for its volume
-//! waits for the release or for a usable spare, and resumes its attempts once a flip moves the shard. The reconciler's
-//! one check of the spare before a flip is the attachment listing (LISTED-SPARE). The `compile_fail` doctests on
+//! `Client::flip` write only after the operator's release of that request, an event of its own ([`World::release`]).
+//! In the release's step the reconciler first provisions a spare when the shard names none, and retires and replaces a
+//! spare whose listing shows an attachment outside the desired state; it then flips in the same step when the spare
+//! passes the pre-flip check. It keeps the request for a later [`World::tick`] when the spare's listing is unavailable
+//! or its one mismatch is the standby's missing own attachment. Under [`Gate::Release`] the request waits in
+//! `World::awaiting` until the operator releases it. [`World::unreleased`] compares the store's flip log with the
+//! release log and lists each committed flip that displaces a volume before the operator releases a request from the
+//! displaced volume's tenure; a correct world yields an empty list. Under the planted [`Gate::WithoutRelease`], the
+//! reconciler runs the same spare step when it admits the request and flips at once when the spare then passes. Under
+//! [`Operator::Releases`], the default, the operator releases each such request right after its alarm; under
+//! [`Operator::Silent`] each request stays pending. A fresh host parks while its request for its volume waits for the
+//! release or for a usable spare. Once a flip moves the shard, the next [`World::activate`] reads the new shard record
+//! and runs the fresh check for the successor that record names, on its new active volume. The reconciler's one check
+//! of the spare before a flip is the attachment listing (LISTED-SPARE). The `compile_fail` doctests on
 //! `StandbyGate` and `OperatorRelease` check the gates of `Reconciler::flip` and `Reconciler::flip_for`.
 
 use std::cell::RefCell;
@@ -172,8 +176,10 @@ pub(crate) enum Operator {
 pub(crate) enum Gate {
     /// The correct reconciler: the request waits in `World::awaiting` until the operator releases it.
     Release,
-    /// The planted control: the reconciler checks the spare when it admits the request, flips at once if the spare
-    /// passes, and defers the request to [`World::tick`] otherwise. The plant routes a deferred request to
+    /// The planted control: the reconciler runs its spare step when it admits the request, which provisions a
+    /// missing spare and replaces a spare whose listing shows an outside attachment, and flips at once when the spare
+    /// then passes. It defers the request to [`World::tick`] when the spare's listing is unavailable or its one
+    /// mismatch is the standby's missing own attachment. The plant routes a deferred request to
     /// `deferred`, so under [`Operator::Releases`] the eager release returns false and [`World::unreleased`] reports
     /// the later flip.
     WithoutRelease,
@@ -654,8 +660,9 @@ impl World {
     /// The reconciler checks admission against the current shard record before any write and returns on a stale
     /// request. Under [`Gate::Release`] an admissible active request the operator has not released waits in
     /// `awaiting`, once. For an active request with a release, and for every active request under the planted
-    /// [`Gate::WithoutRelease`], the reconciler provides a spare the pre-flip check admits; if the check finds no
-    /// usable spare, the reconciler keeps the request for [`World::tick`]. It writes the admitted retirement on one
+    /// [`Gate::WithoutRelease`], the reconciler provides a spare the pre-flip check admits, provisioning or replacing
+    /// one in the same step; when the spare's listing is unavailable or its one mismatch is the standby's missing own
+    /// attachment, the reconciler keeps the request for [`World::tick`]. It writes the admitted retirement on one
     /// read, and after a spare's retirement it provisions a replacement.
     fn reconcile(&mut self, request: &Retirement) {
         if request.admit(self.shard_read().value()).is_err() {

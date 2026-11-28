@@ -4257,40 +4257,135 @@ fn a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll()
             Arm::Holds => unreachable!(),
         }
         if arm == Arm::Polled {
-            let rekeyed = Pair {
+            use crate::failover::records::{Record, Registration, SuccessorRule};
+            let unreadable = Err(crate::failover::evidence::NotSole::Unreadable);
+            let host = Host::new(holder.host.get() + 100).unwrap();
+            // A successor of `record`: entry 2 goes, and its host attaches again as entry 3 under entry 3's key with
+            // a recorded pair of its own. Entry 2's key stays spent, so the record still classes the late pair ended.
+            let fresh = Pair {
                 exhid: crate::failover::identity::Exhid::new([0x78; 16]).unwrap(),
+                key: crate::failover::records::attachment_key(3).unwrap(),
+            };
+            let mut reattached = record.clone();
+            reattached.next = 4;
+            for event in reattached.events.iter_mut().filter(|event| event.seq == 2) {
+                event.kind = EventKind::Gone;
+            }
+            reattached.events.push(AttachmentEvent {
+                seq: 3,
+                kind: EventKind::Attach,
+                host,
+                era: ERA,
+                instance: Some(InstanceId::new("i-0fffffffffffffff0").unwrap()),
+            });
+            reattached.pairs.push(RecordedPair {
+                host,
+                pair: fresh,
+                attach: 3,
+            });
+            assert_eq!(reattached.succeeds(&record), Ok(()));
+            assert_eq!(reattached.registrant(&late), Registration::Ended);
+            let reads_reattached = Reads {
+                volume: Some(&reattached),
+                ..reads
+            };
+            assert_eq!(
+                dev.owner_poll(
+                    &holder,
+                    target,
+                    own(),
+                    unreadable,
+                    &reads_reattached,
+                    dev.serving_sample()
+                ),
+                Verdict::Unobserved
+            );
+            assert_eq!(
+                (
+                    dev.authority.recorded.as_deref(),
+                    dev.authority.ended_admitted
+                ),
+                (Some(&[own(), fresh, late][..]), 1),
+                "an unreadable Report carries the ended tail past the reattach, still ended"
+            );
+            assert_eq!(
+                dev.owner_poll(
+                    &holder,
+                    target,
+                    own(),
+                    Ok(&unlisted),
+                    &reads_reattached,
+                    dev.serving_sample()
+                ),
+                Verdict::Continue
+            );
+            assert_eq!(
+                (
+                    dev.authority.recorded.as_deref(),
+                    dev.authority.ended_admitted
+                ),
+                (Some(&[own(), fresh][..]), 0),
+                "a conclusive Report that omits the late pair clears the ended tail"
+            );
+            assert_eq!(
+                dev.owner_poll(
+                    &holder,
+                    target,
+                    own(),
+                    Ok(&polled),
+                    &reads_reattached,
+                    dev.serving_sample()
+                ),
+                Verdict::Continue
+            );
+            assert_eq!(
+                (
+                    dev.authority.recorded.as_deref(),
+                    dev.authority.ended_admitted
+                ),
+                (Some(&[own(), fresh, late][..]), 1),
+                "a Report that lists the late pair admits it again over the same successor"
+            );
+            // The carried tail keeps only pairs the read record classes ended. A synthetic read with entry 2 live
+            // again and a recorded pair under the late key fails `succeeds` over either earlier record with
+            // `SuccessorRule::Events`; it makes the late pair unknown and checks the carried-tail filter in isolation.
+            let rekeyed = Pair {
+                exhid: crate::failover::identity::Exhid::new([0x79; 16]).unwrap(),
                 key: late.key,
             };
-            // Entry 2 live again with a recorded pair of its own under the late key: another host ID under a key a
-            // live recorded pair carries is unknown, while under an ended entry's recorded key it would stay ended.
-            let mut held = record.clone();
-            for event in held.events.iter_mut().filter(|event| event.seq == 2) {
+            let mut revived = record.clone();
+            for event in revived.events.iter_mut().filter(|event| event.seq == 2) {
                 event.kind = EventKind::Attach;
             }
-            held.pairs.push(RecordedPair {
-                host: Host::new(holder.host.get() + 100).unwrap(),
+            revived.pairs.push(RecordedPair {
+                host,
                 pair: rekeyed,
                 attach: 2,
             });
-            assert_eq!(
-                held.registrant(&late),
-                crate::failover::records::Registration::Unknown
-            );
-            let reads = Reads {
-                volume: Some(&held),
+            assert_eq!(revived.succeeds(&record), Err(SuccessorRule::Events));
+            assert_eq!(revived.succeeds(&reattached), Err(SuccessorRule::Events));
+            assert_eq!(revived.registrant(&late), Registration::Unknown);
+            let reads_revived = Reads {
+                volume: Some(&revived),
                 ..reads
             };
-            let _ = dev.owner_poll(
-                &holder,
-                target,
-                own(),
-                Err(crate::failover::evidence::NotSole::Unreadable),
-                &reads,
-                dev.serving_sample(),
+            assert_eq!(
+                dev.owner_poll(
+                    &holder,
+                    target,
+                    own(),
+                    unreadable,
+                    &reads_revived,
+                    dev.serving_sample()
+                ),
+                Verdict::Unobserved
             );
             assert_eq!(
-                dev.authority.recorded.as_deref(),
-                Some(&[own(), rekeyed][..]),
+                (
+                    dev.authority.recorded.as_deref(),
+                    dev.authority.ended_admitted
+                ),
+                (Some(&[own(), rekeyed][..]), 0),
                 "an unreadable Report carries no cached pair the record no longer classes ended"
             );
         }
