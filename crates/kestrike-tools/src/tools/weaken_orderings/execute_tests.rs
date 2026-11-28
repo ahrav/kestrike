@@ -1,41 +1,21 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Launch, execute, stop};
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
-use crate::process::{GroupStopped, INTERRUPT, Interrupt, install_handlers};
+use crate::process::tests::Member;
+use crate::process::{
+    GroupStopped, INTERRUPT, Interrupt, Leader, install_handlers, leader_left_within,
+};
 use crate::tools::weaken_orderings::halt::Halt;
 
-/// `running` holds while `pid` names a live process that is no zombie.
-fn running(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .is_some_and(|state| state != "Z")
-    })
-}
-
-/// `gone` holds once `pid` stops running within 30 seconds, a margin over the moment SIGKILL reaches a
-/// process on a loaded host.
-fn gone(pid: &str) -> bool {
-    let start = Instant::now();
-    while running(pid) && start.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    !running(pid)
-}
-
-/// `assert_gone` asserts that the process `pid`, named `what`, is [`gone`], with its status in the failure.
-fn assert_gone(pid: &str, what: &str) {
-    assert!(
-        gone(pid),
-        "{what} {} stays: {:?}",
-        pid.trim(),
-        std::fs::read_to_string(format!("/proc/{}/status", pid.trim()))
-    );
+/// `watched` begins the watch of the worker of the [`group`] whose marker directory is `marker`, once
+/// the leader has written its pid.
+fn watched(marker: &Path) -> Member {
+    Member::watch(&read(&marker.join("leader")), &read(&marker.join("worker")))
 }
 
 fn words(argv: &[&str]) -> Vec<OsString> {
@@ -90,7 +70,8 @@ const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
 
 /// A run whose handlers stand gets SIGTERM while its test runs; the test's group is stopped before the
 /// run ends, so no process of it stays, its worker that ignores SIGTERM included. The run is this test
-/// executable started again in that role.
+/// executable started again in that role, with its standard output discarded: the role's test harness
+/// prints the start of a result line there and the role exits before the line ends.
 #[test]
 fn an_interrupted_command_leaves_no_process_behind() {
     if let Some(marker) = std::env::var_os(ROLE) {
@@ -105,11 +86,11 @@ fn an_interrupted_command_leaves_no_process_behind() {
             Duration::from_secs(120),
             &marker.join("out"),
         );
-        std::process::exit(if matches!(ran, Err(Halt::Interrupted(libc::SIGTERM))) {
-            0
-        } else {
-            3
-        });
+        if !matches!(ran, Err(Halt::Interrupted(libc::SIGTERM))) {
+            eprintln!("the role's run returned {ran:?}");
+            std::process::exit(3);
+        }
+        std::process::exit(0);
     }
     let scratch = Scratch::new("weaken-execute");
     let name = module_path!()
@@ -120,13 +101,12 @@ fn an_interrupted_command_leaves_no_process_behind() {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"))
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(ROLE, &scratch.0)
+        .stdout(Stdio::null())
         .spawn()
         .expect("the role starts");
     wait_for(&scratch.0.join("leader"));
-    let (pid, worker) = (
-        read(&scratch.0.join("leader")),
-        read(&scratch.0.join("worker")),
-    );
+    let pid = read(&scratch.0.join("leader"));
+    let (leader, worker) = (Member::watch(&pid, &pid), watched(&scratch.0));
     let role = libc::pid_t::try_from(child.id()).expect("a pid");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(role, libc::SIGTERM) }, 0);
@@ -146,8 +126,8 @@ fn an_interrupted_command_leaves_no_process_behind() {
         Some(0),
         "the run ended by its signal's interruption"
     );
-    assert_gone(&pid, "the test's leader");
-    assert_gone(&worker, "the test's worker, which ignores SIGTERM,");
+    leader.assert_gone("the test's leader");
+    worker.assert_gone("the test's worker, which ignores SIGTERM,");
 }
 
 /// A deadline ends the wait with no exit code, the stop ends the worker that ignores SIGTERM, and the
@@ -158,7 +138,11 @@ fn a_deadline_ends_the_whole_process_group() {
     let scratch = Scratch::new("weaken-deadline");
     let interrupt = Interrupt::new();
     let leader_file = scratch.0.join("leader");
-    let on_start = |_: &Child| wait_for(&leader_file);
+    let worker = std::cell::RefCell::new(None);
+    let on_start = |_: &Child| {
+        wait_for(&leader_file);
+        worker.replace(Some(watched(&scratch.0)));
+    };
     let (code, seconds) = execute(
         &Launch {
             started: &on_start,
@@ -174,7 +158,8 @@ fn a_deadline_ends_the_whole_process_group() {
     assert!(scratch.0.join("leader").is_file());
     assert_eq!(code, None);
     assert!(seconds < 30.0, "{seconds}");
-    assert_gone(&read(&scratch.0.join("worker")), "the worker");
+    let worker = worker.take().expect("the group stood");
+    worker.assert_gone("the worker");
     assert_eq!(
         loom_result(
             "",
@@ -206,6 +191,7 @@ fn leader(marker: &Path) -> Child {
 fn a_second_signal_during_the_grace_still_kills_the_group() {
     let scratch = Scratch::new("weaken-grace");
     let mut child = leader(&scratch.0);
+    let worker = watched(&scratch.0);
     let interrupt = Interrupt::new();
     let launch = Launch {
         grace: Duration::from_secs(30),
@@ -226,7 +212,7 @@ fn a_second_signal_during_the_grace_still_kills_the_group() {
     );
     assert!(matches!(stopped, GroupStopped::Reaped(_)), "{stopped:?}");
     assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
-    assert_gone(&read(&scratch.0.join("worker")), "the worker");
+    worker.assert_gone("the worker");
 }
 
 /// A signal recorded just after the child starts ends the wait at once: the child is stopped and reaped,
@@ -263,8 +249,19 @@ fn a_signal_while_a_child_starts_stops_that_child() {
         start.elapsed()
     );
     assert!(!interrupt.held());
-    let pid = started.borrow().expect("the child started").to_string();
-    assert!(!running(&pid), "the child {pid} is gone");
+    let pid = started.borrow().expect("the child started");
+    let pid = libc::pid_t::try_from(pid).expect("a pid");
+    // SAFETY: `waitpid` with a null status pointer and `WNOHANG` writes nothing and returns at once.
+    let waited = match unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } {
+        -1 => std::io::Error::last_os_error().raw_os_error(),
+        0 => panic!("the child {pid} still runs"),
+        _ => panic!("the child {pid} had exited and the stop left it unreaped"),
+    };
+    assert_eq!(
+        waited,
+        Some(libc::ECHILD),
+        "the stop reaped the child {pid}, so this process has no such child to wait for"
+    );
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a
@@ -366,9 +363,11 @@ fn a_further_signal_ends_the_grace_and_the_one_that_ended_the_wait_keeps_it() {
         let scratch = Scratch::new("weaken-further");
         let interrupt = Interrupt::new();
         let sent = std::cell::Cell::new(None);
+        let worker = std::cell::RefCell::new(None);
         let leader_file = scratch.0.join("leader");
         let on_start = |_: &Child| {
             wait_for(&leader_file);
+            worker.replace(Some(watched(&scratch.0)));
             for &signal in at_once {
                 interrupt.record(signal);
             }
@@ -406,10 +405,8 @@ fn a_further_signal_ends_the_grace_and_the_one_that_ended_the_wait_keeps_it() {
             assert!(matches!(ran, Err(Halt::Interrupted(_))), "{name}: {ran:?}");
             assert!(least <= took && took < most, "{name}: {took}");
         });
-        assert_gone(
-            &read(&scratch.0.join("worker")),
-            &format!("{name}: the worker"),
-        );
+        let worker = worker.take().expect("the group stood");
+        worker.assert_gone(&format!("{name}: the worker"));
         assert!(!interrupt.held(), "{name}");
     }
 }
@@ -446,31 +443,34 @@ fn an_output_name_already_taken_is_refused_before_the_child_starts() {
 fn an_exit_first_seen_after_the_deadline_counts_as_an_exit() {
     let scratch = Scratch::new("weaken-late-exit");
     let interrupt = Interrupt::new();
+    let exit = std::cell::Cell::new(None);
     let on_start = |child: &Child| {
-        let stat = format!("/proc/{}/stat", child.id());
-        let start = Instant::now();
-        while running(&child.id().to_string()) && start.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            std::fs::metadata(stat).is_ok(),
-            "the child is held unreaped"
-        );
+        exit.set(Some(leader_left_within(
+            child.id(),
+            Duration::from_secs(30),
+            Duration::from_millis(5),
+            &|| false,
+        )));
         std::thread::sleep(Duration::from_millis(50));
     };
     let launch = Launch {
         started: &on_start,
         ..Launch::new(&interrupt)
     };
-    let (code, _) = execute(
+    let ran = execute(
         &launch,
         &words(&["sh", "-c", "exit 3"]),
         Path::new("."),
         None,
         Duration::from_millis(10),
         &scratch.0.join("out"),
-    )
-    .expect("the run ends");
+    );
+    let exit = exit.take();
+    assert!(
+        matches!(exit, Some(Ok(Leader::Exited))),
+        "the child had exited and was held unreaped before the wait began: {exit:?}"
+    );
+    let (code, _) = ran.expect("the run ends");
     assert_eq!(code, Some(3));
 }
 
@@ -482,8 +482,10 @@ fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
     let scratch = Scratch::new("weaken-after-deadline");
     let interrupt = Interrupt::new();
     let leader_file = scratch.0.join("leader");
+    let worker = std::cell::RefCell::new(None);
     let on_start = |_: &Child| {
         wait_for(&leader_file);
+        worker.replace(Some(watched(&scratch.0)));
         std::thread::sleep(Duration::from_millis(1500));
         interrupt.record(libc::SIGHUP);
     };
@@ -510,7 +512,8 @@ fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
         took >= Duration::from_millis(4500) && took < Duration::from_secs(15),
         "the 3 s grace ran to its end after the 1.5 s start: {took:?}"
     );
-    assert_gone(&read(&scratch.0.join("worker")), "the worker");
+    let worker = worker.take().expect("the group stood");
+    worker.assert_gone("the worker");
 }
 
 /// A test whose leader ends by its own signal gives the negated signal number as its exit code.
