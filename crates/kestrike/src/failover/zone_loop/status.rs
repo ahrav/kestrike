@@ -24,8 +24,10 @@
 //!   displaces a live named standby (SLOT-HOST in `plan`) gives its `Enrolling` shard the blocker `Zone::choose`
 //!   returns for that host, after `DeviceFailureHold` and ahead of the host-side blocker. An `Enrolling` shard in
 //!   phase `Unreserved` whose reservation the plan withholds for a refused fresh need (FRESH-FIRST in `plan`)
-//!   carries `CensusFull`, ahead of the host-side blocker. When a hold, warm-up or
-//!   a limit withholds an `Enrolling` shard's step, the plan's holds and in-flight count report the reason.
+//!   carries `CensusFull`, ahead of the host-side blocker. So does one whose entry the tick releases and whose start
+//!   the in-flight limit or the start window leaves out after a charged fresh need took the in-flight unit or the
+//!   start credit. When a hold, warm-up or
+//!   a limit otherwise withholds an `Enrolling` shard's step, the plan's holds and in-flight count report the reason.
 //! - EXPOSURE: [`Exposure`] counts, per shard, from the first tick that observed it without a live named standby to
 //!   the tick that observes one. A shard read `Initial` closes its clock. A tick that leaves the shard `Unobserved`
 //!   preserves the clock's state: an open clock keeps counting and can cross the target. Strictly past
@@ -136,7 +138,9 @@ impl ShardState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocker {
     /// The shard needs a new census slot, and the census already lists `population_cap` shards including this plan's
-    /// reservations; or the plan withholds the shard's re-reservation so its entry's release admits a fresh need.
+    /// reservations; or the plan withholds the shard's re-reservation so its entry's release admits a fresh need; or
+    /// the plan releases the shard's entry and leaves its re-reservation out, because a fresh need charged for a
+    /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
     /// No active host of the zone other than the owner reads live.
     NoEligibleHost,

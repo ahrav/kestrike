@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and [RB-blocker](RB-blocker.md) takes it from there. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards, and a configured cap below the zone's shard count. Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -31,7 +31,9 @@
   accepted and reported as `cap_below`; a census that already lists more than a lowered cap keeps its entries.
 - A shard with no slot reads `NoCandidate` with the blocker `CensusFull`; FRESH-FIRST may withhold a standby
   re-reservation so a fresh need takes the freed place, and that shard reads `CensusFull` too
-  (`failover/zone_loop/plan.rs`).
+  (`failover/zone_loop/plan.rs`). So does a standby re-reservation that the tick leaves out because that fresh
+  need took the in-flight unit or the start credit it needed, when the tick releases its entry. Both read
+  `Enrolling` in phase `Unreserved` with `CensusFull`, ahead of the shard's host-side blocker.
 
 ### Step 1: Read the census
 

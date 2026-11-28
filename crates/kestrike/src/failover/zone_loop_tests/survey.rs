@@ -2453,8 +2453,8 @@ fn assert_withheld_slot_stays(withhold: impl Fn(&mut Scene) -> Plan) {
     }
 }
 
-/// FP-LOOP-07: the release pass drops a stale slot whose host is the owner, reads `Lost`, or has an ended attach of
-/// the active volume and no live one, under a hold too; a live host with no attach entry, and a host that reads
+/// FP-LOOP-07: the release pass drops a stale slot whose host is the owner, reads `Lost`, or holds as its latest entry
+/// of the active volume an ended attach or a detach, under a hold too; a live host with no attach entry, and a host that reads
 /// unknown or in conflict, keep the slot.
 #[test]
 fn a_stale_slot_moves_only_for_the_owner_a_lost_host_or_an_ended_attach() {
@@ -5241,7 +5241,8 @@ fn withholds(plan: &Plan, number: u32) -> bool {
 /// standby's at the current target) keeps its reservation, a `Standby` start the cap refuses withholds nothing, a
 /// fresh need with unknown volume health or whose attach the operator hold stops withholds nothing, and a release
 /// the tick already plans for another shard covers the need. With two refused fresh needs and one planned release
-/// the plan withholds one re-reservation, the lowest shard's, and an entry above a lowered cap adds one.
+/// the plan withholds one re-reservation, the lowest shard's, while shard 3 comes ahead of shard 1 in the start queue:
+/// its owner, host 17, also owns shard 6, so two of its shards need a standby. An entry above a lowered cap adds one.
 #[test]
 fn a_refused_fresh_need_withholds_only_a_releasable_re_reservation_by_shard() {
     let base = fresh_scene();
@@ -5300,7 +5301,8 @@ fn a_refused_fresh_need_withholds_only_a_releasable_re_reservation_by_shard() {
     two.shards.push(records(3, 17, None, volume_record()));
     two.shards.push(records(4, 19, None, volume_record()));
     two.shards.push(records(5, 16, None, volume_record()));
-    for n in 3..=5 {
+    two.shards.push(records(6, 17, None, volume_record()));
+    for n in 3..=6 {
         two.listing.shards.push(shard_entry(n));
         two.volumes.push(listed(volume(n), &[]));
     }
@@ -5351,6 +5353,156 @@ fn a_refused_fresh_need_withholds_only_a_releasable_re_reservation_by_shard() {
         "{:?}",
         plan.steps
     );
+}
+
+/// ATTACH-EVIDENCE under FRESH-FIRST: a live incumbent whose earlier attach of the active volume is gone keeps its
+/// stale census slot, as one with no attach entry does, so a refused fresh need withholds no re-reservation of it.
+/// Shard 1's entry names host 12 at an earlier target, and the active volume retains host 12's `Gone` entry and no
+/// live attach; the plan re-reserves host 12 and releases nothing. Control: with no entry of host 12 retained, the
+/// plan does the same.
+#[test]
+fn a_refused_fresh_need_keeps_a_gone_incumbents_re_reservation() {
+    let incumbent = || {
+        let mut scene = fresh_scene();
+        scene.census = census_of(&[(shard_record(1, 15, None), 12)]);
+        scene
+    };
+    let mut gone = incumbent();
+    let volume = &mut gone.shards[0].active;
+    let seq = volume.push(EventKind::Attach, host(12), ERA).unwrap();
+    let event = volume.events.iter_mut().find(|event| event.seq == seq);
+    event.unwrap().kind = EventKind::Gone;
+    for scene in [gone, incumbent()] {
+        let plan = scene.plan_under(&capped(1));
+        assert_eq!(reserves(&plan), [(1, 12)], "{:?}", plan.steps);
+        assert!(!plans_release(&plan, 1), "{:?}", plan.steps);
+        let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+        assert_eq!(state_of(&plan, 2), refused);
+    }
+}
+
+/// FRESH-FIRST and ONE-STATE: a standby start that a counted fresh need's in-flight unit or start credit leaves
+/// unadmitted, and whose entry the tick releases for that need, reads `CensusFull` as a withheld re-reservation does.
+/// With one in-flight unit, or one start in the window, the fresh need of shard 2 takes it, and shard 1's
+/// re-reservation on host 12 is left out and its entry released; shard 1 reads an unreserved standby enrollment
+/// refused `CensusFull`.
+#[test]
+fn a_standby_start_a_charged_fresh_need_leaves_out_reads_census_full() {
+    let unit = bounds_with(|config| {
+        config.population_cap = 1;
+        config.enroll_inflight_max = 1;
+    });
+    let credit = bounds_with(|config| {
+        config.population_cap = 1;
+        config.attach_starts_per_window = 1;
+    });
+    for (what, bounds) in [("one unit", unit), ("one start", credit)] {
+        let plan = fresh_scene().plan_under(&bounds);
+        assert!(withholds(&plan, 1), "{what}: {:?}", plan.steps);
+        let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+        assert_eq!(state_of(&plan, 2), refused, "{what}");
+    }
+}
+
+/// FRESH-FIRST: a standby start the start window leaves out reads `CensusFull` only for a start credit a charged
+/// fresh start took. The window already holds the start of the attach shard 2's fresh need opens, so its charge takes
+/// no credit. With that start filling the window, shard 1's re-reservation waits for the window as it does with no
+/// fresh need: its entry is released and it carries no blocker. Control: with one start left in the window, shard
+/// 1's start takes it and the plan withholds its reservation for the fresh need.
+#[test]
+fn a_standby_start_the_window_alone_leaves_out_carries_no_blocker() {
+    let scene = fresh_scene();
+    let roomy = reserves(&scene.plan_under(&capped(2)));
+    let &(_, candidate) = roomy.iter().find(|&&(at, _)| at == 2).unwrap();
+    let starts = BTreeMap::from([((shard(2), host(candidate), volume(2)), START)]);
+    let plan_under = |starts_per_window| {
+        let bounds = bounds_with(|config| {
+            config.population_cap = 1;
+            config.attach_starts_per_window = starts_per_window;
+        });
+        plan_at(&scene.observation(), &bounds, START, &starts, false)
+    };
+    let plan = plan_under(1);
+    assert!(plans_release(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(reserves(&plan), [], "{:?}", plan.steps);
+    let (state, blocker) = state_of(&plan, 1);
+    let waiting = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: host(16),
+    };
+    assert_eq!((state, blocker), (waiting, None));
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    assert_eq!(state_of(&plan, 2), refused);
+    let plan = plan_under(2);
+    assert!(withholds(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(state_of(&plan, 2), refused);
+}
+
+/// FRESH-FIRST: one charged fresh start marks one left-out standby start, though it took both a start credit and an
+/// in-flight unit. Shards 1, 3 and 4 hold releasable entries, and shard 2's fresh need is charged with one start in
+/// the window and two in-flight units. Shard 1's start needs a new attach, waits for the window and reads
+/// `CensusFull`. Shard 3's start, on a live attach, takes the second unit. Shard 4's start waits for the in-flight
+/// limit, as it does with no fresh need, and carries no blocker.
+#[test]
+fn one_charged_fresh_need_marks_one_left_out_standby_start() {
+    let mut scene = fresh_scene();
+    for n in 3..=4 {
+        scene.shards.push(records(n, OWNER, None, volume_record()));
+        scene.listing.shards.push(shard_entry(n));
+        scene.volumes.push(listed(volume(n), &[]));
+    }
+    scene.census = census_of(&[
+        (shard_record(1, 15, None), OWNER),
+        (shard_record(3, 15, None), OWNER),
+        (shard_record(4, 15, None), OWNER),
+    ]);
+    let live = (scene.shards[2].active).push(EventKind::Attach, host(12), ERA);
+    live.unwrap();
+    bind(&mut scene.shards[2].active, 12);
+    let bounds = bounds_with(|config| {
+        config.population_cap = 3;
+        config.attach_starts_per_window = 1;
+        config.enroll_inflight_max = 2;
+    });
+    let plan = scene.plan_under(&bounds);
+    assert!(withholds(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(reserves(&plan), [(3, 12)], "{:?}", plan.steps);
+    assert!(plans_release(&plan, 4), "{:?}", plan.steps);
+    let (state, blocker) = state_of(&plan, 4);
+    let waiting = matches!(
+        state,
+        ShardState::Enrolling {
+            need: Need::Standby,
+            phase: EnrollPhase::Unreserved,
+            ..
+        }
+    );
+    assert!(waiting && blocker.is_none(), "{state:?} {blocker:?}");
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    assert_eq!(state_of(&plan, 2), refused);
+}
+
+/// ONE-STATE: a standby start a charged fresh need leaves out reads `CensusFull` ahead of its host-side blocker, as a
+/// withheld re-reservation does. Shard 1's owner report matches a held restart, whose `RestartHeld` inhibits no
+/// enrollment. With room under the in-flight limit the plan withholds shard 1's reservation; with one in-flight
+/// unit, which shard 2's fresh need takes, it leaves shard 1's start out. Shard 1 reads `CensusFull` both times.
+/// Control: at a cap of 2 the census refuses nothing, and shard 1 reserves and reads `RestartHeld`.
+#[test]
+fn a_left_out_standby_start_reads_census_full_ahead_of_its_host_side_blocker() {
+    let mut scene = fresh_scene();
+    scene.shards[0].held = true;
+    let one_unit = bounds_with(|config| {
+        config.population_cap = 1;
+        config.enroll_inflight_max = 1;
+    });
+    for (what, bounds) in [("withheld", capped(1)), ("one unit", one_unit)] {
+        let plan = scene.plan_under(&bounds);
+        assert!(withholds(&plan, 1), "{what}: {:?}", state_of(&plan, 1));
+    }
+    let plan = scene.plan_under(&capped(2));
+    assert!(plans_reserve(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(state_of(&plan, 1).1, Some(Blocker::RestartHeld));
 }
 
 /// A refused fresh need keeps the start credit it needs from a later start of the tick: with one start left in the

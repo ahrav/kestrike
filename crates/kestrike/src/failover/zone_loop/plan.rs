@@ -22,8 +22,8 @@
 //!   one whose entry is gone or absent keeps its slot and takes a new attach entry.
 //! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until that host reads `Lost`, the shard record names it
 //!   owner, or ATTACH-EVIDENCE moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`). `plan` emits
-//!   `Release` for a slot at a stale target whose host is the owner, reads `Lost` or holds an ended attach of the
-//!   active volume.
+//!   `Release` for a slot at a stale target whose host is the owner, reads `Lost`, or whose latest entry of the active
+//!   volume is an ended attach not yet gone, a detach or a force-detach; a gone entry keeps the slot, as no entry does.
 //! - DEVICE-HOLD: `Zone::choose` excludes a host whose report shows a device-failure hold on the shard's active
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
@@ -37,7 +37,10 @@
 //!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards lacking a
 //!   live named standby, then shard; then releases by shard.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
-//!   alone stops it: its candidate passes the tick's tally, the holds and the start window. It judges these starts
+//!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
+//!   unit left under `enroll_inflight_max` when the start is judged; and its candidate passes the tick's tally, the
+//!   holds and the start window. A fresh need of unknown volume health, or one judged when no in-flight unit is left,
+//!   reads `CensusFull` and leaves the count of withheld reservations unchanged. It judges these starts
 //!   after the tick's other fresh starts, when the places the tick can free are known: the entries
 //!   `Zone::releasing` drops whose shard no fresh start reserved, less the `e` entries above the cap. The first
 //!   counted starts, one for each such place, keep that host's role and attachment, their start credit and an
@@ -45,9 +48,13 @@
 //!   starts. A tick that counts `n` such starts, finds `e` entries above the cap and plans `r` releases withholds the
 //!   reservation of up to `n + e - r` shards, by shard, whose `Need::Standby` start the tick reserves on an entry
 //!   that `Zone::releasing` drops: [`Census::releases`] under the survey's loss evidence, which holds when the record
-//!   names no standby, holds another target, and the entry's host is the owner, reads `Lost`, or has an ended attach
-//!   of the active volume and no live one. Each such shard keeps its `Enrolling` state, reads `CensusFull`, and
-//!   takes its release in place of its reservation; ordinary admission admits the fresh need on a later tick. The
+//!   names no standby, holds another target, and the entry's host is the owner, reads `Lost`, or holds as its latest
+//!   entry of the active volume an ended attach not yet gone, a detach or a force-detach. Each such shard keeps its `Enrolling` state, reads `CensusFull`, and
+//!   takes its release in place of its reservation; ordinary admission admits the fresh need on a later tick. A
+//!   `Need::Standby` start whose entry the tick releases reads `CensusFull` the same way when the start window
+//!   leaves it unadmitted after a charged start took a new start credit, or the in-flight limit does after a charged
+//!   start took its unit: up to one shard for each credit taken, by shard, then the in-flight limit's by shard, and up
+//!   to one shard for each charged start in all. The
 //!   withheld reservation's tally, start credit and in-flight unit stay counted for the rest of the tick. An entry
 //!   whose record names a standby stays listed, and a tick that counts no fresh start keeps the order above. The
 //!   precedence covers the re-reservations this loop would make on the tick it counts the fresh need; a reservation
@@ -1297,9 +1304,8 @@ impl<'a> Zone<'a> {
             && room(headroom.attachments, owed)
     }
 
-    /// Admits `queue`'s starts in order and returns the attach starts it admitted and the number of `Need::Fresh`
-    /// starts the census alone refused. It judges those refused starts after the queue's other fresh starts and
-    /// charges the first of them, one for each place the tick can free (FRESH-FIRST).
+    /// Admits `queue`'s starts in order. It judges the `Need::Fresh` starts the census alone refused after the
+    /// queue's other fresh starts and charges the first of them, one for each place the tick can free (FRESH-FIRST).
     fn admit(
         &self,
         context: &Context<'_>,
@@ -1308,7 +1314,7 @@ impl<'a> Zone<'a> {
         (queue, ordered): (&[(usize, Start<'a>)], &[&ShardView]),
         shards: &mut [ShardPlan],
         steps: &mut Vec<Step>,
-    ) -> (Vec<(Shard, Host, VolumeId)>, usize) {
+    ) -> Admission {
         let config = self.bounds.config();
         let window = config.attach_window_us;
         let in_window = |at: u64| context.now_us.saturating_sub(at) < window;
@@ -1317,6 +1323,10 @@ impl<'a> Zone<'a> {
         let mut tally = Tally::default();
         let mut admitted = Vec::new();
         let mut refused = 0;
+        let mut charged = 0;
+        let mut credits = 0;
+        let mut skipped = Vec::new();
+        let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
         for index in 0..=queue.len() {
@@ -1338,10 +1348,11 @@ impl<'a> Zone<'a> {
                     }
                     let record = &start.records.record;
                     let shard = record.shard;
-                    // A fresh start counts as refused only when the census alone stops it: its candidate passes the
-                    // tally, the holds and the start window. A counted start the tick can free a place for keeps that
-                    // host, start credit and in-flight unit from the later starts of the tick, so the start the freed
-                    // place admits finds them next tick.
+                    // A fresh start counts as refused only when the census alone stops it: an in-flight unit is
+                    // left (checked above), and its candidate passes the tally, the holds and the start window; a
+                    // start enters the queue only with its volume's health known. A counted start the tick can free a
+                    // place for keeps that host, start credit and in-flight unit from the later starts of the tick,
+                    // so the start the freed place admits finds them next tick.
                     let Ok((host, attach)) =
                         self.choose(start.records, start.need, start.incumbent, &tally)
                     else {
@@ -1358,9 +1369,12 @@ impl<'a> Zone<'a> {
                     }
                     refused += 1;
                     if refused <= places {
-                        opened += usize::from(opens && !known);
+                        let credit = usize::from(opens && !known);
+                        opened += credit;
+                        credits += credit;
                         self.charge(&mut tally, host, record);
                         reserved += 1;
+                        charged += 1;
                     }
                 }
             }
@@ -1370,7 +1384,11 @@ impl<'a> Zone<'a> {
             let record = &start.records.record;
             let shard = record.shard;
             let exchange = exchanges.contains(&shard);
+            let standby = charged > 0 && start.need == Need::Standby;
             if reserved >= config.enroll_inflight_max as usize && !exchange {
+                if standby {
+                    skipped.push(at);
+                }
                 continue;
             }
             let plan = &mut shards[at];
@@ -1404,6 +1422,9 @@ impl<'a> Zone<'a> {
                 let key = (shard, host, record.active);
                 let known = (context.starts.get(&key)).is_some_and(|&at| in_window(at));
                 if !known && opened >= config.attach_starts_per_window as usize {
+                    if standby {
+                        paced.push(at);
+                    }
                     continue;
                 }
                 opened += usize::from(!known);
@@ -1420,7 +1441,14 @@ impl<'a> Zone<'a> {
                 target: Target::of(record),
             });
         }
-        (admitted, refused)
+        Admission {
+            admitted,
+            refused,
+            charged,
+            credits,
+            skipped,
+            paced,
+        }
     }
 
     /// The tally counts a new census role on `host` for `record`'s shard. If `host`'s report lists that shard in the
@@ -1435,10 +1463,15 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether the plan releases the census entry of `records`' shard: [`Census::releases`] under the survey's loss
-    /// evidence and the active volume's ended attaches.
+    /// evidence and the latest entry of each host on the active volume. An ended attach not yet gone, a detach and a
+    /// force-detach release the entry; an attach and a gone entry keep it, as no entry does (ATTACH-EVIDENCE).
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
-        let ended = |host| active.latest(host).is_some() && active.live(host).is_none();
+        let ended = |host| {
+            active.latest(host).is_some_and(|(_, event)| {
+                !matches!(event.kind, EventKind::Attach | EventKind::Gone)
+            })
+        };
         let stays = |host| !self.lost(host) && !ended(host);
         self.census.releases(&records.record, stays)
     }
@@ -1474,6 +1507,19 @@ impl<'a> Zone<'a> {
         }
         steps
     }
+}
+
+/// What [`Zone::admit`] decided: the attach starts it admitted, the `Need::Fresh` starts the census alone refused,
+/// the number of them it charged, each taking an in-flight unit, and the new start credits they took. `skipped` and
+/// `paced` list the queue's `Need::Standby` starts, by their index in the plan's shards, that the in-flight limit and
+/// the start window left unadmitted after a charge.
+struct Admission {
+    admitted: Vec<(Shard, Host, VolumeId)>,
+    refused: usize,
+    charged: usize,
+    credits: usize,
+    skipped: Vec<usize>,
+    paced: Vec<usize>,
 }
 
 fn reserves(step: &Step) -> bool {
@@ -1654,7 +1700,14 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             shard,
         )
     });
-    let (mut admitted, refused) = zone.admit(
+    let Admission {
+        mut admitted,
+        refused,
+        charged,
+        credits,
+        skipped,
+        paced,
+    } = zone.admit(
         context,
         holds,
         (inflight, &exchanges),
@@ -1688,6 +1741,30 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 shards[at].blocker = Some(Blocker::CensusFull);
             }
             releases = zone.releases(&ordered, &shards, &reserving);
+        }
+    }
+    // A standby start that a charged fresh start's start credit or in-flight unit left unadmitted, and whose entry
+    // the tick releases, gives its place to the fresh need as a withheld one does, and reads so, ahead of its
+    // host-side blocker. A start the window left out would have taken a unit with its credit, so it counts against
+    // the charged units as well.
+    let mut units = charged;
+    for (mut yielded, taken) in [(paced, credits), (skipped, charged)] {
+        yielded.retain(|&at| {
+            let plan = &shards[at];
+            let unreserved = matches!(
+                plan.state,
+                ShardState::Enrolling {
+                    phase: EnrollPhase::Unreserved,
+                    ..
+                }
+            );
+            unreserved && releases.iter().any(|step| step.shard() == plan.shard)
+        });
+        yielded.sort_unstable();
+        yielded.truncate(taken.min(units));
+        units -= yielded.len();
+        for at in yielded {
+            shards[at].blocker = Some(Blocker::CensusFull);
         }
     }
     steps.extend(releases);
