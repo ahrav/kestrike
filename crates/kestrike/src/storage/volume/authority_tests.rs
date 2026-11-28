@@ -4182,52 +4182,470 @@ fn a_failed_report_after_a_sole_one_reads_unreadable() {
     );
 }
 
+/// The closed snapshot: the judgment, the hold, the own-record count, the deferral flag, the recorded refusal and
+/// the submission of the Report the poll reads.
+type ClosedSnapshot = (
+    Option<super::RegistrantJudgment>,
+    super::HoldState,
+    Option<u32>,
+    bool,
+    Option<AuthorityRefusal>,
+    Result<u64, crate::failover::evidence::NotSole>,
+);
+
+fn closed_snapshot(
+    volume: &super::Volume<
+        '_,
+        '_,
+        super::super::test_platform::TestPlatform,
+        super::gate_fixture::Reserving,
+    >,
+) -> ClosedSnapshot {
+    let report = volume.authority_report();
+    (
+        report.registrants,
+        report.hold,
+        report.own_records,
+        report.pending,
+        report.refusal,
+        volume
+            .poll_report()
+            .map(|polled| polled.report().submitted_at),
+    )
+}
+
 /// A closed machine keeps the snapshot it closed with: a periodic Report outstanding when the volume closes reaches
-/// its terminal afterwards, and that Report, here a failed one that an open machine reads `Unreadable` with no
-/// own-record count, leaves the judgment, the hold and the count as the last Report before the close set them.
+/// its terminal afterwards and changes none of the judgment, the hold, the own-record count, the deferral flag, the
+/// recorded refusal or the Report the poll reads. The rows: a sole Report, which an open machine takes as the poll's
+/// evidence; a failed one, which an open machine reads `Unreadable` with no own-record count and records as
+/// `ReportMalformed`; and one listing an unrecorded non-holding registrant, which an open machine defers.
 #[test]
 fn a_report_that_ends_after_the_close_leaves_the_closed_snapshot() {
     use super::gate_fixture::{arena, attach_reserving, ticks};
     use super::{HoldState, RegistrantJudgment};
+    use crate::failover::evidence::Registrant;
     use crate::storage::device::DeviceStatus;
-    let arena = arena();
-    let storage = super::gate_fixture::storage();
-    let (mut volume, control, registry) =
-        attach_reserving(&storage, &arena, super::ServingAuthority::fixture());
-    let time = Rc::new(Cell::new(0));
-    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
-    ticks(&mut volume, &control, 64);
-    let sole = (Some(RegistrantJudgment::Sole), HoldState::Clear, Some(1));
-    let report = volume.authority_report();
+    let unknown = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([0x44; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((9 << 32) | 9).unwrap(),
+    };
+    let mut changed = Vec::new();
+    for row in ["sole", "failed", "deferring"] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(Box::new([]));
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        let report = volume.authority_report();
+        assert_eq!(
+            (
+                report.registrants,
+                report.hold,
+                report.own_records,
+                report.pending
+            ),
+            (
+                Some(RegistrantJudgment::Sole),
+                HoldState::Clear,
+                Some(1),
+                false
+            ),
+            "{row}: the gate's Report"
+        );
+        {
+            let mut registry = registry.borrow_mut();
+            registry.budget = Some(0);
+            match row {
+                "failed" => registry.report_status = Some(DeviceStatus::Nvme(0x6 << 1)),
+                "deferring" => registry.entries.push(Registrant {
+                    cntlid: 20,
+                    holder: false,
+                    pair: unknown,
+                }),
+                _ => {}
+            }
+        }
+        time.set(1_000);
+        let mut rounds = 0;
+        while volume.authority.report.is_none() {
+            ticks(&mut volume, &control, 1);
+            rounds += 1;
+            assert!(rounds < 8, "{row}: a periodic Report is submitted");
+        }
+        volume.authority_event(Event::Close);
+        assert_eq!(volume.authority_state(), State::Closed);
+        let closed = closed_snapshot(&volume);
+        registry.borrow_mut().budget = None;
+        let mut rounds = 0;
+        while volume.authority.report.is_some() {
+            ticks(&mut volume, &control, 1);
+            rounds += 1;
+            assert!(rounds < 8, "{row}: the Report reaches its terminal");
+        }
+        assert_eq!(volume.authority_state(), State::Closed);
+        let after = closed_snapshot(&volume);
+        if after != closed {
+            changed.push((row, closed, after));
+        }
+    }
     assert_eq!(
-        (report.registrants, report.hold, report.own_records),
-        sole,
-        "the gate's Report"
+        changed,
+        [],
+        "(row, snapshot at the close, snapshot after the Report's terminal) of each changed snapshot"
     );
-    registry.borrow_mut().budget = Some(0);
-    registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(0x6 << 1));
-    time.set(1_000);
-    let mut rounds = 0;
-    while volume.authority.report.is_none() {
-        ticks(&mut volume, &control, 1);
-        rounds += 1;
-        assert!(rounds < 8, "a periodic Report is submitted");
+}
+
+/// A closed machine keeps a superseded hold. A Report shows nobody holding and withdraws the tenure with
+/// `Cause::Unheld`; a deposing status then arrives with no Report outstanding and awaits its rejudge, keeping
+/// `Cause::Unheld` as the cause. A Report submitted for that rejudge is outstanding when a successor observation
+/// supersedes the hold and the machine closes; its terminal after the close leaves the hold `Superseded`. Control:
+/// the same Report on a machine that stays withdrawn leaves it `Superseded` as well.
+#[test]
+fn a_rejudge_report_that_ends_after_the_close_leaves_the_superseded_hold() {
+    use super::HoldState;
+    use super::bootstrap_tests::submitted;
+    use super::gate_fixture::{arena, attach_reserving, foreign};
+    use crate::failover::evidence::PREEMPT_ABORTED;
+    use crate::storage::device::sim::Fault;
+    use crate::storage::device::{DeviceStatus, Operation};
+    let mut changed = Vec::new();
+    for close in [true, false] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(Box::new([foreign()]));
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        // A halted device executes nothing: the gate passes through the reservation double, and the bootstrap's
+        // first read stays pending for the status.
+        control.set_halted(true);
+        let mut out = Vec::with_capacity(16);
+        let mut rounds = 0;
+        while submitted(&control, Operation::Read).is_empty() {
+            volume.poll_storage(0, &mut out);
+            rounds += 1;
+            assert!(
+                rounds < 64,
+                "the gate passes and the bootstrap submits a read"
+            );
+        }
+        for entry in &mut registry.borrow_mut().entries {
+            entry.holder = false;
+        }
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut volume, &control, 4);
+        let report = volume.authority_report();
+        assert_eq!(
+            (report.state, report.withdrawal, report.flip, report.hold),
+            (State::Withdrawn, Some(Cause::Unheld), None, HoldState::Held),
+            "{close}: nobody holding withdraws with no flip"
+        );
+        assert!(
+            volume.authority.report.is_none(),
+            "no Report is outstanding"
+        );
+        let read = submitted(&control, Operation::Read)[0].0;
+        control.fault(
+            read,
+            Fault::Status(DeviceStatus::Nvme(PREEMPT_ABORTED << 1)),
+        );
+        control.set_halted(false);
+        super::gate_fixture::ticks(&mut volume, &control, 2);
+        let report = volume.authority_report();
+        assert_eq!(
+            (report.withdrawal, report.hold),
+            (Some(Cause::Unheld), HoldState::Pending),
+            "{close}: the status keeps the first cause and awaits its rejudge"
+        );
+        registry.borrow_mut().budget = Some(0);
+        let mut rounds = 0;
+        while volume.authority.report.is_none() {
+            time.set(time.get() + 200);
+            super::gate_fixture::ticks(&mut volume, &control, 2);
+            rounds += 1;
+            assert!(rounds < 8, "{close}: the rejudge's Report is submitted");
+        }
+        volume.authority_event(Event::Withdraw(Cause::Flipped));
+        let report = volume.authority_report();
+        assert_eq!(
+            (report.withdrawal, report.flip, report.hold),
+            (Some(Cause::Unheld), None, HoldState::Superseded),
+            "{close}: the successor observation supersedes the pending rejudge of a tenure that withdrew unheld"
+        );
+        if close {
+            volume.authority_event(Event::Close);
+            assert_eq!(volume.authority_state(), State::Closed);
+        }
+        let closed = closed_snapshot(&volume);
+        registry.borrow_mut().budget = None;
+        let mut rounds = 0;
+        while volume.authority.report.is_some() {
+            super::gate_fixture::ticks(&mut volume, &control, 1);
+            rounds += 1;
+            assert!(rounds < 8, "{close}: the Report reaches its terminal");
+        }
+        let after = closed_snapshot(&volume);
+        if after != closed {
+            changed.push((close, closed, after));
+        }
     }
-    volume.authority_event(Event::Close);
-    assert_eq!(volume.authority_state(), State::Closed);
-    registry.borrow_mut().budget = None;
-    let mut rounds = 0;
-    while volume.authority.report.is_some() {
-        ticks(&mut volume, &control, 1);
-        rounds += 1;
-        assert!(rounds < 8, "the Report reaches its terminal");
-    }
-    assert_eq!(volume.authority_state(), State::Closed);
-    let report = volume.authority_report();
     assert_eq!(
-        (report.registrants, report.hold, report.own_records),
-        sole,
-        "the failed Report changes nothing"
+        changed,
+        [],
+        "(closed, snapshot before the rejudge's terminal, snapshot after it) of each changed snapshot"
+    );
+}
+
+/// A closed machine keeps the refusal it closed with: a read outstanding at the close that ends with a deposing
+/// status (`PREEMPT_ABORTED`) leaves the closed snapshot as it was, while the same status on the open machine records
+/// `PreemptAborted` and withdraws the tenure.
+#[test]
+fn a_deposing_status_after_the_close_leaves_the_closed_snapshot() {
+    use super::bootstrap_tests::submitted;
+    use super::gate_fixture::{arena, attach_reserving};
+    use crate::failover::evidence::PREEMPT_ABORTED;
+    use crate::storage::device::sim::Fault;
+    use crate::storage::device::{DeviceStatus, Operation};
+    let mut changed = Vec::new();
+    for close in [true, false] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut volume, control, _registry) =
+            attach_reserving(&storage, &arena, super::ServingAuthority::fixture());
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        control.set_halted(true);
+        let mut out = Vec::with_capacity(16);
+        let mut rounds = 0;
+        while submitted(&control, Operation::Read).is_empty() {
+            volume.poll_storage(0, &mut out);
+            rounds += 1;
+            assert!(
+                rounds < 64,
+                "the gate passes and the bootstrap submits a read"
+            );
+        }
+        if close {
+            volume.authority_event(Event::Close);
+            assert_eq!(volume.authority_state(), State::Closed);
+        }
+        let before = closed_snapshot(&volume);
+        let read = submitted(&control, Operation::Read)[0].0;
+        control.fault(
+            read,
+            Fault::Status(DeviceStatus::Nvme(PREEMPT_ABORTED << 1)),
+        );
+        control.set_halted(false);
+        super::gate_fixture::ticks(&mut volume, &control, 2);
+        let after = closed_snapshot(&volume);
+        if after != before {
+            changed.push((close, after.4, volume.authority_state()));
+        }
+    }
+    assert_eq!(
+        changed,
+        [(
+            false,
+            Some(AuthorityRefusal::PreemptAborted),
+            State::Withdrawn
+        )],
+        "(closed, refusal, state) of each snapshot the status changed: the open machine's alone"
+    );
+}
+
+/// A serving clock that reads the cell's time, then moves the cell to the armed time: the reading that opens a poll
+/// lies before a deadline and every later reading of that poll past it.
+struct Stepping {
+    time: Rc<Cell<u64>>,
+    then: Rc<Cell<Option<u64>>>,
+}
+impl ServingClock for Stepping {
+    fn now_us(&self) -> Option<u64> {
+        let now = self.time.get();
+        if let Some(then) = self.then.take() {
+            self.time.set(then);
+        }
+        Some(now)
+    }
+}
+
+/// A closed machine keeps the snapshot it closed with past a Report's deadline. A periodic Report outstanding at
+/// the close passes its deadline and leaves the recorded refusal and the Report the poll reads as they were, while
+/// the open machine records `ReportTimeout`. The rows: an uncollected Report, which the deadline detaches, which
+/// an open machine's poll reads `Unreadable`, and whose late terminal counts stale; and a Report whose terminal the
+/// poll collected before the deadline pass that follows the collection, which stays the expired Report until that
+/// terminal applies and which an open machine's poll takes as its evidence.
+#[test]
+fn a_report_that_times_out_after_the_close_leaves_the_closed_snapshot() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::evidence::NotSole;
+    let mut changed = Vec::new();
+    for (collected, close) in [(false, true), (false, false), (true, true), (true, false)] {
+        let row = (collected, close);
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(Box::new([]));
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        let then = Rc::new(Cell::new(None));
+        volume.set_serving_clock(Box::new(Stepping {
+            time: Rc::clone(&time),
+            then: Rc::clone(&then),
+        }));
+        ticks(&mut volume, &control, 64);
+        assert!(
+            volume.poll_report().is_ok(),
+            "{row:?}: the gate's Report is the poll's evidence"
+        );
+        registry.borrow_mut().budget = Some(0);
+        time.set(1_000);
+        let mut rounds = 0;
+        while volume.authority.report.is_none() {
+            ticks(&mut volume, &control, 1);
+            rounds += 1;
+            assert!(rounds < 8, "{row:?}: a periodic Report is submitted");
+        }
+        let (command, _, submitted) = volume.authority.report.expect("the periodic Report");
+        if close {
+            volume.authority_event(Event::Close);
+            assert_eq!(volume.authority_state(), State::Closed);
+        }
+        let before = closed_snapshot(&volume);
+        let stale = volume.report.stale;
+        let past = submitted + volume.authority.bounds.report_deadline() + 1;
+        if collected {
+            // The poll opens within the deadline and collects the terminal; its next deadline pass lies past it.
+            registry.borrow_mut().budget = None;
+            then.set(Some(past));
+            ticks(&mut volume, &control, 1);
+            assert_eq!(time.get(), past, "{row:?}: the poll read the clock");
+            assert_eq!(
+                (volume.authority.report, volume.authority.expired),
+                (None, None),
+                "{row:?}: the collected terminal consumed the expired Report"
+            );
+            assert_eq!(volume.report.stale, stale, "{row:?}: no stale terminal");
+        } else {
+            time.set(past);
+            ticks(&mut volume, &control, 1);
+            assert_eq!(
+                (volume.authority.report, volume.authority.expired),
+                (None, None),
+                "{row:?}: the deadline detaches the uncollected Report"
+            );
+            assert!(
+                !volume.table.timeout_report(command),
+                "{row:?}: the Report's command is timed out once"
+            );
+        }
+        let after = closed_snapshot(&volume);
+        if after != before {
+            changed.push((row, after.4, after.5));
+        }
+        if !collected && close {
+            registry.borrow_mut().budget = None;
+            ticks(&mut volume, &control, 2);
+            assert_eq!(
+                volume.report.stale,
+                stale + 1,
+                "{row:?}: the late terminal counts stale"
+            );
+            let late = closed_snapshot(&volume);
+            if late != after {
+                changed.push((row, late.4, late.5));
+            }
+        }
+    }
+    assert_eq!(
+        changed,
+        [
+            (
+                (false, false),
+                Some(AuthorityRefusal::ReportTimeout),
+                Err(NotSole::Unreadable)
+            ),
+            (
+                (true, false),
+                Some(AuthorityRefusal::ReportTimeout),
+                Ok(1_000)
+            ),
+        ],
+        "((collected, closed), refusal, the poll's Report) of each snapshot the deadline changed: the open machine's alone"
+    );
+}
+
+/// A closed machine keeps the refusal it closed with through a clock fault, a failed reading or one below the
+/// latest deadline sample, whether the close recorded a refusal (a failed Report's `ReportMalformed`) or none, while
+/// the open machine records `Clock`. The fault still retires every earlier Report from the poll, closed or open.
+#[test]
+fn a_clock_fault_after_the_close_leaves_the_closed_refusal() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::evidence::NotSole;
+    use crate::storage::device::DeviceStatus;
+    let mut changed = Vec::new();
+    for recorded in [true, false] {
+        for fault in [None, Some(500)] {
+            for close in [true, false] {
+                let row = (recorded, fault, close);
+                let arena = arena();
+                let storage = super::gate_fixture::storage();
+                let mut authority = super::ServingAuthority::fixture();
+                authority.recorded = Some(Box::new([]));
+                let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+                let time = Rc::new(Cell::new(Some(0)));
+                volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+                ticks(&mut volume, &control, 64);
+                assert!(volume.poll_report().is_ok(), "{row:?}: the gate's Report");
+                if recorded {
+                    registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(0x6 << 1));
+                } else {
+                    registry.borrow_mut().budget = Some(0);
+                }
+                time.set(Some(1_000));
+                ticks(&mut volume, &control, 4);
+                registry.borrow_mut().budget = Some(0);
+                assert_eq!(
+                    volume.authority.refusal,
+                    recorded.then_some(AuthorityRefusal::ReportMalformed),
+                    "{row:?}: the refusal recorded before the close"
+                );
+                if close {
+                    volume.authority_event(Event::Close);
+                    assert_eq!(volume.authority_state(), State::Closed);
+                }
+                let before = closed_snapshot(&volume);
+                time.set(fault);
+                ticks(&mut volume, &control, 1);
+                // The snapshot is read at a healthy reading, the fault's sample.
+                time.set(Some(1_000));
+                let after = closed_snapshot(&volume);
+                assert_eq!(
+                    after.5,
+                    Err(NotSole::Unreadable),
+                    "{row:?}: the fault retires every earlier Report from the poll"
+                );
+                if (after.0, after.1, after.2, after.3, after.4)
+                    != (before.0, before.1, before.2, before.3, before.4)
+                {
+                    changed.push((row, after.4));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        changed,
+        [
+            ((true, None, false), Some(AuthorityRefusal::Clock)),
+            ((true, Some(500), false), Some(AuthorityRefusal::Clock)),
+            ((false, None, false), Some(AuthorityRefusal::Clock)),
+            ((false, Some(500), false), Some(AuthorityRefusal::Clock)),
+        ],
+        "((refusal recorded, faulty reading, closed), refusal) of each snapshot the fault changed outside the poll's Report: the open machine's alone"
     );
 }
 

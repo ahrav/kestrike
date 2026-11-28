@@ -423,7 +423,8 @@ labels! {
         Held,
         /// A deposing status awaits its rejudge.
         Pending,
-        /// A successor observation superseded a status withdrawal, which requests no flip.
+        /// A successor observation, before any flip request, superseded a status withdrawal or a rejudge a deposing
+        /// status awaits, whatever the withdrawal cause; it requests no flip.
         Superseded,
     ]
 }

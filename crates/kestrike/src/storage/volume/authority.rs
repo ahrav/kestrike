@@ -173,8 +173,8 @@ pub struct ServingAuthority {
     /// withdrawal keeps `Cause::Status`.
     pub(super) rejudge: Option<Option<CommandToken>>,
     /// The header of the last Report `authority_terminal` parsed, whose entries stay in `entries[..count]` until
-    /// the next parse, or that parse's refusal. An uncollected Report past its deadline sets
-    /// `NotSole::Unreadable`.
+    /// the next parse, or that parse's refusal. Until the machine closes, an uncollected Report past its deadline
+    /// sets `NotSole::Unreadable`; a closed machine keeps the value it closed with.
     pub(super) polled: Result<(u64, ReservationType, u32, usize), NotSole>,
     /// The outstanding ended-attach preempt that [`Volume::owner_reclaim`] submitted, at most one. Its terminal
     /// makes the next Report due. A poll that judges a Report submitted before that terminal can submit the preempt
@@ -701,12 +701,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.admit_at_sample(operation, token)
     }
 
-    /// A clock fault or a Report past its deadline expires the authority window.
+    /// A clock fault or a Report past its deadline expires the authority window. A closed machine keeps its recorded
+    /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
+    /// every earlier Report from the poll, and the deadline detaches the Report's command.
     pub(crate) fn authority_deadlines(&mut self) {
         let a = &mut self.authority;
         let now = a.clock.now_us();
         if now.is_none_or(|now| now < a.now) {
-            a.refusal = Some(AuthorityRefusal::Clock);
+            if a.machine.state() != State::Closed {
+                a.refusal = Some(AuthorityRefusal::Clock);
+            }
             a.faulted_at = Some(a.now);
             // The window closes at the latest sample before the fault is acknowledged, so a reading that unwinds below leaves it closed.
             a.machine.step(Event::Expire { now: a.now });
@@ -723,7 +727,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             let gate = self.gate_awaits(command);
             let collected = !self.table.timeout_report(command);
             let a = &mut self.authority;
-            if !collected {
+            let open = a.machine.state() != State::Closed;
+            if !collected && open {
                 a.polled = Err(NotSole::Unreadable);
             }
             a.expired = a
@@ -731,7 +736,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 .take()
                 .filter(|_| collected)
                 .map(|report| (report, gate));
-            a.refusal = Some(AuthorityRefusal::ReportTimeout);
+            if open {
+                a.refusal = Some(AuthorityRefusal::ReportTimeout);
+            }
             a.machine.step(Event::Expire { now: a.now });
         }
     }
@@ -872,8 +879,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             a.next_report = a.next_report.min(a.now);
             return true;
         }
+        // A closed machine keeps the snapshot it closed with: a deposing status names a withdrawal it refuses, and
+        // a Report's terminal only consumes the command.
         if let Some(code) = status(terminal)
-            .filter(|s| s.deposes())
+            .filter(|s| s.deposes() && self.authority.machine.state() != State::Closed)
             .and_then(|s| s.generic_code())
         {
             let (refusal, status) = if code == crate::failover::evidence::RESERVATION_CONFLICT {
@@ -911,7 +920,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.gate_judged(Err(super::fence::GateRefusal::AuthorityLost));
         }
         let machine = &self.authority.machine;
-        if machine.state() == State::Withdrawn && !machine.flip_open() {
+        if matches!(machine.state(), State::Withdrawn | State::Closed) && !machine.flip_open() {
             return true;
         }
         let refused = match terminal {
@@ -1118,13 +1127,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
         };
         // Each Report of the own pair is the last evaluated Report: the judgment, the hold and `own_records` all
-        // describe it. A closed machine keeps the snapshot it closed with.
+        // describe it.
         // LAPSE-UNVERIFIED: the absence cutoff follows the lapse's Reports and every later sighting of a deferred
         // pair, so an absence the poll takes predates no Report that listed a pair still deferred.
         if hold == Some(Cause::Unverified) || sighted {
             self.authority.lapsed_at = self.authority.lapsed_at.max(submitted_at);
         }
-        if own.is_some() && self.authority.machine.state() != State::Closed {
+        if own.is_some() {
             self.authority.own_records = own_records;
             self.authority.registrants = Some(judgment);
             self.authority.held = matches!(hold, Some(Cause::RecordedHolder | Cause::Unheld));

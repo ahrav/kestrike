@@ -160,7 +160,13 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
 - **Timeout:** none.
 - **Deviation:** a holder appears on a later report: the next rerun judges it again; return to step 2. For the
   withdrawn tenure: `entries.flip` turns true or `retirement-requested` pages: open [RB-retirement](RB-retirement.md);
-  a later tenure appears in the shard record: record it and stop.
+  a later tenure appears in the shard record: record it and stop; `entries.hold` reads `pending` or `superseded`: a
+  deposing command status followed the hold and the withdrawal keeps `unheld`. With `pending` the Report that
+  judges the holder after the status is owed (STATUS-REJUDGE), and `entries.flip` turns true when it shows a foreign
+  holder while the flip is open; otherwise the tenure stays withdrawn and polling while its authority is open
+  (`withdrawn` in `host/serve.rs`), and this step still applies. With `superseded` a successor observation followed
+  the status and no rejudge runs; the process ends `deposed` when the observation named a later tenure, and as a
+  rerun at the owner's next poll otherwise.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report fields.
