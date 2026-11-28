@@ -4130,7 +4130,9 @@ fn negative_control_a_volume_first_step_1_strands_the_shard() {
 /// INSTANCE-BOUND at the takeover: C's live entry bound to another instance than C's refuses `Local(Binding)` at step
 /// 2, before the CAS, with no device command and no recovery hint, and the next step is none; bound to C's own
 /// instance the takeover reaches its capability; an unbound entry that a write binds to another instance after the
-/// CAS refuses at the reread after Report #1 with no preempt, and the next step is C's same-host restart.
+/// CAS refuses at the reread after Report #1 with no preempt, and one that a write binds during Report #2 refuses at
+/// the reread after that Report, after the preempt; each such refusal follows the committed CAS, carries C's tenure as
+/// its recovery hint and no capability, and the next step is C's same-host restart.
 #[test]
 fn a_takeover_whose_attach_entry_binds_another_instance_refuses() {
     use crate::failover::restart::tests::{OTHER_INSTANCE, bind_entry};
@@ -4170,30 +4172,53 @@ fn a_takeover_whose_attach_entry_binds_another_instance_refuses() {
         .unwrap();
     assert_eq!(card.log, FULL);
 
-    let store = restart_tests::store(shard_record(), with_c());
-    let reservation = a_holds_c_registered();
-    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
-    let writer = store.clone();
-    card.on_report = Some(Box::new(move || bind_entry(&writer, c_host())));
-    let path = takeover_of(&store, c_host());
-    let refused = path
-        .run(&mut client(&store), &stored_c(), &mut card)
-        .unwrap_err();
-    assert_eq!(
-        (refused.check.clone(), refused.recovery),
-        (Check::Local(Local::Binding), Some(own_target()))
-    );
-    assert_eq!(card.log, TO_REPORT, "no preempt");
-    assert!(matches!(path.next(&refused), Next::Restart(_)));
-    assert_eq!(
-        reservation.borrow().entries[0],
-        registrant(owner_pair(), 1, true),
-        "A still holds"
-    );
+    for second in [false, true] {
+        let store = restart_tests::store(shard_record(), with_c());
+        let reservation = a_holds_c_registered();
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+        let writer = store.clone();
+        let hook: Box<dyn FnOnce()> = Box::new(move || bind_entry(&writer, c_host()));
+        if second {
+            card.on_second = Some(hook);
+        } else {
+            card.on_report = Some(hook);
+        }
+        let path = takeover_of(&store, c_host());
+        let refused = path
+            .run(&mut client(&store), &stored_c(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (Check::Local(Local::Binding), Some(own_target())),
+            "second: {second}"
+        );
+        assert!(matches!(path.next(&refused), Next::Restart(_)));
+        assert_eq!(
+            shard_now(&store),
+            taken(&shard_record(), c_host()),
+            "the CAS committed C's tenure; second: {second}"
+        );
+        let entries = reservation.borrow().entries.clone();
+        if second {
+            assert_eq!(card.log, FULL, "the preempt ran");
+            assert!(
+                (entries.iter()).any(|entry| entry.pair == c_pair() && entry.holder),
+                "C holds after its preempt: {entries:?}"
+            );
+        } else {
+            assert_eq!(card.log, TO_REPORT, "no preempt");
+            assert_eq!(
+                entries[0],
+                registrant(owner_pair(), 1, true),
+                "A still holds"
+            );
+        }
+    }
 }
 
-/// Control for INSTANCE-BOUND at the takeover: step 2 without the entry's instance admits C over its entry bound to
-/// another instance, where `bound` refuses `Binding` before the CAS.
+/// Control for INSTANCE-BOUND at the takeover: with step 2 reading no instance of the live entry, C passes step 1's
+/// record checks over its entry bound to another instance and its CAS commits C's tenure, where `bound` refuses
+/// `Binding` before the CAS. The reread after Report #1 still compares the instance and refuses after the CAS.
 #[test]
 fn negative_control_a_takeover_step_2_without_the_entry_instance_admits_another_instances_attach() {
     use crate::failover::restart::tests::{OTHER_INSTANCE, unbound_step_2};
@@ -4207,13 +4232,29 @@ fn negative_control_a_takeover_step_2_without_the_entry_instance_admits_another_
         .instance = Some(InstanceId::new(OTHER_INSTANCE).unwrap());
     assert_eq!(
         unbound_step_2(&holder_of(c_host()), &c_record(), &volume),
-        Ok(c_pair()),
-        "a standby on another instance than its attach entry's takes over"
+        Ok(c_pair())
     );
     assert_eq!(
         bound(&holder_of(c_host()), &stored_c(), &volume),
         Err(Local::Binding)
     );
+    let store = restart_tests::store(shard_record(), volume);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let path = takeover_of(&store, c_host());
+    let result = restart_tests::with_plant(restart_tests::Plant::UnboundStep2, || {
+        path.run(&mut client(&store), &stored_c(), &mut card)
+    });
+    assert_eq!(
+        shard_now(&store),
+        taken(&shard_record(), c_host()),
+        "a standby on another instance than its attach entry's takes over"
+    );
+    let refused = result.unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (Check::Local(Local::Binding), Some(own_target()))
+    );
+    assert_eq!(card.log, TO_REPORT);
 }
 
 /// A, C and a third host B, each bound to its instance; B's pair carries its entry's key, so the reconciler can end

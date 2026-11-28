@@ -29,6 +29,8 @@ pub(crate) enum Plant {
     NoRoom,
     /// The parse reads a count of `N_reg + 1` as over the bound whatever its rows (`parse_above_bound` removed).
     NoBeside,
+    /// Step 2 of the restart and of the takeover reads no instance of the live entry (INSTANCE-BOUND removed there).
+    UnboundStep2,
 }
 
 thread_local! {
@@ -3341,7 +3343,8 @@ pub(crate) fn bind_entry(store: &Shared, host: Host) {
 /// `Local(Binding)` at step 2 with no flip and no device command, though the local record binds the holder's
 /// instance and the record enrolls its pair; the entry bound to the holder's own instance reaches the fencing
 /// boundary; an unbound entry that a write binds to another instance during Report #1 refuses at the reread after it,
-/// before the bump, with no flip.
+/// before the bump, and one that a write binds during Report #2 refuses at the reread after that Report, after the
+/// bump and the preempt; each refusal carries no flip, no recovery hint and no capability.
 #[test]
 fn a_restart_whose_attach_entry_binds_another_instance_refuses_with_no_flip() {
     refuses_before_commands(
@@ -3361,19 +3364,27 @@ fn a_restart_whose_attach_entry_binds_another_instance_refuses_with_no_flip() {
         .unwrap();
     assert_eq!(card.log, FULL);
 
-    let store = store(shard_record(4), volume_record());
-    let mut card = Card::new();
-    let writer = store.clone();
-    card.on_report = Some(Box::new(move || bind_entry(&writer, host())));
-    let refused = restart()
-        .run(&mut client(&store), &sample(), &mut card)
-        .unwrap_err();
-    assert_eq!(
-        (refused.check, refused.flip, refused.recovery),
-        (Check::Local(Local::Binding), None, None)
-    );
-    assert_eq!(card.log, FULL[..4]);
-    assert_eq!(shard_now(&store).attempts, 4, "no bump");
+    for (at, commands, attempts) in [(1, 4, 4), (2, 6, 5)] {
+        let store = store(shard_record(4), volume_record());
+        let mut card = Card::new();
+        let writer = store.clone();
+        card.on_report = Some(Box::new(move || bind_entry(&writer, host())));
+        card.on_report_at = at;
+        let refused = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Local(Local::Binding), None, None),
+            "Report #{at}"
+        );
+        assert_eq!(card.log, FULL[..commands], "Report #{at}");
+        assert_eq!(
+            shard_now(&store).attempts,
+            attempts,
+            "Report #{at}: the bump follows Report #1 only"
+        );
+    }
 }
 
 /// Step 2 as it stood before INSTANCE-BOUND: the local record's binding and the enrolled pair, with no look at the
@@ -3393,19 +3404,54 @@ pub(crate) fn unbound_step_2(
     }
 }
 
-/// Control for INSTANCE-BOUND at the restart: step 2 without the entry's instance admits the holder over the entry
-/// bound to another instance, where `bound` refuses `Binding`.
+/// Step 2's result `own`, or under [`Plant::UnboundStep2`] the result of [`unbound_step_2`] over the same holder,
+/// local record and volume record.
+pub(crate) fn step_two(
+    own: Result<Pair, Local>,
+    holder: &Holder,
+    source: &impl LocalSource,
+    volume: &VolumeRecord,
+) -> Result<Pair, Local> {
+    if !planted(Plant::UnboundStep2) {
+        return own;
+    }
+    unbound_step_2(holder, &source.local()?, volume)
+}
+
+/// Control for INSTANCE-BOUND at the restart: with step 2 reading no instance of the live entry, the holder passes
+/// step 1's record checks and step 2 over its entry bound to another instance and takes the restart through
+/// Report #1, starting the driver, setting its host ID and reading the reservation, where `bound` refuses `Binding`
+/// before any device command. The reread after Report #1 still compares the instance and refuses before the bump.
 #[test]
 fn negative_control_a_restart_step_2_without_the_entry_instance_admits_another_instances_attach() {
     let volume = owner_bound_to(OTHER_INSTANCE);
     assert_eq!(
         unbound_step_2(&restart_holder(), &local_record(), &volume),
-        Ok(own()),
-        "a holder on another instance than its attach entry's takes the restart"
+        Ok(own())
     );
     assert_eq!(
         super::bound(&restart_holder(), &sample(), &volume),
         Err(Local::Binding)
+    );
+    let store = store(shard_record(4), volume);
+    let mut card = Card::new();
+    let refused = with_plant(Plant::UnboundStep2, || {
+        restart().run(&mut client(&store), &sample(), &mut card)
+    })
+    .unwrap_err();
+    assert_eq!(
+        card.log,
+        FULL[..4],
+        "a holder on another instance than its attach entry's takes the restart"
+    );
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Local(Local::Binding), None, None)
+    );
+    assert_eq!(
+        shard_now(&store).attempts,
+        4,
+        "the reread refuses before the bump"
     );
 }
 

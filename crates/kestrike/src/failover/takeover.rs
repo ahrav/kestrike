@@ -206,7 +206,9 @@ pub enum Check {
     /// Report can resolve its holder.
     Predecessor,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
-    /// reread that enrolls no pair or another pair for this host's live attach.
+    /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or
+    /// that enrolls no pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also
+    /// refuses the local record ([`Local`]).
     Local(Local),
     /// Step 3: the takeover CAS did not acknowledge success.
     TakeOver(StoreError),
@@ -328,8 +330,15 @@ impl<'a> Takeover<'a> {
             attempts: self.target.attempts + 1,
             ..self.target
         };
-        let own = bound(&self.restart.holder, local, volume.value())
-            .map_err(|local| before(Check::Local(local)))?;
+        let own = bound(&self.restart.holder, local, volume.value());
+        #[cfg(test)]
+        let own = crate::failover::restart::tests::step_two(
+            own,
+            &self.restart.holder,
+            local,
+            volume.value(),
+        );
+        let own = own.map_err(|local| before(Check::Local(local)))?;
         // The attach entry step 2's record enrolls the own pair for, which every later volume read judges.
         let pin = (
             own,
@@ -504,7 +513,7 @@ impl<'a> Takeover<'a> {
     }
 
     /// READ-ORDER-ADMISSION: a Report is judged against a volume record read after it, which must pass the volume
-    /// checks and still enroll the own pair.
+    /// checks and still enroll the own pair under an entry that binds the holder's instance or none.
     fn reread<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,

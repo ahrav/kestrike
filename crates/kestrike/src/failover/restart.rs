@@ -319,8 +319,11 @@ pub enum Check {
     /// every restart and takeover of the record refuses the same way, and the shard stays unavailable until an
     /// operator rewrites the record or its volume is replaced.
     SuffixOnly,
-    /// Step 2, or at step 5 or 8 the volume record reread in `admit` enrolls no pair or another pair for this host's
-    /// live attach.
+    /// Step 1, or a volume record reread in `admit` or in the lineage arm's `attached`, that ends this host's own
+    /// entry (`Local::Ended`); step 2, or at step 5 or 8 the volume record reread in `admit`: the record's entry for
+    /// this host's live attach binds an instance other than the holder's (`Local::Binding`), or the record enrolls no
+    /// pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also refuses the local
+    /// record ([`Local`]).
     Local(Local),
     /// Step 3: a host-local driver condition; holds (DEVICE-FAILURE-HOLD).
     Driver(Driver),
@@ -538,8 +541,10 @@ impl Restart<'_> {
         let refuse = |check: Check| Refused::at(check, read);
 
         self.judge(shard.value(), &volume, None).map_err(refuse)?;
-        let own =
-            bound(&self.holder, local, &volume).map_err(|local| refuse(Check::Local(local)))?;
+        let own = bound(&self.holder, local, &volume);
+        #[cfg(test)]
+        let own = tests::step_two(own, &self.holder, local, &volume);
+        let own = own.map_err(|local| refuse(Check::Local(local)))?;
         // The attach entry step 1's record enrolls the own pair for, which every later volume read judges.
         let pin = (own, volume.pinned_attach(self.holder.host, own));
         device
@@ -746,7 +751,7 @@ impl Restart<'_> {
     }
 
     /// Step 1: the volume record, then the shard record, which the bump conditions on. The restart keeps this order,
-    /// which the takeover reverses: step 1 passes only for a host the shard record already names owner, the reconciler
+    /// which the takeover reverses: step 1 passes only for a host the shard record already names owner,
     /// `Reconciler::end_attach` refuses the owner's entry, and the bump preserves the owner.
     fn records<S: Store, L: WatermarkLog>(
         &self,
@@ -804,7 +809,8 @@ impl Restart<'_> {
     /// the owner poll withdraws an ended owner after the restart. A `ForeignHolder`
     /// first asks `superseded` whether the holder is a successor's pair enrolled after step 1, and maps to
     /// `Check::Deposed` when it is. The reread record must then pass step 1's checks under the step-1 shard record and
-    /// still enroll the own pair (`Local::Unenrolled` or `Local::Altered`, no flip), and the Report is judged again. A
+    /// still enroll the own pair under an entry that binds the holder's instance or none (`Local::Binding`,
+    /// `Local::Unenrolled` or `Local::Altered`, no flip), and the Report is judged again. A
     /// Report over `N_reg` that the judging record's pairs with the own pair account for maps to `Check::Unobserved`.
     /// A failed reread is `Check::Records`; a failed shard read in `superseded` shows no successor and keeps the
     /// Report's refusal with its flip, which stale-request admission bounds. The pair argument holds the shard record
