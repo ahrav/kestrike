@@ -3407,3 +3407,144 @@ fn a_pause_advances_true_time_and_skips_the_owner() {
         assert!(world.judged().is_ok(), "{strategy:?}");
     }
 }
+
+/// The entry `serving`'s owner builds over the shard view the store holds now and an empty driver part.
+fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::report::VolumeEntry {
+    use crate::failover::records::VolumeRecord;
+    use crate::storage::store::Key;
+    let mut reads = store_client(&world.records);
+    let shard = reads.read::<ShardRecord>(Key::Shard(world.shard));
+    let shard = shard.expect("the shard record");
+    let active = shard.value().active;
+    let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
+    let now = serving.time();
+    (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
+    let observed = crate::failover::report::Observed::UNAVAILABLE;
+    (serving.owner.report_entry(now, &observed)).expect("an entry once the view names the volume")
+}
+
+/// The owner entry reads a warm load's result from the owner's own state. A load that commits reads metadata open,
+/// no load refusal and the retention account of its four installed entries. A load over one damaged row unit reads
+/// that unit and its first damage in the account beside the entries it installed. A load refused for a damaged
+/// certified suffix block reads metadata unloadable, the refusal, and the account its stage recorded.
+#[test]
+fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
+    use crate::failover::report::{Damage, Metadata, Retention};
+    use crate::storage::warm_sim::{block_unit, region};
+    let empty = Retention {
+        first_damage: None,
+        installed: 0,
+        omitted: 0,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let loaded = |world: &mut World| {
+        serve_taken(world, c_host(), |world, serving, outcome| {
+            let entry = owner_entry(world, serving);
+            (outcome, entry.metadata, entry.load_refusal, entry.retention)
+        })
+    };
+    let mut world = World::new(4, false);
+    let committed = Retention {
+        installed: 4,
+        held_units: 4,
+        ..empty
+    };
+    assert_eq!(
+        loaded(&mut world),
+        (
+            MetadataOutcome::Open,
+            Some(Metadata::Open),
+            None,
+            Some(committed)
+        ),
+        "a load that commits"
+    );
+    let mut world = World::new(50, false);
+    let last = world.objects.last().expect("an object").n;
+    let (row, _) = world.units(last);
+    let kept = 50 - world.on_unit(row).len() as u64;
+    assert!((1..50).contains(&kept), "the row unit holds some objects");
+    world.corrupt(row);
+    let damaged = Retention {
+        first_damage: Some(Damage::Header),
+        installed: kept,
+        held_units: kept,
+        failed_units: 1,
+        ..empty
+    };
+    assert_eq!(
+        loaded(&mut world),
+        (
+            MetadataOutcome::Open,
+            Some(Metadata::Open),
+            None,
+            Some(damaged)
+        ),
+        "a load over one damaged row unit"
+    );
+    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+    world.corrupt(block_unit(region()));
+    let refusal = LoadRefusal::StaleWrite;
+    let refused = Retention {
+        suffix_damage: 1,
+        ..empty
+    };
+    assert_eq!(
+        loaded(&mut world),
+        (
+            MetadataOutcome::Unloadable(refusal),
+            Some(Metadata::Unloadable),
+            Some(refusal),
+            Some(refused)
+        ),
+        "a load refused for a damaged certified suffix block"
+    );
+}
+
+/// The owner entry reads the registrant judgment and the hold of the last Report the authority evaluated. A warm
+/// takeover's tenure reads the sole registrant and no hold. Once the reservation table shows the own pair
+/// registered and nobody holding, the next Report withdraws the tenure with no flip request, and the entry reads
+/// the not-holder judgment, the hold and the unheld withdrawal.
+#[test]
+fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
+    use crate::failover::report::{Hold, Registrants, Withdrawal};
+    let mut world = World::new(4, false);
+    world.set_moving_clock(STRATEGIES[0]);
+    serve_taken(&mut world, c_host(), |world, c, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open);
+        let serving = owner_entry(world, c);
+        assert_eq!(
+            (serving.registrants, serving.hold, serving.withdrawal),
+            (Some(Registrants::Sole), Some(Hold::Clear), None),
+            "the takeover's gate Report"
+        );
+        for entry in &mut c.registry.borrow_mut().entries {
+            entry.holder = false;
+        }
+        for _ in 0..64 {
+            if c.owner.authority_report().withdrawal.is_some() {
+                break;
+            }
+            c.step_without_client();
+        }
+        let held = owner_entry(world, c);
+        assert_eq!(
+            (held.registrants, held.hold, held.withdrawal, held.flip),
+            (
+                Some(Registrants::NotHolder),
+                Some(Hold::Held),
+                Some(Withdrawal::Unheld),
+                false
+            ),
+            "a Report with nobody holding"
+        );
+    });
+}

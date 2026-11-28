@@ -574,9 +574,11 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The tenure's suffix backlog under one try of the `capture` mutex, with the oldest pending block aged at a
-    /// platform clock sample taken under that guard only while a block is pending; `None` when the pool is closed, the
-    /// try finds the mutex held or poisoned, or admission is closed. The try holds the mutex for the read, so a
-    /// concurrent taker's own single try can find it held and retry on its next call.
+    /// platform clock sample taken under that guard only while a block is pending; `None` during finalization, when
+    /// the try finds the mutex held or poisoned, or while the suffix log's own admission is closed, before the log
+    /// opens and after it closes. The storage's admission flag, which [`close`](Self::close) sets, is a separate
+    /// cutoff: an open log keeps reporting after it. The try holds the mutex for the read, so a concurrent taker's own
+    /// single try can find it held and retry on its next call.
     pub(crate) fn suffix_backlog(&self) -> Option<super::recovery::suffix::SuffixBacklog> {
         let pool = self.live_pool()?;
         let capture = pool.capture_lock().ok()?;
