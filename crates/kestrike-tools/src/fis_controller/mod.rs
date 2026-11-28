@@ -44,6 +44,10 @@
 //!
 //! The module trusts the directories its caller names: it writes and removes the marks, the marker
 //! and the files under them by name with the caller's authority and checks no owner.
+//!
+//! Callers must validate the episode with [`crate::hardware_lane::episode_name`] before passing it
+//! to this module: the observer log, the marker and the marks join it into their names as supplied,
+//! and the module checks no name itself.
 
 mod arguments;
 mod bounds;
