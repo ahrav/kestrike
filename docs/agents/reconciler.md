@@ -302,17 +302,31 @@ shard `Unobserved` with source `Store`, an `Absent` error and the blocker
 answer. A shard record, or a shard's own volume record or replacement
 receipt, whose stored bytes do not decode leaves that shard `Unobserved`
 with source `Store`, a `Codec` error and the blocker `StoreUnavailable`;
-`complete` omits `store` on that tick, and the hold still ends. A
+`complete` omits `store` on that tick, and the read meets the store's part
+of the warm-up rule, while the settle time and the other sources still
+apply. A shard record is the exception at or below the version the store
+client's watermark holds for it, such as an older version a stale read
+returns, and the mark outlasts a restart, since `run` reloads the
+watermark: bytes there that do not decode are a
+regression (WATERMARK in `crates/kestrike/src/storage/store/client.rs`).
+That shard's error reads `Regression(Value(...))`, the client withdraws,
+every later read returns `Withdrawn`, and the run exits 3 after the tick.
+Volume records, receipts and the census hold no mark and read `Codec`. A
 looked-up volume record, or the reread receipt of a shard the directory
 omits, that does not decode leaves every shard read and `store` in
 `complete`. The volume whose record does not decode counts nothing beside
 a loss, and no lost active volume earns a new decision while the record
 or receipt stays undecodable. An undecided loss reads `LossUnconfirmed`.
-A loss confirmed on an earlier tick reads `ReplacementHeld`
+On a shard with no retirement request and no receipt of a later
+generation, a loss confirmed on an earlier tick reads `ReplacementHeld`
 (`ReplacementExhausted` when no later generation remains) while the tick
 still counts another impaired volume, and `LossUnconfirmed` on a tick
-that counts none. A read the store did not answer, a withdrawn store
-client and a census that does not decode keep the hold.
+that counts none. A retirement request reads `RetirementRequested` first,
+and a receipt of a later generation reads `ReplacementHeld` while it is
+held and `Replacing` while it is not, whatever the tick counts. A read the
+store did not answer, a withdrawn store client and a census that does not
+decode count as no answer: they hold warm-up until a tick on which the
+store answers, and after such a tick they do not restore the hold.
 
 The stock `status-absent` alarm of
 `crates/kestrike/src/failover/report/alarms.json` reads a zone's status

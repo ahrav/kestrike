@@ -902,9 +902,12 @@ active volume through their recorded steps (D14) under the tenure model's
 takeover machinery. `reclaimInit` starts with `h1` serving past the FB of its
 fresh activation at `E = 1`, `h2` named standby and the three attach entries of
 `RC0` listed: one live, enrolled attach of each of `h1`, `h2` and `h3`. The
-entries stand for volume record format 3 (D15), which at this head only the
-gated `Reconciler::record_standby` writes: each entry binds its host's instance (A3) and carries its own
-reservation key (D16). The first three keys are the host names, so the
+entries stand for volume record format 3 (D15): each entry binds its host's
+instance (A3) and carries its own reservation key (D16). At this head the
+gated `Reconciler::record_standby` introduces the format by binding an entry
+to its host's instance, and every later write of a record that holds a bound,
+ended or gone entry or a removed sequence number, `enroll_standby`'s
+included, encodes format 3 as well (`VolumeRecord::encode`). The first three keys are the host names, so the
 takeover and restart schedules keep their keys, and a later entry takes `k4`
 to `k7`. A process records its host's attach key when it starts and judges the
 entry under that key, which a later attach of its host leaves ended or gone;
@@ -6186,8 +6189,8 @@ Abstractions:
   `Enrollment(Full)`, `Persist` and `Binding` refusals are outside the
   model.
 - `takeover` reads the named standby's live, enrolled attach and writes the
-  shard record in one step. `Takeover::run` reads the volume record, then
-  the shard record, and issues a CAS on the shard record it read, so an end
+  shard record in one step. `Takeover::run` reads the shard record, then
+  the volume record, and issues a CAS on the shard record it read, so an end
   that lands between its volume read and its CAS makes owner a host whose
   attach ended and was detached. This model has no such history, and
   `OwnerHoldsItsAttach` says nothing about it. The tenure model's reclaim

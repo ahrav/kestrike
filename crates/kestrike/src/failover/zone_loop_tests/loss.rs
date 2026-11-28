@@ -1564,6 +1564,48 @@ fn an_impaired_run_confirms_no_loss_at_the_first_lost_reading() {
     assert_eq!((at_first, at_second), (held(), held()));
 }
 
+/// WATERMARK beside ANSWERED-STORE: shard 2's record holds a version whose bytes do not decode between two that
+/// do. The loop reads the newest and holds its mark. When the store then returns the undecodable version, a read
+/// at or below the mark, shard 2 reads the regression in place of a `Codec` error, the client withdraws, and on
+/// every later tick each shard reads withdrawn and the store reads unanswered.
+#[test]
+fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the_client() {
+    let mut fixture = roomy_fixture(6, 2);
+    let mut twin = roomy_fixture(6, 2);
+    let key = Key::Shard(id(2));
+    for store in [&fixture.store, &twin.store] {
+        let good = store.0.borrow().current(&key).unwrap().value.clone();
+        garble(store, key);
+        let expect = store.0.borrow().current(&key).unwrap().version;
+        let write = Write::Exact {
+            expect,
+            value: good,
+        };
+        let committed = store.clone().write(&key, &write);
+        assert!(matches!(committed, Outcome::Committed(_)));
+    }
+    twin.world.log.borrow_mut().clear();
+    surveyed(&mut twin, START);
+    let index = reads(&twin.world).iter().position(|seen| *seen == key);
+    let survey = surveyed(&mut fixture, START);
+    assert_eq!(unobserved(&survey, 2), None);
+    for _ in 0..index.unwrap() {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::StaleCurrentRead);
+    let survey = surveyed(&mut fixture, START + 10 * S);
+    let regressed = StoreError::Regression(crate::storage::store::Regression::Value(key));
+    assert_eq!(unobserved(&survey, 2), Some(regressed));
+    for step in 2..5 {
+        let survey = surveyed(&mut fixture, START + step * 10 * S);
+        assert!(!survey.observation.answered, "step {step}");
+        for number in 1..=2 {
+            let error = unobserved(&survey, number);
+            assert_eq!(error, Some(StoreError::Withdrawn), "step {step}");
+        }
+    }
+}
+
 /// Adds shard 3 to the directory with a shard record whose active volume `volume(3)` the store holds no record of.
 /// With `recorded`, the volume's record, its attach and its listing row exist as for the other shards.
 fn third_shard(fixture: &mut Fixture, recorded: bool) {

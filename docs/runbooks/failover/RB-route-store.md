@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the store regressed, changed instance, or holds a record that does not decode, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -77,9 +77,14 @@ shard whose active, spare or later-generation replacement volume has no record.
   `volume#<volume id>` key the store holds nothing under. The absence counts as answered, so the warm-up hold
   still ends beside it.
 - A census record that does not decode fails every shard of the zone: the zone's plan stops.
-- Warm-up: on this branch a shard's record, a lookup or a receipt that does not decode counts as answered, so the
-  warm-up hold still ends; an unanswered read, a withdrawn client and a census that does not decode hold it
-  (ANSWERED-STORE in `failover/zone_loop/observe.rs`, from blotter pull request 2062).
+- A shard record whose bytes do not decode at or below the version the reconciler's watermark holds for it, such
+  as an older version a stale read returns, reads `Regression(Value(...))` in place of `Codec(...)`: the reconciler's client
+  withdraws and the service exits 3 after the tick, which the `store-regression-reconciler` row handles. Volume
+  records, receipts and the census hold no mark and read `Codec(...)`.
+- Warm-up: on this branch a shard's record, a lookup or a receipt that reads `Codec(...)` counts as answered, so it
+  meets the store's part of the warm-up rule, and the settle time and the other sources still apply; an unanswered
+  read, a withdrawn client and a census that does not decode count as no answer and hold it until a tick on which
+  the store answers (ANSWERED-STORE in `failover/zone_loop/observe.rs`, from blotter pull request 2062).
 
 To find the record: take the shard number from the `status.json` row, then read the shard's three keys in order,
 `shard#<shard>`, `volume#<volume id>` of each volume the shard record names, and `replacement#<shard>`
