@@ -11,7 +11,7 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
-    CoveragePage, EventKind, Host, Layout, Namespace, ShardRecord, VolumeId, VolumeRecord,
+    CoveragePage, EventKind, Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::{Gauge, Headroom};
 use crate::failover::retire::Target;
@@ -113,6 +113,8 @@ pub(super) type After = Rc<RefCell<Option<(Key, Box<dyn FnOnce()>)>>>;
 pub(super) struct Probe {
     inner: Recording<AsReconciler<Shared>>,
     store: Shared,
+    /// The fixture's list of early attach entries, which every loop's probe shares.
+    early: Rc<RefCell<Vec<String>>>,
     faults: Faults,
     hook: Hook,
     after: After,
@@ -134,10 +136,18 @@ impl Store for Probe {
         if due && let Some((_, hook)) = self.hook.borrow_mut().take() {
             hook();
         }
+        let early = match *key {
+            Key::Volume(volume) => entered_early(&self.store, volume, write),
+            _ => None,
+        };
+        let commits = self.store.0.borrow().commit_count(key);
         if let Some(arm) = self.faults.borrow_mut().effect(Site::Write(*key)) {
             self.store.schedule(arm);
         }
         let outcome = self.inner.write(key, write);
+        if self.store.0.borrow().commit_count(key) > commits {
+            self.early.borrow_mut().extend(early);
+        }
         let due = matches!(&*self.after.borrow(), Some((at, _)) if at == key);
         if due && let Some((_, then)) = self.after.borrow_mut().take() {
             then();
@@ -148,6 +158,37 @@ impl Store for Probe {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+}
+
+/// Names an attach entry that `write` adds to `volume`'s record for a host other than its shard's owner while the
+/// census holds no slot for that host at the shard record's target.
+fn entered_early(store: &Shared, volume: VolumeId, write: &Write) -> Option<String> {
+    let (Write::Create(value) | Write::Exact { value, .. }) = write;
+    let written = VolumeRecord::decode(value).ok()?;
+    let held = store.0.borrow().current(&Key::Volume(volume)).cloned();
+    let held = held.and_then(|item| VolumeRecord::decode(&item.value).ok());
+    let next = held.map_or(0, |held| held.next);
+    let record = (1..)
+        .map_while(|number| {
+            store
+                .0
+                .borrow()
+                .current(&Key::Shard(shard(number)))
+                .cloned()
+        })
+        .filter_map(|item| ShardRecord::decode(&item.value).ok())
+        .find(|record| record.active == volume)?;
+    let census = census_of(store);
+    let slot = census.as_ref().and_then(|census| census.slot(record.shard));
+    let held =
+        |host| slot.is_some_and(|slot| slot.host == host && slot.target == Target::of(&record));
+    let early = (written.events.iter())
+        .filter(|event| event.seq >= next && event.kind == EventKind::Attach)
+        .find(|event| event.host != record.owner && !held(event.host))?;
+    Some(format!(
+        "{:?}: {:?} written before its slot",
+        record.shard, early.host
+    ))
 }
 
 struct HostStore {
@@ -172,7 +213,7 @@ impl Store for HostStore {
     }
 }
 
-struct Calls<'a> {
+pub(super) struct Calls<'a> {
     world: &'a mut World,
     faults: &'a Faults,
 }
@@ -198,7 +239,10 @@ impl Provider for Calls<'_> {
                 let _ = Provider::create(self.world, token, layout);
                 Err(CreateError::Unknown)
             }
-            Some(_) => Err(CreateError::Unknown),
+            Some(_) => {
+                self.world.check_issued(token);
+                Err(CreateError::Unknown)
+            }
         }
     }
 }
@@ -221,7 +265,10 @@ impl Attacher for Calls<'_> {
                 Attacher::attach(self.world, volume, instance);
                 AttachReply::Unknown
             }
-            Some(_) => AttachReply::Unknown,
+            Some(_) => {
+                self.world.check_entered(volume, instance);
+                AttachReply::Unknown
+            }
         }
     }
 
@@ -236,7 +283,11 @@ impl Attacher for Calls<'_> {
                 Attacher::detach(self.world, witness);
                 DetachReply::Unknown
             }
-            Some(_) => DetachReply::Unknown,
+            Some(_) => {
+                self.world
+                    .check_dropped(witness.volume(), witness.instance());
+                DetachReply::Unknown
+            }
         }
     }
 }
@@ -324,18 +375,31 @@ impl Cell {
         after: &After,
         bounds: &ZoneBounds,
     ) -> Loop {
-        let probe = Probe {
+        let probe = Self::probe(fixture, faults, hook, after);
+        let client = Client::open(probe, MemLog::default()).unwrap();
+        ZoneLoop::new(Reconciler::new(client), bounds.clone())
+    }
+
+    fn probe(fixture: &Fixture, faults: &Faults, hook: &Hook, after: &After) -> Probe {
+        Probe {
             inner: Recording {
                 inner: AsReconciler(fixture.store.clone()),
                 log: fixture.world.log.clone(),
             },
             store: fixture.store.clone(),
+            early: fixture.early.clone(),
             faults: faults.clone(),
             hook: hook.clone(),
             after: after.clone(),
-        };
-        let client = Client::open(probe, MemLog::default()).unwrap();
-        ZoneLoop::new(Reconciler::new(client), bounds.clone())
+        }
+    }
+
+    /// The zone double behind the cell's faults, as the loop's actuation calls it.
+    pub(super) fn calls(&mut self) -> Calls<'_> {
+        Calls {
+            world: &mut self.fixture.world,
+            faults: &self.faults,
+        }
     }
 
     pub(super) fn restart(&mut self) {
@@ -435,6 +499,8 @@ impl Cell {
         let outcomes = self.zone.actuate(&gate, survey, self.now_us, &mut calls);
         let after = self.snapshot();
         self.breaks.extend(order_breaks(&before, &after));
+        self.breaks
+            .extend(self.fixture.early.borrow_mut().drain(..));
         outcomes.unwrap()
     }
 
@@ -592,6 +658,8 @@ impl Cell {
 
     pub(super) fn clean(&self) {
         assert!(self.breaks.is_empty(), "{:?}", self.breaks);
+        let early = self.fixture.early.borrow();
+        assert!(early.is_empty(), "{early:?}");
         let world = &self.fixture.world;
         assert!(world.breaks.is_empty(), "{:?}", world.breaks);
     }
@@ -756,9 +824,54 @@ fn an_attach_request_before_its_entry_fails_the_order_check() {
         .push(EventKind::Attach, host(3), 2)
         .unwrap();
     assert_eq!(order_breaks(&snapshot, &entered).len(), 1);
+    let write = Write::Create(entered.shards[0].1.encode());
+    assert!(entered_early(cell.store(), volume(1), &write).is_some());
+    // The probe reports the entry only for a write that commits it.
+    let key = Key::Volume(volume(1));
+    let mut probe = Cell::probe(&cell.fixture, &cell.faults, &cell.hook, &cell.after);
+    let refused = probe.write(&key, &write);
+    assert!(matches!(refused, Written::NotCommitted(_)), "{refused:?}");
+    let Write::Create(value) = write else {
+        unreachable!()
+    };
+    let expect = cell.store().0.borrow().current(&key).unwrap().version;
+    let exact = Write::Exact { expect, value };
+    cell.fault_next(Arm::Timeout { commit: false });
+    let lost = probe.write(&key, &exact);
+    assert!(matches!(lost, Written::Unknown), "{lost:?}");
+    assert!(cell.fixture.early.borrow().is_empty(), "no entry is stored");
+    let committed = probe.write(&key, &exact);
+    assert!(matches!(committed, Written::Committed(_)), "{committed:?}");
+    // A second loop's probe, opened with faults of its own, reports to the same cell.
+    let quiet = Faults::default();
+    let mut second = Cell::probe(&cell.fixture, &quiet, &cell.hook, &cell.after);
+    let mut again: VolumeRecord = stored(cell.store(), key);
+    again.push(EventKind::Attach, host(4), 2).unwrap();
+    let expect = cell.store().0.borrow().current(&key).unwrap().version;
+    let value = again.encode();
+    let committed = second.write(&key, &Write::Exact { expect, value });
+    assert!(matches!(committed, Written::Committed(_)), "{committed:?}");
+    let survey = cell.survey();
+    cell.actuate(&survey);
+    let early = |held: &&String| held.ends_with("written before its slot");
+    assert_eq!(
+        cell.breaks.iter().filter(early).count(),
+        2,
+        "{:?}",
+        cell.breaks
+    );
     let mut named = snapshot.clone();
     named.shards[0].0.standby = Some(host(3));
     assert_eq!(order_breaks(&snapshot, &named).len(), 1);
+    let mut cell = Cell::new(6, 1);
+    cell.fault_next(Arm::Timeout { commit: false });
+    let reply = cell.calls().attach(volume(1), instance(3));
+    assert!(matches!(reply, AttachReply::Unknown));
+    let breaks = cell.fixture.world.breaks.len();
+    assert_eq!(
+        breaks, 1,
+        "an attach request that does not land, before its entry"
+    );
 }
 
 #[test]

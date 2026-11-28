@@ -4218,6 +4218,13 @@ fn a_slot_host_that_cannot_progress_gives_its_shard_the_blocker_and_keeps_the_na
         host: host(14),
     };
     assert_eq!(plan.steps, [end]);
+    // With no recovery room on host 12, `choose` refuses the freed volume, so host 14 keeps its attach.
+    full.reports.insert(
+        12,
+        report_of(host(12), Gauge::known(0, 64), Gauge::known(2, 2)),
+    );
+    let plan = full.plan();
+    assert!(plan.steps.is_empty(), "{:?}", plan.steps);
     let mut closed = displaced();
     closed.listing.zone_hold = true;
     let plan = closed.plan();
@@ -4331,6 +4338,21 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
     let plan = displaced(14, &|_| {});
     assert_eq!(state_of(&plan, 1).0, ShardState::Protected);
     assert!(plan.steps.is_empty(), "{:?}", plan.steps);
+    // A census entry at the owner's target leaves the shard Protected when its generation differs from the shard
+    // record's generation or its attempt count exceeds the record's count.
+    let other = ShardRecord {
+        generation: ShardGeneration::new(4).unwrap(),
+        ..shard_record(1, OWNER, None)
+    };
+    let newer = ShardRecord {
+        attempts: 2,
+        ..shard_record(1, OWNER, None)
+    };
+    for stale in [other, newer] {
+        let plan = displaced(OWNER, &|scene| scene.census = census_of(&[(stale, 12)]));
+        assert_eq!(state_of(&plan, 1).0, ShardState::Protected);
+        assert!(plan.steps.is_empty(), "{:?}", plan.steps);
+    }
 }
 
 #[test]

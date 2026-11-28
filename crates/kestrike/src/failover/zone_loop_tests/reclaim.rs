@@ -11,6 +11,7 @@ use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
@@ -199,6 +200,19 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     cell.fixture.world.detached(volume(1), instance(lost.get()));
     let breaks = cell.fixture.world.breaks.len();
     assert_eq!(breaks, 1, "a detach while the entry's pair is recorded");
+    cell.fixture.world.breaks.clear();
+    // A detach request that does not land is checked too: its witness is read with the pair dropped, and the record
+    // holds the pair again when the request goes out.
+    let pinned = cell.volume(1);
+    cell.drop_ended_pairs();
+    let mut reader = Reconciler::new(reconciler_client(cell.store()));
+    let witness = reader.detachable(volume(1), lost).unwrap();
+    plant_volume(&cell, 1, |held| *held = pinned);
+    cell.fault_next(Arm::Timeout { commit: false });
+    let reply = cell.calls().detach(Witness::Ended(&witness));
+    assert_eq!(reply, DetachReply::Unknown);
+    let breaks = cell.fixture.world.breaks.len();
+    assert_eq!(breaks, 1, "a detach request that does not land");
     cell.fixture.world.breaks.clear();
     cell.drops = true;
     run(&mut cell, 120, |cell| gone(cell, 1, lost));

@@ -1194,6 +1194,14 @@ fn a_create_before_its_issue_write_breaks_the_world() {
         1,
         "a create under the token of a receipt whose every version reads open"
     );
+    cell.fault_next(Arm::Timeout { commit: false });
+    let lost = cell.calls().create(&open.token(), open.layout);
+    assert_eq!(lost, Err(CreateError::Unknown));
+    assert_eq!(
+        cell.fixture.world.breaks.len(),
+        2,
+        "a create request that does not land"
+    );
 }
 
 /// FLIP-ENTRY for a receipt further ahead: a receipt two generations past the shard record's, unheld and issued

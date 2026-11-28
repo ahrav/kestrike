@@ -92,10 +92,10 @@ pub(crate) struct World {
     /// Each attachment listing that reached the double through [`World::enrollment_check`], in arrival order: the
     /// request's position in `log`, the check's host and the listed volume.
     pub(crate) enrollments: Vec<(usize, Host, VolumeId)>,
-    /// The store an attach request's STANDBY-WRITE-ORDER check reads, when the test sets one.
+    /// The store the order checks `check_entered`, `check_dropped` and `check_issued` read, when the test sets one.
     pub(crate) store: Option<Shared>,
-    /// Each attach request whose volume record held no live, unenrolled entry bound to its instance, and each detach
-    /// request that [`World::detached`] refuses.
+    /// Each request whose order check fails, whether or not the request lands: an attach [`World::check_entered`]
+    /// refuses, a detach [`World::check_dropped`] refuses and a create [`World::check_issued`] refuses.
     pub(crate) breaks: Vec<String>,
     /// The volume provider. A volume it creates lists available with no attachment.
     pub(crate) provider: Provisioner,
@@ -244,11 +244,40 @@ impl ControlPlane for World {
 }
 
 impl World {
-    /// A detach request of `instance` from `volume`, checked against DETACH-AFTER-DROP: the store's volume record must
-    /// hold the instance's entry as its host's latest, either ended with no recorded pair, or gone with no attach or
-    /// ended entry bound to the instance (DETACH-RELISTED).
-    pub(crate) fn detached(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
-        self.record(Event::Detach(volume, instance));
+    /// Records a break when `volume`'s stored record holds no live, unenrolled attach entry bound to `instance`, the
+    /// entry an attach request for that pair follows, and the volume is no fresh replacement whose one entry is an
+    /// attach.
+    pub(crate) fn check_entered(&mut self, volume: VolumeId, instance: InstanceId) {
+        if let Some(store) = &self.store {
+            let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
+            let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+            let recorded = held.is_some_and(|held| {
+                let replacement = held.state == crate::failover::records::VolumeState::Fresh
+                    && held.pairs.is_empty()
+                    && matches!(held.events.as_slice(), [event] if event.kind == EventKind::Attach);
+                replacement
+                    || held.live_hosts().any(|host| {
+                        let entry = held.live(host).and_then(|seq| held.event(seq));
+                        entry.is_some_and(|entry| {
+                            entry.kind == EventKind::Attach
+                                && entry.instance == Some(instance)
+                                && held.enrolled(host).is_none()
+                        })
+                    })
+            });
+            if !recorded {
+                self.breaks.push(format!(
+                    "attach of {} to {volume:?} before its entry",
+                    instance.as_str()
+                ));
+            }
+        }
+    }
+
+    /// Records a break unless `volume`'s stored record holds `instance`'s entry as its host's latest, either ended
+    /// with no recorded pair (DETACH-AFTER-DROP), or gone with no attach or ended entry bound to the instance
+    /// (DETACH-RELISTED): the state a detach request for that pair follows.
+    pub(crate) fn check_dropped(&mut self, volume: VolumeId, instance: InstanceId) {
         if let Some(store) = &self.store {
             let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
             let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
@@ -274,26 +303,11 @@ impl World {
                 ));
             }
         }
-        match self.faults.detach.pop_front() {
-            None => {
-                self.detach(volume, instance);
-                DetachReply::Accepted
-            }
-            Some(DetachFault::Lingers) => DetachReply::Accepted,
-            Some(DetachFault::Unknown { detached }) => {
-                if detached {
-                    self.detach(volume, instance);
-                }
-                DetachReply::Unknown
-            }
-        }
     }
-}
 
-impl Provider for World {
-    /// Creates through `provider`, after recording a break for a token that no committed version of a replacement
-    /// receipt in `store` shows issued (CREATE-AFTER-ISSUE).
-    fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+    /// Records a break when no committed version of a replacement receipt in `store` shows `token` issued
+    /// (CREATE-AFTER-ISSUE).
+    pub(crate) fn check_issued(&mut self, token: &str) {
         if let Some(store) = &self.store {
             let store = store.0.borrow();
             let replacements = store
@@ -314,6 +328,32 @@ impl Provider for World {
                     .push(format!("create of {token} before its issue write"));
             }
         }
+    }
+
+    /// A detach request of `instance` from `volume`, checked by `check_dropped`.
+    pub(crate) fn detached(&mut self, volume: VolumeId, instance: InstanceId) -> DetachReply {
+        self.record(Event::Detach(volume, instance));
+        self.check_dropped(volume, instance);
+        match self.faults.detach.pop_front() {
+            None => {
+                self.detach(volume, instance);
+                DetachReply::Accepted
+            }
+            Some(DetachFault::Lingers) => DetachReply::Accepted,
+            Some(DetachFault::Unknown { detached }) => {
+                if detached {
+                    self.detach(volume, instance);
+                }
+                DetachReply::Unknown
+            }
+        }
+    }
+}
+
+impl Provider for World {
+    /// Creates through `provider`, after `check_issued` of the token.
+    fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.check_issued(token);
         let created = self.provider.create(token, layout);
         let made = (self.provider.created.iter())
             .find(|(made, _)| made == token)
@@ -338,30 +378,7 @@ impl Attacher for World {
 
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         self.record(Event::Attach(volume, instance));
-        if let Some(store) = &self.store {
-            let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
-            let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
-            let recorded = held.is_some_and(|held| {
-                let replacement = held.state == crate::failover::records::VolumeState::Fresh
-                    && held.pairs.is_empty()
-                    && matches!(held.events.as_slice(), [event] if event.kind == EventKind::Attach);
-                replacement
-                    || held.live_hosts().any(|host| {
-                        let entry = held.live(host).and_then(|seq| held.event(seq));
-                        entry.is_some_and(|entry| {
-                            entry.kind == EventKind::Attach
-                                && entry.instance == Some(instance)
-                                && held.enrolled(host).is_none()
-                        })
-                    })
-            });
-            if !recorded {
-                self.breaks.push(format!(
-                    "attach of {} to {volume:?} before its entry",
-                    instance.as_str()
-                ));
-            }
-        }
+        self.check_entered(volume, instance);
         let attach = |world: &mut Self| {
             let listed = world.listed(volume);
             if !listed.attachments.iter().any(|id| id == instance.as_str()) {

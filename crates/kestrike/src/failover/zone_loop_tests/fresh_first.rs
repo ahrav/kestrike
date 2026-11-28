@@ -607,6 +607,8 @@ fn second_actuate(
     let world = &mut cell.fixture.world;
     let done = (second.borrow_mut()).actuate(&gate, survey, now_us, world);
     cell.breaks.extend(order_breaks(&before, &cell.snapshot()));
+    cell.breaks
+        .extend(cell.fixture.early.borrow_mut().drain(..));
     done.unwrap()
 }
 

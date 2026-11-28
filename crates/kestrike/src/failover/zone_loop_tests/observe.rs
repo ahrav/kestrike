@@ -1,5 +1,7 @@
 use core::num::NonZeroU64;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::failover::assignment::hmac;
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -108,6 +110,9 @@ fn rotated(version: u64) -> Directory<ReconcilerProjection> {
 pub(crate) struct Fixture {
     pub(crate) store: Shared,
     pub(crate) world: World,
+    /// Each attach entry a write of a loop's store probe committed while the census held no slot for its host at its
+    /// shard record's target. Every loop opened over this fixture reports here.
+    pub(crate) early: Rc<RefCell<Vec<String>>>,
     pub(crate) zone: Loop,
     log: MemLog,
     pub(crate) hosts: u64,
@@ -171,6 +176,7 @@ impl Fixture {
         Self {
             store,
             world,
+            early: Rc::default(),
             zone,
             log,
             hosts,
