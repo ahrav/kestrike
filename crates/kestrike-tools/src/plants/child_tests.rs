@@ -451,10 +451,10 @@ fn a_descendant_holding_the_question_s_streams_does_not_hold_the_answer() {
 }
 
 /// The command writes a line to its standard output, appends a second line to the log by its name,
-/// and leaves a descendant that holds the standard output it was given. The run rewinds that
-/// description and reads the log through it, so it returns both lines and leaves the description's
-/// offset at the end of what it read: the descendant's later write lands after the second line, where
-/// an offset left as the command had it would put it over that line.
+/// and leaves a descendant that holds the standard output it was given. The run rewinds that open
+/// file description and reads the log through it, so it returns both lines and leaves the
+/// description's offset at the end of what it read: the descendant's later write lands after the
+/// second line.
 const SHARED: &str = r#"at=$1
 echo first
 echo more >> "$2.out"

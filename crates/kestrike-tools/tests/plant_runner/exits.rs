@@ -1167,7 +1167,7 @@ fn a_standard_output_past_the_file_size_limit_refuses_the_score_s_lines_and_exit
     let repo = fx.repo.clone();
     let mut command = fx.command(&args, &env, &repo);
     command.stdout(out).stderr(std::process::Stdio::piped());
-    super::fixture::file_size_limit(&mut command, 500 * 1024);
+    super::fixture::limit_file_size(&mut command, 500 * 1024);
     let output = command.output().expect("the tool starts");
     assert_eq!(
         output.status.code(),

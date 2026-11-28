@@ -1461,7 +1461,7 @@ fn judged_under_a_file_size_limit(more: u64) {
     let limit = PADDED as u64 + more;
     let (code, err) = fx
         .spawn_with(&["p-miss"], &[], false, |command| {
-            super::fixture::file_size_limit(command, limit);
+            super::fixture::limit_file_size(command, limit);
         })
         .finish();
     assert_eq!(code, 0, "{err}");
