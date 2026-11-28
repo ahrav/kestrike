@@ -409,6 +409,48 @@ fn a_replace_entry_for_a_tracked_blob_changes_no_byte_of_the_copy() {
     );
 }
 
+/// The run's `HEAD` check reads each object as the repository stores it: with a `refs/replace` entry
+/// that puts, in the place of the `HEAD` commit, a commit whose launcher differs, the check finds no
+/// judged path changed, the copy holds the launcher of the revision, and the run completes and names
+/// that revision. A status call that honors the entry names the launcher as changed, which shows the
+/// entry would refuse a run that honored it.
+#[test]
+fn a_replace_entry_for_the_head_commit_changes_no_judged_path() {
+    let fixture = Fixture::new("replaced-head");
+    let revision = fixture.commit();
+    let judged = "scripts/tool.sh";
+    let launcher = head_bytes(&fixture.repo, judged);
+    replace_entry(
+        &fixture.repo,
+        judged,
+        &[launcher.as_slice(), b"\n"].concat(),
+    );
+    git(
+        &fixture.repo,
+        &["commit", "-qa", "--amend", "-m", "another launcher"],
+    );
+    let other = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    git(&fixture.repo, &["reset", "-q", "--hard", &revision]);
+    git(&fixture.repo, &["replace", &revision, other.trim()]);
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", "HEAD"]).trim(),
+        revision,
+        "HEAD names the revision"
+    );
+    assert_eq!(
+        git(&fixture.repo, &["status", "--porcelain", "--", judged]),
+        format!("M  {judged}\n"),
+        "a status that honors the entry names the launcher"
+    );
+    let ran = fixture.run_rows(&[RUN_FENCE]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(string(get(ran.report(), "revision")), revision);
+    assert_eq!(
+        fs::read(fixture.resolved(&format!("work/copy/{judged}"))).expect("reads"),
+        launcher
+    );
+}
+
 #[test]
 fn a_refused_catalog_or_declaration_stops_the_run() {
     let fixture = Fixture::new("refused-catalog");
