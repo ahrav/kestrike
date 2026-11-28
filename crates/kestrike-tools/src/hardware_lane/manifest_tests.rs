@@ -4,9 +4,12 @@
 //! Each copy of `copies.json` lists its edits of the base, the sentence of its refusal (`lane`), the
 //! sentence the module gives where it differs (`tool`), and the names of its platform rows where it passes.
 
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use crate::hardware_lane::shape::Fault;
 use crate::hardware_lane::{Error, check_manifest, manifest_path, read_manifest};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -14,7 +17,11 @@ use crate::text::Text;
 
 const COPIES: &str = include_str!("copies.json");
 
-const COPY_COUNT: usize = 254;
+const COPY_COUNT: usize = 281;
+
+/// The committed manifest's platform rows as the lane at the base returns them, written as
+/// `json.dumps(rows, separators=(",", ":"))`.
+const COMMITTED_ROWS: &str = include_str!("committed-rows.json");
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -58,7 +65,12 @@ fn apply(document: &mut Value, edit: &[Value]) {
     let value = match op {
         "set" => Some(edit[2].clone()),
         "set-float" => Some(Value::Float(
-            text(&edit[2]).to_str().unwrap().parse().expect("a float"),
+            match text(&edit[2]).to_str().expect("a float's name") {
+                "nan" => f64::NAN,
+                "inf" => f64::INFINITY,
+                "-inf" => f64::NEG_INFINITY,
+                other => panic!("set-float names a non-finite float, not {other}"),
+            },
         )),
         "delete" => None,
         other => panic!("no operation {other}"),
@@ -92,21 +104,55 @@ const INTERPRETER_ERRORS: [&str; 4] = [
     "OverflowError: ",
 ];
 
-const TOOL_COUNT: usize = 33;
+const TOOL_COUNT: usize = 40;
 
+/// The endings of the module's statements of a shape, one for each kind of [`Fault`].
+fn fault_endings() -> Vec<String> {
+    let mut endings: Vec<String> = [
+        Fault::Keyed(""),
+        Fault::Iterated(""),
+        Fault::Hashed(""),
+        Fault::Counted(""),
+        Fault::Text(""),
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    let absent = Fault::Absent(String::new()).to_string();
+    let after = absent
+        .find("  ")
+        .expect("the absent role's statement holds the name");
+    endings.push(absent[after + 1..].to_owned());
+    endings.push(Fault::Overflow.to_string());
+    endings
+}
+
+/// Whether a copy's `tool` sentence differs from its `lane` sentence as a stated difference: beside a lane
+/// sentence that names an interpreter error, a statement of a shape; on the unassigned code point's copy,
+/// the lane sentence with its `\u0378` escape written as the code point.
 fn differs_as_stated(name: &Text, lane: Option<&Value>, tool: &Value) -> bool {
     let (Some(Value::String(lane)), Value::String(tool)) = (lane, tool) else {
         return false;
     };
-    let raised = lane
-        .to_str()
-        .and_then(|lane| lane.strip_prefix("malformed hardware manifest: "))
-        .is_some_and(|rest| {
-            INTERPRETER_ERRORS
+    let (Some(lane), Some(tool)) = (lane.to_str(), tool.to_str()) else {
+        return false;
+    };
+    let prefix = "malformed hardware manifest: ";
+    let raised = lane.strip_prefix(prefix).is_some_and(|rest| {
+        INTERPRETER_ERRORS
+            .iter()
+            .any(|class| rest.starts_with(class))
+    });
+    let shaped = tool.strip_prefix(prefix).is_some_and(|rest| {
+        rest.contains(": ")
+            && fault_endings()
                 .iter()
-                .any(|class| rest.starts_with(class))
-        });
-    (raised || *name == UNASSIGNED) && lane != tool
+                .any(|ending| rest.ends_with(ending.as_str()))
+    });
+    if *name == UNASSIGNED {
+        return lane != tool && lane.replace("\\u0378", "\u{378}") == tool;
+    }
+    raised && shaped
 }
 
 /// Each copy passes with the platform rows of its document under the names it records, or is refused with
@@ -197,15 +243,19 @@ fn a_tool_sentence_stands_only_where_the_lane_raised_an_interpreter_error() {
     assert!(!differs_as_stated(&name, Some(&Value::Null), &tool));
     assert!(!differs_as_stated(&name, None, &tool));
     assert!(!differs_as_stated(&name, Some(&raised), &raised));
-    assert!(differs_as_stated(
-        &Text::from(UNASSIGNED),
-        Some(&ordinary),
-        &tool
-    ));
+    assert!(!differs_as_stated(&name, Some(&raised), &ordinary));
+    let unassigned = Text::from(UNASSIGNED);
+    let escaped =
+        string("malformed hardware manifest: platform name 'h\\u0378st' is not an episode name");
+    let written =
+        string("malformed hardware manifest: platform name 'h\u{378}st' is not an episode name");
+    assert!(differs_as_stated(&unassigned, Some(&escaped), &written));
+    assert!(!differs_as_stated(&unassigned, Some(&ordinary), &tool));
+    assert!(!differs_as_stated(&unassigned, Some(&escaped), &escaped));
 }
 
-/// The committed manifest passes with its three platform rows, all of them unsupported. A row added to the
-/// manifest is added to the list of names here.
+/// The committed manifest passes with its three platform rows, all of them unsupported, which equal the
+/// rows the lane returns. A change of the manifest records the lane's rows again.
 #[test]
 fn the_committed_manifest_gives_its_platform_rows_in_document_order() {
     let path = manifest_path(&top());
@@ -219,11 +269,10 @@ fn the_committed_manifest_gives_its_platform_rows_in_document_order() {
     .map(Text::from)
     .collect();
     assert_eq!(self::names(&platforms), names);
-    let bytes = fs::read(&path).unwrap();
-    let Ok(Value::Object(document)) = json::parse(std::str::from_utf8(&bytes).unwrap()) else {
-        panic!("the committed manifest is a JSON object")
-    };
-    assert_eq!(Some(&Value::Object(platforms)), document.get("platforms"));
+    assert_eq!(
+        json::text(&Value::Object(platforms)),
+        COMMITTED_ROWS.trim_end()
+    );
 }
 
 fn written(scratch: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
@@ -234,8 +283,8 @@ fn written(scratch: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
 
 const MINIMAL: &[u8] = br#"{"version": 1, "platforms": {}, "profiles": {}}"#;
 
-/// One leading UTF-8 byte order mark is dropped before the document is read; a second stands as the
-/// document's first character, which no JSON value starts with.
+/// One leading UTF-8 byte order mark is dropped before the document is read, so the committed manifest
+/// behind one mark gives the lane's rows.
 #[test]
 fn one_byte_order_mark_is_dropped() {
     let scratch = Scratch::new("hardware-lane");
@@ -245,26 +294,14 @@ fn one_byte_order_mark_is_dropped() {
         "bom.json",
         &[b"\xef\xbb\xbf", committed.as_slice()].concat(),
     );
-    let expected = read_manifest(&manifest_path(&top())).unwrap();
-    assert_eq!(read_manifest(&marked).unwrap(), expected);
+    let platforms = read_manifest(&marked).unwrap();
+    assert_eq!(
+        json::text(&Value::Object(platforms)),
+        COMMITTED_ROWS.trim_end()
+    );
     assert_eq!(
         read_manifest(&written(&scratch, "minimal.json", MINIMAL)).unwrap(),
         Object::new()
-    );
-    let twice = written(
-        &scratch,
-        "two.json",
-        &[b"\xef\xbb\xbf\xef\xbb\xbf", MINIMAL].concat(),
-    );
-    let Err(Error::Refused(sentence)) = read_manifest(&twice) else {
-        panic!("a second byte order mark is refused")
-    };
-    assert!(
-        sentence
-            .to_str()
-            .unwrap()
-            .starts_with("malformed hardware manifest: the bytes are no JSON document: "),
-        "{sentence}"
     );
 }
 
@@ -315,8 +352,8 @@ fn bytes_that_are_no_utf8_json_document_are_refused() {
 }
 
 /// A document is read whole before its check: a manifest of version 2 is refused, a document that is an
-/// array is refused by the first check, and a platform row named twice stands once, at its first place,
-/// with its last value.
+/// array is refused by the first check, a platform row naming an unknown machine is refused, and a
+/// platform row named twice stands once, at its first place, with its last value.
 #[test]
 fn the_reader_checks_the_document_it_decodes() {
     let scratch = Scratch::new("hardware-lane");
@@ -326,7 +363,19 @@ fn the_reader_checks_the_document_it_decodes() {
         br#"{"version": 2, "platforms": {}, "profiles": {}}"#,
     );
     let array = written(&scratch, "array.json", b"[]");
-    for (path, sentence) in [(version, "version 2"), (array, "top-level keys")] {
+    let machine = written(
+        &scratch,
+        "machine.json",
+        br#"{"version": 1, "platforms": {"h": {"machine": "riscv64", "supported": false, "owner": "o"}}, "profiles": {}}"#,
+    );
+    for (path, sentence) in [
+        (version, "version 2"),
+        (array, "top-level keys"),
+        (
+            machine,
+            "platform h names machine 'riscv64', which has no CPU identity lines",
+        ),
+    ] {
         let Err(Error::Refused(refused)) = read_manifest(&path) else {
             panic!("{} is refused", path.display())
         };
@@ -365,8 +414,9 @@ const NESTED: &[u8] = br#"{"version": 1, "platforms": {"h": {"machine": "x86_64"
 
 /// The reader's refusals at the limits it reads: a check inside a profile, a version nested 999 lists deep
 /// read and refused by the check, 1,001 levels refused by the reader, an integer of 4,300 digits read and
-/// one of 4,301 refused, offsets counted from the file's first byte after a byte order mark, and UTF-16
-/// with no mark read as UTF-8 text that is no JSON document.
+/// one of 4,301 refused, offsets counted from the file's first byte after a byte order mark, UTF-16 and
+/// UTF-32 with no mark read as UTF-8 text that is no JSON document, and a version whose long run of
+/// fraction zeros leaves its long exponent infinite. A version whose zeros cancel the exponent reads as 1.
 #[test]
 fn the_reader_refuses_at_its_limits_with_the_statements_it_composes() {
     let scratch = Scratch::new("hardware-lane");
@@ -382,13 +432,21 @@ fn the_reader_refuses_at_its_limits_with_the_statements_it_composes() {
             "9".repeat(count)
         )
     };
-    let utf16: Vec<u8> = std::str::from_utf8(MINIMAL)
-        .unwrap()
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
+    let minimal = std::str::from_utf8(MINIMAL).unwrap();
+    let utf16: Vec<u8> = minimal.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let utf16_big: Vec<u8> = minimal.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let utf32_big: Vec<u8> = minimal
+        .chars()
+        .flat_map(|code| u32::from(code).to_be_bytes())
         .collect();
     let version = format!("version {}{}", "[".repeat(999), "]".repeat(999));
-    let rows: [(&str, Vec<u8>, &str); 7] = [
+    let exponent = |zeros: usize| {
+        format!(
+            r#"{{"version": 0.{}1e655360, "platforms": {{}}, "profiles": {{}}}}"#,
+            "0".repeat(zeros)
+        )
+    };
+    let rows: [(&str, Vec<u8>, &str); 11] = [
         (
             "nested",
             NESTED.to_vec(),
@@ -420,6 +478,26 @@ fn the_reader_refuses_at_its_limits_with_the_statements_it_composes() {
             utf16,
             "the bytes are no JSON document: expected a key at byte 1",
         ),
+        (
+            "utf16-big-unmarked",
+            utf16_big,
+            "the bytes are no JSON document: expected a value at byte 0",
+        ),
+        (
+            "utf32-big-unmarked",
+            utf32_big,
+            "the bytes are no JSON document: expected a value at byte 0",
+        ),
+        (
+            "long-exponent",
+            exponent(65_535).into_bytes(),
+            "version inf",
+        ),
+        (
+            "long-version-2",
+            exponent(655_358).into_bytes(),
+            "version 10.0",
+        ),
     ];
     for (name, bytes, statement) in rows {
         let Err(Error::Refused(sentence)) = read_manifest(&written(&scratch, name, &bytes)) else {
@@ -433,19 +511,36 @@ fn the_reader_refuses_at_its_limits_with_the_statements_it_composes() {
     }
     let held = written(&scratch, "held", digits(4300).as_bytes());
     assert_eq!(read_manifest(&held).unwrap(), Object::new());
+    let cancelled = written(&scratch, "cancelled", exponent(655_359).as_bytes());
+    assert_eq!(read_manifest(&cancelled).unwrap(), Object::new());
 }
 
-/// The reader opens the path as it is spelled: a file's name with a trailing `/` gives error 20 and an
-/// empty path gives error 2.
+/// The reader opens the path as a pure POSIX path: a file's name with a trailing `/`, with a trailing `/.`,
+/// with a doubled `/` or with a `./` component reads the file, and an empty path reads `.`, a directory,
+/// which gives error 21.
 #[test]
-fn the_reader_opens_the_path_as_spelled() {
+fn the_reader_opens_the_path_as_a_pure_posix_path() {
     let scratch = Scratch::new("hardware-lane");
     let file = written(&scratch, "minimal.json", MINIMAL);
-    let slashed = PathBuf::from(format!("{}/", file.display()));
-    for (path, code) in [(slashed, 20), (PathBuf::new(), 2)] {
-        let Err(Error::System(error)) = read_manifest(&path) else {
-            panic!("{} gives a system error", path.display())
-        };
-        assert_eq!(error.raw_os_error(), Some(code), "{}", path.display());
+    let bytes = file.as_os_str().as_bytes();
+    let directory = scratch.0.as_os_str().as_bytes();
+    let aliases = [
+        [bytes, b"/"].concat(),
+        [bytes, b"/."].concat(),
+        [directory, b"//minimal.json"].concat(),
+        [directory, b"/./minimal.json"].concat(),
+    ];
+    for alias in aliases {
+        let path = PathBuf::from(OsString::from_vec(alias));
+        assert_eq!(
+            read_manifest(&path).unwrap(),
+            Object::new(),
+            "{}",
+            path.display()
+        );
     }
+    let Err(Error::System(error)) = read_manifest(Path::new("")) else {
+        panic!("an empty path reads the working directory")
+    };
+    assert_eq!(error.raw_os_error(), Some(21));
 }

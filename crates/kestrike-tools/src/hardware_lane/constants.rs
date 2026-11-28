@@ -11,7 +11,8 @@ use crate::text::Text;
 
 /// The exit code of a lane run that leaves the host to its owner's containment: a process group's custody
 /// is held or unknown, custody markers stood on the host at the start, or another run held the host's
-/// reservation.
+/// reservation. A sweep also returns it once a kill role's kill was sent, even while stopping, since the
+/// killed owner's host awaits the deployment owner's containment.
 pub const HELD: u8 = 4;
 
 /// The exit code of a lane run that a signal interrupted.
