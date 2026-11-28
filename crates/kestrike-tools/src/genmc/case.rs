@@ -14,6 +14,7 @@ use super::refusal::{
 };
 use crate::classes::{SPACE, compiled};
 use crate::json::{Integer, Text, Value};
+use crate::ownership::status;
 use crate::python::{decimal, equal, less, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
@@ -128,11 +129,13 @@ fn events(pattern: &Regex, text: &str, skipped: [&str; 2]) -> BTreeSet<(String, 
 
 /// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, its one
 /// `ERROR` node is `event` at `at`, and its events are the events `text` prints after its violation
-/// line.
+/// line. The lookup of the path decides whether it is a nonempty regular file, so an empty file is no
+/// graph whether or not it can be opened.
 ///
 /// # Errors
 ///
-/// `check_graph` returns a tool failure for a graph that differs, and [`Error::Os`] for a failed read.
+/// `check_graph` returns a tool failure for a graph that differs, and [`Error::Os`] for a failed lookup
+/// and for a failed open or read of a nonempty regular file.
 pub fn check_graph(
     name: &str,
     text: &str,
@@ -140,8 +143,12 @@ pub fn check_graph(
     event: (&str, &str),
     at: (&str, &Integer),
 ) -> Result<(), Error> {
-    let file = match open_file(graph).map_err(Error::Os)? {
-        Some(file) if file.metadata().map_err(Error::Os)?.len() > 0 => file,
+    let nonempty = status(graph)
+        .map_err(|error| Error::Os(error.into_error()))?
+        .is_some_and(|found| found.is_file() && found.len() > 0);
+    let file = match open_file(graph).map_err(Error::Os) {
+        Ok(Some(file)) if nonempty => file,
+        Err(error) if nonempty => return Err(error),
         _ => return Err(tool_failure(format!("{name} left no error graph"))),
     };
     let dot = replaced(file).map_err(Error::Os)?;

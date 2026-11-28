@@ -3,8 +3,8 @@ use std::path::Path;
 
 use super::{LOOM_REBUILT, Outcome, Verdict, case_exit, genmc_result, loom_result};
 use crate::genmc::case::tests::{
-    DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, root, violation,
-    violation_graph,
+    DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, fifo_at, in_time, line_of,
+    root, socket_at, violation, violation_graph,
 };
 use crate::genmc::read_source;
 use crate::json::{Integer, Value};
@@ -144,14 +144,26 @@ fn judged_over(
     written: &[(&str, &[u8])],
     removed: &[&str],
 ) -> Result<Counted, crate::genmc::refusal::Error> {
+    judged_after(lane, declared, kill, |evidence| {
+        for (name, bytes) in written {
+            fs::write(evidence.join(name), bytes).expect("the file writes");
+        }
+        for name in removed {
+            fs::remove_file(evidence.join(name)).expect("the file is removed");
+        }
+    })
+}
+
+/// The outcome of `lane` after `change` has changed the evidence directory the lane wrote.
+fn judged_after(
+    lane: &Lane<'_>,
+    declared: &Value,
+    kill: Option<(&str, &str)>,
+    change: impl FnOnce(&Path),
+) -> Result<Counted, crate::genmc::refusal::Error> {
     let scratch = Scratch::new("genmc-verdict");
     lane.write(&scratch.0, declared);
-    for (name, bytes) in written {
-        fs::write(scratch.0.join(name), bytes).expect("the file writes");
-    }
-    for name in removed {
-        fs::remove_file(scratch.0.join(name)).expect("the file is removed");
-    }
+    change(&scratch.0);
     let code = case_exit(&scratch.0, CASE);
     let kill = kill.map(|(failure, kernel)| (Value::String(failure.into()), kernel));
     let outcome: Outcome = genmc_result(
@@ -861,4 +873,67 @@ fn a_genmc_failure_that_is_no_text_is_the_kill_attempt_s_check_as_it_stands() {
         "one attempt: {}",
         zero.reason()
     );
+}
+
+/// The graph, the check log and the intrinsics list are each the regular file the lookup of its path
+/// names, and another entry there is no file and is not opened: a socket, whose open fails, a
+/// directory, and a FIFO with no writer, whose open would wait. No graph refuses the kill, no check
+/// log is no evidence of a rebuild, and no intrinsics list is an empty one, under which the positive
+/// run survives.
+#[test]
+fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
+    let declared = declaration();
+    let (killing, killing_graph) = named_violation(DEPARTURE);
+    let kill = Some((DEPARTURE, KERNEL));
+    let no_graph = (
+        Verdict::NoVerdict,
+        "join-production exited 42, declared positive; join-production left no error graph"
+            .to_owned(),
+        None,
+    );
+    let unbuilt = (
+        Verdict::NoVerdict,
+        "no evidence that the kernel rebuilt".to_owned(),
+        None,
+    );
+    let survived = (
+        Verdict::Survived,
+        "judge_case accepts the positive declaration".to_owned(),
+        Some(3),
+    );
+    let directory: fn(&Path) = |path| fs::create_dir(path).expect("the directory is made");
+    let plants: [(&str, fn(&Path)); 3] = [
+        ("a socket", socket_at),
+        ("a directory", directory),
+        ("a fifo", fifo_at),
+    ];
+    for (entry, plant) in plants {
+        for (name, positive, wanted) in [
+            ("genmc-join-production.dot", false, &no_graph),
+            ("check-join-production.txt", true, &unbuilt),
+            ("genmc-join-production.intrinsics", true, &survived),
+        ] {
+            let (declared, killing, killing_graph) =
+                (declared.clone(), killing.clone(), killing_graph.clone());
+            let found = in_time(move || {
+                let lane = if positive {
+                    Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+                } else {
+                    Lane::new(&killing, &killing_graph, "42")
+                };
+                judged_after(&lane, &declared, kill, |evidence| {
+                    let path = evidence.join(name);
+                    if path.exists() {
+                        fs::remove_file(&path).expect("the lane's file is removed");
+                    }
+                    plant(&path);
+                })
+            });
+            assert_eq!(
+                found.expect("the evidence is judged"),
+                *wanted,
+                "{entry} at {name}"
+            );
+        }
+    }
 }

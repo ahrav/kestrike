@@ -1,16 +1,15 @@
 //! This module reads input files for the GenMC judge and provides access to JSON values.
 
 use std::borrow::Cow;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::refusal::Error;
 use crate::genmc::read_text;
 use crate::json::{self, Text, Value};
-use crate::ownership::ignored;
+use crate::ownership::{Opened, PathError, open_regular};
 use crate::text::newlines;
 
 /// `read_error` maps invalid UTF-8 to [`Error::Value`] and other read failures to [`Error::Os`].
@@ -147,20 +146,19 @@ pub(crate) fn strings(items: &[String]) -> Value {
     )
 }
 
+/// The regular file at `path`, open for reading, as [`open_regular`] opens it, or `None` for a path that
+/// names no regular file with links followed: an absent path or a directory, a FIFO, a socket or a
+/// device, none of which is opened.
+///
+/// # Errors
+///
+/// `open_file` returns the error of the lookup, of the open of a regular file and of the opened
+/// descriptor's type check.
 pub(crate) fn open_file(path: &Path) -> io::Result<Option<File>> {
-    if path.as_os_str().as_bytes().contains(&0) {
-        return Ok(None);
+    match open_regular(path).map_err(PathError::into_error)? {
+        Opened::File(file) => Ok(Some(file)),
+        Opened::Absent | Opened::Other => Ok(None),
     }
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if ignored(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    Ok(file.metadata()?.is_file().then_some(file))
 }
 
 pub(crate) fn replaced(mut file: File) -> io::Result<String> {
