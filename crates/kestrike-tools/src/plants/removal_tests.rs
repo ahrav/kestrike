@@ -102,7 +102,8 @@ fn a_root_substituted_after_its_status_read_stays() {
     let moved = scratch.0.join("moved");
     fs::create_dir(&tree).expect("made");
     fs::write(tree.join("first"), "first").expect("written");
-    remove_with(&tree, || {
+    remove_with(&tree, |name| {
+        assert_eq!(name, c"tree", "the substitute root is not walked");
         fs::rename(&tree, &moved).expect("moved");
         fs::create_dir(&tree).expect("made again");
         fs::write(tree.join("marker"), "kept").expect("written");
@@ -117,15 +118,48 @@ fn a_root_substituted_after_its_status_read_stays() {
     );
 }
 
-/// The walk goes [`REMOVAL_DEPTH`] levels below the root: the directory one level deeper stays, with
-/// the levels above it.
+/// A directory below the root that is put at its name between that name's status read and its open
+/// has another inode, so the removal leaves it and its entries as they are, and with it the levels
+/// above it; the directory the status named, moved aside, keeps its entry too.
+#[test]
+fn a_nested_directory_substituted_after_its_status_read_stays() {
+    let scratch = Scratch::new("remove-nested-swap");
+    let tree = scratch.0.join("tree");
+    let (inner, moved) = (tree.join("inner"), scratch.0.join("moved"));
+    fs::create_dir_all(&inner).expect("made");
+    fs::write(inner.join("first"), "first").expect("written");
+    fs::write(tree.join("sibling"), "gone").expect("written");
+    let mut swapped = 0;
+    remove_with(&tree, |name| {
+        if name == c"inner" {
+            swapped += 1;
+            fs::rename(&inner, &moved).expect("moved");
+            fs::create_dir(&inner).expect("made again");
+            fs::write(inner.join("marker"), "kept").expect("written");
+        }
+    });
+    assert_eq!(swapped, 1, "the walk reached the nested directory once");
+    assert_eq!(
+        fs::read_to_string(inner.join("marker")).expect("the substitute's marker reads"),
+        "kept"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.join("first")).expect("reads"),
+        "first"
+    );
+    assert!(!tree.join("sibling").exists(), "the walk went on past it");
+}
+
+/// The walk goes [`REMOVAL_DEPTH`] levels below the root: the directory one level deeper stays with
+/// its entry, and with it the levels above it, while a file in the directory at the last level the
+/// walk opens is unlinked, which shows the walk reached that level.
 #[test]
 fn a_removal_leaves_what_lies_past_its_depth_bound() {
     let scratch = Scratch::new("remove-bound");
     let tree = scratch.0.join("tree");
     fs::create_dir(&tree).expect("made");
     let mut parent = fs::File::open(&tree).expect("opens");
-    for _ in 0..=REMOVAL_DEPTH {
+    for level in 0..=REMOVAL_DEPTH {
         // SAFETY: `parent` is an open directory and the name a NUL-terminated literal.
         let made = unsafe { libc::mkdirat(parent.as_raw_fd(), c"d".as_ptr(), 0o700) };
         assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
@@ -140,15 +174,38 @@ fn a_removal_leaves_what_lies_past_its_depth_bound() {
         assert!(next >= 0, "{}", std::io::Error::last_os_error());
         // SAFETY: `next` is a new open descriptor that this loop alone owns.
         parent = unsafe { fs::File::from_raw_fd(next) };
+        if level + 1 >= REMOVAL_DEPTH {
+            // SAFETY: `parent` is an open directory and the name a NUL-terminated literal.
+            let file = unsafe {
+                libc::openat(
+                    parent.as_raw_fd(),
+                    c"file".as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            assert!(file >= 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `file` is a new open descriptor, closed here once.
+            unsafe { libc::close(file) };
+        }
     }
     drop(parent);
     remove(&tree);
     assert!(tree.join("d").exists(), "the levels above the bound stay");
-    let mut deepest = tree.clone();
-    for _ in 0..=REMOVAL_DEPTH {
-        deepest.push("d");
+    let mut last = tree.clone();
+    for _ in 0..REMOVAL_DEPTH {
+        last.push("d");
     }
+    let deepest = last.join("d");
     assert!(deepest.exists(), "the level past the bound stays");
+    assert!(
+        deepest.join("file").exists(),
+        "an entry of the level past the bound stays"
+    );
+    assert!(
+        !last.join("file").exists(),
+        "a file in the last level the walk opens is unlinked"
+    );
 }
 
 /// The parent of the removed directory is opened for its path alone, so a parent this user may search

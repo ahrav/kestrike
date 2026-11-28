@@ -2,35 +2,40 @@
 //! remove.
 
 use std::ffi::{CStr, CString};
-use std::fs::{self, File, OpenOptions};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::fs::{File, OpenOptions};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// The deepest directory level `remove` walks below its root; a directory deeper than this stays in
-/// place with everything under it.
+/// place with everything under it, and every entry of a directory at this level that is no directory
+/// is unlinked.
 pub(super) const REMOVAL_DEPTH: usize = 512;
 
 /// `remove` removes `path` and everything under it, going past each entry it cannot remove; a link at
 /// `path` stays. The walk opens each directory relative to its parent's descriptor with `O_NOFOLLOW`
 /// and unlinks a link inside the tree itself. After `remove` opens the parent of `path` as a path
-/// descriptor, which needs search permission on it and no read permission, each `openat` and
-/// `unlinkat` call resolves a single name relative to a directory descriptor. The root is walked
-/// only when the directory opened at `path` has the device and inode that the status read of `path`
-/// gave; a directory put in its place between the two stays as it is. The walk goes at most
+/// descriptor, which needs search permission on it and no read permission, each `fstatat`, `openat`
+/// and `unlinkat` call resolves a single name relative to a directory descriptor. Every directory,
+/// the root and each one below it, is walked only when the directory opened at its name has the
+/// device and inode that the status read of that name gave, with no link followed; a directory put
+/// in its place between the two stays as it is, with its entries. The walk goes at most
 /// [`REMOVAL_DEPTH`] levels below the root.
 pub(crate) fn remove(path: &Path) {
-    remove_with(path, || {});
+    remove_with(path, |_| {});
 }
 
-/// `remove_with` is [`remove`] with `between` run after the status read of `path` and before the open
-/// of its directory.
-pub(super) fn remove_with(path: &Path, between: impl FnOnce()) {
-    let Ok(status) = fs::symlink_metadata(path) else {
+/// `remove_with` is [`remove`] with `between` run for each directory, given its name, after the
+/// status read of that name and before the open of its directory.
+pub(super) fn remove_with(path: &Path, mut between: impl FnMut(&CStr)) {
+    let Ok(whole) = CString::new(path.as_os_str().as_bytes()) else {
         return;
     };
-    if !status.is_dir() {
+    let Some(status) = status_at(libc::AT_FDCWD, &whole, libc::AT_SYMLINK_NOFOLLOW) else {
+        return;
+    };
+    if !is_directory(&status) {
         return;
     }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
@@ -48,42 +53,66 @@ pub(super) fn remove_with(path: &Path, between: impl FnOnce()) {
     let (Ok(parent), Ok(name)) = (opened, CString::new(name.as_bytes())) else {
         return;
     };
-    between();
-    remove_at(&parent, &name, Some((status.dev(), status.ino())), 0);
+    remove_at(&parent, &name, &status, 0, &mut between);
 }
 
-/// `remove_at` removes the directory `name` of the open directory `parent` with its entries. With
-/// `root`, the device and inode of the root's status read, it walks the opened directory only when its
-/// own status matches them and never unlinks `name` as a non-directory; otherwise, if `openat` fails,
-/// it attempts to unlink `name` as a non-directory entry. Below [`REMOVAL_DEPTH`] levels it leaves
-/// `name` as it is. The caller continues with the remaining siblings.
-fn remove_at(parent: &File, name: &CStr, root: Option<(u64, u64)>, depth: usize) {
+/// `status_at` is the status of `name` relative to the open directory `directory`, read with `flags`:
+/// `AT_SYMLINK_NOFOLLOW` for the entry itself, or `AT_EMPTY_PATH` with an empty `name` for the open
+/// `directory`. A failed read is `None`.
+fn status_at(directory: RawFd, name: &CStr, flags: libc::c_int) -> Option<libc::stat> {
+    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is a NUL-terminated string and `status` a writable `stat`, both live for the
+    // call; `fstatat` writes the whole `stat` when it returns 0.
+    let read = unsafe { libc::fstatat(directory, name.as_ptr(), status.as_mut_ptr(), flags) };
+    // SAFETY: `fstatat` returned 0, so it initialized `status`.
+    (read == 0).then(|| unsafe { status.assume_init() })
+}
+
+fn is_directory(status: &libc::stat) -> bool {
+    status.st_mode & libc::S_IFMT == libc::S_IFDIR
+}
+
+/// `remove_at` removes the directory `name` of the open directory `parent` with its entries, where
+/// `read` is the status of `name` as read before this call. It walks the directory it opens only when
+/// that directory has the device and inode of `read`, and leaves `name` as it is otherwise, when the
+/// open fails, and at a depth past [`REMOVAL_DEPTH`]. Inside a walked directory it reads each entry's
+/// status with no link followed, removes an entry whose status is a directory's through this
+/// function, and unlinks every other entry. The caller continues with the remaining siblings.
+fn remove_at(
+    parent: &File,
+    name: &CStr,
+    read: &libc::stat,
+    depth: usize,
+    between: &mut dyn FnMut(&CStr),
+) {
     if depth > REMOVAL_DEPTH {
         return;
     }
+    between(name);
     let flags =
         libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: `parent` is an open descriptor and `name` a NUL-terminated string, both live for the call.
     let descriptor = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
     if descriptor < 0 {
-        if root.is_none() {
-            // SAFETY: `parent` is open and `name` points to a live NUL-terminated string.
-            unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
-        }
         return;
     }
     // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
     let directory = unsafe { File::from_raw_fd(descriptor) };
-    if let Some((device, inode)) = root {
-        let same = directory
-            .metadata()
-            .is_ok_and(|opened| opened.dev() == device && opened.ino() == inode);
-        if !same {
-            return;
-        }
+    let same = status_at(directory.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+        .is_some_and(|opened| opened.st_dev == read.st_dev && opened.st_ino == read.st_ino);
+    if !same {
+        return;
     }
     for inner in entries(&directory) {
-        remove_at(&directory, &inner, None, depth + 1);
+        match status_at(directory.as_raw_fd(), &inner, libc::AT_SYMLINK_NOFOLLOW) {
+            Some(status) if is_directory(&status) => {
+                remove_at(&directory, &inner, &status, depth + 1, between);
+            }
+            _ => {
+                // SAFETY: `directory` is open and `inner` points to a live NUL-terminated string.
+                unsafe { libc::unlinkat(directory.as_raw_fd(), inner.as_ptr(), 0) };
+            }
+        }
     }
     drop(directory);
     // SAFETY: dropping `directory` leaves `parent` open. `name` points to a live NUL-terminated string
