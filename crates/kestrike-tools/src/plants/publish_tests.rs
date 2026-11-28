@@ -291,10 +291,12 @@ fn names_in(directory: &std::path::Path) -> Vec<String> {
     names
 }
 
-/// A gate runs once the staging file holds the whole text and is closed. A gate that refuses without the
-/// rename leaves the target as it stood and no staging file, and its error is returned; a gate that runs
-/// the rename publishes the bytes; a gate that runs the rename and then fails returns its error and
-/// leaves the published file in place.
+/// `publish_staged` calls the gate after writing all staged bytes. If the gate fails before calling
+/// `rename`, `publish_staged` preserves the target, removes the staging file, and returns the gate's
+/// error. If the gate returns `Ok(())` before calling `rename`, `publish_staged` preserves the target,
+/// removes the staging file, and returns its own error. The gate's `rename` replaces the target before
+/// the gate returns. If the gate fails after `rename`, `publish_staged` returns the gate's error and the
+/// target holds the new bytes. `renamed()` is `true` for that last error alone.
 #[test]
 fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
     let scratch = Scratch::new("publish-gate");
@@ -316,11 +318,30 @@ fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
         .gate(&refused);
     let error = publish_staged(&target, b"after\n", staging).expect_err("the gate refuses");
     assert!(error.to_string().contains("signal 15"), "{error}");
+    assert!(!error.renamed());
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "before\n");
+    assert_eq!(names_in(&scratch.0), ["report.json"]);
+    let skipped = |_: &mut dyn FnMut() -> std::io::Result<()>| Ok(());
+    let staging = Staging::new(Creation::Masked(0o022))
+        .suffix(".weaken")
+        .gate(&skipped);
+    let error = publish_staged(&target, b"after\n", staging).expect_err("the rename never ran");
+    assert!(
+        error
+            .to_string()
+            .contains("the gate returned without running the rename"),
+        "{error}"
+    );
+    assert!(!error.renamed());
     assert_eq!(fs::read_to_string(&target).expect("reads"), "before\n");
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     let passed = |rename: &mut dyn FnMut() -> std::io::Result<()>| {
         assert_eq!(staged_text(), ["after\n"], "the staging file is whole");
-        rename()
+        assert_eq!(fs::read_to_string(&target).expect("reads"), "before\n");
+        rename()?;
+        assert_eq!(fs::read_to_string(&target).expect("reads"), "after\n");
+        assert_eq!(names_in(&scratch.0), ["report.json"]);
+        Ok(())
     };
     let staging = Staging::new(Creation::Masked(0o022))
         .suffix(".weaken")
@@ -330,6 +351,7 @@ fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     let late = |rename: &mut dyn FnMut() -> std::io::Result<()>| {
         rename()?;
+        assert_eq!(fs::read_to_string(&target).expect("reads"), "later\n");
         Err(std::io::Error::other("after the rename"))
     };
     let staging = Staging::new(Creation::Masked(0o022))
@@ -337,6 +359,7 @@ fn a_gate_runs_the_rename_once_the_staging_file_is_whole() {
         .gate(&late);
     let error = publish_staged(&target, b"later\n", staging).expect_err("the gate fails late");
     assert!(error.to_string().contains("after the rename"), "{error}");
+    assert!(error.renamed());
     assert_eq!(fs::read_to_string(&target).expect("reads"), "later\n");
     assert_eq!(names_in(&scratch.0), ["report.json"]);
 }
