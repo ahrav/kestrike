@@ -417,7 +417,8 @@ fn nonblank(value: Option<&Value>) -> bool {
 }
 
 /// The entries of a well-formed disposition `value` of `kind`, or `None`: a `survives` object with a
-/// nonblank `reason` and a `passed` list of entries without a failure; a `kill` list, or an `unrun`
+/// nonblank `reason` and a `passed` list of lane entries with an optional `failure` member of any
+/// value; a `kill` list, or an `unrun`
 /// object's `needs` list, of entries with a failure, an empty one only beside a nonblank `reason`, and a
 /// `kill` naming each lane once.
 fn disposition_entries<'v>(kind: &str, value: &'v Value) -> Option<Vec<&'v Object>> {
@@ -1143,8 +1144,9 @@ fn kernel_walk(
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
 /// files, the crate's module files and path holders, and each loom test's model source come from
 /// `read`, the kernel package is walked under the checkout `root`, and the crate sources that can
-/// declare an included file are found under `tree`. `package_walk` lists the sources the scope rule
-/// classifies; the kernel texts and the include defects are read on disk under `root`. A strength
+/// declare an included file are found under `tree`. The scope rule classifies the sources
+/// `package_walk` lists and each `#[path]` include of a kernel text; the kernel texts and the include
+/// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
 /// The check acts with the authority of its caller and trusts the directories it is given; it reads
