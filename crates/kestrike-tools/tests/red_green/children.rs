@@ -408,3 +408,27 @@ fn the_stub_runner_names_a_path_with_quotes_and_a_backslash() {
         String::from_utf8_lossy(&ran.stderr)
     );
 }
+
+/// A result line that `/dev/full` takes no byte of exits 120 and leaves the receipt's result as written;
+/// the refusal of a passing base does the same.
+#[test]
+fn a_result_line_that_cannot_be_written_exits_120() {
+    for (plan, result) in [
+        ("{}", "proven"),
+        (r#"{"base": {"attempt": "pass"}}"#, "refused: "),
+    ] {
+        let fx = Fixture::new();
+        fx.plan(plan);
+        let full = fx.start_tool_after(&Call::default(), "exec 1>/dev/full");
+        let done = Running::start(full).finish();
+        assert_eq!(done.code, 120, "{}", done.shown());
+        assert!(
+            done.stderr
+                .ends_with("red-green: standard output: No space left on device (os error 28)\n"),
+            "{}",
+            done.shown()
+        );
+        let (_, receipt) = fx.receipt(&done);
+        assert!(text(at(&receipt, "result")).starts_with(result), "{plan}");
+    }
+}
