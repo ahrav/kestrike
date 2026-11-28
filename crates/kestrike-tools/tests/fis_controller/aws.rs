@@ -322,25 +322,38 @@ fn a_signal_ends_an_armed_call_and_a_stored_one_starts_no_child() {
     }
 }
 
-#[test]
-fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
-    let (reader, mut writer) = io::pipe().expect("the pipe is made");
-    let mut command = Command::new("/usr/bin/sleep");
+fn writer(mut writer: io::PipeWriter) -> mpsc::Receiver<(Instant, io::Result<()>)> {
+    let (done, written) = mpsc::channel();
+    thread::spawn(move || {
+        let ended = writer.write_all(&vec![0; 1 << 20]);
+        let _ = done.send((Instant::now(), ended));
+    });
+    written
+}
+
+fn piped(program: &str, args: &[&str], stdin: io::PipeReader) -> Command {
+    let mut command = Command::new(program);
     command
-        .arg("30")
-        .stdin(reader)
+        .args(args)
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (done, written) = mpsc::channel();
-    let writing = thread::spawn(move || {
-        let ended = writer.write_all(&vec![0; 1 << 20]);
-        done.send(ended.map_err(|error| error.kind()))
-            .expect("the case listens");
-    });
+    command
+}
+
+#[test]
+fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
     let store = Delivered::new();
     let mut record = Record::new(&store);
-    let limit = Duration::from_millis(300);
-    let ended = output(&mut record, command, &["judge", "run"], limit);
+    let (reader, sender) = io::pipe().expect("the pipe is made");
+    let written = writer(sender);
+    let command = piped("/usr/bin/sleep", &["30"], reader);
+    let ended = output(
+        &mut record,
+        command,
+        &["judge", "run"],
+        Duration::from_millis(300),
+    );
     let Err(Ended::Failed(failed)) = ended else {
         panic!("the child ended with {ended:?}");
     };
@@ -350,9 +363,35 @@ fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
         host_stop::Failure::NoAnswer(reason) if reason.starts_with("timed out after")
     );
     assert!(cut, "{failed}");
-    let ended = written
+    let (_, ended) = written
         .recv_timeout(Duration::from_secs(20))
         .expect("the writer's end closes once the child is reaped");
-    assert_eq!(ended, Err(io::ErrorKind::BrokenPipe));
-    writing.join().expect("the writer ends");
+    assert_eq!(
+        ended.map_err(|error| error.kind()),
+        Err(io::ErrorKind::BrokenPipe)
+    );
+
+    let (reader, sender) = io::pipe().expect("the pipe is made");
+    let written = writer(sender);
+    let closing = ["-c", "exec 0<&-; exec /usr/bin/sleep 2"];
+    let command = piped("/bin/sh", &closing, reader);
+    let ended = output(
+        &mut record,
+        command,
+        &["judge", "run"],
+        Duration::from_secs(30),
+    );
+    let returned = Instant::now();
+    assert_eq!(ended, Ok(String::new()));
+    let (broke, ended) = written
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the writer's end closes");
+    assert_eq!(
+        ended.map_err(|error| error.kind()),
+        Err(io::ErrorKind::BrokenPipe)
+    );
+    assert!(
+        returned.duration_since(broke) > Duration::from_secs(1),
+        "the pipe broke when the child closed its input, while the wait ran"
+    );
 }

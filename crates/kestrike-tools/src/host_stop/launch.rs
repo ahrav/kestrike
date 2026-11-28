@@ -160,6 +160,7 @@ fn run(
     output(record, command, call.argv, call.cut)
 }
 
+/// `command` must pipe its standard output and standard error; `argv` holds the words a failure names.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -174,6 +175,8 @@ pub fn output(
     }
     let mut child = command.spawn().map_err(|error| no_answer(&error))?;
     let started = Instant::now();
+    // `command` owns the parent's copy of a pipe end given as the child's standard input. Dropping it
+    // releases that copy. Once all read ends close, the next write signals a broken pipe.
     drop(command);
     let abandoned = Arc::new(AtomicBool::new(false));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -206,10 +209,9 @@ pub fn output(
     )
     .map_err(|end| match end {
         Waited::Raised(raised) => Ended::Interrupted(raised),
-        Waited::Cut(stopped) => no_answer(&unstopped(
-            format_args!("timed out after {cut:?}"),
-            stopped,
-        )),
+        Waited::Cut(stopped) => {
+            no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
+        }
         Waited::Failed(error) => no_answer(&error),
     })?;
     let stdout = joined(out).map_err(|error| no_answer(&error))?;
