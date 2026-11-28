@@ -89,9 +89,13 @@ pub enum EventError {
     NotObject(Value),
     /// The event lacks this member.
     Missing(&'static str),
-    /// The event's `ordinal`, or the frontier it is compared with, is no integer, boolean or float, so
-    /// it has no order beside a number.
-    Unordered(Value),
+    /// [`Observer::ready`] orders an event's `ordinal` against the frontier when both are strings or
+    /// both are numbers. For every other operand pair, it returns this error, whose fields name each
+    /// operand's JSON type.
+    Unordered {
+        ordinal: &'static str,
+        frontier: &'static str,
+    },
 }
 
 impl fmt::Display for ObserverError {
@@ -123,7 +127,7 @@ impl fmt::Display for ObserverError {
             Self::Write(error) => write!(f, "the observer log cannot be written: {error}"),
             Self::Depth { key } => write!(
                 f,
-                "the observer event's field {} nests past {} levels",
+                "the observer event's field {} would nest the event's line past {} levels",
                 key.repr(),
                 json::MAX_DEPTH
             ),
@@ -141,10 +145,10 @@ impl fmt::Display for EventError {
                 write!(f, "an observer event is no object: {}", python::repr(event))
             }
             Self::Missing(member) => write!(f, "an observer event has no member {member:?}"),
-            Self::Unordered(ordinal) => write!(
+            Self::Unordered { ordinal, frontier } => write!(
                 f,
-                "an observer event's ordinal or its frontier {} has no order beside a number",
-                python::repr(ordinal)
+                "an observer event's ordinal, of type {ordinal}, has no order beside its frontier, of \
+                 type {frontier}"
             ),
         }
     }
@@ -308,18 +312,19 @@ impl Observer {
         Ok(Some(event))
     }
 
-    /// The first event of one read of the log whose `profile` is the observer's, whose `role` is
-    /// `role`, whose `kind` is `"ready"` and whose `ordinal` is past `after`. The frontier `after` is
-    /// the value a caller took from the log, such as its highest ordinal. An ordinal or a frontier that
-    /// is a boolean counts as 0 or 1, an integer and a float compare by their exact values, and a NaN is
-    /// past nothing and nothing is past it.
+    /// `ready` returns, in log order, the earliest event that matches the observer's `profile`, the
+    /// given `role` and the `kind` `"ready"`, and whose `ordinal` is greater than `after`, or none when
+    /// no event matches.
+    ///
+    /// To wait for a new case, the caller takes the frontier `after` from the log before it starts the
+    /// case and passes that same value at every poll; a frontier read later can already include the
+    /// ready event being awaited.
+    ///
+    /// The ordinal and the frontier compare as two strings or as two numbers.
     ///
     /// # Errors
     ///
-    /// The errors of [`Observer::events`], and [`ObserverError::Event`]: any event that is no object, an
-    /// event of the profile without `role`, an event of the role, up to the one found, without `kind`,
-    /// and a ready event of the role, up to the one found, without `ordinal`, or whose `ordinal` or the
-    /// frontier is no integer, boolean or float.
+    /// `ready` propagates errors from [`Observer::events`].
     pub fn ready(
         &self,
         clocks: &mut impl Clocks,
@@ -450,13 +455,31 @@ fn member<'a>(event: &'a Object, name: &'static str) -> Result<&'a Value, Observ
         .ok_or(ObserverError::Event(EventError::Missing(name)))
 }
 
-/// Whether `ordinal` is greater than `after` by value; a NaN on either side is greater than nothing
-/// and nothing is greater than it.
+/// `past` holds when `ordinal` is greater than `after`, comparing two strings by code point and two
+/// numbers by value; it returns `Ok(false)` when either numeric operand is a NaN.
 fn past(ordinal: &Value, after: &Value) -> Result<bool, ObserverError> {
-    let unordered = |value: &Value| ObserverError::Event(EventError::Unordered(value.clone()));
-    let ordinal_number = number(ordinal).ok_or_else(|| unordered(ordinal))?;
-    let after_number = number(after).ok_or_else(|| unordered(after))?;
-    Ok(compare(&ordinal_number, &after_number) == Some(Ordering::Greater))
+    if let (Value::String(ordinal), Value::String(after)) = (ordinal, after) {
+        return Ok(ordinal > after);
+    }
+    match (number(ordinal), number(after)) {
+        (Some(ordinal), Some(after)) => Ok(compare(&ordinal, &after) == Some(Ordering::Greater)),
+        _ => Err(ObserverError::Event(EventError::Unordered {
+            ordinal: kind(ordinal),
+            frontier: kind(after),
+        })),
+    }
+}
+
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Object(_) => "object",
+        Value::Array(_) => "array",
+        Value::String(_) => "string",
+        Value::Integer(_) => "integer",
+        Value::Float(_) => "float",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+    }
 }
 
 /// A JSON number, a boolean read as the integer 0 or 1.
@@ -499,7 +522,7 @@ fn integer_float(integer: &Integer, float: f64) -> Option<Ordering> {
             Ordering::Greater
         });
     }
-    let whole = python::int(&Value::Float(float)).ok()?;
+    let whole = python::int(&Value::Float(float)).expect("a finite float has a whole part");
     match integer.cmp(&whole) {
         Ordering::Equal => 0.0_f64.partial_cmp(&(float - float.trunc())),
         unequal => Some(unequal),

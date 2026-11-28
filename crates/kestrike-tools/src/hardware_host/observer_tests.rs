@@ -29,6 +29,9 @@ struct Scripted {
     seen: RefCell<Vec<u64>>,
     sleeps: usize,
     on_sleep: Box<dyn FnMut(usize)>,
+    /// `monotonic_ns` keeps returning an error while `fail_at` equals `Some(seen.len())`: failed reads
+    /// leave `seen` unchanged.
+    fail_at: Option<usize>,
 }
 
 impl Scripted {
@@ -49,12 +52,16 @@ impl Scripted {
             seen: RefCell::new(Vec::new()),
             sleeps: 0,
             on_sleep: Box::new(|_| {}),
+            fail_at: None,
         }
     }
 }
 
 impl Clocks for Scripted {
     fn monotonic_ns(&self) -> io::Result<u64> {
+        if self.fail_at == Some(self.seen.borrow().len()) {
+            return Err(io::Error::other("scripted clock failure"));
+        }
         let scripted = self.readings.borrow_mut().pop_front();
         let reading = scripted.unwrap_or_else(|| {
             let mut beyond = self.beyond.borrow_mut();
@@ -180,16 +187,20 @@ fn a_caller_ordinal_can_repeat_an_assigned_one() {
     observer
         .append(&mut clocks, &mut record, "y", Object::new())
         .expect("the second append succeeds");
-    let ordinals: Vec<String> = observer
-        .events(&mut clocks, &mut record)
-        .expect("reads")
+    let ordinals = ordinals(&observer.events(&mut clocks, &mut record).expect("reads"));
+    assert_eq!(ordinals, ["2", "2"]);
+}
+
+/// `ordinals` preserves the order of `events` and returns each `ordinal` as JSON text. It requires
+/// each event to be a JSON object with an `ordinal` field and panics on violations.
+fn ordinals(events: &[Value]) -> Vec<String> {
+    events
         .iter()
         .map(|event| match event {
             Value::Object(event) => json::text(event.get("ordinal").expect("an ordinal")),
             other => panic!("an event is an object: {other:?}"),
         })
-        .collect();
-    assert_eq!(ordinals, ["2", "2"]);
+        .collect()
 }
 
 /// Runs in a child of [`created_files_take_mode_0644`] alone, under umask 0, and returns at once in any
@@ -658,15 +669,11 @@ fn writers_at_once_give_each_ordinal_once() {
     }
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
-    let ordinals: Vec<String> = observer(&directory, "e")
-        .events(&mut System, &mut record)
-        .expect("reads")
-        .iter()
-        .map(|event| match event {
-            Value::Object(event) => json::text(event.get("ordinal").expect("an ordinal")),
-            other => panic!("an event is an object: {other:?}"),
-        })
-        .collect();
+    let ordinals = ordinals(
+        &observer(&directory, "e")
+            .events(&mut System, &mut record)
+            .expect("reads"),
+    );
     let expected: Vec<String> = (1..=200).map(|ordinal: u32| ordinal.to_string()).collect();
     assert_eq!(ordinals, expected);
 }
@@ -895,6 +902,22 @@ fn ready_compares_numbers_by_value() {
         ("1", "true", false),
         ("2", "true", true),
         ("100000000000000000000001", "1e23", true),
+        ("3.5", "2.5", true),
+        ("1.5", "2.5", false),
+        ("-1.5", "-2.5", true),
+        ("NaN", "2.5", false),
+        ("2.5", "NaN", false),
+        ("Infinity", "2.5", true),
+        ("2.5", "Infinity", false),
+        ("9007199254740993", "9007199254740992.0", true),
+        ("9007199254740996.0", "9007199254740995", true),
+        ("9007199254740992.0", "9007199254740993", false),
+        ("true", "0", true),
+        ("true", "1", false),
+        ("\"b\"", "\"a\"", true),
+        ("\"a\"", "\"a\"", false),
+        ("\"\\u00e9\"", "\"z\"", true),
+        ("\"a\"", "\"b\"", false),
     ]
     .into_iter()
     .enumerate()
@@ -919,6 +942,19 @@ fn ready_compares_numbers_by_value() {
          {\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": 3}\n",
     );
     assert_eq!(ordinal_past(&observer, "2.5"), Some("3".to_owned()));
+    let strings = ready_log(
+        &scratch,
+        "strings",
+        "{\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": \"a\"}\n",
+    );
+    assert_eq!(ordinal_past(&strings, "\"a\""), None);
+    fs::write(
+        scratch.0.join("strings.jsonl"),
+        "{\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": \"a\"}\n\
+         {\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": \"b\"}\n",
+    )
+    .expect("written");
+    assert_eq!(ordinal_past(&strings, "\"a\""), Some("\"b\"".to_owned()));
 }
 
 /// An event that is no object, an event of the profile without `role`, a ready event of the role whose
@@ -943,12 +979,27 @@ fn ready_refuses_an_event_it_cannot_judge() {
             "{\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": \"x\"}\n"
                 .to_owned(),
             "0",
-            EventError::Unordered(Value::String(Text::from("x"))),
+            EventError::Unordered {
+                ordinal: "string",
+                frontier: "integer",
+            },
         ),
         (
             found.to_owned(),
             "\"x\"",
-            EventError::Unordered(Value::String(Text::from("x"))),
+            EventError::Unordered {
+                ordinal: "integer",
+                frontier: "string",
+            },
+        ),
+        (
+            "{\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": [1]}\n"
+                .to_owned(),
+            "[0]",
+            EventError::Unordered {
+                ordinal: "array",
+                frontier: "array",
+            },
         ),
     ];
     for (at, (lines, after, expected)) in cases.into_iter().enumerate() {
@@ -1005,17 +1056,4 @@ fn ready_judges_the_role_events_up_to_the_one_found() {
             other => panic!("the event before is judged: {other:?}"),
         }
     }
-}
-
-/// An ordinal `true` counts as 1: past 0 and not past 1.
-#[test]
-fn ready_counts_a_true_ordinal_as_one() {
-    let scratch = Scratch::new("observer-ready-true");
-    let observer = ready_log(
-        &scratch,
-        "e",
-        "{\"profile\": \"prof\", \"role\": \"lane\", \"kind\": \"ready\", \"ordinal\": true}\n",
-    );
-    assert!(ready(&observer, "0").expect("reads").is_some());
-    assert_eq!(ready(&observer, "1").expect("reads"), None);
 }
