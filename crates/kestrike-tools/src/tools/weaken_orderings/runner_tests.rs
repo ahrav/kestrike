@@ -234,13 +234,14 @@ thread_local! {
     static OUTPUT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static CODE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(Some(101)) };
     static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NAMED: std::cell::RefCell<Option<OsString>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The loom test's stand-in: it writes the thread's [`OUTPUT`] to the output, counts the call and gives
 /// the thread's [`CODE`].
 fn loom_output(
     _: &Launch<'_>,
-    _: &[OsString],
+    argv: &[OsString],
     _: &Path,
     _: Option<&[(OsString, OsString)]>,
     deadline: Duration,
@@ -248,6 +249,7 @@ fn loom_output(
 ) -> Result<(Option<i32>, f64), Halt> {
     assert_eq!(deadline, Duration::from_secs(3600), "the loom deadline");
     CALLS.with(|calls| calls.set(calls.get() + 1));
+    NAMED.with(|named| *named.borrow_mut() = argv.get(7).cloned());
     std::fs::write(output, OUTPUT.with(|text| text.borrow().clone())).expect("written");
     Ok((CODE.with(std::cell::Cell::get), 1.0))
 }
@@ -282,6 +284,16 @@ fn passed(test: &str) -> String {
 }
 
 fn judged(runner: &mut Runner<'_>, test: &str, failure: &str, output: &str) -> (String, String) {
+    entry_judged(runner, &Text::from(test), failure, output).expect("judged")
+}
+
+/// `entry_judged` expects exactly one result for a single-test loom entry.
+fn entry_judged(
+    runner: &mut Runner<'_>,
+    test: &Text,
+    failure: &str,
+    output: &str,
+) -> Result<(String, String), Halt> {
     OUTPUT.with(|text| *text.borrow_mut() = output.to_owned());
     let code = if output.contains("test result: ok") {
         0
@@ -289,16 +301,24 @@ fn judged(runner: &mut Runner<'_>, test: &str, failure: &str, output: &str) -> (
         101
     };
     CODE.with(|held| held.set(Some(code)));
-    let failure = json::parse(failure).expect("parses");
+    let mut entry = json::Object::new();
+    entry.insert("lane", Value::String(Text::from("loom")));
+    entry.insert("tests", Value::Array(vec![Value::String(test.clone())]));
+    entry.insert("failure", json::parse(failure).expect("parses"));
     let mut runs: Runs = BTreeMap::new();
-    let result = runner
-        .loom(&Text::from(test), &failure, None, &mut runs)
-        .expect("judged");
-    let member = |key: &str| match &result {
+    let mut results = Vec::new();
+    runner.each(&entry, None, &mut runs, &mut |judged| {
+        results.extend(judged);
+        Ok(())
+    })?;
+    let [result] = results.as_slice() else {
+        panic!("one test gives one result: {results:?}");
+    };
+    let member = |key: &str| match result {
         Value::Object(result) => json::line(result.get(key).expect("a member")),
         _ => panic!("a result is an object"),
     };
-    (member("result"), member("reason"))
+    Ok((member("result"), member("reason")))
 }
 
 const WITH_LITERAL: &str =
@@ -426,10 +446,8 @@ fn the_models_remembered_are_those_of_kill_and_unrun_loom_entries() {
         {"id": "c", "unrun": {"needs": [{"lane": "loom", "tests": ["n::v"], "failure": "y"}]}},
         {"id": "d", "unrun": {"needs": [{"lane": "genmc", "tests": ["join-production"], "failure": "z"}]}}
     ]}"#;
-    let path = runner.copy.join(crate::orderings::check::CATALOG);
-    std::fs::create_dir_all(path.parent().expect("a parent")).expect("made");
-    std::fs::write(&path, catalog).expect("written");
-    runner.remember_models().expect("remembered");
+    let catalog = json::parse(catalog).expect("parses");
+    runner.remember_models(&catalog).expect("remembered");
     let models = runner.models.borrow();
     let names: Vec<String> = models.keys().map(ToString::to_string).collect();
     assert_eq!(names, ["m::t", "n::v"]);
@@ -468,38 +486,101 @@ fn the_profile_is_pr_where_its_set_holds_each_fresh_case() {
         &json::parse(declared).expect("parses"),
         fresh,
     ) {
-        Ok(profile) => profile.to_owned(),
-        Err(Halt::Failed(message)) => message,
+        Ok(profile) => Ok(profile),
+        Err(Halt::Failed(message)) => Err(message),
         Err(other) => panic!("{other:?}"),
     };
+    const MEMBERS: &str =
+        "the pr profile holds an array or an object, and its members must be names of cases";
     #[rustfmt::skip]
-    let rows: [(&str, &[&Text], &str); 10] = [
-        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join], "pr"),
-        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join, &j], "scheduled"),
-        (r#"{"profiles": {"pr": {"join-production": 0}}}"#, &[&join], "pr"),
-        (r#"{"profiles": {"pr": "jx"}}"#, &[&j], "pr"),
-        (r#"{"profiles": {"pr": "join-production"}}"#, &[&join], "scheduled"),
-        (r#"{"cases": {}}"#, &[&join], "KeyError: 'profiles'"),
-        (r#"{"profiles": {}}"#, &[&join], "KeyError: 'pr'"),
-        (r#"{"profiles": {"pr": 7}}"#, &[&join], "the pr profile is not iterable"),
-        (r#"{"profiles": {"pr": ["join-production", ["x"]]}}"#, &[&join], "the pr profile holds an array or an object, and its members must be names of cases"),
-        (r#"{"profiles": {"pr": ["join-production", {"x": 1}]}}"#, &[&join], "the pr profile holds an array or an object, and its members must be names of cases"),
+    let rows: [(&str, &[&Text], Result<&str, &str>); 12] = [
+        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join], Ok("pr")),
+        (r#"{"profiles": {"pr": ["join-production"]}}"#, &[&join, &j], Ok("scheduled")),
+        (r#"{"profiles": {"pr": {"join-production": 0}}}"#, &[&join], Ok("pr")),
+        (r#"{"profiles": {"pr": "jx"}}"#, &[&j], Ok("pr")),
+        (r#"{"profiles": {"pr": "join-production"}}"#, &[&join], Ok("scheduled")),
+        (r#"{"cases": {}}"#, &[&join], Err("KeyError: 'profiles'")),
+        (r#"{"profiles": {}}"#, &[&join], Err("KeyError: 'pr'")),
+        (r#"{"profiles": ["pr"]}"#, &[&join], Err("the profiles member is no object")),
+        (r#"{"profiles": "pr"}"#, &[&join], Err("the profiles member is no object")),
+        (r#"{"profiles": {"pr": 7}}"#, &[&join], Err("the pr profile is not iterable")),
+        (r#"{"profiles": {"pr": ["join-production", ["x"]]}}"#, &[&join], Err(MEMBERS)),
+        (r#"{"profiles": {"pr": ["join-production", {"x": 1}]}}"#, &[&join], Err(MEMBERS)),
     ];
     for (declared, fresh, wanted) in rows {
-        assert_eq!(chosen(declared, fresh), wanted, "{declared}");
+        let found = chosen(declared, fresh);
+        let found = found.as_ref().copied().map_err(String::as_str);
+        assert_eq!(found, wanted, "{declared}");
     }
 }
 
+/// `m::t\udcff` resolves to the same model as `m::t`, and `m\udcff::t` resolves to no model.
+#[test]
+fn a_lone_surrogate_in_a_test_s_last_component_keeps_its_model_lookup() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("weaken-surrogate-name");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = modeled(&scratch, &launch, WITH_LITERAL);
+    let named = |name: &str| match json::parse(name).expect("parses") {
+        Value::String(name) => name,
+        other => panic!("{other:?}"),
+    };
+    let no_text =
+        "a loom entry's failure is no text, so no message literal of its model can hold it";
+    for name in [r#""m::t""#, r#""m::t\udcff""#] {
+        let test = named(name);
+        let ended = entry_judged(&mut runner, &test, "7", &passed("m::t"));
+        assert!(
+            matches!(&ended, Err(Halt::Failed(message)) if message == no_text),
+            "{name}: {ended:?}"
+        );
+        let killed = failed_at("m::t", 3, "the record holds");
+        let (result, reason) =
+            entry_judged(&mut runner, &test, r#""the record holds""#, &killed).expect("judged");
+        assert_eq!(result, "\"killed\"", "{name}: {reason}");
+        assert!(runner.models.borrow()[&test].is_some(), "{name}");
+    }
+    let argument = NAMED
+        .with(|named| named.borrow().clone())
+        .expect("a test ran");
+    assert_eq!(argument.as_bytes(), b"m::t\xff");
+    let module = named(r#""m\udcff::t""#);
+    let other = failed_at("m::t", 3, "the record holds");
+    let (result, reason) =
+        entry_judged(&mut runner, &module, r#""the record holds""#, &other).expect("judged");
+    assert_eq!(
+        (result.as_str(), reason.as_str()),
+        (
+            "\"no verdict\"",
+            "\"failed with another text or at another assertion\""
+        )
+    );
+    assert!(runner.models.borrow()[&module].is_none());
+}
+
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
-/// that signal's interruption.
+/// that signal's interruption. Each child ignores SIGTERM, SIGINT and SIGHUP. Its 120 s sleep makes
+/// natural completion distinguishable from early termination.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
+    use std::os::unix::process::CommandExt;
     let spawn = || {
-        std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .expect("the child starts")
+        let mut command = std::process::Command::new("sleep");
+        command.arg("120");
+        // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
+        // async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                for number in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                    libc::signal(number, libc::SIG_IGN);
+                }
+                Ok(())
+            });
+        }
+        command.spawn().expect("the child starts")
     };
+    let started = std::time::Instant::now();
     let mut children = [spawn(), spawn()];
     let pids: Vec<u32> = children.iter().map(std::process::Child::id).collect();
     let interrupt = Interrupt::new();
@@ -508,6 +589,11 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "the wait returned before a child could end by itself: {:?}",
+        started.elapsed()
     );
     for pid in pids {
         assert!(

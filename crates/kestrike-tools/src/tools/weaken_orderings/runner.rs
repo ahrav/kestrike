@@ -22,7 +22,7 @@ use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
 use crate::genmc::{is_file, read_source};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::orderings::check::{CATALOG, GENMC, family_kernel, row_entries};
+use crate::orderings::check::{GENMC, family_kernel, lookup_name, row_entries};
 use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
@@ -225,30 +225,28 @@ impl<'l> Runner<'l> {
         read_source(&self.copy, path)
     }
 
-    /// `model` is the repository path and the text of loom test `test`'s model source, as its first lookup
-    /// in this run found them, `None` where that lookup found none or `test` holds a lone surrogate.
+    /// On success, `model` returns the repository path and source text of the loom model for `test`.
+    /// `model` caches the first lookup result for each full `test` name, including `None`. The lookup
+    /// searches under the name [`lookup_name`] gives for `test`.
     pub(super) fn model(&self, test: &Text) -> Option<(String, String)> {
         if let Some(found) = self.models.borrow().get(test) {
             return found.clone();
         }
         let read = |path: &str| self.read(path);
-        let found = test.to_str().and_then(|name| module_file(name, &read));
+        let found = lookup_name(test).and_then(|name| module_file(&name, &read));
         self.models.borrow_mut().insert(test.clone(), found.clone());
         found
     }
 
-    /// `remember_models` looks up the model source of each test of every loom entry of a `kill` or
-    /// `unrun` disposition of the copy's catalog, a catalog the check has accepted, so those tests are
-    /// judged against the text the check read before any plant.
+    /// `remember_models` fills the model cache from `catalog`.
     ///
     /// # Errors
     ///
-    /// The catalog cannot be read, or is no object whose `rows` is an array of objects with one
-    /// disposition each.
-    pub(super) fn remember_models(&self) -> Result<(), Halt> {
-        let source = self.read(CATALOG).map_err(Halt::failed)?;
-        let catalog = json::parse(&source).map_err(Halt::failed)?;
-        let Some(Value::Array(rows)) = json_path(&catalog, &["rows"]) else {
+    /// `remember_models` returns `KeyError: 'rows'` if `catalog.rows` is missing or has a type other
+    /// than array. A non-object row yields `a catalog row is no object`. An error from [`row_entries`]
+    /// yields `ValueError: ` followed by the error reason.
+    pub(super) fn remember_models(&self, catalog: &Value) -> Result<(), Halt> {
+        let Some(Value::Array(rows)) = json_path(catalog, &["rows"]) else {
             return Err(Halt::failed("KeyError: 'rows'"));
         };
         for row in rows {
@@ -794,10 +792,11 @@ fn result_record(lane: &str, test: &Text, members: &Object, verdict: &str, reaso
 fn profile(declared: &Value, fresh: &[&Text]) -> Result<&'static str, Halt> {
     let pr = match json_path(declared, &["profiles"]) {
         None => return Err(Halt::failed("KeyError: 'profiles'")),
-        Some(profiles) => match json_path(profiles, &["pr"]) {
+        Some(Value::Object(profiles)) => match profiles.get("pr") {
             Some(pr) => listed(pr, "the pr profile").map_err(Halt::failed)?,
             None => return Err(Halt::failed("KeyError: 'pr'")),
         },
+        Some(_) => return Err(Halt::failed("the profiles member is no object")),
     };
     if pr
         .iter()

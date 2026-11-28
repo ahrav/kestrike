@@ -948,7 +948,7 @@ fn normal_forms(text: &Text) -> [String; 2] {
 
 /// The name that finds loom test `test`'s model source: its modules, each `::` they end in, and an empty
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
-fn lookup_name(test: &Text) -> Option<String> {
+pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let codes: Vec<u32> = test.code_points().collect();
     let (mut at, mut last) = (0, None);
     while at + 1 < codes.len() {
