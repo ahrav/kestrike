@@ -934,7 +934,8 @@ fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
         Some(3),
     );
     let directory: fn(&Path) = |path| fs::create_dir(path).expect("the directory is made");
-    let plants: [(&str, fn(&Path)); 3] = [
+    type Plant = (&'static str, fn(&Path));
+    let plants: [Plant; 3] = [
         ("a socket", socket_at),
         ("a directory", directory),
         ("a fifo", fifo_at),

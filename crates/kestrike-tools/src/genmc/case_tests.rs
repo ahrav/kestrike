@@ -718,9 +718,10 @@ fn an_entry_that_is_no_nonempty_regular_file_is_no_graph() {
     let checked = |path: &Path| check_graph("c", "", path, ("0", "4"), ("join_kernel.rs", &line));
     let closed = |path: &Path, text: &str| {
         fs::write(path, text).expect("the file writes");
-        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("the mode is set");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("the mode is set");
     };
-    let plants: [(&str, &dyn Fn(&Path)); 4] = [
+    type Plant<'a> = (&'a str, &'a dyn Fn(&Path));
+    let plants: [Plant<'_>; 4] = [
         ("a socket", &socket_at),
         ("a directory", &|path| {
             fs::create_dir(path).expect("the directory is made");
