@@ -87,8 +87,8 @@ fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
     }
 }
 
-/// The first of two disjoint private-use ranges, each as long as the surrogate range, that stand for
-/// the surrogates in [`normalized_text`].
+/// The first code points of two disjoint private-use ranges, each as long as the surrogate range, that
+/// stand for the surrogates in [`normalized_text`].
 const STAND_INS: [u32; 2] = [0xe000, 0xe800];
 
 /// The [`normalized`] form of a declared text, whose code points may include lone surrogates. A
