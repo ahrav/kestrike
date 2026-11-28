@@ -288,6 +288,65 @@ pub fn checked_parents(repo: &Path, name: &str) {
     }
 }
 
+pub fn link_entry(repo: &Path, name: &str, target: &Path) {
+    checked_parents(repo, name);
+    fs::remove_file(repo.join(name)).expect("removed");
+    symlink(target, repo.join(name)).expect("linked");
+}
+
+/// `writer_of` opens `fifo` for writing once a reader holds it open. It returns `None` if `running`
+/// ends first.
+///
+/// # Panics
+///
+/// `writer_of` panics if 120 s pass with no reader, or if an open fails for another reason.
+pub fn writer_of(fifo: &Path, running: &mut Running) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let start = Instant::now();
+    loop {
+        let probe = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        match probe {
+            Ok(_probe) => {
+                let writer = fs::OpenOptions::new().write(true).open(fifo);
+                return Some(writer.expect("the FIFO opens while its reader waits"));
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(error) => panic!("{}: {error}", fifo.display()),
+        }
+        if running.ended().is_some() {
+            return None;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "no reader came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `reader_left` returns once no process holds `fifo` open for reading.
+///
+/// # Panics
+///
+/// `reader_left` panics if a reader still holds the FIFO after 60 s.
+pub fn reader_left(fifo: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let start = Instant::now();
+    loop {
+        let probe = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        match probe {
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => return,
+            Err(error) => panic!("{}: {error}", fifo.display()),
+            Ok(_) => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "a reader stays");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub fn status(repo: &Path) -> String {
     git(
         repo,
@@ -442,6 +501,21 @@ impl Fixture {
 
     pub fn commit(&self) -> String {
         self.commit_with(|_| {})
+    }
+
+    pub fn piped_catalog(&self) -> (PathBuf, Vec<u8>) {
+        use std::os::unix::ffi::OsStrExt;
+        self.commit();
+        let seeded = fs::read(self.repo.join(CATALOG)).expect("reads");
+        let fifo = self.base.join("catalog.fifo");
+        let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+        // SAFETY: `named` is a NUL-terminated path that outlives the call.
+        let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        link_entry(&self.repo, CATALOG, &fifo);
+        git(&self.repo, &["add", "-A"]);
+        git(&self.repo, &["commit", "-qm", "a catalog behind a FIFO"]);
+        (fifo, seeded)
     }
 
     pub fn work(&self, name: &str) -> PathBuf {
@@ -714,6 +788,10 @@ impl Running {
         let pid = libc::pid_t::try_from(self.0.id()).expect("a pid");
         // SAFETY: `kill` takes two integers; the child is unreaped, so its pid names it.
         assert_eq!(unsafe { libc::kill(pid, number) }, 0);
+    }
+
+    pub fn ended(&mut self) -> Option<ExitStatus> {
+        self.0.try_wait().expect("the wait succeeds")
     }
 
     /// `wait` reaps the run within `limit`, or kills it and fails the case.

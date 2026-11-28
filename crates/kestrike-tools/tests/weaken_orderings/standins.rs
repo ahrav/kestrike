@@ -25,6 +25,7 @@ use kestrike_tools::genmc::case::check_line;
 use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::orderings::check::{CATALOG, GENMC, family_kernel};
 use kestrike_tools::orderings::sources::kernel_texts;
+use kestrike_tools::plants::{Creation, Staging, publish_staged};
 use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
@@ -116,17 +117,8 @@ fn write_bytes(path: &Path, bytes: &[u8]) {
         .ok()
         .filter(fs::Metadata::is_file)
         .map_or(0o644, |status| status.permissions().mode() & 0o7777);
-    let staged = suffixed(path, ".standin");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
-    file.write_all(bytes)
-        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))
-        .unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
-    drop(file);
-    fs::rename(&staged, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let staging = Staging::new(Creation::Exact(mode)).suffix(".standin");
+    publish_staged(path, bytes, staging).unwrap_or_else(|error| panic!("{error}"));
 }
 
 /// `regular` fails the stand-in unless the relative `path` names a regular file of the copy itself.
@@ -343,6 +335,14 @@ fn loom_test(test: &str, plan: &Path, out: &mut File) -> i32 {
     }
     if let Some(rewritten) = mode.strip_prefix("rewrite:") {
         rewrite(plan, rewritten);
+        mode = "pass".to_owned();
+    }
+    if let Some(model) = mode.strip_prefix("shift:") {
+        let model = Path::new(model);
+        regular(model);
+        let mut bytes = b"// a line above the model\n".to_vec();
+        bytes.extend(fs::read(model).expect("reads"));
+        write_bytes(model, &bytes);
         mode = "pass".to_owned();
     }
     let (other, own) = (Path::new(&files[0]), Path::new(&files[3]));
