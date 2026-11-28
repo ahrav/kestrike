@@ -237,7 +237,8 @@ fn report(status: u8, tool: u32, parent: u32) -> String {
 }
 
 /// `row` makes the new directory `name` under the fixture's scratch directory, for one start of a
-/// stand-in.
+/// stand-in. The guard's text names its files under that directory, so a name with an apostrophe
+/// shows that the text quotes the path.
 fn row(fx: &Fixture, name: &str) -> std::path::PathBuf {
     let place = fx.scratch.join(name);
     std::fs::create_dir(&place).expect("the row's directory is new");
@@ -395,7 +396,7 @@ fn a_stand_in_whose_parent_is_not_the_named_process_sends_no_signal_and_goes_on(
         return;
     }
     let fx = Fixture::new();
-    let named = under_a_recorder(&fx, &row(&fx, "named"), "", Some);
+    let named = under_a_recorder(&fx, &row(&fx, "the parent's"), "", Some);
     assert!(named.signalled, "the named parent took no signal");
     assert_eq!(named.went_on, report(0, named.recorder, named.recorder));
 
