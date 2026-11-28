@@ -190,14 +190,16 @@ fn matches(expected: &Value, experiment: &Value) -> Option<bool> {
     let want = get(get(expected, "actions"), "fault");
     let listed = conditions(observed.get("stopConditions").unwrap_or(&none))?;
     let targets = or_empty(observed.get("targets"));
-    let theirs = group(only(fields(&targets)?, "Volumes"))?;
+    let Some(volumes) = only(fields(&targets)?, "Volumes") else {
+        return Some(false);
+    };
+    let theirs = group(Some(volumes))?;
     let ours = group(Some(get(get(expected, "targets"), "Volumes")))?;
     Some(
         only(actions, "fault").is_some()
             && equal(have.get("actionId").unwrap_or(&null), get(want, "actionId"))
             && equal(&or_empty(have.get("parameters")), get(want, "parameters"))
             && equal(have.get("targets").unwrap_or(&null), get(want, "targets"))
-            && only(fields(&targets)?, "Volumes").is_some()
             && equal(&theirs, &ours)
             && equal(
                 observed.get("roleArn").unwrap_or(&null),
@@ -248,7 +250,7 @@ fn sorted(value: &Value) -> Option<Vec<Value>> {
     Some(paired.into_iter().map(|(_, item)| item).collect())
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Binding {
     checked: bool,
 }

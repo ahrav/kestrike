@@ -373,14 +373,11 @@ impl<'a> Holding<'a> {
         })?;
         let floor = minimum.get_text(kind).unwrap_or(default);
         *least = floor.clone();
-        let inside = at_most(floor, latency)? && {
-            let most = member(bounds, "latency_max_ms", "bounds")?;
-            at_most(latency, most)?
-        };
-        if inside {
+        let above = at_most(floor, latency)?;
+        let most = member(bounds, "latency_max_ms", "bounds")?;
+        if above && at_most(latency, most)? {
             return Ok(None);
         }
-        let most = member(bounds, "latency_max_ms", "bounds")?;
         Ok(Some(text!(
             "latency ",
             str_of(latency),
