@@ -82,7 +82,7 @@
 //! the next view's read settles the set before the next capture start. A due handoff, a capture start with no free
 //! checkpoint slot, a stage refused for placement and, for duties with no capture policy, a due publication set
 //! [`Duties::roll_due`]. Duties built through [`Duties::rolling`] then roll the tenure once a record read names a
-//! standby: stop fills, publish a capture unless a capture start with no free checkpoint slot or a stage refused for
+//! standby and the duties' read names that record's checkpoint and cut: stop fills, publish a capture unless a capture start with no free checkpoint slot or a stage refused for
 //! placement set `roll_due`, stop mutations, seal and certify the suffix with a [`Job::Certify`], withdraw for
 //! `Cause::Planned` and end with [`Rerun::Planned`]. Either placement condition suppresses the roll's Publish for the
 //! rest of the tenure. Until a roll starts, the tenure keeps serving hits and its log refuses mutations at the bound.

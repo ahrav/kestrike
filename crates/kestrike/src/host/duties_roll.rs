@@ -5,12 +5,13 @@
 //!
 //! - ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`
 //!   with the log reopen settled, when a view that read the volume record and the shard record shows the tenure's own suffix, a named
-//!   standby and room in `E` and `g` for the restart's bump. Until then the tenure keeps serving hits and its log
-//!   refuses mutations at its bound.
+//!   standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and
+//!   cut with no Confirm owed to settle the set. Until then the tenure keeps serving hits and its log refuses
+//!   mutations at its bound.
 //! - BOUND-CUT ROLL: a Publish whose cut reaches the end of the tenure's reserved suffix drops that suffix from the
 //!   record, and at the tenure's bound the store step leaves the record as that Publish wrote it. With the handoff
-//!   due, a view that names a checkpoint and a duties' read that shows the dropped suffix satisfy ROLL-START's
-//!   own-suffix condition. The certify job then confirms the record, and the machine withdraws when the record's cut
+//!   due, a view that names the read's checkpoint and cut and a duties' read that shows the dropped suffix satisfy
+//!   ROLL-START's own-suffix condition. The certify job then confirms the record, and the machine withdraws when the record's cut
 //!   equals the log's durable end.
 //! - CLOSED-LOG ROLL: a tenure whose log stayed closed since its open, with the reopen still owed, rolls when the view
 //!   shows a record that holds only predecessor suffixes, each certified to the end the warm load established. The
@@ -114,6 +115,7 @@ pub(super) struct Roll {
     certified: Option<Certified>,
     /// The read the current attempt's acknowledged certify committed: the version the transfer conditions on.
     certified_read: Option<Read<ShardRecord>>,
+    /// The shard record the latest view read, when it names this tenure; a bound roll starts from it.
     pub(super) viewed: Option<ShardRecord>,
     /// The latest view read the volume record.
     pub(super) volume_read: bool,
@@ -462,8 +464,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
 
     /// Whether a roll starts this turn (ROLL-START). The tests run in this order and the first that fails ends the
     /// check: a roll cap ([`Duties::rolling`]), `roll_due` and a view of the tenure, the named standby, the volume
-    /// record read, the retry time `now >= roll.start_at`, the room in `E` and `g`, the open at `Opened`, the idle
-    /// pass, the authority's state, and the record's suffixes.
+    /// record read, the duties' read reconciled with the view ([`Duties::reconciled`]), the retry time
+    /// `now >= roll.start_at`, the room in `E` and `g`, the open at `Opened`, the idle pass, the authority's state,
+    /// and the record's suffixes.
     pub(super) fn roll_starts<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         roll: &Roll,
@@ -486,12 +489,25 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         };
         named
             && roll.volume_read
+            && self.reconciled(record)
             && now >= roll.start_at
             && restart::exhausted(record).is_ok()
             && self.open == Open::Opened
             && (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
             && owner.authority_state() == State::Serving
             && suffixes()
+    }
+
+    /// Whether the duties' read names the checkpoint and cut of `record`, the view a bound roll starts from, with no
+    /// Confirm owed to settle the set. The machine saves the view's cut and its certify writes over the duties' read,
+    /// so a roll started this way certifies the cut it saved. The versions may differ: a suffix step advances the
+    /// read's version and ancestry and keeps its checkpoint and cut.
+    fn reconciled(&self, record: &ShardRecord) -> bool {
+        let named = (self.read.as_ref()).is_some_and(|read| {
+            let read = read.value();
+            (read.checkpoint, read.cut) == (record.checkpoint, record.cut)
+        });
+        named && self.settling.is_none()
     }
 
     /// Whether the tenure's capture can still publish and certify: a capture policy whose starts stay open
