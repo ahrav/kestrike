@@ -4189,7 +4189,7 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
                     async await dyn abstract become box do final macro override priv typeof unsized \
                     virtual yield try gen";
     assert_eq!(keywords.split(' ').count(), 48);
-    for word in keywords.split(' ').chain(["#return", "_"]) {
+    for word in keywords.split(' ').chain(["#return", "_", "break 'a"]) {
         let text = format!("fn extra() {{\n    {word} {fence}\n}}\n");
         assert_eq!(
             read_sites(FILL, &text),

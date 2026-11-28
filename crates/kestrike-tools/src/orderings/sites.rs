@@ -498,7 +498,8 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 /// `::std`. A path that ends before a final newline is counted back from the fence name by its length: a
 /// callee `<W>::x` on the line above `fence(` gives a site that starts at `W>` and a prefix that ends
 /// with `<`. A word with `r#` or `$` directly before it in `scanned` is a raw identifier or a macro
-/// variable and stays a segment, as does the tail of a longer word that the window opens inside.
+/// variable and stays a segment, as does the tail of a longer word that the window opens inside. The
+/// scanner treats a word immediately following `'` as a label name and cuts it from the path.
 fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let before = &scanned[window..end];
     let span = |found: regex::Match<'_>| (found.start(), found.end());
@@ -516,10 +517,11 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let keyword = LEADING.captures(&before[start..end]).filter(|found| {
         let prior = &scanned[..window + start];
         let word = found.get(1).expect("LEADING has group 1").as_str();
-        (word == "_" || KEYWORDS.contains(&word))
-            && !prior.ends_with("r#")
-            && !prior.ends_with('$')
-            && !prior.chars().next_back().is_some_and(is_word)
+        prior.ends_with('\'')
+            || (word == "_" || KEYWORDS.contains(&word))
+                && !prior.ends_with("r#")
+                && !prior.ends_with('$')
+                && !prior.chars().next_back().is_some_and(is_word)
     });
     match keyword {
         Some(found) => (start + found.get_match().end() - "::".len(), end),
