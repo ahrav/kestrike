@@ -173,6 +173,11 @@ pub fn blocked<T>(body: impl FnOnce() -> T) -> io::Result<T> {
 
 /// `ignored` holds when the signal's disposition is to ignore it.
 fn ignored(signal: i32) -> io::Result<bool> {
+    Ok(action(signal)?.sa_sigaction == libc::SIG_IGN)
+}
+
+/// `action` is the signal's current disposition.
+fn action(signal: i32) -> io::Result<libc::sigaction> {
     // SAFETY: `sigaction` is a plain C struct for which all-zero bytes are a valid value. A null new
     // action makes `sigaction` only write the current disposition into `current`, which outlives the call.
     let (status, current) = unsafe {
@@ -183,7 +188,7 @@ fn ignored(signal: i32) -> io::Result<bool> {
     if status != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(current.sa_sigaction == libc::SIG_IGN)
+    Ok(current)
 }
 
 /// `handled_set` is the signal set that holds each of [`SIGNALS`].
@@ -360,13 +365,32 @@ pub(crate) const SIGCHLD_IGNORED: &str = "SIGCHLD is ignored, so the child's exi
 ///
 /// # Errors
 ///
-/// [`SIGCHLD_IGNORED`] when SIGCHLD is ignored, or the sentence of a disposition that cannot be read.
+/// The sentence [`sigchld_refusal`] gives, or that of a disposition that cannot be read.
 pub(crate) fn refuse_ignored_sigchld() -> Result<(), String> {
-    match ignored(libc::SIGCHLD) {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(SIGCHLD_IGNORED.to_owned()),
+    match action(libc::SIGCHLD) {
+        Ok(current) => sigchld_refusal(&current),
         Err(error) => Err(format!("SIGCHLD's disposition cannot be read: {error}")),
     }
+}
+
+/// The refusal of a start whose SIGCHLD action carries `SA_NOCLDWAIT`: the kernel then reaps each child
+/// as it ends, as it does for an ignored SIGCHLD.
+pub(crate) const SIGCHLD_NOCLDWAIT: &str =
+    "SIGCHLD carries SA_NOCLDWAIT, so the child's exit cannot be read";
+
+/// `sigchld_refusal` judges one read of SIGCHLD's action.
+///
+/// # Errors
+///
+/// [`SIGCHLD_IGNORED`] for an ignored action, else [`SIGCHLD_NOCLDWAIT`] for one with `SA_NOCLDWAIT`.
+pub(crate) fn sigchld_refusal(current: &libc::sigaction) -> Result<(), String> {
+    if current.sa_sigaction == libc::SIG_IGN {
+        return Err(SIGCHLD_IGNORED.to_owned());
+    }
+    if current.sa_flags & libc::SA_NOCLDWAIT != 0 {
+        return Err(SIGCHLD_NOCLDWAIT.to_owned());
+    }
+    Ok(())
 }
 
 /// The state of a child that leads its process group, read from `/proc/<pid>/stat` without reaping it.
