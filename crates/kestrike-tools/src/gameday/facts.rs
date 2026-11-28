@@ -2,10 +2,7 @@
 //! end of observation, the budgets, facts about the stop, each shard and each witness key, and the reach.
 //! [`reading`] returns these rule inputs or the judge's first refusal.
 //!
-//! Evidence timestamps use seconds on the package's clock and compare by decimal value. [`later`] treats a
-//! stamp as undecided relative to another writer's mark when their times differ by at most
-//! `clock_error_seconds`. The rules read the cut evidence ([`Observed`]); the reach reads the evidence as
-//! loaded.
+//! [`inside`] compares timestamps as decimal values.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,9 +23,9 @@ use crate::text::Text;
 /// The budgets that bound GD-2's hypothesis clauses, in the clauses' order.
 pub const BUDGETS: [&str; 2] = ["re-enrollment-drain", "origin-load"];
 
-/// `Observed` is a loaded evidence directory with each row file cut at [`end`](Self::end): a row of a
-/// `.jsonl` file, and an activation inside a row of `activations.jsonl`, stays when its time is below the
-/// end. Other files read as loaded, and a file the package names outside its world stays absent.
+/// `Observed` is a loaded evidence directory cut at [`end`](Self::end): it retains a row of another
+/// `.jsonl` file, and an activation in `activations.jsonl`, when its time is below the end. Other files
+/// retain their loaded values.
 #[derive(Debug)]
 pub struct Observed<'a> {
     evidence: &'a Evidence,
@@ -61,8 +58,7 @@ impl<'a> Observed<'a> {
         &self.end
     }
 
-    /// `restored` tells the rules whether observation ends before the run window's end. Its initial value
-    /// equals [`cut`](Self::cut).
+    /// `restored` tells the rules whether observation ends before the run window's end.
     pub fn restored(&self) -> bool {
         self.restored
     }
@@ -160,31 +156,25 @@ pub fn in_run<'v>(observed: &Observed<'_>, rows: &'v [Value]) -> Vec<&'v Value> 
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Budget {
-    Catalog(Value),
-    Package(Value),
-    Unset,
+pub struct Budget {
+    value: Option<Value>,
+    source: Option<&'static str>,
 }
 
 impl Budget {
     pub fn value(&self) -> Option<&Value> {
-        match self {
-            Self::Catalog(value) | Self::Package(value) => Some(value),
-            Self::Unset => None,
-        }
+        self.value.as_ref()
     }
 
+    /// `source` returns `Some("catalog")` or `Some("package")` to identify the value's origin, and `None`
+    /// when `value` is `None`.
     pub fn source(&self) -> Option<&'static str> {
-        match self {
-            Self::Catalog(_) => Some("catalog"),
-            Self::Package(_) => Some("package"),
-            Self::Unset => None,
-        }
+        self.source
     }
 }
 
 /// `bounds` returns budgets in [`BUDGETS`] order. A positive catalog `value` takes precedence; a null
-/// `value` selects the package's working value, or [`Budget::Unset`] where the package names none.
+/// `value` selects the package's working value, or no value where the package names none.
 /// `budgets` is the catalog's `budgets` object.
 ///
 /// # Errors
@@ -210,12 +200,12 @@ pub fn bounds(budgets: &Object, p: &Object) -> Result<Vec<(&'static str, Budget)
                 " with a null or positive value"
             ))
         })?;
-        let used_value = match (value, working.get(budget)) {
-            (Value::Null, Some(working)) => Budget::Package(working.clone()),
-            (Value::Null, None) => Budget::Unset,
-            (value, _) => Budget::Catalog(value.clone()),
+        let (value, source) = match (value, working.get(budget)) {
+            (Value::Null, Some(working)) => (Some(working.clone()), Some("package")),
+            (Value::Null, None) => (None, None),
+            (value, _) => (Some(value.clone()), Some("catalog")),
         };
-        used.push((budget, used_value));
+        used.push((budget, Budget { value, source }));
     }
     Ok(used)
 }
@@ -309,6 +299,11 @@ impl Facts {
         &self.history
     }
 
+    pub fn history_of(&self, shard: &Text) -> Option<&History> {
+        let found = self.history.iter().find(|(name, _)| name == shard);
+        found.map(|(_, history)| history)
+    }
+
     /// `after_ref` compares stamp `t` with `stop` when the roles read is at or after `stop`, and
     /// otherwise with the roles read, which `t` must strictly follow; it preserves `None` from [`later`].
     pub fn after_ref(&self, t: &Value) -> Option<bool> {
@@ -329,10 +324,22 @@ fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
     checked_list(rows)
 }
 
-fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
-    let roles = evidence
+fn roles(evidence: &Evidence) -> &Value {
+    evidence
         .file("injection/roles.json")
-        .expect("the layout requires the roles");
+        .expect("the layout requires the roles")
+}
+
+fn stopped_report(evidence: &Evidence) -> Option<&Value> {
+    let instance = checked_field(checked_member(evidence.package(), "target"), "instance");
+    evidence.file("injection/stopped.json").filter(|stopped| {
+        checked_field(stopped, "instance") == instance
+            && *checked_text(checked_field(stopped, "state")) == "stopped"
+    })
+}
+
+fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
+    let roles = roles(evidence);
     let shard = shard.to_str().expect("a shard's name is ASCII");
     checked_field(checked_field(roles, "shards"), shard)
 }
@@ -379,10 +386,7 @@ pub fn history(observed: &Observed<'_>, facts: &Facts, shard: &Text) -> History 
 /// version whose stamp follows the roles read and whose owner differs from the target. If no version
 /// qualifies, `takeover_write` returns an empty list.
 pub fn takeover_write(observed: &Observed<'_>, shard: &Text) -> Vec<Value> {
-    let roles = observed
-        .evidence
-        .file("injection/roles.json")
-        .expect("the layout requires the roles");
+    let roles = roles(observed.evidence);
     let read = number(checked_field(roles, "time"));
     let target = checked_field(checked_member(observed.package(), "target"), "host");
     let rows = records(observed, shard);
@@ -487,16 +491,11 @@ impl Reach {
 /// [`load_evidence`]: super::load_evidence
 pub fn reach(evidence: &Evidence) -> Reach {
     let p = evidence.package();
-    let roles = evidence
-        .file("injection/roles.json")
-        .expect("the layout requires the roles");
+    let roles = roles(evidence);
     let mut unmet = roles_reach(checked_object(roles), p);
     let instance = checked_field(checked_member(p, "target"), "instance");
     let error = number(checked_member(p, "clock_error_seconds"));
-    let (stop, stopped) = (
-        evidence.file("injection/stop.json"),
-        evidence.file("injection/stopped.json"),
-    );
+    let stop = evidence.file("injection/stop.json");
     let read = checked_field(roles, "time");
     let run = checked_member(p, "run");
     let mut unshown = Vec::new();
@@ -517,11 +516,7 @@ pub fn reach(evidence: &Evidence) -> Reach {
         }
         Some(stop) => unshown.extend(between(evidence, read, checked_field(stop, "time"), &error)),
     }
-    let reported = stopped.filter(|stopped| {
-        checked_field(stopped, "instance") == instance
-            && *checked_text(checked_field(stopped, "state")) == "stopped"
-    });
-    if let Some(stopped) = reported {
+    if let Some(stopped) = stopped_report(evidence) {
         let request = checked_field(stopped, "request");
         let matched = stop.filter(|stop| {
             let (asked, at) = (number(checked_field(request, "time")), time(stop));
@@ -589,12 +584,12 @@ fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> 
             .file(&rel)
             .expect("the layout requires each shard's records");
         let pin = role(evidence, shard);
+        let fields = ["owner", "standby"];
         for v in checked_list(rows) {
             let at = checked_field(v, "time");
-            let roles = ["owner", "standby"];
             if later(read, at, error) != Some(true)
                 && later(at, stop, error) != Some(true)
-                && roles
+                && fields
                     .iter()
                     .any(|key| checked_field(v, key) != checked_field(pin, key))
             {
@@ -652,9 +647,7 @@ impl<'a> Reading<'a> {
 /// [`load_evidence`]: super::load_evidence
 pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'a>, Refusal> {
     let p = evidence.package();
-    let roles = evidence
-        .file("injection/roles.json")
-        .expect("the layout requires the roles");
+    let roles = roles(evidence);
     need(
         *checked_text(checked_field(roles, "package_sha256")) == evidence.package_sha256(),
         || said!("package.json differs from the digest in injection/roles.json"),
@@ -675,53 +668,9 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         .collect();
     let error = number(checked_member(p, "clock_error_seconds"));
     let seen = observed(evidence);
-    let stop = evidence.file("injection/stopped.json").filter(|stopped| {
-        checked_field(stopped, "instance") == checked_member(target, "instance")
-            && *checked_text(checked_field(stopped, "state")) == "stopped"
-    });
-    let stop = stop.map(|stopped| checked_field(stopped, "time").clone());
+    let stop = stopped_report(evidence).map(|stopped| checked_field(stopped, "time").clone());
     let budgets = bounds(budgets, p)?;
-    let rows = in_run(
-        &seen,
-        checked_list(seen.file("witness.jsonl").expect("the layout requires it")),
-    );
-    let side = |row: &Value| match &stop {
-        None => Some(true),
-        Some(stop) => later(checked_field(row, "time"), stop, &error),
-    };
-    let key = |row: &Value| checked_text(checked_field(row, "key")).clone();
-    let hit = |row: &Value| *checked_text(checked_field(row, "outcome")) == "hit";
-    let asked: Vec<&Value> = rows
-        .iter()
-        .copied()
-        .filter(|row| side(row) == Some(true))
-        .collect();
-    let surely: BTreeSet<Text> = asked.iter().map(|row| key(row)).collect();
-    let blurred: BTreeSet<Text> = rows
-        .iter()
-        .filter(|row| side(row).is_none() && (hit(row) || !surely.contains(&key(row))))
-        .map(|row| key(row))
-        .collect();
-    let mut first_hit = Object::new();
-    for row in asked.iter().filter(|row| hit(row)) {
-        if first_hit.get_text(&key(row)).is_none() {
-            first_hit.insert(key(row), (*row).clone());
-        }
-    }
-    let requested: BTreeSet<Text> = surely.difference(&blurred).cloned().collect();
-    let mut never: Vec<Text> = witness
-        .iter()
-        .map(key)
-        .filter(|key| !requested.contains(key) && !blurred.contains(key))
-        .map(|key| said!("witness key ", key, " is never requested"))
-        .collect();
-    never.extend(blurred.iter().map(|key| {
-        said!(
-            "witness key ",
-            key,
-            " has a hit, or its only GETs, within the clock error of the stop"
-        )
-    }));
+    let (requested, first_hit, never) = witness_facts(&seen, stop.as_ref(), &error);
     let write = owned
         .iter()
         .map(|s| (s.clone(), takeover_write(&seen, s)))
@@ -778,6 +727,59 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         facts,
         reach,
     })
+}
+
+/// For witness rows in the run window, `witness_facts` returns the keys a row surely after `stop`
+/// requests, less each undecided key; each key's first `hit` row among those rows, in file order; and a
+/// sentence for each package key never requested, in the package's order, then one for each undecided
+/// key, sorted.
+fn witness_facts(
+    seen: &Observed<'_>,
+    stop: Option<&Value>,
+    error: &Decimal,
+) -> (BTreeSet<Text>, Object, Vec<Text>) {
+    let witness = checked_list(checked_member(seen.package(), "witness"));
+    let rows = checked_list(seen.file("witness.jsonl").expect("the layout requires it"));
+    let rows = in_run(seen, rows);
+    let side = |row: &Value| {
+        stop.map_or(Some(true), |stop| {
+            later(checked_field(row, "time"), stop, error)
+        })
+    };
+    let key = |row: &Value| checked_text(checked_field(row, "key")).clone();
+    let hit = |row: &Value| *checked_text(checked_field(row, "outcome")) == "hit";
+    let asked: Vec<&Value> = rows
+        .iter()
+        .copied()
+        .filter(|row| side(row) == Some(true))
+        .collect();
+    let surely: BTreeSet<Text> = asked.iter().map(|row| key(row)).collect();
+    let blurred: BTreeSet<Text> = rows
+        .iter()
+        .filter(|row| side(row).is_none() && (hit(row) || !surely.contains(&key(row))))
+        .map(|row| key(row))
+        .collect();
+    let mut first_hit = Object::new();
+    for row in asked.iter().filter(|row| hit(row)) {
+        if first_hit.get_text(&key(row)).is_none() {
+            first_hit.insert(key(row), (*row).clone());
+        }
+    }
+    let requested: BTreeSet<Text> = surely.difference(&blurred).cloned().collect();
+    let mut never: Vec<Text> = witness
+        .iter()
+        .map(key)
+        .filter(|key| !requested.contains(key) && !blurred.contains(key))
+        .map(|key| said!("witness key ", key, " is never requested"))
+        .collect();
+    never.extend(blurred.iter().map(|key| {
+        said!(
+            "witness key ",
+            key,
+            " has a hit, or its only GETs, within the clock error of the stop"
+        )
+    }));
+    (requested, first_hit, never)
 }
 
 #[cfg(test)]

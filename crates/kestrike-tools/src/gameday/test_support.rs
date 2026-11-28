@@ -119,7 +119,7 @@ fn decoded(rel: &str, data: &[u8]) -> Value {
         return value(text);
     }
     let mut lines: Vec<&str> = text.split('\n').collect();
-    lines.pop();
+    assert_eq!(lines.pop(), Some(""), "{rel} ends in a newline");
     Value::Array(lines.into_iter().map(value).collect())
 }
 
@@ -206,7 +206,10 @@ impl Fixture {
                 let (parent, last) = path.rsplit_once(':').unwrap_or(("", path));
                 let parent = walk(self.files.get_mut(rel).expect("the file stands"), parent);
                 match (parent, new) {
-                    (Value::Object(object), Some(new)) => object.insert(last, new),
+                    (Value::Object(object), Some(new)) => {
+                        assert!(object.get(last).is_some(), "{path} names a member of {rel}");
+                        object.insert(last, new);
+                    }
                     (Value::Object(object), None) => {
                         object.remove(last).expect("the member exists");
                     }
@@ -246,18 +249,16 @@ impl Fixture {
             let roles = files
                 .get_mut("injection/roles.json")
                 .expect("the roles stand");
-            if let Value::Object(roles) = roles
-                && roles.get("package_sha256") != Some(&digest)
-            {
+            if let Value::Object(roles) = roles {
                 roles.insert("package_sha256", digest);
             }
         }
         if !self.keep.contains(&Stale::Coverage) {
-            let counts: BTreeMap<&String, usize> = files
+            let counts: BTreeMap<&str, usize> = files
                 .iter()
                 .filter(|(rel, _)| rel.starts_with("records/") || COLLECTED.contains(&rel.as_str()))
                 .map(|(rel, rows)| match rows {
-                    Value::Array(rows) => (rel, rows.len()),
+                    Value::Array(rows) => (rel.as_str(), rows.len()),
                     other => panic!("{rel} holds lines, not {other:?}"),
                 })
                 .collect();
@@ -271,7 +272,7 @@ impl Fixture {
             .clone();
             let mut spans = Object::new();
             for (rel, span) in object(&files["coverage.json"]).iter() {
-                let Some(count) = rel.to_str().and_then(|rel| counts.get(&rel.to_owned())) else {
+                let Some(count) = rel.to_str().and_then(|rel| counts.get(rel)) else {
                     continue;
                 };
                 let mut span = object(span).clone();
@@ -284,7 +285,7 @@ impl Fixture {
                     span.insert("from", Value::Integer(0_u64.into()));
                     span.insert("to", end.clone());
                     span.insert("lines", Value::Integer((*count).into()));
-                    spans.insert(rel.as_str(), Value::Object(span));
+                    spans.insert(*rel, Value::Object(span));
                 }
             }
             files.insert("coverage.json".to_owned(), Value::Object(spans));
