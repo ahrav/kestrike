@@ -978,8 +978,9 @@ fn a_loom_failure_only_an_attribute_holds_is_refused() {
 }
 
 /// The 40 code points before a literal's bracket hold its macro's name: a message on a later line than
-/// its name reports the name's line, a comment of 24 code points and 44 bytes keeps the name inside the
-/// window, and 34 spaces put the name's first letter outside it.
+/// its name reports the name's line, a format argument after the message is no message, a comment of 24
+/// code points and 44 bytes keeps the name inside the window, and 34 spaces put the name's first letter
+/// outside it.
 #[test]
 fn a_window_counts_code_points_of_the_source() {
     let source = "assert!(\n    cond,\n    \"far from its macro name\" \n);\n\
@@ -988,7 +989,7 @@ fn a_window_counts_code_points_of_the_source() {
         .into_iter()
         .map(|(_, line)| line)
         .collect();
-    assert_eq!(found, [1, 5, 5]);
+    assert_eq!(found, [1, 5]);
     let rows = [
         (
             "a comment of 24 code points",
@@ -1949,13 +1950,13 @@ fn the_model_source_lookup_keeps_its_counting() {
     }
 }
 
-/// Kept readings of message literals: every string literal in an assertion's brackets is a message, and
-/// a window that opens inside a longer name reads the name's tail as a name.
+/// The readings of message literals: an operand of `assert!` is no message and the literal after its
+/// first comma is one, and a window that opens inside a longer name reads the name's tail as a name.
 #[test]
 fn the_message_literals_keep_their_reading() {
     assert_eq!(
         diagnostic_sites("assert!(state == \"ready\", \"other\");\n"),
-        [("ready".to_owned(), 1), ("other".to_owned(), 1)]
+        [("other".to_owned(), 1)]
     );
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
     assert_eq!(diagnostic_sites(&padded), [("m".to_owned(), 1)]);

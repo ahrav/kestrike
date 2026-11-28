@@ -84,6 +84,8 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_find_that_holds_two_sites_is_refused",
             "a_find_whose_site_moved_to_a_comment_holds_no_site",
             "an_ordering_nested_in_a_fence_named_call_is_its_own_site",
+            "a_find_across_a_blanked_test_only_statement_is_refused",
+            "an_ordering_before_the_last_argument_of_an_rmw_is_refused",
         ],
     ),
     (
@@ -96,6 +98,8 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_rooted_fence_row_deletes_the_whole_path",
             "a_strength_constant_takes_its_op_from_the_code",
             "a_strength_constant_passed_to_two_ops_is_unread",
+            "a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused",
+            "a_fence_row_that_keeps_a_raw_path_prefix_is_refused",
         ],
     ),
     (
@@ -105,6 +109,7 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_forwarder_that_passes_another_fence_is_refused",
             "a_forwarder_that_is_not_one_arm_its_invocations_directly_follow_is_refused",
             "a_test_only_element_the_matcher_cuts_is_refused",
+            "an_ordering_before_the_last_argument_of_an_rmw_is_refused",
         ],
     ),
     (
@@ -126,6 +131,7 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_directory_module_is_classified_by_its_parent",
             "an_include_no_module_file_declares_is_refused",
             "a_crate_root_or_another_directory_declares_an_include",
+            "a_production_file_a_source_named_dot_rs_includes_and_files_lacks_is_refused",
         ],
     ),
     (
@@ -147,6 +153,8 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_loom_test_whose_model_source_cannot_be_read_is_refused",
             "a_genmc_failure_that_is_no_one_check_message_is_refused",
             "a_genmc_failure_spelled_c_only_in_a_comment_is_refused",
+            "a_binding_whose_call_is_a_comment_is_refused",
+            "an_assertion_operand_is_no_message_literal",
         ],
     ),
     (
@@ -156,6 +164,7 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_survives_row_with_an_empty_reason_is_refused",
             "a_disposition_entry_without_its_fields_is_refused",
             "a_disposition_that_names_no_run_is_refused_outside_the_unmodeled_rows",
+            "a_survivor_whose_passed_entry_holds_a_failure_is_refused",
         ],
     ),
     (
@@ -166,6 +175,8 @@ const CLAUSES: [(&str, &[&str]); 11] = [
             "a_row_without_an_enclosing_item_is_refused",
             "a_find_moved_into_a_nested_item_is_refused",
             "a_binding_of_another_operation_in_the_same_file_is_refused",
+            "a_nested_site_after_a_normalized_lookalike_is_refused",
+            "an_empty_scope_header_resolves_to_no_body",
         ],
     ),
     ("revision", &["a_decided_row_without_a_revision_is_refused"]),

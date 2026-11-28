@@ -19,7 +19,10 @@ closure parameters, and, unless it is an item or a statement, outside
 every macro's tokens. Sites are matched outside comments and literals. A
 fence call is a call of a path, a leading `::` included, whose last
 segment holds `fence`, declarations and definitions
-aside. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
+aside. An `r#` directly before the fence name, with `::` before it, is
+part of the name. A strict or reserved keyword other than `crate`,
+`self`, `super` and `Self` that begins the path and has `::` after it is
+no segment, so the call starts at that `::`. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
 the file holds at least one definition of it with a body and every such
 body is empty; the rule reads only that file. An ordering passed directly
 to a fence call belongs to the fence; an ordering nested deeper in the
@@ -45,7 +48,10 @@ atomic method, called as `receiver.method(...)`, whose argument it is. A
 compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
 `load`, each read by argument position while no earlier argument holds
-`<` or `>` outside brackets. The `op` of a strength constant, a
+`<` or `>` outside brackets. The one ordering of a `load`, `store`, `swap`
+or `fetch_*` call other than `fetch_update` is its last argument: an
+ordering directly in the call's brackets before it is no site, and an
+`S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
 `const NAME: Ordering` item, comes from each `S::NAME` mention in its
 file's scanned production text: the mentions must all sit in atomic calls
 of one op. A constant with no such mention takes its op from `EXTERNAL`,
@@ -56,7 +62,8 @@ load with it. Any other constant with no mention is unread. The row's
 `op` must agree with the one the matcher reads.
 
 A row holds `id`, `path`, `find`, text that occurs exactly once in the
-file's production text and holds exactly one site, `replace`, the `find`
+file's production text, covers no text of a test-only element and holds
+exactly one site, `replace`, the `find`
 after one step, and `op` (`load`, `store`, `rmw` or `fence`). It may hold
 a GenMC `binding` and a `twin` list. Each twin entry names a `lane`
 (`loom`, `genmc` or `rc11`), a `test` and `steps`, the positive number of
@@ -67,8 +74,8 @@ disposition:
 - `kill`: a nonempty list with at most one entry per lane, each `lane`
   (`loom` or `genmc`), `tests` and `failure`, recording that the named
   tests failed with `failure` under the row's plant;
-- `survives`: `reason` and `passed`, a list of `lane` and `tests` entries
-  that passed under the plant, empty when no model run decides the site;
+- `survives`: `reason` and `passed`, a list of `lane` and `tests` entries,
+  with no `failure`, that passed under the plant, empty when no model run decides the site;
 - `unrun`: `needs`, a list of `lane`, `tests` and `failure` entries naming
   the runs that decide the row and a failure each would count as a kill,
   or an empty list beside a `reason` that states why no model run decides
@@ -84,7 +91,10 @@ enclosing item in `scope`, given as a binding's `scope` is: the nested
 item headers, an `impl` header for a strength constant. An item's body is
 the first `{` block after its header, and a `;` before that brace ends the
 search, so a header whose signature holds a `;`, such as `[W; N]`, is
-named through its return type. A bound row's enclosing item is its
+named through its return type. A header that is empty once comments
+and white space are normalized names no item. The site must lie in
+the body at its own place, so a matching statement elsewhere in the
+text does not stand for it. A bound row's enclosing item is its
 binding's production scope, and its `find` holds the binding's call. The
 binding guard of the GenMC judge holds that call to its scope.
 
@@ -126,12 +136,14 @@ keyword loads nothing. A module name may be a raw identifier.
 - `unrowed site`: a site that no accepted row's `find` holds; `site rows`:
   a site whose rows are not one per step;
 - `find`: a `find` that does not occur exactly once in its file's
-  production text, or that holds other than one site;
+  production text, whose one occurrence covers text of a test-only
+  element, or that holds other than one site;
 - `step`: a `replace` that is not its `find` after one step for its `op`,
   an `op` the matcher reads otherwise, or a rowed site whose `op` the
   matcher cannot read;
 - `spelling`: in a scoped file's production text, an ordering variant
-  outside an `Ordering::` path, a test-only element that `analyzed` lists
+  outside an `Ordering::` path, an ordering before the last argument of
+  a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update`, a test-only element that `analyzed` lists
   as cut, a glob import of `Ordering`'s variants, an
   `Ordering as` rename, a fence path named outside a call, a fence called
   as a method, a fence callee the matcher cannot delimit, a `$fence` call
@@ -142,7 +154,7 @@ keyword loads nothing. A module name may be a raw identifier.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a production file the kernel package includes by `#[path]`
-  that `files` lacks, a listed file the package does not include as
+  from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
   file declares through declarations that reach the crate root or that
@@ -160,7 +172,8 @@ keyword loads nothing. A module name may be a raw identifier.
   report lists the files declared only in test-only items under
   `excluded`;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
-  bound in another file, holding no call or scope, or whose call the row's
+  bound in another file, holding no call or scope or a call that is empty
+  once comments and white space are normalized, or whose call the row's
   `find` lacks; a twin list that is no list of entries, a twin whose `test`
   is no twin of its `lane` (a loom control of a loom record of
   `verification/obligations.json`, a GenMC violation case, a `Sometimes`
@@ -170,7 +183,10 @@ keyword loads nothing. A module name may be a raw identifier.
   `controls`, for `genmc` a `positive` GenMC case); a loom test whose
   model source cannot be read; a loom `failure` that some model source of
   its tests holds in no message literal of an assertion, a panic or an
-  `expect`, as the whole literal, its text before the first `{`, or the
+  `expect` (the argument after one comma of `assert!` and
+  `debug_assert!`, after two of their `_eq` and `_ne` forms, and the first
+  of `panic!`, `unreachable!` and `expect`, or any literal after a `<`, a
+  `>` or a `|` of the bracket's depth), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a
@@ -178,12 +194,14 @@ keyword loads nothing. A module name may be a raw identifier.
   no kernel file;
 - `disposition`: a row with no disposition, more than one, or a malformed
   one: a `kill` that is no nonempty list, a `survives` or `unrun` that is
-  no object, a missing or blank field such as a `survives` row with an
+  no object, a `passed` entry holding a `failure`, a missing or blank field such as a `survives` row with an
   empty reason, a lane other than `loom` or `genmc`, `kill` entries
   naming a lane twice, or an empty `passed` or `needs` on a row outside
   `UNMODELED`;
 - `enclosing item`: a row without a binding and without a `scope`, or a
-  row whose enclosing item resolves to other than one body, whose body
+  row whose enclosing item resolves to other than one body (a header that
+  normalizes to empty text resolves to none), whose site lies outside
+  that body's text, whose body
   lacks the row's `find`, or whose site lies in an `fn` or `impl` nested in
   that body;
 - `revision`: a `kill` or `survives` row whose `revision` is no string of
@@ -198,9 +216,11 @@ The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
 unrun rows, the site count, the excluded files and `credited`, true
-exactly when `check` refuses nothing and no row is unrun. Exit 0 is a
-catalog without refusals, unrun rows included; 1 is a refusal; 2 is a
-catalog, declaration or package that cannot be read,
+exactly when `check` refuses nothing, no row is unrun and the files hold
+at least one site. Exit 0 is a catalog without refusals, unrun rows
+included; 1 is a refusal; 2 is a catalog, declaration or package that
+cannot be read, a package whose path, with links followed, names no
+directory,
 reported as `{"error": ...}` on standard output. A usage error exits 2
 with the tool's usage text on standard error and no report, and `--help`
 prints this text and exits 0.

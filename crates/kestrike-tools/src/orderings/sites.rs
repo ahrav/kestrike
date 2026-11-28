@@ -4,7 +4,9 @@
 //! A site is one `Ordering` stronger than `Relaxed`, or one fence call, in the production text that
 //! [`analyzed`] gives, matched outside comments and literals. A fence call is a call of a path, a leading
 //! `::` included, whose last segment holds `fence`, declarations and definitions aside; it spans from the
-//! first character of its path to the end of the call and a `;` directly after it. A hook of [`HOOKS`]
+//! first character of its path to the end of the call and a `;` directly after it. An `r#` directly
+//! before the fence name, with `::` before it, is part of the name. One of [`KEYWORDS`] that begins the
+//! path with `::` after it is no segment, so the path starts at that `::`. A hook of [`HOOKS`]
 //! mentioned as `S::NAME` is no site while the file holds at least one definition of it with a body and
 //! every such body is empty. An ordering passed directly to a fence call belongs to the fence; an ordering
 //! nested deeper in the fence's arguments is a site of its own.
@@ -12,13 +14,15 @@
 //! [`read`] counts the sites in the part of a test-only element after its first brace block.
 //!
 //! The op of an ordering comes from the atomic method, called as `receiver.method(...)`, whose argument it
-//! is. A compare-exchange's success ordering is an `rmw` and its failure ordering a `load`, and
-//! `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read by argument position
-//! while no earlier argument holds `<` or `>` outside brackets. The op of a strength constant, a
-//! `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's scanned text: the mentions
-//! must all sit in atomic calls of one op. A constant with no such mention takes its op from the pin the
-//! caller gives for the file and the constant's name, and is unread without one; [`EXTERNAL`] holds the
-//! catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
+//! is. The one ordering of a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update` is its
+//! last argument: an ordering directly in the call's brackets before it is no site and a defect, and an
+//! `S::NAME` mention there is unread. A compare-exchange's success ordering is an `rmw` and its failure
+//! ordering a `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read
+//! by argument position while no earlier argument holds `<` or `>` outside brackets. The op of a
+//! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
+//! scanned text: the mentions must all sit in atomic calls of one op. A constant with no such mention
+//! takes its op from the pin the caller gives for the file and the constant's name, and is unread
+//! without one; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
 //! `Ordering::` path start on one line; otherwise [`read`] counts that path as an ordinary ordering site.
 //!
 //! The production text spells each ordering variant as part of an `Ordering::` path and names each fence
@@ -205,6 +209,22 @@ static FENCE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// The first segment of a path and the `::` after it.
+static LEADING: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A({WORD}+){SPACE}*::")));
+
+/// `r#` before a fence name, with `::` before it.
+static RAW_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"::{SPACE}*r#\z")));
+
+/// The strict and reserved keywords of the 2024 edition that are no path segment: all of them but
+/// `crate`, `self`, `super` and `Self` (Rust Reference, Keywords and Paths).
+const KEYWORDS: [&str; 48] = [
+    "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if",
+    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static",
+    "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "async", "await", "dyn",
+    "abstract", "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized",
+    "virtual", "yield", "try", "gen",
+];
+
 static FORWARDER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"({WORD}+){SPACE}*!{SPACE}*\({SPACE}*[{WORD}:<>]+{SPACE}*,{SPACE}*std{SPACE}*::{SPACE}*sync{SPACE}*::{SPACE}*atomic{SPACE}*::{SPACE}*\z"
@@ -335,13 +355,62 @@ fn spelled(view: View<'_>, start: usize, end: usize) -> String {
         .collect()
 }
 
-/// The op of the call argument at `offset`, read from the atomic method whose argument it is.
+/// The offset of the `(` of the call whose brackets directly hold `offset`, and the name of the method
+/// the call names, empty where none stands before the bracket.
+fn called(view: View<'_>, offset: usize) -> Option<(usize, &str)> {
+    let scanned = view.scanned;
+    let index = opener(scanned, offset).filter(|&index| scanned.as_bytes()[index] == b'(')?;
+    let window = &scanned[back(view.source, index, 200)..index];
+    let name = METHOD
+        .captures(window)
+        .and_then(|found| found.get(1))
+        .map_or("", |name| name.as_str());
+    Some((index, name))
+}
+
+/// Whether `name` is an atomic method that takes one ordering, its last argument: `load`, `store`,
+/// `swap` or a `fetch_` method other than `fetch_update`.
+fn single_ordering(name: &str) -> bool {
+    matches!(name, "load" | "store" | "swap")
+        || (name.starts_with("fetch_") && name != "fetch_update")
+}
+
+/// Whether the argument at `offset` of a call's brackets is its last: no comma of the brackets' depth
+/// stands after it, unless only white space stands between that comma and the closing bracket.
+fn last_argument(scanned: &str, offset: usize) -> bool {
+    let mut depth = 0_usize;
+    let mut comma = false;
+    for byte in scanned[offset..].bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth == 0 => return true,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => comma = true,
+            _ if comma && !byte.is_ascii_whitespace() => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// The method of the call at whose argument `offset` an ordering is misplaced: the brackets of a call of
+/// a [`single_ordering`] method hold `offset` directly, before the last argument.
+fn misplaced(view: View<'_>, offset: usize) -> Option<&str> {
+    called(view, offset)
+        .map(|(_, name)| name)
+        .filter(|name| single_ordering(name) && !last_argument(view.scanned, offset))
+}
+
+/// The op of the call argument at `offset`, read from the atomic method whose argument it is. The one
+/// ordering of a [`single_ordering`] method is its last argument; an earlier argument is unread.
 fn call_op(view: View<'_>, offset: usize) -> Op {
     let scanned = view.scanned;
-    let Some(index) = opener(scanned, offset).filter(|&index| scanned.as_bytes()[index] == b'(')
-    else {
+    let Some((index, name)) = called(view, offset) else {
         return Op::Unread;
     };
+    if misplaced(view, offset).is_some() {
+        return Op::Unread;
+    }
     let (mut depth, mut commas, mut generic) = (0_isize, 0_usize, false);
     for byte in scanned[index + 1..offset].bytes() {
         match byte {
@@ -354,11 +423,6 @@ fn call_op(view: View<'_>, offset: usize) -> Op {
             _ => {}
         }
     }
-    let window = &scanned[back(view.source, index, 200)..index];
-    let name = METHOD
-        .captures(window)
-        .and_then(|found| found.get(1))
-        .map_or("", |name| name.as_str());
     match (name, generic, commas) {
         ("load", ..) => Op::Load,
         ("store", ..) => Op::Store,
@@ -392,11 +456,12 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 
 /// The span of the fence path at the end of `before`, as Python's `search` finds it with a `$` that
 /// matches at the end and before a final newline: the leftmost start, and at one start the match that
-/// runs to the end. The site starts at the preceding word when white space alone, a line break included,
-/// separates the word from a rooted path such as `::std::...`: `return ::std::sync::atomic::fence(..)`
-/// gives a site that starts at `return`. A path that ends before a final newline is counted back from
-/// the fence name by its length: a callee `<W>::x` on the line above `fence(` gives a site that starts at
-/// `W>` and a prefix that ends with `<`.
+/// runs to the end. White space alone, a line break included, may separate a leading word from a rooted
+/// path such as `::std::...`; where that word is one of [`KEYWORDS`], written without `r#`, the path
+/// starts at the `::` after it: `return ::std::sync::atomic::fence(..)` gives a site that starts at
+/// `::std`. A path that ends before a final newline is counted back from the fence name by its length: a
+/// callee `<W>::x` on the line above `fence(` gives a site that starts at `W>` and a prefix that ends
+/// with `<`.
 fn fence_path(before: &str) -> (usize, usize) {
     let span = |found: regex::Match<'_>| (found.start(), found.end());
     let full = FENCE_PATH
@@ -406,9 +471,17 @@ fn fence_path(before: &str) -> (usize, usize) {
         .strip_suffix('\n')
         .and_then(|rest| FENCE_PATH.find(rest))
         .map(span);
-    match short {
+    let (start, end) = match short {
         Some(short) if short.0 < full.0 => short,
         _ => full,
+    };
+    let keyword = LEADING.captures(&before[start..end]).filter(|found| {
+        KEYWORDS.contains(&found.get(1).expect("LEADING has group 1").as_str())
+            && !before[..start].ends_with('#')
+    });
+    match keyword {
+        Some(found) => (start + found.get_match().end() - "::".len(), end),
+        None => (start, end),
     }
 }
 
@@ -466,11 +539,16 @@ fn fence_calls(view: View<'_>) -> Fences {
             }
             continue;
         };
-        let (path_start, path_end) = fence_path(before);
+        let name_start = if RAW_NAME.is_match(before) {
+            start - "r#".len()
+        } else {
+            start
+        };
+        let (path_start, path_end) = fence_path(&scanned[window..name_start]);
         let path_points = source[window + path_start..window + path_end]
             .chars()
             .count();
-        let site_start = back(source, start, path_points);
+        let site_start = back(source, name_start, path_points);
         let prefix = &scanned[window..site_start];
         if METHOD_DOT.is_match(prefix) {
             fences.stray.push((start, "a fence called as a method"));
@@ -612,10 +690,21 @@ fn named<'h>(
     found
 }
 
-/// Each site of the view in order of start, given its fence calls and the pins of the file at `path`.
-fn ordered_sites(view: View<'_>, fences: &[Site], path: &str, pins: &[Pin]) -> Vec<Site> {
+/// An ordering that stands before the last argument of a call of a [`single_ordering`] method: its
+/// offset, its variant and the method.
+type Misplaced<'t> = (usize, Strength, &'t str);
+
+/// Each site of the view in order of start, given its fence calls and the pins of the file at `path`,
+/// and each ordering outside a constant's initializer that is [`misplaced`], which is no site.
+fn ordered_sites<'t>(
+    view: View<'t>,
+    fences: &[Site],
+    path: &str,
+    pins: &[Pin],
+) -> (Vec<Site>, Vec<Misplaced<'t>>) {
     let scanned = view.scanned;
     let mut found = fences.to_vec();
+    let mut hidden = Vec::new();
     for ordering in bounded_iter(&ORDERING, scanned) {
         let whole = ordering.get_match();
         let start = whole.start();
@@ -627,6 +716,7 @@ fn ordered_sites(view: View<'_>, fences: &[Site], path: &str, pins: &[Pin]) -> V
         if owned {
             continue;
         }
+        let strength = Strength::of(ordering.get(1).expect("ORDERING has group 1").as_str());
         let line = scanned[..start]
             .rfind('\n')
             .map_or(0, |newline| newline + 1);
@@ -646,9 +736,14 @@ fn ordered_sites(view: View<'_>, fences: &[Site], path: &str, pins: &[Pin]) -> V
                     _ => Op::Unread,
                 }
             }
-            None => call_op(view, start),
+            None => {
+                if let Some(method) = misplaced(view, start) {
+                    hidden.push((start, strength, method));
+                    continue;
+                }
+                call_op(view, start)
+            }
         };
-        let strength = Strength::of(ordering.get(1).expect("ORDERING has group 1").as_str());
         found.push(Site {
             start,
             end: whole.end(),
@@ -656,7 +751,7 @@ fn ordered_sites(view: View<'_>, fences: &[Site], path: &str, pins: &[Pin]) -> V
         });
     }
     found.sort_by_key(|site| site.start);
-    found
+    (found, hidden)
 }
 
 /// The reading of the scoped file at `path`, the path relative to the checkout's top, whose text is
@@ -711,7 +806,15 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
             .into_iter()
             .map(|defect| format!("{path}: {defect}")),
     );
-    let sites = ordered_sites(view, &fences.found, path, pins);
+    let (sites, hidden) = ordered_sites(view, &fences.found, path, pins);
+    defects.extend(hidden.into_iter().map(|(offset, strength, method)| {
+        format!(
+            "{path}:{}: Ordering::{} before the last argument of {method} hides its site from the \
+             matcher",
+            line_of(text, offset),
+            strength.name()
+        )
+    }));
     Reading {
         production: analysis.production().to_owned(),
         scanned: scanned.to_owned(),
