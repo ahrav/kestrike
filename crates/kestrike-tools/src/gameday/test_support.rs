@@ -67,6 +67,25 @@ pub(crate) fn patched(value: &Value, patches: &[(&str, Option<&str>)]) -> Value 
     value
 }
 
+/// Both `:` and `/` separate steps in `patches` paths.
+pub(crate) fn budgets(patches: &[(&str, Option<&str>)]) -> Object {
+    let path = tree().join("verification/readiness/gamedays.json");
+    let text = std::fs::read_to_string(path).expect("the catalog reads");
+    let budgets = object(&value(&text))
+        .get("budgets")
+        .expect("the catalog holds budgets")
+        .clone();
+    let paths: Vec<(String, Option<&str>)> = patches
+        .iter()
+        .map(|(path, new)| (path.replace(':', "/"), *new))
+        .collect();
+    let paths: Vec<(&str, Option<&str>)> = paths
+        .iter()
+        .map(|(path, new)| (path.as_str(), *new))
+        .collect();
+    object(&patched(&budgets, &paths)).clone()
+}
+
 /// `f` run on a thread of its own, whose result must come within ten seconds.
 pub(crate) fn within_deadline<T: Send + 'static>(
     row: &str,
