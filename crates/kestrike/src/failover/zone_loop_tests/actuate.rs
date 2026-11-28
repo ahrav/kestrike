@@ -65,6 +65,18 @@ pub(super) fn stored<R: Tracked>(store: &Shared, key: Key) -> R {
     R::decode(&item.value).unwrap()
 }
 
+/// The shard and active volume records of shards `1..=shards` and the census, as `store` holds them.
+pub(super) fn snapshot_of(store: &Shared, shards: u32) -> Snapshot {
+    let records = (1..=shards).map(|number| {
+        let record: ShardRecord = stored(store, Key::Shard(shard(number)));
+        (record, stored(store, Key::Volume(record.active)))
+    });
+    Snapshot {
+        shards: records.collect(),
+        census: census_of(store),
+    }
+}
+
 pub(super) fn census_of(store: &Shared) -> Option<Census> {
     let item = store.0.borrow().current(&Key::Standbys(ZONE)).cloned();
     item.map(|item| Census::decode_owned(item.value).unwrap())
@@ -318,8 +330,8 @@ pub(super) struct Cell {
     /// a fresh start final for the tick, the planted control of FRESH-FIRST.
     pub(super) withholds: bool,
     /// While false, `actuate` restores the `Protected` reading of each shard whose live named standby another host's
-    /// census entry at the record's target displaces, with none of its enrollment steps (the planted control of
-    /// SLOT-HOST).
+    /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
+    /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
 }
 
@@ -422,13 +434,7 @@ impl Cell {
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
-        let shards = (1..=self.fixture.shards)
-            .map(|number| (self.shard(number), self.volume(number)))
-            .collect();
-        Snapshot {
-            shards,
-            census: census_of(self.store()),
-        }
+        snapshot_of(self.store(), self.fixture.shards)
     }
 
     pub(super) fn shard(&self, number: u32) -> ShardRecord {
@@ -453,35 +459,7 @@ impl Cell {
     pub(super) fn actuate(&mut self, survey: &Survey) -> Vec<Outcome> {
         let gate = StandbyGate::qualified();
         let before = self.snapshot();
-        if let Ok(view) = &survey.observation.zone {
-            for step in &survey.plan.steps {
-                let (Step::End { shard, host }
-                | Step::Detach { shard, host }
-                | Step::ReleaseAttach { shard, host }) = *step
-                else {
-                    continue;
-                };
-                let found = view.shards.iter().find(|held| held.shard == shard);
-                let records = found.and_then(|held| held.records.as_ref().ok()?.as_ref());
-                let record = records.map(|records| records.record);
-                if record.is_some_and(|record| record.owner == host || record.standby == Some(host))
-                {
-                    self.breaks
-                        .push(format!("{shard:?}: {step:?} names role host {host:?}"));
-                }
-            }
-        }
-        let steps = &survey.plan.steps;
-        let released = (steps.iter()).position(|step| matches!(step, Step::ReleaseAttach { .. }));
-        let called = (steps.iter())
-            .rposition(|step| matches!(step, Step::Attach { .. } | Step::Detach { .. }));
-        if released
-            .zip(called)
-            .is_some_and(|(release, call)| call > release)
-        {
-            self.breaks
-                .push(format!("a call step follows a gone mark: {steps:?}"));
-        }
+        self.breaks.extend(plan_breaks(survey));
         let mut stripped = survey.clone();
         let ending = |step: &Step| matches!(step, Step::End { .. });
         stripped
@@ -701,6 +679,39 @@ pub(super) fn fence(store: &Shared, number: u32) {
         ..page.value().clone()
     };
     client.replace(&page, fenced).unwrap();
+}
+
+/// The breaks of the plan-shape checks over `survey`: an `End`, `Detach` or `ReleaseAttach` step naming a host its
+/// shard record names owner or standby, and an `Attach` or `Detach` step after a `ReleaseAttach` step.
+pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
+    let mut breaks = Vec::new();
+    if let Ok(view) = &survey.observation.zone {
+        for step in &survey.plan.steps {
+            let (Step::End { shard, host }
+            | Step::Detach { shard, host }
+            | Step::ReleaseAttach { shard, host }) = *step
+            else {
+                continue;
+            };
+            let found = view.shards.iter().find(|held| held.shard == shard);
+            let records = found.and_then(|held| held.records.as_ref().ok()?.as_ref());
+            let record = records.map(|records| records.record);
+            if record.is_some_and(|record| record.owner == host || record.standby == Some(host)) {
+                breaks.push(format!("{shard:?}: {step:?} names role host {host:?}"));
+            }
+        }
+    }
+    let steps = &survey.plan.steps;
+    let released = (steps.iter()).position(|step| matches!(step, Step::ReleaseAttach { .. }));
+    let called =
+        (steps.iter()).rposition(|step| matches!(step, Step::Attach { .. } | Step::Detach { .. }));
+    if released
+        .zip(called)
+        .is_some_and(|(release, call)| call > release)
+    {
+        breaks.push(format!("a call step follows a gone mark: {steps:?}"));
+    }
+    breaks
 }
 
 pub(super) fn order_breaks(before: &Snapshot, after: &Snapshot) -> Vec<String> {
