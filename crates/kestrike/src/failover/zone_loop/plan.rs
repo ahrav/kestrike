@@ -241,6 +241,13 @@ pub struct Context<'a> {
     pub withheld: &'a BTreeSet<Shard>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `FRESH_FIRST` is false on a thread, the planner on that thread treats a census refusal of a `Need::Fresh`
+    /// start as final for the tick and leaves every re-reservation eligible.
+    pub(crate) static FRESH_FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+}
+
 #[derive(Clone, Copy)]
 struct Start<'a> {
     need: Need,
@@ -1329,6 +1336,8 @@ impl<'a> Zone<'a> {
         let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
         let fresh = queue.partition_point(|(_, start)| start.need == Need::Fresh);
+        #[cfg(test)]
+        let fresh = if FRESH_FIRST.get() { fresh } else { usize::MAX };
         for index in 0..=queue.len() {
             if index == fresh && !waiting.is_empty() {
                 // Every fresh start that keeps a census entry has reserved it by now, so the entries the release step

@@ -70,9 +70,21 @@ pub(super) fn census_of(store: &Shared) -> Option<Census> {
     item.map(|item| Census::decode_owned(item.value).unwrap())
 }
 
+/// An effect the crash cell counts: a store write of the loop or of a host's enrollment, or a provider call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Site {
+    Write(Key),
+    HostWrite(Key),
+    Create,
+    Attach(VolumeId),
+    Detach,
+}
+
 #[derive(Default)]
 pub(super) struct Crash {
     pub(super) effects: usize,
+    /// The site of each counted effect, by its index.
+    pub(super) sites: Vec<Site>,
     pub(super) at: Option<(usize, Arm)>,
     pub(super) dead: bool,
     /// The loop keeps running after the armed effect.
@@ -80,9 +92,10 @@ pub(super) struct Crash {
 }
 
 impl Crash {
-    fn effect(&mut self) -> Option<Arm> {
+    fn effect(&mut self, site: Site) -> Option<Arm> {
         let seen = self.effects;
         self.effects += 1;
+        self.sites.push(site);
         match self.at {
             Some((at, arm)) if at == seen => {
                 self.dead = !self.survives;
@@ -121,7 +134,7 @@ impl Store for Probe {
         if due && let Some((_, hook)) = self.hook.borrow_mut().take() {
             hook();
         }
-        if let Some(arm) = self.faults.borrow_mut().effect() {
+        if let Some(arm) = self.faults.borrow_mut().effect(Site::Write(*key)) {
             self.store.schedule(arm);
         }
         let outcome = self.inner.write(key, write);
@@ -148,7 +161,7 @@ impl Store for HostStore {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
-        if let Some(arm) = self.faults.borrow_mut().effect() {
+        if let Some(arm) = self.faults.borrow_mut().effect(Site::HostWrite(*key)) {
             self.store.schedule(arm);
         }
         self.store.write(key, write)
@@ -178,7 +191,7 @@ impl Provider for Calls<'_> {
         if self.faults.borrow().dead {
             return Err(CreateError::Unknown);
         }
-        let arm = self.faults.borrow_mut().effect();
+        let arm = self.faults.borrow_mut().effect(Site::Create);
         match arm {
             None | Some(Arm::Pass) => Provider::create(self.world, token, layout),
             Some(Arm::Timeout { commit: true }) => {
@@ -201,7 +214,7 @@ impl Attacher for Calls<'_> {
         if self.faults.borrow().dead {
             return AttachReply::Unknown;
         }
-        let arm = self.faults.borrow_mut().effect();
+        let arm = self.faults.borrow_mut().effect(Site::Attach(volume));
         match arm {
             None | Some(Arm::Pass) => Attacher::attach(self.world, volume, instance),
             Some(Arm::Timeout { commit: true }) => {
@@ -216,7 +229,7 @@ impl Attacher for Calls<'_> {
         if self.faults.borrow().dead {
             return DetachReply::Unknown;
         }
-        let arm = self.faults.borrow_mut().effect();
+        let arm = self.faults.borrow_mut().effect(Site::Detach);
         match arm {
             None | Some(Arm::Pass) => Attacher::detach(self.world, witness),
             Some(Arm::Timeout { commit: true }) => {
@@ -250,8 +263,8 @@ pub(super) struct Cell {
     pub(super) drops: bool,
     pub(super) unenrolled: Vec<u64>,
     pub(super) ends: bool,
-    /// While false, `actuate` restores each re-reservation the plan withheld for a refused fresh need in place of
-    /// its release (the planted control of FRESH-FIRST).
+    /// The value `survey` sets `plan::FRESH_FIRST` to on this thread before it plans; false makes a census refusal of
+    /// a fresh start final for the tick, the planted control of FRESH-FIRST.
     pub(super) withholds: bool,
     /// While false, `actuate` restores the `Protected` reading of each shard whose live named standby another host's
     /// census entry at the record's target displaces, with none of its enrollment steps (the planted control of
@@ -369,6 +382,7 @@ impl Cell {
             }
         }
         let directory = Ok(self.fixture.directory());
+        crate::failover::zone_loop::plan::FRESH_FIRST.set(self.withholds);
         (self.zone).survey(directory, &mut self.fixture.world, self.now_us)
     }
 
@@ -410,9 +424,6 @@ impl Cell {
             .plan
             .steps
             .retain(|step| self.ends || !ending(step));
-        if !self.withholds {
-            restore_withheld(&mut stripped);
-        }
         if !self.slot_host {
             super::slot_host::restore_protected(&mut stripped);
         }
@@ -621,45 +632,6 @@ pub(super) fn fence(store: &Shared, number: u32) {
         ..page.value().clone()
     };
     client.replace(&page, fenced).unwrap();
-}
-
-/// Replaces the release of each shard whose plan reads an unreserved standby enrollment refused `CensusFull` with the
-/// reservation the plan withheld, placed before the first release, as a planner without FRESH-FIRST plans it.
-fn restore_withheld(survey: &mut Survey) {
-    let Ok(view) = &survey.observation.zone else {
-        return;
-    };
-    let plan = &mut survey.plan;
-    let withheld: Vec<Step> = (plan.shards.iter())
-        .filter(|held| {
-            held.blocker == Some(crate::failover::zone_loop::status::Blocker::CensusFull)
-        })
-        .filter_map(|held| match held.state {
-            ShardState::Enrolling {
-                need: Need::Standby,
-                phase: crate::failover::zone_loop::status::EnrollPhase::Unreserved,
-                host,
-            } => {
-                let found = view.shards.iter().find(|shard| shard.shard == held.shard)?;
-                let records = found.records.as_ref().ok()?.as_ref()?;
-                let target = Target::of(&records.record);
-                Some(Step::Reserve {
-                    shard: held.shard,
-                    host,
-                    target,
-                })
-            }
-            _ => None,
-        })
-        .collect();
-    for step in withheld {
-        let shard = step.shard();
-        let releasing =
-            |planned: &Step| matches!(planned, Step::Release { .. }) && planned.shard() == shard;
-        plan.steps.retain(|planned| !releasing(planned));
-        let at = (plan.steps.iter()).position(|planned| matches!(planned, Step::Release { .. }));
-        plan.steps.insert(at.unwrap_or(plan.steps.len()), step);
-    }
 }
 
 pub(super) fn order_breaks(before: &Snapshot, after: &Snapshot) -> Vec<String> {
