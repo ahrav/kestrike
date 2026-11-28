@@ -35,8 +35,8 @@ pub use evidence::{
 };
 pub use exact::{exact, shown};
 pub use facts::{
-    BUDGETS, Budget, Facts, History, Observed, Reach, Reading, Word, bounds, found_or_held,
-    history, in_run, inside, observed, placed, reach, reading, takeover_write,
+    BUDGETS, Budget, Facts, History, Observed, Reach, Reading, Verdict, Word, bounds,
+    found_or_held, history, in_run, inside, observed, placed, reach, reading, takeover_write,
 };
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};

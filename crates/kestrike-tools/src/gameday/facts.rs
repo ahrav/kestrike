@@ -315,7 +315,7 @@ impl Facts {
     }
 }
 
-fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
+pub(super) fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
     let rel = said!("records/", shard, ".jsonl");
     let rows = observed
         .files
@@ -324,7 +324,7 @@ fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
     checked_list(rows)
 }
 
-fn roles(evidence: &Evidence) -> &Value {
+pub(super) fn roles(evidence: &Evidence) -> &Value {
     evidence
         .file("injection/roles.json")
         .expect("the layout requires the roles")
@@ -338,7 +338,7 @@ fn stopped_report(evidence: &Evidence) -> Option<&Value> {
     })
 }
 
-fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
+pub(super) fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
     let roles = roles(evidence);
     let shard = shard.to_str().expect("a shard's name is ASCII");
     checked_field(checked_field(roles, "shards"), shard)
@@ -447,13 +447,10 @@ impl Word {
     }
 }
 
+pub type Verdict = (Word, Vec<Text>, bool);
+
 /// `found_or_held` returns a rule's verdict, supporting text, and whether the rule meets its guardrail.
-pub fn found_or_held(
-    found: Vec<Text>,
-    held: Text,
-    met: bool,
-    unknown: Vec<Text>,
-) -> (Word, Vec<Text>, bool) {
+pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> Verdict {
     if !found.is_empty() {
         (Word::Disproven, found, met)
     } else if !unknown.is_empty() {
