@@ -312,9 +312,12 @@ pub enum RegistrantJudgment {
     /// The own pair holds and every other registrant is a recorded pair.
     Recorded,
     /// The own pair holds, no check refuses, and another registrant is a recorded pair that pins no live attach, or a
-    /// non-holding pair an activation or owner-poll read admitted unrecorded: no recorded pair carries its key, and its
-    /// key derives an entry number below `next` that no live attach holds. It takes precedence over `Recorded`
-    /// (ENDED-NEVER-RETIRES).
+    /// non-holding pair an activation or owner-poll read admitted unrecorded, which `VolumeRecord::registrant` classes
+    /// `Registration::Ended`: no recorded pair of a live or detach-marked attach carries its key, and its key derives an
+    /// entry number below `next` that no live attach holds and whose retained entry, when one is retained, is an
+    /// attach, ended or gone entry. A counted owner poll admits only the unrecorded pairs its own Report lists; an
+    /// unreadable or uncounted poll keeps the unrecorded pairs admitted before that the record still classes ended. It
+    /// takes precedence over `Recorded` (ENDED-NEVER-RETIRES).
     Ended,
     /// The judgment refused: the verdict over the Report; `DuplicateOwnRecord` for a second record of the own host
     /// ID or for one own-host record under another key; the parser's refusal of the Report's bytes; or `Unreadable`

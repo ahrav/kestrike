@@ -2833,6 +2833,8 @@ fn a_reserve_planned_before_an_owner_bump_writes_no_census_entry() {
 #[test]
 fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready() {
     use crate::failover::reconcile::Binding as RecordBinding;
+    use crate::failover::report::alarm_tests::controls::slot as at;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
     let mut cell = Cell::new(8, 1);
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let mut survey = cell.planned(recording);
@@ -2867,12 +2869,20 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
         recorded.unwrap();
     }
     let before = cell.volume(1);
+    let conflicts =
+        |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
+    let counted = conflicts(&cell);
     let outcomes = cell.actuate(&survey);
     let verdicts: Vec<Verdict> = (outcomes.iter())
         .filter(|outcome| outcome.step == step)
         .map(|outcome| outcome.verdict)
         .collect();
     assert_eq!(verdicts, [Verdict::Wait(Reason::OwnerNotReady); 2]);
+    assert_eq!(
+        conflicts(&cell) - counted,
+        2,
+        "each refused record counts one conflict"
+    );
     assert_eq!(cell.volume(1), before);
 }
 

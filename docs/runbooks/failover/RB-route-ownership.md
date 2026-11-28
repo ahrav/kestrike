@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -73,8 +73,12 @@ volume's record still lists the pair
 
 - **Listed:** a recorded pair of an ended attach (its host detached, its entry reads ended, or the host attached
   again under a new entry). The owner past its fencing boundary drops it once a Report shows its key absent.
-- **Not listed:** an unrecorded pair under an ended attachment key: its key is that of an entry numbered below the
-  record's `next` that no live attach holds, so its registrant is a late Register of an ended attach.
+- **Not listed:** an unrecorded pair under an ended attachment key: no recorded pair of a live or detach-marked
+  attach carries its key, and its key is that of an entry numbered below the record's `next` that no live attach
+  holds and whose retained entry, when the record still holds one, is an attach, ended or gone entry, so its
+  registrant is a late Register of an ended attach. An unrecorded pair under the number of a retained detach or
+  force-detach event reads `foreign-registrant`, the label of the row `registrant-foreign`. A counted owner poll
+  admits only the unrecorded pairs its own Report lists.
 
 Neither retires the volume. Reading the volume record: [reading a store record](README.md#reading-a-store-record).
 A repeating ended-key registrant stalls the slot ([RB-attach-slots](RB-attach-slots.md#stall-3-a-host-keeps-registering-after-its-attach-ended)).

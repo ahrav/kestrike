@@ -1481,6 +1481,60 @@ fn the_unnamed_count_reads_impaired_cache_volumes_no_shard_names() {
     );
 }
 
+/// A failed volume listing leaves the retired volumes the count already read in place: after the listing returns,
+/// a volume whose record read retired before the outage costs no further read while the listing keeps it.
+#[test]
+fn a_failed_listing_keeps_the_count_s_retired_volumes() {
+    let mut fixture = roomy_fixture(6, 2);
+    let unnamed = |survey: &Survey| survey.observation.zone.as_ref().unwrap().unnamed;
+    let mut at = START + 90 * S;
+    let next = |fixture: &mut Fixture, at: &mut u64| {
+        *at += 10 * S;
+        surveyed(fixture, *at)
+    };
+    warmed(&mut fixture);
+    provision(&fixture.store, orphan());
+    fixture.world.volume(orphan(), impaired());
+    assert_eq!(unnamed(&next(&mut fixture, &mut at)), Some(1));
+    retire_record(&fixture.store, orphan());
+    assert_eq!(unnamed(&next(&mut fixture, &mut at)), Some(0));
+    fixture.world.faults.volumes = true;
+    assert_eq!(unnamed(&next(&mut fixture, &mut at)), None);
+    fixture.world.faults.volumes = false;
+    let before = reads(&fixture.world).len();
+    for _ in 0..3 {
+        assert_eq!(unnamed(&next(&mut fixture, &mut at)), Some(0));
+    }
+    let read = &reads(&fixture.world)[before..];
+    let lookups = read.iter().filter(|key| **key == Key::Volume(orphan()));
+    assert_eq!(lookups.count(), 0, "the retired volume stays counted out");
+}
+
+/// A zone whose directory lists no shard and whose census read fails reads no volume record for the count: the
+/// tick's store source is incomplete, so its count is not published.
+#[test]
+fn an_empty_directory_with_a_failed_census_reads_no_volume_for_the_count() {
+    let mut fixture = roomy_fixture(6, 0);
+    let mut at = START + 90 * S;
+    warmed(&mut fixture);
+    provision(&fixture.store, orphan());
+    fixture.world.volume(orphan(), impaired());
+    at += 10 * S;
+    let counted = surveyed(&mut fixture, at);
+    assert_eq!(counted.observation.zone.as_ref().unwrap().unnamed, Some(1));
+    fixture.store.schedule(Arm::Unavailable);
+    let before = reads(&fixture.world).len();
+    at += 10 * S;
+    let failed = surveyed(&mut fixture, at);
+    let zone = failed.observation.zone.as_ref().unwrap();
+    assert!(zone.census.is_err(), "the census read failed");
+    assert_eq!(zone.unnamed, None);
+    assert!(!failed.observation.complete.store);
+    let read = &reads(&fixture.world)[before..];
+    let lookups = read.iter().filter(|key| **key == Key::Volume(orphan()));
+    assert_eq!(lookups.count(), 0, "no volume read beside a failed census");
+}
+
 /// The count follows a volume's current record: a listed volume in `error` with no record counts nothing, and once
 /// a record short of retired is written for it the next call counts it, on a call that skips the lookups and on
 /// the call after one that ran them, for the three statuses the `volume-unnamed` row needs.

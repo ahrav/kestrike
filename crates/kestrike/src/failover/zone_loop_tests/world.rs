@@ -252,9 +252,10 @@ impl World {
             let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
             let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
             let recorded = held.is_some_and(|held| {
-                let replacement = held.state == crate::failover::records::VolumeState::Fresh
-                    && held.pairs.is_empty()
-                    && matches!(held.events.as_slice(), [event] if event.kind == EventKind::Attach);
+                let replacement = held.pairs.is_empty()
+                    && matches!(held.events.as_slice(), [event] if event.kind == EventKind::Attach
+                        && crate::failover::reconcile::unused(&held, event.host)
+                        && named(event.host, &instance));
                 replacement
                     || held.live_hosts().any(|host| {
                         let entry = held.live(host).and_then(|seq| held.event(seq));
@@ -369,6 +370,13 @@ impl Provider for World {
         }
         created
     }
+}
+
+/// Whether `instance` is the instance the tests give `host`: the zone tests' eight-digit name
+/// (`failover::sim::instance`) or the fleet's seventeen-digit one (`failover::sim::instance_of_host`).
+fn named(host: Host, instance: &InstanceId) -> bool {
+    *instance == crate::failover::sim::instance(host.get())
+        || *instance == crate::failover::sim::instance_of_host(host)
 }
 
 impl Attacher for World {

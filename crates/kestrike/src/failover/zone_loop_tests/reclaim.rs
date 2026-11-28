@@ -1999,6 +1999,8 @@ fn an_end_with_an_unknown_outcome_stops_the_shards_reservation_for_the_tick() {
 
 #[test]
 fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role() {
+    use crate::failover::report::alarm_tests::controls::slot as at;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
     for owning in [false, true] {
         let mut cell = Cell::new(6, 1);
         cell.run_until(40, |cell| cell.shard(1).standby.is_some());
@@ -2025,6 +2027,9 @@ fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role(
         }
         let before = cell.volume(1);
         let events = cell.fixture.world.events().len();
+        let conflicts =
+            |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
+        let counted = conflicts(&cell);
         let outcomes = cell.actuate(&survey);
         let ends: Vec<(Verdict, Option<Reclaim>)> = (outcomes.iter())
             .map(|outcome| (outcome.verdict, outcome.reclaim))
@@ -2035,6 +2040,11 @@ fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role(
         };
         let moved = Verdict::Wait(Reason::Moved);
         assert_eq!(ends, [(moved, Some(label)), (moved, None)], "{owning}");
+        assert_eq!(
+            conflicts(&cell) - counted,
+            1,
+            "the refused end counts one conflict"
+        );
         assert_eq!(cell.writes_since(events), 0);
         assert_eq!(cell.volume(1), before);
         assert!(cell.volume(1).live(third).is_some());

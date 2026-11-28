@@ -476,7 +476,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.
     /// Each counts the step's result, which includes a result another loop's write already satisfied. `replace`
     /// counts its own decisions, creates and attach records; each `Reconciler` step's error counts where the step
-    /// returns it (`ZoneLoop::failed`).
+    /// returns it (`ZoneLoop::failed`), a store read's error and a `Conflict` the step turns into a wait included.
     fn count(
         &mut self,
         step: Step,
@@ -896,7 +896,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn slot(&mut self, shard: Shard, host: Host, target: Target) -> Result<Slot, Verdict> {
         let zone = self.bounds.config().zone;
         let census = self.reconciler.read_census(zone);
-        let census = census.map_err(|error| verdict_of(error.into()))?;
+        let census = census.map_err(|error| self.failed(error.into()))?;
         let slot = Slot::held(&census, shard, host).filter(|slot| slot.target() == target);
         slot.ok_or(Verdict::Wait(Reason::Moved))
     }
@@ -964,7 +964,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match self.reconciler.standby_ready(shard, volume, host) {
             Ok(true) => {}
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
-            Err(error) => return (verdict_of(error.into()), false),
+            Err(error) => return (self.failed(error.into()), false),
         }
         let unbound: Vec<Peer> = (view.directory.zone_hosts())
             .map(|entry| Peer {
@@ -984,7 +984,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let full = held.events.len() >= MAX_EVENTS && held.live(host).is_none();
         match recorded {
             Ok(_) => (Verdict::Advance, full),
-            Err(ReconcileError::Conflict) => (Verdict::Wait(Reason::OwnerNotReady), false),
+            Err(ReconcileError::Conflict) => {
+                self.telemetry.events.failed(ReconcileError::Conflict);
+                (Verdict::Wait(Reason::OwnerNotReady), false)
+            }
             Err(error) => (self.failed(error), false),
         }
     }
@@ -1003,7 +1006,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (volume, instance) = (records.record.active, entry.instance);
         let tenure = match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
             Ok(read) => read.into_value(),
-            Err(error) => return (verdict_of(error.into()), None),
+            Err(error) => return (self.failed(error.into()), None),
         };
         if Target::of(&tenure) != target || tenure.active != volume {
             return (Verdict::Wait(Reason::Moved), None);
@@ -1013,7 +1016,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read,
-            Err(error) => return (verdict_of(error.into()), None),
+            Err(error) => return (self.failed(error.into()), None),
         };
         let held = read.value();
         if !reservable(held) {
@@ -1114,7 +1117,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read.into_value(),
-            Err(error) => return verdict_of(error.into()),
+            Err(error) => return self.failed(error.into()),
         };
         let bound = (read.live(host)).and_then(|seq| read.event(seq)?.instance);
         if bound.is_some_and(|bound| bound != entry.instance) {

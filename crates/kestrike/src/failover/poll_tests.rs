@@ -2320,6 +2320,27 @@ fn with_ended_standby(paired: bool) -> VolumeRecord {
     record
 }
 
+/// The spent-key rule over a retained entry's kind: a non-holding unrecorded pair under the key of the standby's
+/// entry reads `Ended` while that entry is retained as `Ended` or no longer retained, and `Unknown` while it is
+/// retained as a detach, so the owner's poll does not admit it.
+#[test]
+fn an_unrecorded_pair_under_a_retained_detach_s_key_is_unknown() {
+    use crate::failover::records::Registration;
+    let ended = with_ended_standby(false);
+    assert_eq!(ended.registrant(&standby_pair()), Registration::Ended);
+    let mut detached = ended.clone();
+    detached.events[1].kind = EventKind::Detach;
+    detached.events[1].instance = None;
+    assert_eq!(
+        <VolumeRecord as Record>::decode(&Record::encode(&detached)),
+        Ok(detached.clone())
+    );
+    assert_eq!(detached.registrant(&standby_pair()), Registration::Unknown);
+    let mut shed = ended;
+    shed.events.truncate(1);
+    assert_eq!(shed.registrant(&standby_pair()), Registration::Ended);
+}
+
 /// ENDED-NEVER-RETIRES at the owner's poll: an ended entry's listed instance, its recorded pair registered and not
 /// holding, and a late Register under its key after the pair dropped each keep the owner serving with no caller-bound
 /// peer. Controls: the same listing without the entry's instance retires on `Attachment(Foreign)`, and a registrant

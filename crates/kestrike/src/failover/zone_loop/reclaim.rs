@@ -34,7 +34,7 @@ use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Reclaim, Tick, Verdict, listing, records, verdict_of,
+    Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
 use crate::failover::zone_loop::observe::Observation;
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
@@ -120,9 +120,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (Verdict::Advance, Some(Reclaim::Ended))
             }
             Err(ReconcileError::Conflict) => {
+                self.telemetry.events.failed(ReconcileError::Conflict);
                 let record = match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
                     Ok(read) => *read.value(),
-                    Err(error) => match verdict_of(error.into()) {
+                    Err(error) => match self.failed(error.into()) {
                         Verdict::Alarm(reason) => return (Verdict::Alarm(reason), None),
                         _ => return (Verdict::Wait(Reason::Moved), None),
                     },
@@ -165,13 +166,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             match self.reconciler.relisted(volume, host) {
                 Ok(witness) if witness.seq() == seq => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-                Err(error) => return (verdict_of(error), None),
+                Err(error) => return (self.failed(error), None),
             }
         } else {
             match self.reconciler.detachable(volume, host) {
                 Ok(witness) if witness.seq() == seq => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-                Err(error) => return (verdict_of(error), None),
+                Err(error) => return (self.failed(error), None),
             }
         };
         let witness = match (&ended, &relisted) {
@@ -265,7 +266,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let witness = match self.reconciler.detachable(volume, host) {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-            Err(error) => return (verdict_of(error), None),
+            Err(error) => return (self.failed(error), None),
         };
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);

@@ -295,7 +295,10 @@ document with no shard rows; once a directory is admitted, a refused
 reread marks its shards `Unobserved`.
 
 For the store source the warm-up hold waits for a tick on which the store
-answered every read. An absent record of a shard's active, spare or
+answered every read the plan uses. A volume-record read of the
+unnamed-volume count (`unnamed_volumes`) that the store leaves unanswered
+clears the store flag and reads the count null, and the hold can still end
+on that tick. An absent record of a shard's active, spare or
 later-generation replacement volume counts as an answer and leaves that
 shard `Unobserved` with source `Store`, an `Absent` error and the blocker
 `StoreUnavailable`, and stored bytes that do not decode count as an

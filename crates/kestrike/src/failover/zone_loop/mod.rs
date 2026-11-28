@@ -75,8 +75,9 @@ pub struct ZoneLoop<S, L> {
     /// the shard record is absent. While the shard's replacement receipt reads `Issued`, a listed volume with no
     /// record has unknown membership (`Lookup::unknown`).
     issuers: std::collections::BTreeSet<Shard>,
-    /// The set tracks listed volumes whose last lookup returned a retired record. Each stays while the listing
-    /// shows the volume as unavailable. Counting unnamed volumes skips record reads for volumes in `uncounted`.
+    /// The set tracks listed volumes whose last lookup returned a retired record. Each stays while every usable listing
+    /// shows the volume as unavailable; a failed listing leaves the set as it stands. Counting unnamed volumes skips
+    /// record reads for volumes in `uncounted`.
     uncounted: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     /// `observe` increments `ticks` on each call, before it admits the directory, when `counted_us` is `None` or at
     /// least `tick_us.div_ceil(2)` microseconds before `now_us`, so two calls at one instant share a tick, a call
