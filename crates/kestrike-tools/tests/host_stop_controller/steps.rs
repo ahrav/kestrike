@@ -122,19 +122,7 @@ impl Files for Steps {
     /// holds the lock on purpose.
     fn try_lock(&self, directory: &File) -> io::Result<()> {
         self.enter(&Step::TryLock(directory))?;
-        let until = Instant::now() + LOCK_WAIT;
-        loop {
-            match Disk.try_lock(directory) {
-                Err(error)
-                    if error.raw_os_error() == Some(libc::EWOULDBLOCK)
-                        && !self.contended.get()
-                        && Instant::now() < until =>
-                {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                other => return other,
-            }
-        }
+        retried(&self.contended, LOCK_WAIT, || Disk.try_lock(directory))
     }
 
     fn lstat(&self, path: &Path) -> io::Result<fs::Metadata> {
@@ -181,6 +169,58 @@ impl Files for Reader<'_> {
 
 /// How long a lock that no case holds on purpose is taken again before its refusal stands.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Runs `attempt` again each 5 ms while it is refused with `EWOULDBLOCK`, `contended` is clear and
+/// less than `limit` has passed since the call began, and returns the first other outcome: a
+/// success, another error, or the `EWOULDBLOCK` that stands.
+fn retried(
+    contended: &Cell<bool>,
+    limit: Duration,
+    mut attempt: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let until = Instant::now() + limit;
+    loop {
+        match attempt() {
+            Err(error)
+                if error.raw_os_error() == Some(libc::EWOULDBLOCK)
+                    && !contended.get()
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The attempts are scripted, so each count is exact: with `contended` clear, a refusal of
+/// `EWOULDBLOCK` is answered by a second attempt, which succeeds; with it set, the refusal stands
+/// at the first attempt. Another error ends the wait at the first attempt, and a refusal that
+/// never ends stands once the limit has passed, after more than one attempt.
+#[test]
+fn a_taken_lock_is_attempted_again_unless_the_case_holds_it_on_purpose() {
+    let scripted = |contended: bool, limit: Duration, replies: &[Option<i32>]| {
+        let attempts = Cell::new(0);
+        let ended = retried(&Cell::new(contended), limit, || {
+            let reply = replies[attempts.get().min(replies.len() - 1)];
+            attempts.set(attempts.get() + 1);
+            reply.map_or(Ok(()), |code| Err(errno(code)))
+        });
+        (attempts.get(), ended.map_err(|error| error.raw_os_error()))
+    };
+    let taken = Some(libc::EWOULDBLOCK);
+    assert_eq!(scripted(false, LOCK_WAIT, &[taken, None]), (2, Ok(())));
+    assert_eq!(scripted(true, LOCK_WAIT, &[taken, None]), (1, Err(taken)));
+    let failed = Some(libc::EIO);
+    assert_eq!(
+        scripted(false, LOCK_WAIT, &[failed, None]),
+        (1, Err(failed))
+    );
+    let limit = Duration::from_millis(20);
+    let (attempts, ended) = scripted(false, limit, &[taken]);
+    assert_eq!(ended, Err(taken));
+    assert!(attempts > 1, "{attempts}");
+}
 
 /// What file steps built apart from a case do with a lock they find taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,6 +3,7 @@
 //! the faulted call the abort path's one status read alone follows.
 
 use std::io;
+use std::process::Command;
 use std::rc::Rc;
 
 use kestrike_tools::host_stop::{
@@ -12,10 +13,12 @@ use kestrike_tools::host_stop_controller::Halt;
 use kestrike_tools::json::Value;
 
 use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, State};
+use super::started::{LIMIT, bounded};
 use super::steps::{Step, errno, links};
 use super::stop_run::{int, operator_seconds, time};
 use super::{
-    CHILD, COPY, Case, child, guardrails, killed_run, listing, set, started_again, tail, text_of,
+    CHILD, COPY, Case, child, guardrails, killed_run, listing, listing_top, set, started_again,
+    tail, text_of,
 };
 use crate::host_stop_support::{START, Scratch, TARGET, free_lock};
 
@@ -451,6 +454,10 @@ fn an_ignored_hangup_stays_ignored() {
     assert!(shown.contains("1 passed"), "{shown}");
 }
 
+/// What a run reads ahead of its first call, each a row group of the case below.
+const READS: [&str; 3] = ["the arguments", "the catalog", "the operator file"];
+/// The start of the line that case prints as its last act, ahead of the count of its signal rows.
+const READ_ROWS: &str = "the signal rows that ran: ";
 const READ: &str = "after_stop::a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_the_run_the_same_way";
 
 /// Runs `case` with `signal` put into its record before the entry is called, where a signal that
@@ -464,7 +471,8 @@ fn signalled_before(case: &mut Case, signal: Signal) -> u8 {
 /// 2, `signal <name> before any mark; nothing written`, no call and nothing written; a second signal
 /// while the first ends the run, or one while a refusal of the operator file is printed, changes
 /// nothing. A SIGHUP ignored at the start stays ignored while the operator file is read, in a
-/// process of its own, since it sets that process's dispositions.
+/// process of its own, since it sets that process's dispositions. That process is the one that
+/// finds the parent's token; the parent prints the count of its signal rows as its last act.
 #[test]
 fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_the_run_the_same_way()
  {
@@ -477,8 +485,10 @@ fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_t
         assert_eq!(disposition(libc::SIGHUP), libc::SIG_IGN);
         return;
     }
-    for read in ["the arguments", "the catalog", "the operator file"] {
+    let mut ran = 0;
+    for read in READS {
         for signal in Signal::ALL {
+            ran += 1;
             let mut case = Case::new("read-signal");
             let code = signalled_before(&mut case, signal);
             let output = case.output();
@@ -535,6 +545,37 @@ fn a_signal_while_the_arguments_the_catalog_or_the_operator_file_are_read_ends_t
     let (status, shown) = child(READ, &place.0, &[]);
     assert!(status.success(), "{shown}");
     assert!(shown.contains("1 passed"), "{shown}");
+    assert!(!shown.contains(READ_ROWS), "{shown}");
+    println!("{READ_ROWS}{ran}");
+}
+
+/// Started with [`CHILD`] naming an empty directory, which holds no token of a parent, the case
+/// above runs its signal rows and every part behind them, prints the rows' count on standard
+/// output as its last act and writes nothing into that directory. The process the case itself
+/// starts for its ignored hangup finds the token and prints no count.
+#[test]
+fn the_child_variable_without_the_parents_token_runs_the_signal_rows() {
+    let scratch = Scratch::new("read-variable");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .args(["--exact", &format!("host_stop_controller::{READ}")])
+        .args(["--nocapture", "--test-threads", "1"])
+        .env_clear()
+        .env(CHILD, &scratch.0)
+        .env("TMPDIR", std::env::temp_dir());
+    let output = bounded(command, LIMIT);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let shown = format!(
+        "{}\n{stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    let rows = READS.len() * Signal::ALL.len();
+    assert_eq!(rows, 9);
+    assert!(stdout.contains(&format!("{READ_ROWS}{rows}\n")), "{shown}");
+    assert!(stdout.contains("1 passed"), "{shown}");
+    assert_eq!(listing_top(&scratch.0), Vec::<String>::new(), "{shown}");
 }
 
 /// A wall clock that steps 1000 s forward during the observation moves no bound: the observation
