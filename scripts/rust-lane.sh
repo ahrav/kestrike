@@ -27,6 +27,10 @@ STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+# The bound on the library test process's peak resident memory in the workspace lane, in MiB, on four test threads.
+# The process peaks at 2.2 to 2.4 GiB on aarch64 and at 2385 MiB in the lane's run on the x86-64 build runner; the
+# bound leaves a margin of about 1.7 over both and fails the lane well below a build runner's memory.
+LIBRARY_PEAK_MIB=4096
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -297,6 +301,24 @@ judge() {
     > "$EVIDENCE/report.json"
 }
 
+# The variable that names Cargo's target runner for the pinned stable's host target.
+runner_variable() {
+  local host
+  host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
+  [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  host=${host^^}
+  printf 'CARGO_TARGET_%s_RUNNER\n' "${host//-/_}"
+}
+
+# Fails the lane when the library's test process, `kestrike-<hash>`, peaked above LIBRARY_PEAK_MIB of resident
+# memory, with a message that names the figure, and adds the figure to the summary.
+peak_bound() {
+  local verdict
+  verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" 'kestrike-[0-9a-f]+' "$LIBRARY_PEAK_MIB") \
+    || fail "$verdict"
+  summary "- $verdict"
+}
+
 workspace() {
   # Debug assertions and overflow checks keep their dev-profile defaults.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
@@ -307,11 +329,17 @@ workspace() {
   step clippy deadline 25m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --workspace)
   listings --cfg ordinary
-  RUN=("${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
+  # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
+  # in peak-rss.txt.
+  RUNNER=$(runner_variable)
+  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"
+    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
+  rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
   # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 5m python3 scripts/test-classify-atomics.py
+  peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. A run that
   # selects no case exits 0, so the lane also requires the case's passing line.
@@ -2289,7 +2317,7 @@ elif lane == "miri":
     print("- limit: one sampled schedule at seed 0; weak-memory emulation bounds store buffers and is incomplete, "
           "so an SC-fence weakening can go undetected")
     print("- limit: integer-to-pointer casts are accepted without warning across the run; the heap test platform's "
-          "deallocation pointer, rebuilt from a stored address, is the known site, and strict-provenance "
+          "unmap pointer, rebuilt from a stored address, is the known site, and strict-provenance "
           "compatibility is unestablished")
     print("- covers interpreted heap and simulated-device paths only")
     print("- pins; the native pins are build-time inputs, not interpreted coverage:")

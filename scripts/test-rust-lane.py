@@ -3370,6 +3370,104 @@ class LaneCancellation(unittest.TestCase):
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["workspace"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
 
+    def test_the_peak_runner_records_each_test_process_and_ends_as_it_ended(self):
+        """scripts/peak-rss.py, as Cargo's target runner, records the binary's file name, its end and its peak
+        resident KiB, and ends with the binary's exit status, or by the binary's own signal."""
+        record = self.dir / "peak-rss.txt"
+        runner = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "run"]
+        env = dict(os.environ, PEAK_RSS_RECORD=str(record))
+        child = self.dir / "kestrike-0123abcd"
+        child.write_text(f"#!{sys.executable}\nimport sys\nheld = bytearray(64 << 20)\nprint(sys.argv[1:])\nsys.exit(3)\n")
+        child.chmod(0o755)
+        ran = subprocess.run([*runner, str(child), "--test-threads=4"], env=env, capture_output=True, text=True,
+                             timeout=60, check=False)
+        self.assertEqual((ran.returncode, ran.stdout), (3, "['--test-threads=4']\n"), ran.stderr)
+        name, end, peak = record.read_text().splitlines()[0].split("\t")
+        self.assertEqual((name, end), ("kestrike-0123abcd", "exit 3"))
+        self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary wrote")
+        killed = self.dir / "sim_worker-4567"
+        killed.write_text("#!/usr/bin/env bash\nkill -KILL $$\n")
+        killed.chmod(0o755)
+        ran = subprocess.run([*runner, str(killed)], env=env, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(ran.returncode, -signal.SIGKILL, ran.stderr)
+        self.assertEqual(record.read_text().splitlines()[1].split("\t")[:2], ["sim_worker-4567", "signal 9"])
+
+    def test_the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends(self):
+        """`deadline` stops a suite that passes its limit through `stop_group`: TERM to the suite's process group, then
+        KILL to it once the group's leader has exited. Cargo, the leader, dies of the TERM at once. The runner leaves
+        that group when it has started the binary, so the stop ends the binary and the runner records its end and its
+        peak."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        stop = script.split("\nstop_group() {", 1)[1].split("\n}\n", 1)[0]
+        record, ready = self.dir / "peak-rss.txt", self.dir / "ready"
+        binary = self.dir / "kestrike-0123abcd"
+        binary.write_text(f"#!{sys.executable}\nimport pathlib, time\nheld = bytearray(64 << 20)\n"
+                          f"pathlib.Path({str(ready)!r}).touch()\ntime.sleep(600)\n")
+        binary.chmod(0o755)
+        # The leader starts the binary through the runner and waits for it, as Cargo does, with TERM at its default.
+        leader = self.dir / "leader"
+        leader.write_text(f"#!/usr/bin/env bash\n{shlex.quote(sys.executable)} "
+                          f"{shlex.quote(str(ROOT / 'scripts/peak-rss.py'))} run {shlex.quote(str(binary))} &\nwait\n")
+        leader.chmod(0o755)
+        stopped = (f"stop_group() {{{stop}\n}}\nsetsid {shlex.quote(str(leader))} &\nleader=$!\n"
+                   f"until [ -e {shlex.quote(str(ready))} ]; do sleep 0.05; done\nstop_group \"$leader\"\n")
+        ran = subprocess.run(["bash", "-c", stopped], env=dict(self.env, PEAK_RSS_RECORD=str(record)), capture_output=True,
+                             text=True, timeout=120, check=False)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        limit = time.monotonic() + SIGINT_GRACE
+        while tracked(self.marker) and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertEqual(tracked(self.marker), [], "a process of the stopped group, or the runner, outlived the stop")
+        self.assertTrue(record.exists(), "the runner wrote no line for the binary the stop ended")
+        name, end, peak = record.read_text().splitlines()[0].split("\t")
+        self.assertEqual((name, end), ("kestrike-0123abcd", "signal 15"))
+        self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary wrote")
+
+    def test_the_peak_bound_names_the_library_process_s_figure_and_fails_above_it(self):
+        """The check takes the largest peak among the record's lines whose file name matches the pattern whole,
+        names it in MiB with the bound, and exits 1 above the bound, with no matching line or with no record."""
+        record = self.dir / "peak-rss.txt"
+        record.write_text("kestrike-0a1b\texit 0\t2097152\nkestrike-0a1b\texit 0\t1048576\n"
+                          "kestrike_bind-2c3d\texit 0\t9437184\nsim_worker-4e5f\tsignal 9\t9437184\n")
+        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+"]
+        for bound, code, verdict in [
+            ("4096", 0, "the library's test process kestrike-0a1b (exit 0) peaked at 2048 MiB resident, within its "
+                        "bound of 4096 MiB\n"),
+            ("2047", 1, "the library's test process kestrike-0a1b (exit 0) peaked at 2048 MiB resident, above its "
+                        "bound of 2047 MiB\n"),
+        ]:
+            ran = subprocess.run([*check, bound], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual((ran.returncode, ran.stdout), (code, verdict), ran.stderr)
+        ran = subprocess.run([*check[:4], "sim_host-[0-9a-f]+", "4096"], capture_output=True, text=True, timeout=60,
+                             check=False)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("no peak resident memory recorded for a test process named sim_host-[0-9a-f]+", ran.stdout)
+        record.unlink()
+        ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("no peak resident memory recorded", ran.stdout)
+
+    def test_the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound(self):
+        """The workspace lane's suite run names scripts/peak-rss.py as the host target's runner with the record in
+        the evidence, clears an earlier record first, and checks the library test process against
+        LIBRARY_PEAK_MIB once the suite's evidence and the census are in place."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('RUNNER=$(runner_variable)\n  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" '
+                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"\n    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)\n'
+                      '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
+        self.assertRegex(lane, r"\n  step census [^\n]*\n  peak_bound\n")
+        self.assertRegex(script, r"\nLIBRARY_PEAK_MIB=\d+\n")
+        bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("""'kestrike-[0-9a-f]+' "$LIBRARY_PEAK_MIB\"""", bound)
+        self.assertIn('|| fail "$verdict"', bound)
+        program = script.split("\nrunner_variable() {", 1)[1].split("\n}\n", 1)[0]
+        stub = self.dir / "bin" / "rustc"
+        stub.write_text('#!/usr/bin/env bash\necho "rustc 1.99.0"\necho "host: aarch64-unknown-linux-gnu"\n')
+        ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}'],
+                             env=self.env, capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual((ran.returncode, ran.stdout), (0, "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n"), ran.stderr)
+
     def test_the_quint_step_budget_holds_a_cold_tool_install_and_the_run(self):
         """The Quint step's `timeout` holds every deadline the lane may spend in sequence: one fetch per declared
         archive, the `npm ci` and the run, with the margin the Kani, Miri and workspace steps keep. The run deadline

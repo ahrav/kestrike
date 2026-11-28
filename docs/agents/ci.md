@@ -17,10 +17,16 @@ Pull requests and pushes to `main` run, in dependency order:
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
-   census the lane's witness tests validate, and the simulation worker's
+   census the lane's witness tests validate, the bound on the library test
+   process's peak resident memory, and the simulation worker's
    protocol contract case under `--cfg protocol_contract`, in its own target
    directory, which feeds each worker output form the supervisor's parser
-   reads through that parser.
+   reads through that parser. Cargo starts each test binary of the suite
+   through `scripts/peak-rss.py`, which records the binary's peak resident
+   memory in `peak-rss.txt` in the evidence; the lane fails when the
+   library's test process, `kestrike-<hash>`, peaked above
+   `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
+   threads), and the message names the figure.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
