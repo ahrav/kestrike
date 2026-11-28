@@ -47,9 +47,7 @@ pre-push hook. Inspect existing hooks before
 changing the hook path and keep their checks. Workstation steering hooks review
 comments and prose; they can fail open, so follow the policy when none runs.
 When the tracked hooks refuse a commit or push, they leave the index and the
-worktree as they were. `scripts/test-agent-hooks.py` checks this for a staged
-marker, a failed scanner tool, a failed pre-push check, a global hook that
-refuses, and a global hook path that is missing or names the tracked hooks. A
+worktree as they were. A
 global pre-push hook answers for its own changes: the tracked hook runs it and
 returns its status. Edits lost in an agent session come from tooling outside
 the repository, such as a steering hook that refuses a whole shell command so
