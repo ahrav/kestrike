@@ -38,7 +38,8 @@ pub(crate) const PYTHON: &str = "python3";
 /// source, the selector's path, the descriptor of the selector's source and, for a rerun, the exit;
 /// standard input holds a rerun's last line. Each source is the bytes read once at the proof's setup.
 /// The question serves every load of either path through `SourceFileLoader` from those bytes and reads
-/// no bytecode cache for them, loads the helper's module from its path, checks that its `reported` is
+/// no bytecode cache for them. It loads the helper's module from its path through that loader, so the
+/// module's `__file__`, `__loader__` and `__spec__` name the staged path, checks that its `reported` is
 /// callable, and prints as JSON the texts of the verdicts of exits 0 and 1, or whether `reported` counts
 /// the exit beside the line. The helper's writes to descriptor 1 and its prints go to standard error in
 /// the order it makes them, leaving standard output for the JSON answer alone.
@@ -61,10 +62,9 @@ def path_stats(self, path):
         raise OSError('the source is held')
     return stats(self, path)
 loader.get_data, loader.path_stats = get_data, path_stats
-spec = importlib.util.spec_from_loader('staged_reproduce_test', loader=None, origin=sys.argv[1])
+spec = importlib.util.spec_from_file_location('staged_reproduce_test', sys.argv[1])
 module = importlib.util.module_from_spec(spec)
-module.__file__ = sys.argv[1]
-exec(compile(held[os.path.abspath(sys.argv[1])], sys.argv[1], 'exec'), module.__dict__)
+spec.loader.exec_module(module)
 if not callable(module.reported):
     raise TypeError('its `reported` is not callable')
 if len(sys.argv) == 5:

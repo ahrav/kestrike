@@ -890,6 +890,8 @@ pub const HOLDS_PLANTED: &str = "# the question of a rerun that exited 1 holds\n
 /// A helper line that makes every question set the length of its error output to 4 TiB, or to 32 MiB
 /// where the file system refuses that, and fail.
 pub const EXTENDS: &str = "# the question extends its error output\n";
+/// A helper line that reads the module's loader at its load.
+pub const READS_LOADER: &str = "HERE = __loader__.get_filename(__name__)\n";
 /// A selector line that fails every question that loads it, as a selector that raises at its load does.
 pub const BROKEN_SELECTOR: &str = "raise RuntimeError('a selector that does not load')\n";
 
@@ -923,15 +925,16 @@ fn verdict_text(results: &[(i32, String)], code: i32) -> &str {
 /// `python` answers the question to the staged helper, or runs the helper.
 fn python(args: &[String], out: &mut File) -> i32 {
     if args.first().is_some_and(|arg| arg == "-B") && args.get(1).is_some_and(|arg| arg == "-c") {
-        return question(&args[3..], out);
+        return question(&args[2], &args[3..], out);
     }
     helper(args, out)
 }
 
-/// `question` answers the question whose arguments are the helper's path, the descriptor of its source,
-/// the selector's path, the descriptor of its source and, for a rerun, the exit; standard input holds
-/// the rerun's last line. A steering line acts from either source.
-fn question(args: &[String], out: &mut File) -> i32 {
+/// `question` answers the question `asked`, whose arguments are the helper's path, the descriptor of
+/// its source, the selector's path, the descriptor of its source and, for a rerun, the exit; standard
+/// input holds the rerun's last line. A steering line acts from either source. A helper that holds
+/// [`READS_LOADER`] loads only where the text of `asked` builds the module from its file's location.
+fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
     let held = |at: usize| {
         let descriptor: i32 = args[at].parse().expect("a source's descriptor is a number");
         assert_ne!(
@@ -979,6 +982,11 @@ fn question(args: &[String], out: &mut File) -> i32 {
         assert!(extended, "the error output takes a longer length");
         eprintln!("Traceback (most recent call last):");
         eprintln!("MemoryError: the helper ran out");
+        return 1;
+    }
+    if steered(READS_LOADER) && !asked.contains("spec_from_file_location(") {
+        eprintln!("Traceback (most recent call last):");
+        eprintln!("AttributeError: 'NoneType' object has no attribute 'get_filename'");
         return 1;
     }
     if steered(BROKEN_SELECTOR) {

@@ -1425,3 +1425,21 @@ fn a_question_whose_error_output_passes_the_bound_leaves_no_verdict_and_the_run_
         done.stderr
     );
 }
+
+/// A helper that reads its module's `__loader__` at its load is loaded and judges its reruns: the
+/// question builds the module from the staged file's location. The `python3` stand-in reads the
+/// question's text for that.
+#[test]
+fn a_helper_that_reads_its_loader_at_its_load_judges_its_reruns() {
+    let mut fx = Fixture::new();
+    steered(&mut fx, super::standins::READS_LOADER);
+    let done = fx.run(&["p-miss"], &[]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert!(
+        done.stderr
+            .contains("p-miss: proof {'head': 0, 'plant': 1}\n"),
+        "{}",
+        done.stderr
+    );
+    fx.verdict("p-miss", "missed", "each expected profile reached");
+}
