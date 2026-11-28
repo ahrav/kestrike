@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The operator knows which of the reconciler's sources read in part and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `control-plane` and whose `runbook` is this guide. `enumeration-unlisted` names [RB-control-plane](RB-control-plane.md) and `attach-failed` names [RB-attach-slots](RB-attach-slots.md) directly. |
@@ -44,7 +44,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   now. The store is the exception: warm-up credits a tick on which the store answered every read, and keeps that
   credit for the rest of the run (`seen.store` in `survey`). A shard record, a shard's volume record or receipt
   whose bytes do not decode counts as answered while `complete` omits `store` on that tick, and a shard record
-  that is absent under a census slot counts as answered too. A failed read, a census that does not decode, a
+  that is absent under a census slot counts as answered too, as does an absent record of a shard's active, spare
+  or later-generation replacement volume. A failed read, a census that does not decode, a
   failed volume lookup and a failed receipt reread count as unanswered, and the last two leave every shard row
   as it was (ANSWERED-STORE in `zone_loop/observe.rs`). No field of `status.json` or of the journal prints that credit: a line that lists
   `store` shows it, and a line that omits `store` decides nothing. So name the store by elimination. The store

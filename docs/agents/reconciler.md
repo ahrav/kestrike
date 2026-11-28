@@ -295,7 +295,10 @@ document with no shard rows; once a directory is admitted, a refused
 reread marks its shards `Unobserved`.
 
 For the store source the warm-up hold waits for a tick on which the store
-answered every read, and stored bytes that do not decode count as an
+answered every read. An absent record of a shard's active, spare or
+later-generation replacement volume counts as an answer and leaves that
+shard `Unobserved` with source `Store`, an `Absent` error and the blocker
+`StoreUnavailable`, and stored bytes that do not decode count as an
 answer. A shard record, or a shard's own volume record or replacement
 receipt, whose stored bytes do not decode leaves that shard `Unobserved`
 with source `Store`, a `Codec` error and the blocker `StoreUnavailable`;

@@ -6,7 +6,7 @@
 //!   later-generation receipt names when its volume ID differs from the active ID and any spare ID (CENSUS-COVERS
 //!   in `failover::standbys`). When a read shard's active volume has an error run on the tick
 //!   (`VolumeMemory::erring`), or a read shard holds a receipt of a later generation, the call then reads the
-//!   receipt of each shard in `ZoneLoop::issuers` outside the call's shard reads. Last it reads the record of each
+//!   receipt of each shard in `ZoneLoop::issuers` the call's directory does not list. Last it reads the record of each
 //!   listed volume whose health is impaired, lost or unvalued and whose ID is absent from the call's shard records,
 //!   in ascending volume ID order, one read per volume. `ZoneLoop::judge` continues with the remaining lookups after
 //!   a failure. On any other call that read every shard, `ZoneLoop::count_unnamed` runs last. For
@@ -42,9 +42,10 @@
 //!   the loop return `Withdrawn`.
 //! - ANSWERED-STORE: [`Observation::answered`] is set when the census read succeeded and each shard read, volume
 //!   lookup and issuer receipt reread returned a record, an absence or bytes that do not decode
-//!   (`StoreError::Codec`). A shard read that does not decode still fails that shard and clears
-//!   [`Completeness::store`]. The loop's warm-up waits for a call with `answered` set, so one stored value that never
-//!   decodes leaves the zone's other shards planned; an unanswered read, a withdrawn client and a census that does not
+//!   (`StoreError::Codec`). A shard read that does not decode, and an absent record of the shard's active volume,
+//!   named spare or later-generation replacement, still fail that shard and clear [`Completeness::store`]. The
+//!   loop's warm-up waits for a call with `answered` set, so one stored value that never decodes or never appears
+//!   leaves the zone's other shards planned; an unanswered read, a withdrawn client and a census that does not
 //!   decode hold warm-up.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,8 +94,8 @@ pub struct Completeness {
     /// `ZoneLoop::look_up` looked up, every receipt it reread for a shard in `ZoneLoop::issuers` and, on a call that
     /// skips the lookups, every record `ZoneLoop::count_unnamed` read. A failed volume lookup or receipt reread
     /// alone leaves each shard's read status unchanged. A lookup or reread the store answered with bytes that do not
-    /// decode counts as read here; [`VolumeJudgement::complete`] carries it. A shard whose own records do not decode
-    /// is unread and clears this flag.
+    /// decode counts as read here; [`VolumeJudgement::complete`] carries it. A shard whose own records do not decode,
+    /// or whose active, spare or later-generation replacement volume has no record, is unread and clears this flag.
     pub store: bool,
 }
 
@@ -136,7 +137,9 @@ pub struct ShardRecords {
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
     /// short of retired (`ZoneLoop::judge`). A named volume the complete listing omits has no health value and
     /// leaves `complete` false without adding to `others`. [`VolumeJudgement::complete`] states the other inputs
-    /// that leave it false, a listed volume with no record beside an `Issued` receipt among them.
+    /// that leave it false, a listed volume with no record beside an `Issued` receipt among them. A call that makes
+    /// no lookup (`ZoneLoop::judge`) judges every shard incomplete, and its `others` counts the volumes the read
+    /// records name.
     pub judgement: VolumeJudgement,
 }
 
@@ -208,8 +211,9 @@ pub struct Observation {
     pub complete: Completeness,
     /// The store answered every read of the call: the census read returned a census or its absence, and each read
     /// of a shard's records, each volume-record lookup and each issuer receipt reread returned a record, an absence
-    /// or bytes that do not decode (`StoreError::Codec`). A shard whose records do not decode stays unread and
-    /// clears [`Completeness::store`]. A census that does not decode, and every other store error, clears this
+    /// or bytes that do not decode (`StoreError::Codec`). A shard whose records do not decode, or whose active,
+    /// spare or later-generation replacement volume has no record, stays unread and clears
+    /// [`Completeness::store`]. A census that does not decode, and every other store error, clears this
     /// value too. `ZoneLoop::survey` ends its warm-up on the store source at the first call with this value set.
     /// The record reads of `ZoneLoop::count_unnamed` stay out of this value: the plan reads nothing that count
     /// produces, so a count read the store leaves unanswered clears [`Completeness::store`] alone.
@@ -404,6 +408,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         sources: &mut (impl ReportSource + InstanceSource + VolumeSource),
         now_us: u64,
     ) -> Observation {
+        let floor_us = self.bounds.config().tick_us.div_ceil(2);
+        let advanced = (self.counted_us)
+            .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
+        if advanced {
+            self.ticks = self.ticks.saturating_add(1);
+            self.counted_us = Some(now_us);
+        }
+        let tick = self.ticks;
         let directory = match self.admit(directory) {
             Ok(directory) => directory,
             Err(source) => {
@@ -412,15 +424,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     for entry in held.zone_hosts() {
                         self.reports.unanswered(entry.host, now_us);
                     }
-                    let cleared = self
-                        .instances
-                        .observe(held, Err(Unlisted), self.ticks, now_us);
+                    let cleared = self.instances.observe(held, Err(Unlisted), tick, now_us);
                     debug_assert!(cleared.is_err());
                 }
-                let cleared = self.volumes.observe(Err(Unlisted), self.ticks, now_us);
+                let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
                 for run in self.runs.values_mut() {
-                    *run = ViewRun::unjudged(run.tick);
+                    *run = ViewRun::unjudged(tick);
                 }
                 return Observation {
                     complete: Completeness::default(),
@@ -431,14 +441,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         self.survey.admit(&directory);
-        let floor_us = self.bounds.config().tick_us.div_ceil(2);
-        let advanced = (self.counted_us)
-            .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
-        if advanced {
-            self.ticks = self.ticks.saturating_add(1);
-            self.counted_us = Some(now_us);
-        }
-        let tick = self.ticks;
         let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
         let gapped = (self.observed_us)
             .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
@@ -488,7 +490,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let store = census.is_ok() && shards.iter().all(|shard| shard.records.is_ok());
         let answered = |shard: &ShardView| {
             let records = &shard.records;
-            matches!(records, Ok(_) | Err(Source::Store(StoreError::Codec(_))))
+            let answer =
+                |error: &StoreError| matches!(error, StoreError::Codec(_) | StoreError::Absent);
+            match records {
+                Ok(_) => true,
+                Err(Source::Store(error)) => answer(error),
+                Err(_) => false,
+            }
         };
         let answered = census.is_ok() && shards.iter().all(answered);
         let viewed =
@@ -682,8 +690,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ///
     /// [`Self::look_up`] runs only on a call where a read shard's active volume has an error run on the tick
     /// (`VolumeMemory::erring`), or a read shard holds a receipt of a later generation: the calls whose judgements
-    /// can reach a loss decision or a replacement step. A call that skips it gives every shard's run no credit for
-    /// its tick, so a run of complete views counts only calls whose count covered the unnamed volumes; such a call
+    /// can reach a loss decision or a replacement step. A call that skips it judges every shard incomplete, which
+    /// gives each shard's run no credit for its tick, so a run of complete views counts only calls whose count
+    /// covered the unnamed volumes; such a call
     /// that read every shard obtains the status's count from [`Self::count_unnamed`]. The plan reads nothing that
     /// count produces, so a count read the store leaves unanswered leaves the first return value `true` and the
     /// count `None`; `ZoneLoop::observe` clears [`Completeness::store`] for it and leaves
@@ -709,7 +718,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
         let (lookup, unnamed) = match needed {
             true => {
-                let lookup = self.look_up(read(), tick);
+                let listed: BTreeSet<Shard> = shards.iter().map(|shard| shard.shard).collect();
+                let lookup = self.look_up(read(), &listed, tick);
                 let unnamed = lookup.read.then_some(lookup.unnamed);
                 (lookup, unnamed)
             }
@@ -735,12 +745,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let run_length = loss_run(self.bounds.config().loss_ticks);
         for (records, judged) in read.iter_mut().zip(judged) {
             let record = &records.record;
-            let complete = judged.complete && viewed && !lookup.unknown(records);
+            let complete = judged.complete && viewed && needed && !lookup.unknown(records);
             let lost = judged.health == Some(Health::Lost);
             let prior = (self.runs.get(&record.shard).copied())
                 .or_else(|| repeat.then(|| ViewRun::unjudged(tick)));
-            let credited = complete && needed;
-            let run = ViewRun::next(prior, record.active, tick, credited, lost, run_length);
+            let run = ViewRun::next(prior, record.active, tick, complete, lost, run_length);
             runs.insert(record.shard, run);
             records.judgement = VolumeJudgement {
                 complete,
@@ -819,8 +828,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Issued`: its create may have made that volume before writing its record, so the volume's membership is
     /// unknown ([`Lookup::unknown`]) for every shard but the issuer of a later-generation receipt, until the receipt
     /// leaves `Issued`. The receipts are those of the call's read shards and, by one read each, those of the shards
-    /// in `issuers` outside the call's read set, delisted shards included. A delisted shard stays in `issuers` while
-    /// its receipt reads `Open` or `Issued`. A failed read clears `read` and leaves every shard's membership unknown.
+    /// in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
+    /// membership and costs no read here. A delisted shard stays in `issuers` while its receipt reads `Open` or
+    /// `Issued`. A failed read clears `read` and leaves every shard's membership unknown.
     /// A read the store answered with bytes that do not decode (`StoreError::Codec`) leaves every shard's membership
     /// unknown as well and keeps `read`: the store source of the tick is complete, so the loop's warm-up does not
     /// wait for a record that never decodes, and a receipt that does not decode keeps its shard in `issuers`. A
@@ -829,6 +839,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn look_up<'r>(
         &mut self,
         read: impl Iterator<Item = &'r ShardRecords> + Clone,
+        listed: &BTreeSet<Shard>,
         tick: u64,
     ) -> Lookup {
         let issuing = |records: &&ShardRecords| {
@@ -837,7 +848,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut issuers: BTreeSet<Shard> = (read.clone().filter(issuing))
             .map(|records| records.record.shard)
             .collect();
-        let seen: BTreeSet<Shard> = read.clone().map(|records| records.record.shard).collect();
         let (mut named, settled) = Lookup::named(read);
         let unnamed: Vec<VolumeId> = (self.volumes.unavailable(tick))
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
@@ -846,7 +856,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut orphans = 0u32;
         let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
         self.uncounted.retain(|volume| unavailable.contains(volume));
-        let unseen: Vec<Shard> = self.issuers.difference(&seen).copied().collect();
+        let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
         for shard in unseen {
             match present(self.reconciler.read::<Receipt>(Key::Replacement(shard))) {
                 Ok(Some(receipt)) if receipt.phase == Phase::Issued => {

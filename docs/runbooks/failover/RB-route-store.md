@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the store regressed, changed instance, or holds a record that does not decode, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -64,13 +64,18 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 `store-unread` reads only the count of shards with the blocker `StoreUnavailable`; neither the row nor the sealed
 status names the record or tells a decode failure from a failed read. `status.json` does: each such shard row
 reads `state` `Unobserved`, `source` `Store` and an `error` that names the store error, `Codec(...)` for bytes that
-do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record.
+do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record or for a
+shard whose active, spare or later-generation replacement volume has no record.
 
 - A shard whose own shard record, active or spare volume record, or replacement receipt does not decode stays
   unread (`Unobserved`, `StoreUnavailable`) while the rest of its zone is planned; while it stays unread, no lone
   volume loss in the zone is decided, and such a loss reads `LossUnconfirmed`. A looked-up volume record, or the
   reread receipt of a shard the directory omits, that does not decode leaves every shard read; that volume counts
   nothing beside a loss.
+- A shard whose active volume, spare or later-generation replacement volume has no record stays unread the same
+  way (`Unobserved`, `StoreUnavailable`, `Absent`): its shard record or receipt names a volume id whose
+  `volume#<volume id>` key the store holds nothing under. The absence counts as answered, so the warm-up hold
+  still ends beside it.
 - A census record that does not decode fails every shard of the zone: the zone's plan stops.
 - Warm-up: on this branch a shard's record, a lookup or a receipt that does not decode counts as answered, so the
   warm-up hold still ends; an unanswered read, a withdrawn client and a census that does not decode hold it

@@ -78,8 +78,9 @@ pub struct ZoneLoop<S, L> {
     /// The set tracks listed volumes whose last lookup returned a retired record. Each stays while the listing
     /// shows the volume as unavailable. Counting unnamed volumes skips record reads for volumes in `uncounted`.
     uncounted: std::collections::BTreeSet<crate::failover::records::VolumeId>,
-    /// `observe` increments `ticks` once `admit` returns the directory, when `counted_us` is `None` or at least
-    /// `tick_us.div_ceil(2)` microseconds before `now_us`, so two calls at one instant share a tick.
+    /// `observe` increments `ticks` on each call, before it admits the directory, when `counted_us` is `None` or at
+    /// least `tick_us.div_ceil(2)` microseconds before `now_us`, so two calls at one instant share a tick, a call
+    /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
     observed_us: Option<u64>,
