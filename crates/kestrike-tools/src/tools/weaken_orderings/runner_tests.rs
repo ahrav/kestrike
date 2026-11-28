@@ -77,7 +77,7 @@ fn standing<'l>(
     let Some(Value::String(package)) = object.get("package") else {
         panic!("the declaration names its package");
     };
-    let kernels = kernel_texts(&top.join(package.to_string())).expect("the kernels read");
+    let kernels = kernel_texts(&top.join(package.to_string()), &top).expect("the kernels read");
     change(&mut declared);
     let pins = [
         ("STABLE", "1.99.0"),
@@ -379,7 +379,12 @@ fn a_model_looked_up_before_the_plant_keeps_its_line_and_a_later_one_reads_the_p
     let launch = Launch::new(&interrupt);
     let unplanted = "mod m {\n    fn t() {\n        assert!(a(), \"held at the check\");\n    }\n    fn u() {\n        assert!(b(), \"held under the plant\");\n    }\n}\n";
     let mut runner = modeled(&scratch, &launch, unplanted);
-    assert!(runner.model(&Text::from("m::t")).is_some());
+    assert!(
+        runner
+            .model(&Text::from("m::t"))
+            .expect("the model stands in the copy")
+            .is_some()
+    );
     let planted = format!("// a planted line\n{unplanted}");
     std::fs::write(runner.copy.join(MODEL), &planted).expect("written");
     let line = |text: &str, held: &str| {
@@ -488,6 +493,188 @@ fn the_profile_is_pr_where_its_set_holds_each_fresh_case() {
     for (declared, fresh, wanted) in rows {
         assert_eq!(chosen(declared, fresh), wanted, "{declared}");
     }
+}
+
+/// The entries of the runner's evidence directory, by name.
+fn evidence_names(runner: &Runner<'_>) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&runner.evidence)
+        .expect("the evidence directory lists")
+        .map(|entry| {
+            entry
+                .expect("an entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The refusal of exit 2 that `halted` holds, its reason as text.
+fn refusal_of<T: std::fmt::Debug>(halted: Result<T, Halt>) -> String {
+    match halted {
+        Err(Halt::Stop { code: 2, reason }) => reason.to_string(),
+        other => panic!("a refusal of exit 2, not {other:?}"),
+    }
+}
+
+/// A GenMC case name that is no one plain file-name component is refused before the lane call and
+/// before a path is built from it: the call returns the refusal of exit 2 that names the case, makes no
+/// evidence directory and starts no lane. In the control a case of a plain name makes the call's
+/// evidence directory and starts the lane.
+#[test]
+fn a_genmc_case_name_of_another_shape_is_refused_before_any_path_or_lane() {
+    let scratch = Scratch::new("weaken-case-name");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = standing(&scratch, &launch, finished, |_| {});
+    DEADLINE.with(|held| held.set(None));
+    for name in [
+        "join/../../zq-outside",
+        "",
+        ".",
+        "..",
+        "/join-production",
+        "join-production/",
+        "-join",
+        "join\0production",
+        "Join",
+    ] {
+        let mut runs: Runs = BTreeMap::new();
+        let cases = [Text::from("join-production"), Text::from(name)];
+        let reason = refusal_of(runner.genmc(&cases, &Value::Null, None, &mut runs));
+        assert_eq!(
+            reason,
+            format!(
+                "a catalog entry names the case {}, and a case name is a lowercase ASCII letter \
+                 followed by lowercase ASCII letters, digits, _ or -",
+                Text::from(name).repr()
+            )
+        );
+        assert!(runs.is_empty(), "{name:?}");
+        assert_eq!(evidence_names(&runner), Vec::<String>::new(), "{name:?}");
+        assert_eq!(
+            DEADLINE.with(std::cell::Cell::get),
+            None,
+            "{name:?}: no lane"
+        );
+    }
+    let mut runs: Runs = BTreeMap::new();
+    runner
+        .genmc(
+            &[Text::from("join-production")],
+            &Value::Null,
+            None,
+            &mut runs,
+        )
+        .expect("the lane is judged");
+    assert_eq!(evidence_names(&runner), ["001-baseline-genmc"]);
+    assert!(
+        DEADLINE.with(std::cell::Cell::get).is_some(),
+        "the lane ran"
+    );
+}
+
+/// A loom test names its log, so a test whose log name holds a `/` or a NUL byte is refused before the
+/// test starts and before the log's path is built: the call returns the refusal of exit 2 that names the
+/// test, starts no test and leaves the evidence directory empty. In the control a test of a plain name
+/// runs once and leaves its log under the name the test gives.
+#[test]
+fn a_loom_test_whose_log_name_is_no_one_component_is_refused_before_its_run() {
+    let scratch = Scratch::new("weaken-loom-log");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = modeled(&scratch, &launch, WITH_LITERAL);
+    OUTPUT.with(|text| *text.borrow_mut() = passed("m::t"));
+    CODE.with(|held| held.set(Some(0)));
+    let before = CALLS.with(std::cell::Cell::get);
+    for test in ["m/../../../escaped::t", "/m::t", "m::t/", "m\0::t"] {
+        let mut runs: Runs = BTreeMap::new();
+        let reason = refusal_of(runner.loom(&Text::from(test), &Value::Null, None, &mut runs));
+        assert_eq!(
+            reason,
+            format!(
+                "the loom test {} names no log of its own: its name holds a / or a NUL byte",
+                Text::from(test).repr()
+            )
+        );
+        assert!(runs.is_empty(), "{test:?}");
+        assert_eq!(evidence_names(&runner), Vec::<String>::new(), "{test:?}");
+        assert_eq!(
+            CALLS.with(std::cell::Cell::get),
+            before,
+            "{test:?}: no test"
+        );
+    }
+    let mut runs: Runs = BTreeMap::new();
+    runner
+        .loom(&Text::from("m::t"), &Value::Null, None, &mut runs)
+        .expect("judged");
+    assert_eq!(evidence_names(&runner), ["001-baseline-loom-m.t.txt"]);
+    assert_eq!(CALLS.with(std::cell::Cell::get), before + 1);
+}
+
+/// A loom test's model source that a path attribute places outside the copy, or that is a link out of
+/// it, is refused with exit 2 before it is read: the file outside holds a message literal, which a read
+/// would give the lookup. In the control the same declaration names that text inside the copy, and the
+/// lookup gives it.
+#[test]
+fn a_model_source_outside_the_copy_is_refused_unread() {
+    let scratch = Scratch::new("weaken-model-outside");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = modeled(&scratch, &launch, "");
+    let source = runner.copy.join("crates/kestrike/src");
+    let outside = scratch.0.join("outside.rs");
+    std::fs::write(&outside, WITH_LITERAL).expect("written");
+    std::fs::write(source.join("inside.rs"), WITH_LITERAL).expect("written");
+    std::os::unix::fs::symlink(&outside, source.join("linked.rs")).expect("linked");
+    let absolute = outside.display().to_string();
+    let rows = [
+        (
+            format!("#[path = \"{absolute}\"]\nmod a;\n"),
+            "a::t",
+            format!(
+                "{MODEL}:1: the target {absolute} of the path attribute '{absolute}' is absolute"
+            ),
+        ),
+        (
+            "#[path = \"../../../../outside.rs\"]\nmod b;\n".to_owned(),
+            "b::t",
+            format!(
+                "{MODEL}:1: the target ../outside.rs of the path attribute \
+                 '../../../../outside.rs' holds a .. component"
+            ),
+        ),
+        (
+            "mod linked;\n".to_owned(),
+            "linked::t",
+            "crates/kestrike/src/linked.rs leaves the checkout through a link".to_owned(),
+        ),
+    ];
+    for (model, test, sentence) in rows {
+        std::fs::write(runner.copy.join(MODEL), model).expect("written");
+        assert_eq!(
+            refusal_of(runner.model(&Text::from(test))),
+            format!("a path outside the checkout: {sentence}"),
+            "{test}"
+        );
+        assert!(
+            runner.models.borrow().is_empty(),
+            "{test} is not remembered"
+        );
+    }
+    std::fs::write(runner.copy.join(MODEL), "mod inside;\n").expect("written");
+    assert_eq!(
+        runner
+            .model(&Text::from("inside::t"))
+            .expect("the model stands in the copy"),
+        Some((
+            "crates/kestrike/src/inside.rs".to_owned(),
+            WITH_LITERAL.to_owned()
+        ))
+    );
 }
 
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return

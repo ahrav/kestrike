@@ -1,0 +1,21 @@
+{
+  "kernel": "fn f() {\n    check!(a, c\"first\");\n    // c\"first\"\n    \f\n    check!(b, c\"second\");\r\n    check!(\n        // check!(\n        x,\n        c\"third\"\n    );\n    \u2028check!(d, c\"fourth\");\n    let m = c\"detached\";\n    check! (e, c\"spaced\");\n    // check!(g, c\"commented\");\n    check!(h, c\"twice\");\r    check!(i, c\"twice\");\n    check!(c\"leading\", j);\n    let s = \"check!(k, c\\\"quoted\\\")\";\n    check!(l, c\"trailing\",);\n    /* check!(m,\n    */ check!(n, c\"after a comment\");\n    xcheck!(o, c\"another macro\");\n    check!(p, bc\"another prefix\");\n}\n",
+  "lines": {
+    "first": 2,
+    "second": 5,
+    "third": 6,
+    "fourth": 11,
+    "spaced": 13,
+    "trailing": 18,
+    "after a comment": 20
+  },
+  "counts": {
+    "detached": 0,
+    "commented": 0,
+    "twice": 2,
+    "leading": 0,
+    "quoted": 0,
+    "another macro": 0,
+    "another prefix": 0
+  }
+}

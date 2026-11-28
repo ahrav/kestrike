@@ -5,6 +5,11 @@
 //! `run` acts with the authority of the user who starts it: it trusts the checkout it is started from and
 //! the work directory it is given, makes the copy and the evidence directories there with the mode a
 //! plain `mkdir` gets under the umask, and runs each test the catalog names on the copy.
+//!
+//! The content the checkout tracks is judged, and its author holds no authority of the run. `check` and
+//! `run` read no source through a tracked path or link that leaves the checkout, hold each GenMC case
+//! name and each loom test's log name to one file-name component before a path is built from it, and
+//! `run` holds its copy to the tree of the revision it reports.
 
 pub const NAME: &str = "weaken-orderings";
 

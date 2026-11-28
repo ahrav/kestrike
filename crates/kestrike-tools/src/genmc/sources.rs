@@ -5,7 +5,9 @@
 //! Offsets are byte offsets. [`read_text`] decodes a file as UTF-8 and reads `\r\n` and a lone `\r` as
 //! `\n`. [`walk`] lists every entry under a directory, hidden entries included, and enters each
 //! directory it meets that is no link. It passes over a directory it may not list.
-//! [`walk`] and [`package_sources`] trust the directory their caller names, with every link in it.
+//! [`walk`] trusts the directory its caller names, with every link in it. [`package_sources`] holds
+//! each file of the package to the checkout root: a file that leaves it through a link is refused
+//! before any file of the package is read.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -18,7 +20,7 @@ use regex::Regex;
 
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::ownership::{ignored, status};
-use crate::paths::resolve;
+use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
 use crate::rust_text::{Lexeme, lexemes};
 use crate::text::{newlines, strip_str};
@@ -237,17 +239,21 @@ pub fn no_nul(target: &str) -> io::Result<&str> {
 /// The files a case build compiles: the regular files under `package`, links to one included, with
 /// build state under a `target` component aside, in component order; then, each once and in component
 /// order, the resolved paths of the `#[path]` attributes [`INCLUDED`] reads in the package's `.rs` files
-/// that are none of those files.
+/// that are none of those files. Each file under `package` stands under the checkout `root`, as
+/// [`within`] decides it, and the walk refuses one that does not before it reads any file. An included
+/// path is resolved and listed, and is not read.
 ///
 /// # Errors
 ///
-/// `package_sources` returns an error of [`walk`] or [`is_file`], of reading a `.rs` file of the
-/// package ([`io::ErrorKind::InvalidData`] for one that is no UTF-8), and of [`resolve`], which refuses
-/// an included path whose lookup meets a link loop.
-pub fn package_sources(package: &Path) -> io::Result<Vec<PathBuf>> {
+/// `package_sources` returns an error of [`walk`] or [`is_file`], the error of
+/// [`Outside::into_error`] for a file of the package that leaves `root` through a link, named relative
+/// to `root`, an error of reading a `.rs` file of the package ([`io::ErrorKind::InvalidData`] for one
+/// that is no UTF-8), and of [`resolve`], which refuses an included path whose lookup meets a link loop.
+pub fn package_sources(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for path in walk(package)? {
         if is_file(&path)? && !under_target(&path, package) {
+            within(root, &path).map_err(Outside::into_error)?;
             files.push(path);
         }
     }

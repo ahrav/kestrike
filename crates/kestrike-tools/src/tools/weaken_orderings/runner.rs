@@ -1,5 +1,11 @@
 //! One `run`'s copy of the checkout, its pins and the runs of its tests: each loom test and each GenMC
 //! lane call once per plant, judged for each entry that names it.
+//!
+//! The copy is the tree of the revision the report names: once `git archive` has filled it, each entry
+//! of that commit's tree is compared with the copy by its blob id, and a copy that differs ends the run
+//! before any file of it is used. A GenMC case name and a loom test's log name are each one plain
+//! file-name component before a path is built from them or a lane starts; that holds the name alone, and
+//! the work directory they are joined to is the caller's.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,14 +26,16 @@ use crate::genmc::evidence::check_config;
 use crate::genmc::input::listed;
 use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
-use crate::genmc::{is_file, read_source};
+use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, GENMC, family_kernel, row_entries};
-use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::sources::{confined_text, diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
+use crate::paths::{Outside, single};
 use crate::process::{Interrupt, captured};
 use crate::python::{hexdigest, returncode, truthy};
+use crate::red_green::tree::{Malformed, named_entries, tree_difference};
 use crate::shell::join;
 use crate::text::{newlines, text};
 
@@ -133,13 +141,60 @@ fn waited(children: &mut [Child], interrupt: &Interrupt) -> Result<Vec<ExitStatu
     }
 }
 
+/// `same_tree` holds the copy at `copy` to the tree of the commit `revision` of the checkout `top`: it
+/// lists the tree with `git ls-tree -r -z --full-tree` under `GIT_NO_REPLACE_OBJECTS=1`, so the listing
+/// names the commit's own objects, and compares the copy with it as
+/// [`tree_difference`] does, each file's bytes and each link's text by blob id with no filter between.
+/// `git archive` applies the tree's `export-ignore` and `export-subst` attributes and Git's conversions,
+/// so a tracked attribute can leave a path out of the copy or change its bytes.
+///
+/// # Errors
+///
+/// A refusal of exit 2 that names the first path at which the copy differs; a recorded signal; a listing
+/// that cannot start, exits nonzero or holds a record of another form; or a file of the copy that cannot
+/// be read.
+fn same_tree(top: &Path, revision: &str, copy: &Path, interrupt: &Interrupt) -> Result<(), Halt> {
+    let mut listing = Command::new("git");
+    listing
+        .arg("-C")
+        .arg(top)
+        .args(["ls-tree", "-r", "-z", "--full-tree", revision])
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    with_defaults(&mut listing);
+    let listed = crate::process::capture(&mut listing, interrupt)??;
+    let code = returncode(listed.status);
+    if code != 0 {
+        return Err(status_failed("git ls-tree -r -z --full-tree", code));
+    }
+    let named = named_entries(&listed.stdout).map_err(|Malformed(record)| {
+        Halt::failed(format!(
+            "git ls-tree gave a record of another form: {}",
+            String::from_utf8_lossy(&record)
+        ))
+    })?;
+    match tree_difference(copy, &named).map_err(Halt::failed)? {
+        None => Ok(()),
+        Some(path) => Err(Halt::stop(
+            2,
+            text!(
+                "the copy is not the tree of ",
+                revision,
+                ": it differs at ",
+                path.repr()
+            ),
+        )),
+    }
+}
+
 impl<'l> Runner<'l> {
     /// `new` copies the checkout `top`'s `HEAD` into `work/copy`, with `git archive` piped into
-    /// `tar -x`, and reads the copy's workflow pins; `environ` is the run's environment.
+    /// `tar -x`, holds the copy to that commit's tree as [`same_tree`] compares them, and reads the
+    /// copy's workflow pins; `environ` is the run's environment.
     ///
     /// # Errors
     ///
-    /// A recorded signal, a Git or tar call that fails or exits nonzero, or a refusal of the pins.
+    /// A recorded signal, a Git or tar call that fails or exits nonzero, a refusal of exit 2 for a copy
+    /// that differs from the commit's tree, or a refusal of the pins.
     pub(super) fn new(
         top: &Path,
         work: &Path,
@@ -198,6 +253,7 @@ impl<'l> Runner<'l> {
         if let Some(&code) = codes.iter().find(|&&code| code != 0) {
             return Err(status_failed("git archive | tar -x", code));
         }
+        same_tree(top, &revision, &copy, interrupt)?;
         let pins = workflow_pins(&copy)?;
         Ok(Self {
             work: work.to_owned(),
@@ -226,15 +282,30 @@ impl<'l> Runner<'l> {
     }
 
     /// `model` is the repository path and the text of loom test `test`'s model source, as its first lookup
-    /// in this run found them, `None` where that lookup found none or `test` holds a lone surrogate.
-    pub(super) fn model(&self, test: &Text) -> Option<(String, String)> {
+    /// in this run found them, `None` where that lookup found none or `test` holds a lone surrogate. Each
+    /// module file is read where [`crate::paths::confined`] finds it under the copy.
+    ///
+    /// # Errors
+    ///
+    /// A refusal of exit 2 for a module file outside the copy, which is not read.
+    pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
-            return found.clone();
+            return Ok(found.clone());
         }
-        let read = |path: &str| self.read(path);
-        let found = test.to_str().and_then(|name| module_file(name, &read));
+        let source = |path: &str| self.read(path);
+        let read = |path: &str| confined_text(&self.copy, path, &source);
+        let found = match test.to_str() {
+            Some(name) => module_file(name, &read).map_err(|error| {
+                if Outside::of(&error).is_some() {
+                    Halt::stop(2, text!("a path outside the checkout: ", error.to_string()))
+                } else {
+                    Halt::failed(error)
+                }
+            })?,
+            None => None,
+        };
         self.models.borrow_mut().insert(test.clone(), found.clone());
-        found
+        Ok(found)
     }
 
     /// `remember_models` looks up the model source of each test of every loom entry of a `kill` or
@@ -244,7 +315,7 @@ impl<'l> Runner<'l> {
     /// # Errors
     ///
     /// The catalog cannot be read, or is no object whose `rows` is an array of objects with one
-    /// disposition each.
+    /// disposition each, or a lookup halts as [`Runner::model`] says.
     pub(super) fn remember_models(&self) -> Result<(), Halt> {
         let source = self.read(CATALOG).map_err(Halt::failed)?;
         let catalog = json::parse(&source).map_err(Halt::failed)?;
@@ -267,7 +338,7 @@ impl<'l> Runner<'l> {
                 if let Some(Value::Array(tests)) = entry.get("tests") {
                     for test in tests {
                         if let Value::String(test) = test {
-                            self.model(test);
+                            self.model(test)?;
                         }
                     }
                 }
@@ -285,11 +356,12 @@ impl<'l> Runner<'l> {
     }
 
     /// `prepare` reads the copy's GenMC declaration and kernel texts, once the check has accepted the
-    /// copy.
+    /// copy, and holds each case name the declaration reads to [`check_names`].
     ///
     /// # Errors
     ///
-    /// The declaration or a kernel file cannot be read.
+    /// The declaration or a kernel file cannot be read, or a refusal of exit 2 for a case name of
+    /// another shape.
     pub(super) fn prepare(&mut self) -> Result<(), Halt> {
         let source = self
             .read(GENMC)
@@ -297,7 +369,8 @@ impl<'l> Runner<'l> {
         let path = self.copy.join(GENMC);
         self.declared = json::parse(&source)
             .map_err(|error| Halt::failed(format!("{}: {error}", path.display())))?;
-        self.kernels = kernel_texts(&self.package()?)?;
+        check_names(&self.declared).map_err(|reason| Halt::stop(2, reason))?;
+        self.kernels = kernel_texts(&self.package()?, &self.copy)?;
         Ok(())
     }
 
@@ -481,11 +554,14 @@ impl Runner<'_> {
     /// test once per plant into `runs`: on the unweakened copy where `row` is `None`, else under the plant
     /// of the row it labels. A failure Python reads as false names no site. Otherwise the site is the one
     /// message literal of the test's model source, as [`Runner::model`] gives it, that holds a text
-    /// failure; a text with a lone surrogate is held by no literal.
+    /// failure; a text with a lone surrogate is held by no literal. The test's log is named after the
+    /// test, so a test whose log name is no one file-name component is refused before any path is built
+    /// from it.
     ///
     /// # Errors
     ///
-    /// The run of the test halts or its output cannot be read; after the run, a failure Python reads as
+    /// A refusal of exit 2 for a test whose log name holds a `/` or a NUL byte, before the test starts;
+    /// the run of the test halts or its output cannot be read; after the run, a failure Python reads as
     /// true that is no text, where the model source holds a message literal, fails; or the judgment fails.
     pub(super) fn loom(
         &mut self,
@@ -497,7 +573,18 @@ impl Runner<'_> {
         let key = ("loom", test.clone());
         if !runs.contains_key(&key) {
             let name = test.replace(&Text::from("::"), &Text::from("."));
-            let output = self.output(&label_of(row), &format!("loom-{name}.txt"));
+            let log = format!("loom-{name}.txt");
+            if !single(std::ffi::OsStr::new(&log)) {
+                return Err(Halt::stop(
+                    2,
+                    text!(
+                        "the loom test ",
+                        test.repr(),
+                        " names no log of its own: its name holds a / or a NUL byte"
+                    ),
+                ));
+            }
+            let output = self.output(&label_of(row), &log);
             let env = lane_env(&self.environ, &self.work, &self.pins);
             let stable = Text::from(format!("+{}", pin(&self.pins, "STABLE")).as_str());
             let words: Vec<Text> = [
@@ -552,7 +639,7 @@ impl Runner<'_> {
             );
         }
         let site = if truthy(failure) {
-            match self.model(test) {
+            match self.model(test)? {
                 None => None,
                 Some((path, text)) => site_of(&path, &text, failure)?,
             }
@@ -614,10 +701,15 @@ impl Runner<'_> {
     /// case once per plant into `runs`: the cases not yet run go to one lane call, with the profile
     /// [`profile`] chooses.
     ///
+    /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
+    /// starts and before any path is built from it: the lane names a directory of the kernel package and
+    /// its evidence files after each case.
+    ///
     /// # Errors
     ///
-    /// The profile's failure as [`profile`] gives it, before the lane call; the lane call halts, its
-    /// evidence directory cannot be made, an output cannot be read, or a judgment fails.
+    /// A refusal of exit 2 for a case name of another shape, before any directory is made; the profile's
+    /// failure as [`profile`] gives it, before the lane call; the lane call halts, its evidence directory
+    /// cannot be made, an output cannot be read, or a judgment fails.
     pub(super) fn genmc(
         &mut self,
         cases: &[Text],
@@ -625,6 +717,9 @@ impl Runner<'_> {
         row: Option<&Text>,
         runs: &mut Runs,
     ) -> Result<Vec<Value>, Halt> {
+        if let Some(case) = cases.iter().find(|case| !is_case_name(case)) {
+            return Err(Halt::stop(2, name_refusal("a catalog entry", case)));
+        }
         let mut fresh: Vec<&Text> = Vec::new();
         for case in cases {
             if !fresh.contains(&case) && !runs.contains_key(&("genmc", case.clone())) {

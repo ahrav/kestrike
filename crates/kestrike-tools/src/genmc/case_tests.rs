@@ -255,7 +255,8 @@ fn a_check_line_is_the_line_of_the_check_invocation_around_its_message() {
             (refusal.code(), refusal.reason()),
             (
                 Code::ToolFailure,
-                "the check 'no kernel check carries this' appears 0 times in src/join_kernel.rs"
+                "the check 'no kernel check carries this' is the message of 0 check! invocations in \
+                 src/join_kernel.rs"
             )
         ),
         other => panic!("a refusal, not {other:?}"),
@@ -344,7 +345,7 @@ fn a_message_outside_every_check_invocation_sits_in_none() {
     match check_line(&scratch.0, &file, &Value::String("lost".into())) {
         Err(Error::Refusal(refusal)) => assert_eq!(
             refusal.reason(),
-            "the message 'lost' sits in no check! invocation"
+            "the check 'lost' is the message of 0 check! invocations in src/k.rs"
         ),
         other => panic!("a refusal, not {other:?}"),
     }
@@ -366,9 +367,53 @@ fn a_graph_that_is_a_fifo_is_no_graph_and_is_read_without_waiting() {
     }
 }
 
-/// A scratch checkout whose kernel `src/k.rs` holds the lines `check_line` reads: a message in a
-/// comment beside its check, a form feed, a comment that opens a check inside an invocation and a
-/// literal outside every invocation.
+/// The recorded inputs of `check_line` that the Python judge's self-test reads too: a kernel text, the
+/// line of each message that one live `check!` invocation carries, and for each other message the count
+/// of live invocations that carry it. The text's lines end in a line feed or in a carriage return and a
+/// line feed, and it holds a lone carriage return, a form feed and U+2028, none of which ends a line.
+const CHECK_LINES: &str = include_str!("../../../../scripts/judge-genmc-fixtures/check-lines.json");
+
+/// A message with the line of its one live invocation, or else the count of those that carry it.
+type Recorded = (String, Result<usize, usize>);
+
+/// The kernel text of [`CHECK_LINES`] and, for each of its messages, the line or the count.
+fn check_lines() -> (String, Vec<Recorded>) {
+    let recorded = parse(CHECK_LINES).expect("the recorded inputs are JSON");
+    let member = |key: &str| match &recorded {
+        Value::Object(recorded) => recorded.get(key).expect("a member").clone(),
+        _ => panic!("the recorded inputs are an object"),
+    };
+    let numbers = |key: &str| match member(key) {
+        Value::Object(numbers) => numbers
+            .iter()
+            .map(|(message, number)| {
+                let number = match number {
+                    Value::Integer(number) => number.to_string().parse().expect("a small number"),
+                    _ => panic!("{message} holds a number"),
+                };
+                (message.to_string(), number)
+            })
+            .collect::<Vec<(String, usize)>>(),
+        _ => panic!("{key} is an object"),
+    };
+    let Value::String(kernel) = member("kernel") else {
+        panic!("the kernel is a text");
+    };
+    let mut rows: Vec<Recorded> = Vec::new();
+    rows.extend(
+        numbers("lines")
+            .into_iter()
+            .map(|(message, line)| (message, Ok(line))),
+    );
+    rows.extend(
+        numbers("counts")
+            .into_iter()
+            .map(|(message, count)| (message, Err(count))),
+    );
+    (kernel.to_string(), rows)
+}
+
+/// A scratch checkout whose kernel `src/k.rs` holds the kernel text of [`CHECK_LINES`].
 fn kernel_root() -> Scratch {
     let scratch = Scratch::new("check-line-rules");
     let package = scratch.0.join("verification/genmc/packages/kernels/src");
@@ -378,48 +423,128 @@ fn kernel_root() -> Scratch {
         r#"{"package": "verification/genmc/packages/kernels"}"#,
     )
     .expect("the declaration writes");
-    fs::write(
-        package.join("k.rs"),
-        "fn f() {\n    check!(a, c\"first\");\n    // c\"first\"\n    \x0c\n    check!(b, c\"second\");\n    \
-         check!(\n        // check!(\n        x,\n        c\"third\"\n    );\n    check!(d, c\"fourth\");\n    \
-         let m = c\"detached\";\n}\n",
-    )
-    .expect("the kernel writes");
+    fs::write(package.join("k.rs"), check_lines().0).expect("the kernel writes");
     scratch
 }
 
-/// `check_line` numbers lines as `str.splitlines` does, so the form feed above `second` counts as a
-/// line end, and it reads raw lines: a comment that repeats a message counts, a commented `check!(`
-/// is the nearest opener, and a literal below an unrelated check takes that check's line.
+/// `check_line` returns the line of the one live `check!` invocation that carries the message as its
+/// last argument, counted by line feeds alone: a comment that repeats a message, a commented `check!(`,
+/// a commented invocation and one spelled in a string literal carry nothing; a form feed, U+2028 and a
+/// lone carriage return above a check end no line; an invocation spelled `check! (` is its own; a
+/// message that is not the last argument, one outside every invocation, one of another macro and one
+/// carried twice are each refused with the count of invocations that carry it.
 #[test]
-fn a_check_line_reads_raw_lines_numbered_as_splitlines_numbers_them() {
+fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     let scratch = kernel_root();
     let line = |file: &str, message: Value| {
         let file = parse(&format!(r#"{{"file": "{file}"}}"#)).expect("JSON");
         check_line(&scratch.0, &file, &message)
     };
     let text = |message: &str| Value::String(message.into());
-    for (message, wanted) in [("second", 6), ("third", 8), ("detached", 12)] {
-        assert_eq!(
-            line("src/k.rs", text(message)).ok(),
-            Some(wanted),
-            "{message}"
-        );
+    let (_, rows) = check_lines();
+    assert_eq!(rows.len(), 14, "the recorded rows are read");
+    assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 7);
+    for (message, wanted) in rows {
+        let message = message.as_str();
+        match (line("src/k.rs", text(message)), wanted) {
+            (Ok(found), Ok(wanted)) => assert_eq!(found, wanted, "{message}"),
+            (Err(Error::Refusal(refusal)), Err(count)) => assert_eq!(
+                (refusal.code(), refusal.reason()),
+                (
+                    Code::ToolFailure,
+                    format!(
+                        "the check '{message}' is the message of {count} check! invocations in src/k.rs"
+                    )
+                    .as_str()
+                ),
+                "{message}"
+            ),
+            (found, wanted) => panic!("{message}: {wanted:?}, not {found:?}"),
+        }
     }
     for file in ["src/k.rs/", "src/k.rs/."] {
-        assert_eq!(line(file, text("second")).ok(), Some(6), "{file}");
+        assert_eq!(line(file, text("second")).ok(), Some(5), "{file}");
     }
     let surrogate = Value::String(Text::from_code_points([0xd800]).expect("a code point"));
     for (message, reason) in [
         (
-            text("first"),
-            "the check 'first' appears 2 times in src/k.rs",
+            surrogate,
+            "the check '\\ud800' is the message of 0 check! invocations in src/k.rs",
         ),
-        (surrogate, "the check '\\ud800' appears 0 times in src/k.rs"),
+        (
+            parse("7").expect("JSON"),
+            "the check 7 is the message of 0 check! invocations in src/k.rs",
+        ),
     ] {
         match line("src/k.rs", message) {
             Err(Error::Refusal(refusal)) => assert_eq!(refusal.reason(), reason),
             other => panic!("a refusal, not {other:?}"),
+        }
+    }
+}
+
+/// A declared kernel file that is absolute, holds a `..` component or is a link to a file outside the
+/// checkout is refused before it is read: the file outside holds bytes that are no UTF-8, which a read
+/// would report as a value error, and `check_line` returns the tool failure that names the path as the
+/// declaration wrote it. In each control the declaration names the same bytes inside the checkout, and
+/// the read reports them.
+#[test]
+fn a_declared_kernel_file_out_of_the_checkout_is_refused_unread() {
+    let scratch = Scratch::new("check-line-outside");
+    let root = scratch.0.join("top");
+    let package = root.join("verification/genmc/packages/kernels");
+    fs::create_dir_all(package.join("src")).expect("the package is made");
+    fs::write(
+        root.join("verification/genmc/expected.json"),
+        r#"{"package": "verification/genmc/packages/kernels"}"#,
+    )
+    .expect("the declaration writes");
+    let outside = scratch.0.join("outside.rs");
+    fs::write(&outside, b"\xff\n").expect("the file writes");
+    fs::write(package.join("src/in.rs"), b"\xff\n").expect("the file writes");
+    std::os::unix::fs::symlink(&outside, package.join("src/link.rs")).expect("the link is made");
+    std::os::unix::fs::symlink("in.rs", package.join("src/near.rs")).expect("the link is made");
+    let line = |file: &str| {
+        let mut declared = crate::json::Object::new();
+        declared.insert("file", Value::String(file.into()));
+        check_line(&root, &Value::Object(declared), &Value::String("m".into()))
+    };
+    let absolute = outside.display().to_string();
+    for (file, reason) in [
+        (absolute.as_str(), "is absolute"),
+        ("../../../../../outside.rs", "holds a .. component"),
+        ("src/../src/in.rs", "holds a .. component"),
+        ("src/link.rs", "leaves the checkout through a link"),
+    ] {
+        match line(file) {
+            Err(Error::Refusal(refusal)) => assert_eq!(
+                (refusal.code(), refusal.reason()),
+                (
+                    Code::ToolFailure,
+                    format!("the declared kernel file '{file}' {reason}").as_str()
+                )
+            ),
+            other => panic!("{file}: a refusal, not {other:?}"),
+        }
+    }
+    for file in ["src/in.rs", "src/near.rs"] {
+        assert!(matches!(line(file), Err(Error::Value(_))), "{file} is read");
+    }
+    for (package, reason) in [
+        ("../top/verification", "holds a .. component"),
+        ("/", "is absolute"),
+    ] {
+        fs::write(
+            root.join("verification/genmc/expected.json"),
+            format!(r#"{{"package": "{package}"}}"#),
+        )
+        .expect("the declaration writes");
+        match line("src/in.rs") {
+            Err(Error::Refusal(refusal)) => assert_eq!(
+                refusal.reason(),
+                format!("the declared package '{package}' {reason}")
+            ),
+            other => panic!("{package}: a refusal, not {other:?}"),
         }
     }
 }

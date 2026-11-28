@@ -27,17 +27,17 @@ use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
 use crate::text::text;
 
-/// The paths whose difference from `HEAD` refuses a run: the tools crate, the build's configuration,
-/// the launcher and the workflow whose `STABLE` pin it builds with, and the scripts the GenMC lane
-/// judges with.
-const JUDGING: [&str; 7] = [
+/// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
+/// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
+/// with. The launcher builds the tool from the working tree, so these are the files a report's revision
+/// must name. A lane the run starts runs in the copy, which holds the tree of `HEAD` whatever the
+/// working tree holds.
+const JUDGING: [&str; 5] = [
     "crates/kestrike-tools",
     "Cargo.toml",
     ".cargo/config.toml",
     "scripts/tool.sh",
     ".github/workflows/agent-checks.yml",
-    "scripts/judge-genmc.py",
-    "scripts/judge-rc11.py",
 ];
 
 fn texts(items: &[Text]) -> String {

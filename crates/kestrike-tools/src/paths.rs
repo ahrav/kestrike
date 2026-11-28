@@ -11,9 +11,13 @@
 //!
 //! `joined`, `parent`, `name` and `pure` read a path's text alone, as a pure POSIX path: a root of
 //! `//` stays, empty and `.` components drop, and `..` stays.
+//!
+//! [`confined`] and [`within`] answer whether a path names a file under a root. They read names and
+//! link targets and never open the file they are asked about.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -66,6 +70,133 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
 /// when a link that `lstat` reports cannot be read, and when links nest more than [`DEPTH`] deep.
 pub fn realpath(path: &Path) -> io::Result<PathBuf> {
     walked(path.as_os_str().as_bytes())
+}
+
+/// Why a path names no file under its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    /// The path is absolute.
+    Absolute,
+    /// The path holds a `..` component.
+    Parent,
+    /// The path, with each link followed, stands outside the root.
+    Link,
+}
+
+/// The refusal of a path that names no file under its root: what names the path, and the reason.
+#[derive(Debug)]
+pub struct Outside {
+    named: String,
+    leaves: Leaves,
+}
+
+impl Outside {
+    pub fn leaves(&self) -> Leaves {
+        self.leaves
+    }
+
+    /// The refusal with `named` in place of the path's own text, for a caller that names the place a
+    /// tracked file wrote the path.
+    #[must_use]
+    pub fn named(self, named: String) -> Self {
+        Self { named, ..self }
+    }
+
+    /// The refusal as an error of a read, of kind [`io::ErrorKind::InvalidInput`], which [`Outside::of`]
+    /// finds again.
+    pub fn into_error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, self)
+    }
+
+    /// The refusal `error` carries, when [`Outside::into_error`] made it.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
+}
+
+impl fmt::Display for Outside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.leaves {
+            Leaves::Absolute => "is absolute",
+            Leaves::Parent => "holds a .. component",
+            Leaves::Link => "leaves the checkout through a link",
+        };
+        write!(f, "{} {reason}", self.named)
+    }
+}
+
+impl std::error::Error for Outside {}
+
+/// Refuses a `path` that is absolute or holds a `..` component, by its text alone.
+///
+/// # Errors
+///
+/// The refusal names `path` as [`Path::display`] writes it.
+pub fn plain(path: &Path) -> Result<(), Outside> {
+    let raw = path.as_os_str().as_bytes();
+    let leaves = if raw.starts_with(b"/") {
+        Leaves::Absolute
+    } else if raw.split(|&byte| byte == b'/').any(|name| name == b"..") {
+        Leaves::Parent
+    } else {
+        return Ok(());
+    };
+    Err(Outside {
+        named: path.display().to_string(),
+        leaves,
+    })
+}
+
+/// Refuses a `path` that, with each link followed as [`resolve`] follows it, stands outside `root`, a
+/// checkout's top level, resolved the same way. A path whose components are missing resolves by its text, and a path
+/// [`resolve`] refuses, whose lookup meets a link loop or links nested past [`DEPTH`], passes: no read
+/// by that name succeeds.
+///
+/// A pass says that the file the path names stood under `root` by the names and link targets read
+/// during the call. It does not hold a later read to that file: a writer with the caller's authority
+/// that replaces a component afterwards is outside what the call decides. A link whose target passes
+/// through a directory outside `root` and ends under it passes, since the file it names stands under
+/// `root`.
+///
+/// # Errors
+///
+/// The refusal names `path` as [`Path::display`] writes it, relative to `root` where `root` leads it.
+pub fn within(root: &Path, path: &Path) -> Result<(), Outside> {
+    match (resolve(root), resolve(path)) {
+        (Ok(resolved_root), Ok(resolved)) if !resolved.starts_with(&resolved_root) => {
+            Err(Outside {
+                named: path
+                    .strip_prefix(root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string(),
+                leaves: Leaves::Link,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether `name` is one plain file-name component: it is not empty, `.` or `..` and holds neither a
+/// `/` nor a NUL byte. A path built by joining it to a directory names an entry of that directory; the
+/// directory is the caller's to vouch for.
+pub fn single(name: &OsStr) -> bool {
+    let raw = name.as_bytes();
+    !raw.is_empty() && raw != b"." && raw != b".." && !raw.contains(&b'/') && !raw.contains(&0)
+}
+
+/// `root` joined with `path` where `path` names a file under `root`: it is relative, holds no `..`
+/// component and, with each link followed, stands under `root`, as [`plain`] and [`within`] decide.
+/// The call reads names and link targets alone, so a file it refuses is neither opened nor read.
+///
+/// # Errors
+///
+/// The refusal of [`plain`] or [`within`], which names `path`.
+pub fn confined(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
+    plain(path)?;
+    let joined = root.join(path);
+    within(root, &joined)?;
+    Ok(joined)
 }
 
 fn walked(path: &[u8]) -> io::Result<PathBuf> {

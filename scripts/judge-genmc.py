@@ -279,16 +279,67 @@ def check_config(evidence):
         raise Refusal(TOOL_FAILURE, f"the cargo configuration sets {', '.join(entries)}")
 
 
+CHECK = re.compile(r"\bcheck\s*!\s*$")
+LAST_ARGUMENT = re.compile(r"\s*,?\s*\)")
+WINDOW = 40
+
+
+def blanked(text):
+    """`text` with every character of each comment, string literal and char literal but a newline as a space, so
+    offsets and lines stay and a bracket or a word inside one matches nothing. A literal's `b` or `c` prefix stays."""
+    pieces, index = [], 0
+    for _, start, end in rc11.rust_lexemes(text):
+        pieces += [text[index:start], re.sub(r"[^\n]", " ", text[start:end])]
+        index = end
+    return "".join([*pieces, text[index:]])
+
+
+def opener(scanned, offset):
+    """The offset of the innermost bracket open at `offset`, or -1."""
+    depth = 0
+    for index in range(offset - 1, -1, -1):
+        char = scanned[index]
+        if char in ")]}":
+            depth += 1
+        elif char in "([{":
+            if not depth:
+                return index
+            depth -= 1
+    return -1
+
+
+def check_sites(text):
+    """(content, line) of each `c"..."` literal of `text` that is the last argument of a `check!` call outside
+    comments and literals, its message: the `c` stands right before the quote with no word character before it, the
+    literal's innermost open bracket follows `check!` within `WINDOW` code points, and only white space and one comma
+    stand between the literal and the call's `)`. The line is that of the macro's name, counted by the line feeds
+    before it, where a failed check reports its location."""
+    scanned = blanked(text)
+    found = []
+    for kind, start, end in rc11.rust_lexemes(text):
+        if kind != "string" or text[start] != '"' or not start or text[start - 1] != "c":
+            continue
+        if start > 1 and (text[start - 2].isalnum() or text[start - 2] == "_"):
+            continue
+        index = opener(scanned, start)
+        if index < 0:
+            continue
+        window = max(0, index - WINDOW)
+        named = CHECK.search(scanned[window:index])
+        if named and LAST_ARGUMENT.match(scanned, end):
+            found.append((text[start + 1:end - 1], text.count("\n", 0, window + named.start()) + 1))
+    return found
+
+
 def check_line(declared, message):
-    """Return the line of the `check!` invocation that carries `message`, where its error is reported."""
-    source = (ROOT / read_json(EXPECTED)["package"] / declared["file"]).read_text(encoding="utf-8").splitlines()
-    lines = [number for number, text in enumerate(source, 1) if f'c"{message}"' in text]
+    """Return the line of the one `check!` invocation that carries `message` as its last argument, where its error
+    is reported: the invocations are those outside comments and literals, and the line is counted by the line feeds
+    before the macro's name, in the file's text as its bytes decode."""
+    path = ROOT / read_json(EXPECTED)["package"] / declared["file"]
+    lines = [line for content, line in check_sites(path.read_bytes().decode("utf-8")) if content == f"{message}"]
     if len(lines) != 1:
-        raise Refusal(TOOL_FAILURE, f"the check {message!r} appears {len(lines)} times in {declared['file']}")
-    starts = [number for number in range(lines[0], 0, -1) if "check!(" in source[number - 1]]
-    if not starts:
-        raise Refusal(TOOL_FAILURE, f"the message {message!r} sits in no check! invocation")
-    return starts[0]
+        raise Refusal(TOOL_FAILURE, f"the check {message!r} is the message of {len(lines)} check! invocations in {declared['file']}")
+    return lines[0]
 
 
 def check_graph(name, text, graph, event, where):

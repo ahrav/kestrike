@@ -38,6 +38,14 @@
 //! package that cannot be walked or resolved, give exit 2 and a report of one member, `error`. An
 //! unreadable listed file or model source is a refusal.
 //!
+//! Exit 2 and `error` also end a check that meets a path outside the checkout, before the file is read:
+//! a declared kernel package that is absolute, holds a `..` component or leaves the checkout through a
+//! link; a file of that package, a crate source or a module file that leaves it through a link; and a
+//! `#[path]` attribute on a loom test's module path whose target is absolute or leaves the checkout.
+//! They end one whose GenMC declaration names a case, under `cases` or in a profile, that
+//! [`genmc::is_case_name`] does not admit. The catalog, the declarations and the listed files are read as
+//! the caller's reader reads them.
+//!
 //! The word class at the edges of `include`, `mod`, `fn` and `impl` uses the `regex` crate's Unicode
 //! tables, which can assign letters and numbers that the Python interpreter's Unicode tables leave
 //! unassigned.
@@ -45,6 +53,7 @@
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -52,12 +61,13 @@ use regex::Regex;
 
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, c_literals, diagnostics, include_defects,
-    mod_keywords, module_source, path_attributes, references, scope_files, stem,
+    INCLUDE, PackageWalk, Reader, References, c_literals, confined_text, diagnostics,
+    include_defects, mod_keywords, module_source, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
 use crate::genmc::{self, normalized};
 use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
+use crate::paths::Outside;
 use crate::production_text::closing;
 use crate::python::{repr, str_of};
 use crate::text::{text, words};
@@ -102,19 +112,29 @@ fn steps(strength: Strength, op: Op) -> &'static [&'static str] {
     }
 }
 
+/// The refusals of a check in the order refused, and the first path a row's checks met outside the
+/// checkout, which ends the check with exit 2 in place of its report.
 #[derive(Default)]
-struct Refusals(Vec<Value>);
+struct Refusals {
+    listed: Vec<Value>,
+    outside: Option<String>,
+}
 
 impl Refusals {
     fn refuse(&mut self, name: &'static str, message: Text) {
         let mut entry = Object::new();
         entry.insert("refusal", Value::String(Text::from(name)));
         entry.insert("message", Value::String(message));
-        self.0.push(Value::Object(entry));
+        self.listed.push(Value::Object(entry));
+    }
+
+    /// Keeps the sentence of `error`, a read refused as outside the checkout, unless one is kept.
+    fn leave(&mut self, error: &io::Error) {
+        self.outside.get_or_insert_with(|| error.to_string());
     }
 
     fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.listed.is_empty()
     }
 }
 
@@ -611,7 +631,12 @@ fn check_failure(
     let mut sources: Vec<String> = Vec::new();
     for test in tests {
         let source = if lane == "loom" {
-            lookup_name(test).and_then(|test| module_source(&test, read))
+            lookup_name(test).and_then(|test| {
+                module_source(&test, read).unwrap_or_else(|error| {
+                    refusals.leave(&error);
+                    None
+                })
+            })
         } else {
             family_kernel(test, references.kernels()).map(|(_, text)| text.to_owned())
         };
@@ -966,6 +991,13 @@ fn lookup_name(test: &Text) -> Option<String> {
     modules.to_str().map(|modules| format!("{modules}::"))
 }
 
+/// What leads the `error` of a catalog or a declaration that cannot be read or is misshapen.
+const UNREADABLE: &str = "unreadable catalog or declaration: ";
+/// What leads the `error` of a kernel package that cannot be walked or resolved.
+const UNREADABLE_PACKAGE: &str = "unreadable kernel package: ";
+/// What leads the `error` of a path that names no file under the checkout.
+const OUTSIDE: &str = "a path outside the checkout: ";
+
 fn failed(prefix: &str, reason: &str) -> (Value, u8) {
     let mut report = Object::new();
     report.insert("error", Value::String(text!(prefix, reason)));
@@ -983,8 +1015,10 @@ struct Inputs {
     package: Option<PathBuf>,
 }
 
-/// The inputs `read` gives, or the reason one cannot be read or has another shape.
-fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, String> {
+/// The inputs `read` gives, or what leads the report's `error` and the reason: one cannot be read or has
+/// another shape, or the declared kernel package or a source of it stands outside `root`.
+fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String)> {
+    let unreadable = |reason: String| (UNREADABLE, reason);
     let load = |path: &str| {
         let source = read(path).map_err(|error| format!("{path}: {error}"))?;
         parse_unique(&source).map_err(|error| match error {
@@ -994,19 +1028,22 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, String> {
             UniqueError::Syntax(error) => format!("{path}: {error}"),
         })
     };
-    let catalog = load(CATALOG)?;
-    let declared = load(GENMC)?;
-    let litmus = load(RC11)?;
-    let records = load(OBLIGATIONS)?;
+    let catalog = load(CATALOG).map_err(unreadable)?;
+    let declared = load(GENMC).map_err(unreadable)?;
+    let litmus = load(RC11).map_err(unreadable)?;
+    let records = load(OBLIGATIONS).map_err(unreadable)?;
     let Value::Object(catalog) = catalog else {
-        return Err("the catalog is no object".to_owned());
+        return Err(unreadable("the catalog is no object".to_owned()));
     };
     let member = |key: &str| {
         catalog
             .get(key)
             .ok_or_else(|| format!("the catalog has no member {key}"))
     };
-    let (files, rows) = (member("files")?, member("rows")?);
+    let (files, rows) = (
+        member("files").map_err(unreadable)?,
+        member("rows").map_err(unreadable)?,
+    );
     let files = match files {
         Value::Array(items) => items
             .iter()
@@ -1019,10 +1056,18 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, String> {
     }
     .filter(|files| files.iter().collect::<BTreeSet<_>>().len() == files.len());
     let (Some(files), Value::Array(rows)) = (files, rows) else {
-        return Err("files is no list of distinct paths, or rows is no list".to_owned());
+        return Err(unreadable(
+            "files is no list of distinct paths, or rows is no list".to_owned(),
+        ));
     };
-    let references =
-        references(&declared, &litmus, &records, root).map_err(|error| error.to_string())?;
+    let references = references(&declared, &litmus, &records, root).map_err(|error| {
+        let prefix = if error.is_outside() {
+            OUTSIDE
+        } else {
+            UNREADABLE
+        };
+        (prefix, error.to_string())
+    })?;
     let package = match declared {
         Value::Object(declared) => match declared.get("package") {
             Some(Value::String(package)) => package.to_os(),
@@ -1046,7 +1091,9 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, String> {
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
 /// The check acts with the authority of its caller and trusts the directories it is given; it reads
-/// each input whole.
+/// each input whole. A crate source, a module file and a file of the kernel package are read where
+/// [`crate::paths::confined`] finds them under `root`: the first one outside it ends the check with exit
+/// 2, unread.
 pub fn check(
     read: Reader<'_>,
     root: &Path,
@@ -1061,11 +1108,13 @@ pub fn check(
         package,
     } = match inputs(read, root) {
         Ok(inputs) => inputs,
-        Err(reason) => return failed("unreadable catalog or declaration: ", &reason),
+        Err((prefix, reason)) => return failed(prefix, &reason),
     };
+    let source = |path: &str| confined_text(root, path, read);
+    let read: Reader<'_> = &source;
     let mut refusals = Refusals::default();
     let scope = match package {
-        None => scope_files(root, root, read, tree, &|_: &Path| Ok(Vec::new())),
+        None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
         Some(package) => include_defects(&package, references.kernels()).and_then(|defects| {
             for defect in defects {
                 refusals.refuse(defect.name(), Text::from(defect.message()));
@@ -1075,7 +1124,10 @@ pub fn check(
     };
     let scope = match scope {
         Ok(scope) => scope,
-        Err(error) => return failed("unreadable kernel package: ", &error.to_string()),
+        Err(error) if Outside::of(&error).is_some() => {
+            return failed(OUTSIDE, &error.to_string());
+        }
+        Err(error) => return failed(UNREADABLE_PACKAGE, &error.to_string()),
     };
     for refusal in scope.refusals() {
         refusals.refuse(refusal.name(), Text::from(refusal.message()));
@@ -1217,6 +1269,9 @@ pub fn check(
         }
     }
 
+    if let Some(reason) = &refusals.outside {
+        return failed(OUTSIDE, reason);
+    }
     let unrun: BTreeSet<Text> = dispositions
         .iter()
         .filter(|(_, disposition)| matches!(disposition, Value::String(kind) if *kind == "unrun"))
@@ -1228,7 +1283,7 @@ pub fn check(
     let credited = refusals.is_empty() && unrun.is_empty();
     let code = u8::from(!refusals.is_empty());
     let mut report = Object::new();
-    report.insert("refusals", Value::Array(refusals.0));
+    report.insert("refusals", Value::Array(refusals.listed));
     report.insert("rows", Value::Object(dispositions));
     report.insert(
         "unrun",

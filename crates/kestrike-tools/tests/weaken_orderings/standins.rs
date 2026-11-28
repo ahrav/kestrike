@@ -6,7 +6,8 @@
 //! while the scoped files hold the digest that the run's first call wrote to `STUB_PLAN.seen`, the
 //! `planted` mode once they differ. `cargo` appends each call's arguments, directory and shaping
 //! environment as a JSON line to `STUB_PLAN.env` and each test it runs to `STUB_PLAN.log`; the lane
-//! appends each call to `STUB_PLAN.lane`. A stand-in that panics writes its role, its arguments and the
+//! appends each call to `STUB_PLAN.lane` and, as the lane script does for each case, removes and makes
+//! the directory `run-<case>` beside the kernel package, by the path the case's name gives. A stand-in that panics writes its role, its arguments and the
 //! panic to `STUB_PLAN.failed`, which fails the case.
 
 use std::collections::BTreeMap;
@@ -518,7 +519,7 @@ pub fn violation_of(copy: &Path, case: &str, failure: &str) -> String {
     let declared = declared(copy);
     let package = PathBuf::from(text_of(member(&declared, "package")));
     let kernels: BTreeMap<String, String> =
-        kernel_texts(&copy.join(&package)).expect("kernels read");
+        kernel_texts(&copy.join(&package), copy).expect("kernels read");
     let (file, _) = family_kernel(&Text::from(case), &kernels).expect("the case has a kernel");
     let mut kernel = Object::new();
     kernel.insert("file", Value::String(Text::from(file)));
@@ -584,10 +585,29 @@ fn lane(args: &[String], plan: &Path) -> i32 {
         Value::Array(options) => options.iter().map(text_of).collect(),
         _ => panic!("the options are a list"),
     };
+    let base = plan
+        .parent()
+        .expect("the plan stands in the fixture's base");
     for case in cases {
-        if case.contains('/') {
-            continue;
+        let parent = package.parent().expect("the package has a parent");
+        let run = copy.join(parent).join(format!("run-{case}"));
+        let mut named = PathBuf::new();
+        for part in run.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    named.pop();
+                }
+                part => named.push(part),
+            }
         }
+        assert!(
+            named.starts_with(base),
+            "the run directory {} stands under the fixture",
+            named.display()
+        );
+        let _ = fs::remove_dir_all(&run);
+        fs::create_dir_all(&run).expect("the case's run directory is made");
+        write(&named.join("Cargo.toml"), "[package]\n");
         let mode = plan_mode(plan, case, phase).unwrap_or_else(|| "positive".to_owned());
         if mode == "abort" {
             write(
@@ -596,11 +616,7 @@ fn lane(args: &[String], plan: &Path) -> i32 {
             );
             return 1;
         }
-        let parent = package.parent().expect("the package has a parent");
-        let manifest = copy
-            .join(parent)
-            .join(format!("run-{case}"))
-            .join("Cargo.toml");
+        let manifest = run.join("Cargo.toml");
         let graph = evidence.join(format!("genmc-{case}.dot"));
         let mut argv = vec![GENMC_BINARY.to_owned()];
         argv.extend(options.iter().cloned());

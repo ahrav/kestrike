@@ -9,11 +9,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::refusal::{
-    Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_json,
-    read_strict, replaced, single, string, strings, tool_failure,
+    Code, Error, Refusal, lines, listed, lookup, member, open_file, openable, read_error,
+    read_json, replaced, single, string, strings, tool_failure,
 };
 use crate::classes::{SPACE, compiled};
 use crate::json::{Integer, Text, Value};
+use crate::orderings::sources::check_sites;
+use crate::paths::{confined, plain};
 use crate::python::{decimal, equal, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
@@ -67,52 +69,56 @@ fn tuple(items: &[&str]) -> String {
     format!("({})", items.join(", "))
 }
 
-/// The line of the `check!` invocation that carries `message` in the kernel file `declared` names. The
-/// package is read from the declaration file under `root`. Lines are numbered as `str.splitlines`
-/// splits them, and the message is found as the text `c"<message>"` anywhere on a line, a comment
-/// included; the invocation is the nearest line at or above it that holds `check!(`.
+/// The line of the one `check!` invocation that carries `message` as its last argument in the kernel
+/// file `declared` names, counted by the line feeds before the macro's name. The package is read from
+/// the declaration file under `root`. The invocations are those outside comments and literals, as
+/// [`check_sites`] finds them, in the file's text as its bytes decode, with no line end rewritten.
+///
+/// The kernel file stands under `root`: a declared package or kernel file that is absolute or holds a
+/// `..` component, and a kernel file that leaves `root` through a link, is refused before the file is
+/// read, as [`plain`] and [`confined`] decide it.
 ///
 /// # Errors
 ///
-/// `check_line` returns a tool failure when the message stands on other than one line or no line at or
-/// above it holds `check!(`, [`Error::Value`] for a kernel path that holds a NUL byte or bytes that are
-/// no UTF-8, and [`Error::Os`] for a failed read.
+/// `check_line` returns a tool failure when other than one such invocation carries the message and when
+/// the declared path names no file under `root`, [`Error::Value`] for a kernel path that holds a NUL
+/// byte or bytes that are no UTF-8, and [`Error::Os`] for a failed read.
 pub fn check_line(root: &Path, declared: &Value, message: &Value) -> Result<usize, Error> {
     let expected = read_json(&root.join(EXPECTED))?;
     let package = string(member(&expected, "package")?, "the declared package")?;
     let file = member(declared, "file")?;
-    let path: PathBuf = root
-        .join(package)
-        .join(string(file, "the declared kernel file")?)
-        .components()
+    let named = string(file, "the declared kernel file")?;
+    let relative: PathBuf = Path::new(package).join(named).components().collect();
+    openable(&relative)?;
+    plain(Path::new(package)).map_err(|outside| {
+        let named = format!("the declared package {}", Text::from(package).repr());
+        tool_failure(outside.named(named).to_string())
+    })?;
+    let path = plain(Path::new(named))
+        .and_then(|()| confined(root, &relative))
+        .map_err(|outside| {
+            tool_failure(
+                outside
+                    .named(format!("the declared kernel file {}", repr(file)))
+                    .to_string(),
+            )
+        })?;
+    let source = std::fs::read_to_string(&path).map_err(read_error)?;
+    let wanted = str_of(message);
+    let lines: Vec<usize> = check_sites(&source)
+        .into_iter()
+        .filter(|(content, _)| wanted.to_str() == Some(content.as_str()))
+        .map(|(_, line)| line)
         .collect();
-    let source = lines(&read_strict(openable(&path)?)?);
-    let needle = str_of(message)
-        .to_str()
-        .map(|message| format!("c\"{message}\""));
-    let lines: Vec<usize> = source
-        .iter()
-        .enumerate()
-        .filter(|(_, text)| needle.as_ref().is_some_and(|needle| text.contains(needle)))
-        .map(|(index, _)| index + 1)
-        .collect();
-    if lines.len() != 1 {
-        return Err(tool_failure(format!(
-            "the check {} appears {} times in {}",
-            crate::python::repr(message),
+    match lines.as_slice() {
+        [line] => Ok(*line),
+        _ => Err(tool_failure(format!(
+            "the check {} is the message of {} check! invocations in {}",
+            repr(message),
             lines.len(),
             str_of(file)
-        )));
+        ))),
     }
-    (1..=lines[0])
-        .rev()
-        .find(|&number| source[number - 1].contains("check!("))
-        .ok_or_else(|| {
-            tool_failure(format!(
-                "the message {} sits in no check! invocation",
-                crate::python::repr(message)
-            ))
-        })
 }
 
 fn events(pattern: &Regex, text: &str, skipped: [&str; 2]) -> BTreeSet<(String, String)> {

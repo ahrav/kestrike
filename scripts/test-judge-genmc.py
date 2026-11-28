@@ -1110,6 +1110,45 @@ PROVISION_STUBS = {
 }
 
 
+class CheckLine(unittest.TestCase):
+    """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-line-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.recorded = json.loads((ROOT / "scripts/judge-genmc-fixtures/check-lines.json").read_text())
+        package = self.root / "package"
+        (package / "src").mkdir(parents=True)
+        (package / "src/k.rs").write_bytes(self.recorded["kernel"].encode())
+        (self.root / "expected.json").write_text(json.dumps({"package": "package"}))
+
+    def line(self, message, file="src/k.rs"):
+        with unittest.mock.patch.object(JUDGE, "ROOT", self.root), \
+                unittest.mock.patch.object(JUDGE, "EXPECTED", self.root / "expected.json"):
+            return JUDGE.check_line({"file": file}, message)
+
+    def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
+        self.assertEqual((len(self.recorded["lines"]), len(self.recorded["counts"])), (7, 7))
+        for message, line in self.recorded["lines"].items():
+            with self.subTest(message=message):
+                self.assertEqual(self.line(message), line)
+        for message, count in [*self.recorded["counts"].items(), ("\ud800", 0), (7, 0)]:
+            with self.subTest(message=message):
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(message)
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE, f"the check {message!r} is the message of {count} check! invocations in src/k.rs"),
+                )
+
+    def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):
+        for name, declared in EXPECTED["cases"].items():
+            for index, message in enumerate(declared.get("checks", [])):
+                with self.subTest(case=name, message=message):
+                    self.assertEqual(JUDGE.check_line(declared, message), falsifier_line(name, index))
+
+
 class ProvisionRecipe(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-provision-")

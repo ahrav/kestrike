@@ -200,8 +200,18 @@ each row's disposition (null for a row with none or more than one), the
 unrun rows, the site count, the excluded files and `credited`, true
 exactly when `check` refuses nothing and no row is unrun. Exit 0 is a
 catalog without refusals, unrun rows included; 1 is a refusal; 2 is a
-catalog, declaration or package that cannot be read,
-reported as `{"error": ...}` on standard output. A usage error exits 2
+catalog, declaration or package that cannot be read, a path that leaves
+the checkout or a GenMC case name of another shape than a case name has,
+reported as `{"error": ...}` on standard output. A path leaves the
+checkout, and its file is not read, where the declared kernel package is
+absolute, holds a `..` component or is a link out of the checkout; where a
+file of that package, a source under `crates/kestrike/src` or a module
+file is a link to a file outside the checkout; and where a `#[path]`
+attribute on a loom test's module path names a target that is absolute or
+climbs out of the checkout. A case name, under the declaration's `cases`
+or in one of its profiles, is a lowercase ASCII letter followed by
+lowercase ASCII letters, digits, `_` or `-`: the lane names a directory
+and files after it. A usage error exits 2
 with the tool's usage text on standard error and no report, and `--help`
 prints this text and exits 0.
 
@@ -245,15 +255,21 @@ a `DIR` inside the checkout, a `DIR` that cannot be listed (a regular file
 among them), is not empty or cannot hold the copy, and a checkout where
 `git status` names a path under `crates/kestrike-tools`, changed or
 untracked and not ignored, or a change of the root `Cargo.toml`,
-`.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`
-(whose `STABLE` pin the launcher builds the tool with),
-`scripts/judge-genmc.py` or `scripts/judge-rc11.py`, which the lane judges
-with, so the report's revision names the code that judged it: the launcher
-builds the tool from the working tree on each call. The check does not hold
+`.cargo/config.toml`, `scripts/tool.sh` or
+`.github/workflows/agent-checks.yml` (whose `STABLE` pin the launcher
+builds the tool with), so the report's revision names the code that judged
+it: the launcher builds the tool, which holds the run's judgments, from the
+working tree on each call, and a lane the run starts runs in the copy. The
+check does not hold
 the ignored `Cargo.lock`, which fixes the dependency versions, or a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
-since uncommitted changes stay out of the copy, and refuses a copy whose
+since uncommitted changes stay out of the copy, and refuses a copy that
+is not that revision's tree: it compares each entry of the tree with the
+copy, a file's bytes and a link's text by blob id, and names the first
+path that differs, as a path does that an `export-ignore` attribute left
+out or whose bytes an `export-subst` or an end-of-line attribute changed.
+It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
 matched quotes. It refuses a planted file whose bytes a text restore cannot
@@ -265,9 +281,12 @@ loom test is selected, or a read that fails, quoting Cargo's last lines.
 When a GenMC case is selected it refuses a copy whose declaration the
 copy's GenMC judge refuses on the unweakened sources:
 `check_transcription`, a binding whose kernel or production operation
-drifted, or `check_correspondence`, a case that disagrees with the litmus
-tests it names. A plant then differs from the judged sources in its one
-site.
+drifted or a declared file that is absolute, holds a `..` component or is
+a link out of the copy, or `check_correspondence`, a case that disagrees
+with the litmus tests it names. A plant then differs from the judged
+sources in its one site. It refuses, before a path is built from the name
+or a lane starts, a GenMC case whose name is no case name, and a loom test
+whose name holds a `/` or a NUL byte, since each names files under `DIR`.
 A run with a loom test refuses a copy that resolves a loom version other
 than the `LOOM` pin or whose resolution fails. It writes its copy, build
 outputs, evidence, `progress.json` and `report.json` under `DIR`; the
@@ -334,8 +353,10 @@ pass, which outlasts the lane's own 30-second grace.
   `judge_case`. `survived`: `judge_case` accepts the case's positive
   declaration. `killed`: it accepts that declaration as a violation that
   names the case family's kernel file and the entry's `failure` as its one
-  `check!`. A planted case counts once the lane's `cargo check` of the case
-  compiled the kernel package.
+  `check!`: the violation stands at the line of the one `check!`
+  invocation outside comments and literals that carries the failure as its
+  last argument, counted by line feeds. A planted case counts once the
+  lane's `cargo check` of the case compiled the kernel package.
 - Anything else is `no verdict`, with its reason: a timeout, missing
   rebuild evidence, another failure text or assertion, an ignored or
   absent test, a build failure, a crashed test, or a lane output the
@@ -367,7 +388,8 @@ JSON files get the mode a plain create gets under the umask.
 Exit 0: a completed run whose every row agrees; 1: a completed run with a
 row that does not, named under `mismatched`, or an unhandled error, shown
 by one line `weaken-orderings: MESSAGE` and no `report.json`; 2: a refused work directory,
-checkout, catalog, configuration, GenMC declaration, pin or file, a
+checkout, copy, catalog, configuration, GenMC declaration, case or test
+name, pin or file, a
 `--row` that names no row, or a usage error; 3: a red baseline; 4: a
 baseline test that left a scoped file changed, a changed plant, a failed
 restore or a restore that left a scoped file changed. A completed run writes `report.json` and

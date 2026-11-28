@@ -81,8 +81,6 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
     let fixture = Fixture::new("differ");
     fixture.commit();
     let tracked = [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
         "crates/kestrike-tools/src/lib.rs",
         "Cargo.toml",
         ".cargo/config.toml",
@@ -109,7 +107,7 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
         );
         nothing_ran(&fixture, &ran);
     }
-    let staged = "scripts/judge-rc11.py";
+    let staged = "scripts/tool.sh";
     let changed = [head_bytes(&fixture.repo, staged).as_slice(), b"\n"].concat();
     replace_entry(&fixture.repo, staged, &changed);
     git(&fixture.repo, &["add", staged]);
@@ -142,19 +140,164 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
     assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
     assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
-    let classifier = "scripts/classify-atomics.py";
-    let mut changed = head_bytes(&fixture.repo, classifier);
-    changed.push(b'\n');
-    replace_entry(&fixture.repo, classifier, &changed);
-    let ran = fixture.run_with(
-        &[RUN_FENCE],
-        Opts {
-            work: Some(fixture.work("classifier")),
-            ..Opts::default()
-        },
+    for (index, unread) in [
+        "scripts/classify-atomics.py",
+        "scripts/judge-genmc.py",
+        "scripts/judge-rc11.py",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut changed = head_bytes(&fixture.repo, unread);
+        changed.push(b'\n');
+        replace_entry(&fixture.repo, unread, &changed);
+        let ran = fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                work: Some(fixture.work(&format!("unread-{index}"))),
+                ..Opts::default()
+            },
+        );
+        restore_entry(&fixture.repo, unread);
+        assert_eq!(ran.code(), Some(0), "{unread}: {}", ran.stderr);
+        assert_eq!(
+            results(ran.report(), RUN_FENCE),
+            ["survived"; 2],
+            "{unread}"
+        );
+    }
+}
+
+/// `declared_as` adds a case named `name` to the clone's GenMC declaration, with the declaration of
+/// `join-production`, and returns the declaration.
+fn declared_as(fixture: &Fixture, name: &str) {
+    let mut declared = read_json(&fixture.repo.join(GENMC));
+    let case = get(get(&declared, "cases"), "join-production").clone();
+    let Value::Object(object) = &mut declared else {
+        panic!("the declaration is an object");
+    };
+    let Some(Value::Object(cases)) = object.get_mut("cases") else {
+        panic!("the declaration holds cases");
+    };
+    cases.insert(name, case);
+    replace_entry(&fixture.repo, GENMC, json::line(&declared).as_bytes());
+}
+
+/// A GenMC case name that is no one plain file-name component is refused before the lane starts and
+/// before a path is built from it. The name here climbs from the directory the lane removes and makes
+/// for a case, `run-<case>` beside the kernel package, to a directory under the fixture: the run ends
+/// with exit 2 and the copy's check's sentence, starts no lane, builds nothing, and the directory keeps
+/// its one file. In the control the same row names a case of a plain name, the lane starts, and its
+/// stand-in makes that case's run directory in the copy, so a name the run forwards reaches the lane's
+/// removal.
+#[test]
+fn a_genmc_case_name_with_path_parts_is_refused_before_the_lane() {
+    let climbing = "x/../../../../../../disposable";
+    let fixture = Fixture::new("refused-case-name");
+    let disposable = fixture.base.join("disposable");
+    fs::create_dir(&disposable).expect("made");
+    fs::write(disposable.join("kept"), "kept\n").expect("written");
+    declared_as(&fixture, climbing);
+    fixture.commit_with(|catalog| {
+        needing(
+            catalog,
+            JOIN_ROW,
+            vec![entry("genmc", &[climbing], JOIN_FREED)],
+        );
+    });
+    let ran = fixture.run_rows(&[JOIN_ROW]);
+    assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "check refuses the copy's catalog: unreadable catalog or declaration: the GenMC \
+             declaration names the case 'x/../../../../../../disposable', and a case name is a \
+             lowercase ASCII letter followed by lowercase ASCII letters, digits, _ or -"
+        ),
+        "{}",
+        ran.stderr
     );
-    restore_entry(&fixture.repo, classifier);
+    nothing_ran(&fixture, &ran);
+    let listed: Vec<_> = fs::read_dir(&disposable)
+        .expect("lists")
+        .map(|entry| entry.expect("lists").file_name())
+        .collect();
+    assert_eq!(listed, ["kept"]);
+    assert_eq!(fs::read(disposable.join("kept")).expect("reads"), b"kept\n");
+    assert!(
+        !fixture
+            .resolved("work/evidence")
+            .join("001-baseline-genmc")
+            .exists(),
+        "no evidence directory of the lane"
+    );
+
+    let control = Fixture::new("refused-case-name-control");
+    control.commit();
+    let ran = control.run_rows(&[JOIN_ROW]);
     assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    let calls = control.lines(".lane");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.ends_with(" genmc pr join-production")),
+        "{calls:?}"
+    );
+    let package = string(get(&read_json(&control.repo.join(GENMC)), "package"));
+    let run = control
+        .resolved("work/copy")
+        .join(package)
+        .join("../run-join-production");
+    assert!(run.join("Cargo.toml").is_file(), "{}", run.display());
+}
+
+/// A copy that is not the tree of the revision the report names is refused before the pins, the catalog
+/// or a test is used: `git archive` leaves a file marked `export-ignore` out of the copy, expands a
+/// `$Format$` placeholder in one marked `export-subst`, and writes one marked `eol=crlf` with other line
+/// ends. Each run ends with exit 2 and names the revision and the first path that differs, writes no
+/// report and starts no `cargo` and no lane. In the control the attributes file marks no path so, and
+/// the run completes.
+#[test]
+fn a_copy_that_differs_from_the_revisions_tree_is_refused() {
+    let rows: [(&str, &[u8], &str); 3] = [
+        ("SECURITY.md export-ignore\n", b"", "SECURITY.md"),
+        (
+            "planted.txt export-subst\n",
+            b"commit $Format:%H$\n",
+            "planted.txt",
+        ),
+        ("planted.txt text eol=crlf\n", b"one\ntwo\n", "planted.txt"),
+    ];
+    for (index, (attributes, planted, differs)) in rows.into_iter().enumerate() {
+        let fixture = Fixture::new(&format!("refused-attributes-{index}"));
+        replace_entry(&fixture.repo, ".gitattributes", attributes.as_bytes());
+        if !planted.is_empty() {
+            replace_entry(&fixture.repo, "planted.txt", planted);
+        }
+        let revision = fixture.commit();
+        let ran = fixture.run_rows(&[RUN_FENCE]);
+        assert_eq!(ran.code(), Some(2), "{attributes}: {}", ran.stderr);
+        assert!(
+            ran.stderr.contains(&format!(
+                "weaken-orderings: the copy is not the tree of {revision}: it differs at '{differs}'"
+            )),
+            "{attributes}: {}",
+            ran.stderr
+        );
+        nothing_ran(&fixture, &ran);
+        assert!(!fixture.resolved("work/progress.json").exists());
+        assert!(fixture.repo.join(differs).is_file());
+    }
+    let control = Fixture::new("refused-attributes-control");
+    replace_entry(&control.repo, ".gitattributes", b"planted.txt -text\n");
+    replace_entry(&control.repo, "planted.txt", b"commit $Format:%H$\r\n");
+    let revision = control.commit();
+    let ran = control.run_rows(&[RUN_FENCE]);
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(string(get(ran.report(), "revision")), revision);
+    assert_eq!(
+        fs::read(control.resolved("work/copy/planted.txt")).expect("reads"),
+        b"commit $Format:%H$\r\n"
+    );
 }
 
 #[test]

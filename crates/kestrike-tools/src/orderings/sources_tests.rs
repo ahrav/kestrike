@@ -5,8 +5,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Refusal, c_literals, diagnostic_sites, diagnostics, include_defects, kernel_texts, loads,
-    loom_site, module_source, normpath, references, scope_files,
+    Reader, Refusal, c_literals, diagnostic_sites, diagnostics, include_defects, kernel_texts,
+    loads, normpath, references, scope_files,
 };
 use crate::genmc::{package_sources, read_source};
 use crate::json::{self, Text, Value};
@@ -25,6 +25,21 @@ const GRACE_MODEL: &str =
     "storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot";
 const MACRO_TOKENS: &str =
     "a module declaration inside a macro's tokens, which the scope rule cannot read";
+
+/// The model source of `test` through `read`, a reader that refuses no path.
+pub(crate) fn module_source(test: &str, read: Reader<'_>) -> Option<String> {
+    super::module_source(test, read).expect("the reader refuses no path")
+}
+
+/// The model source's path and text for `test` through `read`, a reader that refuses no path.
+fn module_file(test: &str, read: Reader<'_>) -> Option<(String, String)> {
+    super::module_file(test, read).expect("the reader refuses no path")
+}
+
+/// The site of `failure` in the model source of `test` through `read`, a reader that refuses no path.
+pub(crate) fn loom_site(test: &str, failure: &str, read: Reader<'_>) -> Option<(String, usize)> {
+    super::loom_site(test, failure, read).expect("the reader refuses no path")
+}
 
 pub(crate) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -330,7 +345,7 @@ fn an_include_macro_in_a_package_source_is_refused() {
     ] {
         let scratch = planted_package(&[], Some(source));
         let package = package_of(&scratch);
-        let kernels = kernel_texts(&package).expect("the package reads");
+        let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
         let defects = include_defects(&package, &kernels).expect("the includes resolve");
         assert_eq!(
             messages(&defects),
@@ -369,7 +384,7 @@ fn a_path_attribute_the_include_scanner_misses_is_refused() {
     for (label, source, expected) in rows {
         let scratch = planted_package(&[], Some(&source));
         let package = package_of(&scratch);
-        let kernels = kernel_texts(&package).expect("the package reads");
+        let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
         let defects = include_defects(&package, &kernels).expect("the includes resolve");
         assert_eq!(messages(&defects), expected, "{label}");
     }
@@ -380,7 +395,7 @@ fn a_path_attribute_the_include_scanner_misses_is_refused() {
         "#[path = \"../../../../../../crates/kestrike/src/storage/slot.rs\"]\nmod m0;\n",
     )
     .expect("the include is written");
-    let kernels = kernel_texts(&package).expect("the package reads");
+    let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
     let defects = include_defects(&package, &kernels).expect("the includes resolve");
     assert_eq!(
         messages(&defects),
@@ -1019,11 +1034,11 @@ fn a_directory_named_like_a_source_is_skipped() {
     fs::create_dir(package.join("src/spare.rs")).expect("the directory is made");
     fs::create_dir_all(package.join("target/debug")).expect("the build directory is made");
     fs::write(package.join("target/debug/built.rs"), "").expect("the build output is written");
-    let names: Vec<String> = kernel_texts(&package)
+    let names: Vec<String> = kernel_texts(&package, &root_of(&scratch))
         .expect("the package reads")
         .into_keys()
         .collect();
-    let mut expected: Vec<String> = kernel_texts(&top().join(PACKAGE))
+    let mut expected: Vec<String> = kernel_texts(&top().join(PACKAGE), &top())
         .expect("the committed package reads")
         .into_keys()
         .collect();
@@ -1039,7 +1054,7 @@ fn a_symlink_loop_in_the_kernel_package_is_never_accepted() {
     let scratch = planted_package(&[], Some("#[path = \"loop.rs\"]\nmod looped;\n"));
     let package = package_of(&scratch);
     symlink("loop.rs", package.join("src/loop.rs")).expect("the loop is made");
-    let kernels = kernel_texts(&package).expect("the package reads");
+    let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
     assert!(!kernels.contains_key("src/loop.rs"));
     let error = include_defects(&package, &kernels).expect_err("the include's lookup loops");
     assert!(
@@ -1082,8 +1097,8 @@ fn a_model_support_file_the_package_includes_is_excluded() {
 #[test]
 fn each_kernel_text_is_its_committed_file() {
     let package = top().join(PACKAGE);
-    let kernels = kernel_texts(&package).expect("the committed package reads");
-    let mut compiled: Vec<String> = crate::genmc::package_sources(&package)
+    let kernels = kernel_texts(&package, &top()).expect("the committed package reads");
+    let mut compiled: Vec<String> = crate::genmc::package_sources(&package, &top())
         .expect("the package's sources list")
         .iter()
         .filter_map(|path| path.strip_prefix(&package).ok())
@@ -1149,7 +1164,7 @@ fn cataloged_genmc_failures() -> Vec<(String, String)> {
 /// family, the source whose file stem is the case name's leading lowercase letters and `_kernel`.
 #[test]
 fn each_cataloged_genmc_failure_lies_in_its_case_family_kernel() {
-    let kernels = kernel_texts(&top().join(PACKAGE)).expect("the committed package reads");
+    let kernels = kernel_texts(&top().join(PACKAGE), &top()).expect("the committed package reads");
     let failures = cataloged_genmc_failures();
     assert!(!failures.is_empty());
     for (case, failure) in failures {
@@ -1661,7 +1676,7 @@ fn a_module_file_a_path_attribute_loads_declares_from_its_directory() {
 fn an_include_of_a_kernel_source_is_no_defect() {
     let scratch = planted_package(&[], Some("#[path = \"join.rs\"]\nmod j;\n"));
     let package = package_of(&scratch);
-    let kernels = kernel_texts(&package).expect("the package reads");
+    let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
     assert_eq!(
         include_defects(&package, &kernels).expect("the includes resolve"),
         []
@@ -1754,7 +1769,7 @@ fn a_record_of_tests_names_each_member_it_iterates() {
     assert_eq!(names, ["a", "b", "k1"]);
     assert_eq!(
         found.kernels().keys().collect::<Vec<_>>(),
-        kernel_texts(&top().join(PACKAGE))
+        kernel_texts(&top().join(PACKAGE), &top())
             .expect("the package reads")
             .keys()
             .collect::<Vec<_>>()
@@ -1808,7 +1823,7 @@ fn an_inline_module_is_found_by_its_name_as_written() {
                 Err(io::Error::from(io::ErrorKind::NotFound))
             }
         };
-        let path = super::module_file(&format!("{name}::t"), &read).map(|(path, _)| path);
+        let path = module_file(&format!("{name}::t"), &read).map(|(path, _)| path);
         assert_eq!(path.as_deref(), found.then_some(TREE), "{label}");
     }
 }
@@ -1847,7 +1862,7 @@ fn an_include_that_resolves_to_no_utf8_name_is_no_kernel_source() {
     let package = package_of(&scratch);
     fs::write(package.join("src/\u{fffd}.rs"), "").expect("the source is written");
     symlink(OsStr::from_bytes(b"\xff.rs"), package.join("src/alias.rs")).expect("the link is made");
-    let kernels = kernel_texts(&package).expect("the package reads");
+    let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
     let defects = include_defects(&package, &kernels).expect("the includes resolve");
     assert_eq!(
         messages(&defects),
@@ -1944,7 +1959,7 @@ fn the_model_source_lookup_keeps_its_counting() {
     ];
     for (label, files, expected) in rows {
         let read = root_reader(files);
-        let path = super::module_file("a::t", &read).map(|(path, _)| path);
+        let path = module_file("a::t", &read).map(|(path, _)| path);
         assert_eq!(path.as_deref(), expected, "{label}");
     }
 }
@@ -2038,7 +2053,7 @@ fn a_source_named_dot_rs_is_a_kernel_text_with_unread_includes() {
         "#[path = \"../../../../../crates/kestrike/src/storage/slot.rs\"]\nmod s;\n",
     )
     .expect("the source is written");
-    let kernels = kernel_texts(&package).expect("the package reads");
+    let kernels = kernel_texts(&package, &root_of(&scratch)).expect("the package reads");
     let read = reader(vec![]);
     let scope = scope_files(
         &package,
@@ -2282,8 +2297,10 @@ fn the_references_read_the_package_the_declaration_names() {
     let package = scratch.0.join("selected");
     assert_eq!(
         (
-            kernel_texts(&package).map_err(|error| error.kind()).err(),
-            crate::genmc::package_sources(&package)
+            kernel_texts(&package, &scratch.0)
+                .map_err(|error| error.kind())
+                .err(),
+            crate::genmc::package_sources(&package, &scratch.0)
                 .map_err(|error| error.kind())
                 .err()
         ),
@@ -2294,36 +2311,257 @@ fn the_references_read_the_package_the_declaration_names() {
     );
 }
 
-/// Kept readings of the path class: the checkout's tracked text reaches outside the checkout. The
-/// declaration's package `../sibling` is read beside the checkout root, a package source that links to
-/// a file outside the checkout is a kernel text with that file's text, and a crate source that links
-/// out of the checkout reads its target.
+/// A reader of the files under `root` that keeps each path it is asked for in `asked`.
+fn spying<'a>(
+    root: &'a Path,
+    asked: &'a std::cell::RefCell<Vec<String>>,
+) -> impl Fn(&str) -> io::Result<String> + 'a {
+    move |path: &str| {
+        asked.borrow_mut().push(path.to_owned());
+        read_source(root, path)
+    }
+}
+
+/// A path attribute whose target is absolute or climbs out of the checkout, and a crate source that is
+/// a link to a file outside the checkout, are refused before the read: the model source lookup returns
+/// the refusal, which names the attribute as its module file wrote it or the link by its path, and the
+/// reader is never asked for the file. In each control the same declaration names a file inside the
+/// checkout, which the reader is asked for and which is the model source.
 #[test]
-fn a_tracked_path_or_link_reads_outside_the_checkout() {
+fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
     let scratch = Scratch::new("sources-outside");
     let root = scratch.0.join("top");
-    fs::create_dir_all(root.join("crates")).expect("the checkout is made");
-    fs::create_dir_all(scratch.0.join("sibling/src")).expect("the sibling is made");
-    fs::write(scratch.0.join("sibling/src/a.rs"), "// sibling\n").expect("the source is written");
-    fs::write(scratch.0.join("outside.rs"), "// outside\n").expect("the file is written");
+    let crate_dir = root.join(super::CRATE);
+    fs::create_dir_all(crate_dir.join("inside")).expect("the crate is made");
+    fs::create_dir_all(scratch.0.join("outside")).expect("the outside is made");
+    let outside = scratch.0.join("outside/m.rs");
+    fs::write(&outside, "// outside\n").expect("the file is written");
+    fs::write(crate_dir.join("inside/m.rs"), "// inside\n").expect("the file is written");
+    let absolute = outside.display().to_string();
+    let module = "crates/kestrike/src/mod.rs";
+    let link = "crates/kestrike/src/m.rs";
+    let inside = "crates/kestrike/src/inside/m.rs";
+    // (label, the root module's text, the link's target, the refusal, the control's module text, the
+    // control's link target, the control's model source)
+    type Row<'r> = (
+        &'r str,
+        String,
+        Option<&'r Path>,
+        String,
+        &'r str,
+        Option<&'r Path>,
+        &'r str,
+    );
+    let inside_file = crate_dir.join("inside/m.rs");
+    let rows: [Row<'_>; 4] = [
+        (
+            "an absolute target",
+            format!("#[path = \"{absolute}\"]\nmod m;\n"),
+            None,
+            format!(
+                "{module}:1: the target {absolute} of the path attribute '{absolute}' is absolute"
+            ),
+            "#[path = \"inside/m.rs\"]\nmod m;\n",
+            None,
+            inside,
+        ),
+        (
+            "a target that climbs out",
+            "\n#[path = \"../../../../outside/m.rs\"]\nmod m;\n".to_owned(),
+            None,
+            format!(
+                "{module}:2: the target ../outside/m.rs of the path attribute \
+                 '../../../../outside/m.rs' holds a .. component"
+            ),
+            "\n#[path = \"../src/inside/m.rs\"]\nmod m;\n",
+            None,
+            inside,
+        ),
+        (
+            "a linked crate source",
+            "mod m;\n".to_owned(),
+            Some(&outside),
+            format!("{link} leaves the checkout through a link"),
+            "mod m;\n",
+            Some(&inside_file),
+            link,
+        ),
+        (
+            "a path attribute that names a link",
+            "#[path = \"m.rs\"]\nmod m;\n".to_owned(),
+            Some(&outside),
+            format!(
+                "{module}:1: the target {link} of the path attribute 'm.rs' leaves the checkout \
+                 through a link"
+            ),
+            "#[path = \"m.rs\"]\nmod m;\n",
+            Some(&inside_file),
+            link,
+        ),
+    ];
+    for (label, text, target, refusal, control, control_target, source) in rows {
+        let arrange = |text: &str, target: Option<&Path>| {
+            fs::write(crate_dir.join("mod.rs"), text).expect("the module is written");
+            let _ = fs::remove_file(crate_dir.join("m.rs"));
+            if let Some(target) = target {
+                symlink(target, crate_dir.join("m.rs")).expect("the link is made");
+            }
+        };
+        arrange(&text, target);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let inner = spying(&root, &asked);
+        let read = |path: &str| super::confined_text(&root, path, &inner);
+        let error = super::module_file("m::t", &read).expect_err(label);
+        assert!(crate::paths::Outside::of(&error).is_some(), "{label}");
+        assert_eq!(error.to_string(), refusal, "{label}");
+        assert_eq!(*asked.borrow(), [module], "{label}: only the root is read");
+        arrange(control, control_target);
+        asked.borrow_mut().clear();
+        assert_eq!(
+            super::module_file("m::t", &read).expect(label),
+            Some((source.to_owned(), "// inside\n".to_owned())),
+            "{label}"
+        );
+        assert!(asked.borrow().iter().any(|path| path == source), "{label}");
+    }
+}
+
+/// The walk of the crate's path holders refuses a crate source that is a link to a file outside the
+/// tree before it reads it: the classification ends with the refusal and asks the reader for no holder.
+/// In the control the link names the same text inside the tree, which holds a path attribute, so the
+/// walk reads it, lists it as a holder and the reader is asked for it.
+#[test]
+fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
+    let scratch = Scratch::new("sources-outside-holder");
+    let root = scratch.0.join("top");
+    let crate_dir = root.join(super::CRATE);
+    fs::create_dir_all(crate_dir.join("inside")).expect("the crate is made");
+    fs::create_dir_all(root.join("package")).expect("the package is made");
+    let holder = "#[path = \"x.rs\"]\nmod x;\n";
+    fs::write(scratch.0.join("outside.rs"), holder).expect("the file is written");
+    fs::write(crate_dir.join("inside/held.rs"), holder).expect("the file is written");
+    fs::write(crate_dir.join("mod.rs"), "").expect("the root is written");
+    let link = "crates/kestrike/src/m.rs";
+    let classify = |target: &Path| {
+        let _ = fs::remove_file(crate_dir.join("m.rs"));
+        symlink(target, crate_dir.join("m.rs")).expect("the link is made");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&root, &asked);
+        let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources);
+        let scope = scope.map(|_| ()).map_err(|error| error.to_string());
+        (scope, asked.borrow().clone())
+    };
+    let (refused, asked) = classify(&scratch.0.join("outside.rs"));
+    assert_eq!(
+        refused,
+        Err(format!("{link} leaves the checkout through a link"))
+    );
+    assert_eq!(asked, Vec::<String>::new(), "no holder is read");
+    let (read, asked) = classify(&crate_dir.join("inside/held.rs"));
+    assert_eq!(read, Ok(()));
+    assert!(asked.iter().any(|path| path == link), "{asked:?}");
+}
+
+/// A file of the kernel package that is a link to a file outside the checkout is refused in the walk,
+/// before the read, by the kernel texts and by the package's source list: the linked file holds bytes
+/// that are no UTF-8, which a read would report, and each walk returns the refusal that names the link
+/// by its path under the checkout. In the control the same link names those bytes inside the checkout,
+/// and each walk reads them and reports them.
+#[test]
+fn a_package_link_out_of_the_checkout_is_refused_in_the_walk() {
+    let scratch = Scratch::new("sources-outside-package");
+    let root = scratch.0.join("top");
+    let package = root.join("package");
+    fs::create_dir_all(package.join("src")).expect("the package is made");
+    fs::create_dir_all(root.join("elsewhere")).expect("the checkout is made");
+    fs::write(scratch.0.join("outside.rs"), b"\xff\n").expect("the file is written");
+    fs::write(root.join("elsewhere/in.rs"), b"\xff\n").expect("the file is written");
+    let walks = |target: &Path| {
+        let _ = fs::remove_file(package.join("src/out.rs"));
+        symlink(target, package.join("src/out.rs")).expect("the link is made");
+        [
+            kernel_texts(&package, &root).map(|_| ()),
+            package_sources(&package, &root).map(|_| ()),
+        ]
+        .map(|walked| {
+            let error = walked.expect_err("the walk stops");
+            let outside = crate::paths::Outside::of(&error).is_some();
+            (outside, error.kind(), error.to_string())
+        })
+    };
+    for (outside, kind, sentence) in walks(&scratch.0.join("outside.rs")) {
+        assert!(outside, "{sentence}");
+        assert_eq!(kind, io::ErrorKind::InvalidInput);
+        assert_eq!(
+            sentence,
+            "package/src/out.rs leaves the checkout through a link"
+        );
+    }
+    for (outside, kind, sentence) in walks(&root.join("elsewhere/in.rs")) {
+        assert!(!outside, "{sentence}");
+        assert_eq!(kind, io::ErrorKind::InvalidData, "{sentence}");
+    }
+    fs::remove_file(package.join("src/out.rs")).expect("the link is removed");
+    fs::write(package.join("Cargo.lock"), "").expect("the file is written");
+    symlink(scratch.0.join("outside.rs"), package.join("target")).expect("the link is made");
+    assert!(kernel_texts(&package, &root).expect("reads").is_empty());
+    let _ = fs::remove_file(package.join("Cargo.lock"));
+    symlink(scratch.0.join("outside.rs"), package.join("Cargo.lock")).expect("the link is made");
+    assert!(kernel_texts(&package, &root).expect("reads").is_empty());
+    let error = package_sources(&package, &root).expect_err("the walk stops");
+    assert_eq!(
+        error.to_string(),
+        "package/Cargo.lock leaves the checkout through a link"
+    );
+}
+
+/// A declared kernel package that is absolute, holds a `..` component or is a link out of the checkout
+/// is refused before its directory is read: the directory outside holds a source that is no UTF-8,
+/// which a read would report, and the references end with the refusal that names the package as the
+/// declaration wrote it. In the control the declaration names a package inside the checkout with the
+/// same source, which is read and reported.
+#[test]
+fn a_declared_package_out_of_the_checkout_is_refused_unread() {
+    let scratch = Scratch::new("sources-outside-declared");
+    let root = scratch.0.join("top");
+    for directory in [root.join("inside/src"), scratch.0.join("sibling/src")] {
+        fs::create_dir_all(&directory).expect("the package is made");
+        fs::write(directory.join("a.rs"), b"\xff\n").expect("the source is written");
+    }
+    symlink(scratch.0.join("sibling"), root.join("linked")).expect("the link is made");
     let litmus = json::parse("{\"tests\": {}}").expect("the litmus list parses");
     let records = json::parse("{\"records\": []}").expect("the records parse");
-    let declared = json::parse("{\"package\": \"../sibling\", \"cases\": {}, \"bindings\": []}")
-        .expect("the declaration parses");
-    let found = references(&declared, &litmus, &records, &root).expect("the references read");
-    assert_eq!(found.kernels().keys().collect::<Vec<_>>(), ["src/a.rs"]);
-    let package = root.join("package/src");
-    fs::create_dir_all(&package).expect("the package is made");
-    symlink(scratch.0.join("outside.rs"), package.join("out.rs")).expect("the link is made");
-    let kernels = kernel_texts(&root.join("package")).expect("the package reads");
-    assert_eq!(
-        kernels.get("src/out.rs").map(String::as_str),
-        Some("// outside\n")
-    );
-    symlink(scratch.0.join("outside.rs"), root.join("crates/x.rs")).expect("the link is made");
-    assert_eq!(
-        read_source(&root, "crates/x.rs").ok().as_deref(),
-        Some("// outside\n")
+    let read = |package: &str| {
+        let mut declared = json::parse("{\"cases\": {}, \"bindings\": []}").expect("parses");
+        let Value::Object(object) = &mut declared else {
+            panic!("the declaration is an object");
+        };
+        object.insert("package", Value::String(Text::from(package)));
+        references(&declared, &litmus, &records, &root).expect_err("the package is not read")
+    };
+    let absolute = scratch.0.join("sibling").display().to_string();
+    for (package, reason) in [
+        ("../sibling", "holds a .. component"),
+        ("inside/../inside", "holds a .. component"),
+        ("..", "holds a .. component"),
+        (absolute.as_str(), "is absolute"),
+        ("linked", "leaves the checkout through a link"),
+    ] {
+        let error = read(package);
+        assert!(error.is_outside(), "{package}: {error}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the GenMC declaration's package {} {reason}",
+                Text::from(package).repr()
+            )
+        );
+    }
+    let error = read("inside");
+    assert!(!error.is_outside(), "{error}");
+    assert!(
+        matches!(error, super::ReferenceError::Kernel(ref error) if error.kind() == io::ErrorKind::InvalidData),
+        "{error}"
     );
 }
 
@@ -2369,9 +2607,7 @@ fn a_model_source_names_the_file_it_reaches() {
     for (label, plants, test, path) in rows {
         let read = reader(plants);
         assert_eq!(
-            super::module_file(test, &read)
-                .map(|(found, _)| found)
-                .as_deref(),
+            module_file(test, &read).map(|(found, _)| found).as_deref(),
             Some(path),
             "{label}"
         );
@@ -2392,7 +2628,7 @@ fn the_kernel_texts_are_the_packages_sources() {
     fs::write(package.join("ops/Cargo.toml"), "[package]\n").expect("the manifest is written");
     fs::write(package.join("target/x.rs"), "// built\n").expect("the output is written");
     assert_eq!(
-        kernel_texts(&package).expect("the package reads"),
+        kernel_texts(&package, &scratch.0).expect("the package reads"),
         BTreeMap::from([
             ("build.rs".to_owned(), "fn main() {}\n".to_owned()),
             ("ops/src/lib.rs".to_owned(), "// ops\n".to_owned()),
@@ -2509,8 +2745,10 @@ fn a_source_under_build_state_is_looked_up_before_it_is_set_aside() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).expect("the mode is set");
     let package = scratch.0.join("package");
     let found = (
-        kernel_texts(&package).map_err(|error| error.kind()).err(),
-        crate::genmc::package_sources(&package)
+        kernel_texts(&package, &scratch.0)
+            .map_err(|error| error.kind())
+            .err(),
+        crate::genmc::package_sources(&package, &scratch.0)
             .map_err(|error| error.kind())
             .err(),
     );
@@ -2550,7 +2788,7 @@ fn a_model_source_is_read_again_for_its_text() {
         }
     };
     assert_eq!(
-        super::module_file("a::t", &read),
+        module_file("a::t", &read),
         Some((file.to_owned(), "// read 2\n".to_owned()))
     );
 }
