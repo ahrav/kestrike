@@ -87,6 +87,8 @@ impl Marks {
     /// Marks the fault's start of `experiment`: appends a [`FAULT_START`] event with `experiment`,
     /// sets the section's `effect_window` to `{"start_ordinal": <ordinal>}` and writes the ordinal to
     /// the started mark. Returns the ordinal.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
@@ -114,6 +116,8 @@ impl Marks {
     /// Marks the fault's end of `experiment`: appends a [`FAULT_END`] event with `experiment`, sets
     /// `end_ordinal` in the section's `effect_window` and writes the ordinal to the ended mark.
     /// Returns the ordinal.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
@@ -141,6 +145,8 @@ impl Marks {
     }
 
     /// Writes the abandon mark, which holds `abandoned`.
+    /// The write holds under [`write_file`]'s conditions: one writer at a time, and `SIGXFSZ`
+    /// ignored.
     ///
     /// # Errors
     ///
