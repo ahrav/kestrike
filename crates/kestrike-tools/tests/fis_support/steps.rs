@@ -1,7 +1,8 @@
 //! [`Steps`], the file steps of the system with a failure a case chooses at the file's sync, at a
 //! directory's open, at a directory's sync, at a `mkdir`, at a path's `lstat` or at a write, a log of
-//! each step in order, and whether a path stood when the file's sync failed. A directory's sync is
-//! logged with the path its descriptor names.
+//! each step in order, whether a path stood when the file's sync failed, and what stood at a watched
+//! path at each sync of its directory. A directory's sync is logged with the path its descriptor
+//! names. `exists` can read no entry at one path, as a lookup that fails for a moment does.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -41,8 +42,12 @@ pub(crate) struct Steps {
     pub(crate) probe: Option<PathBuf>,
     /// Whether an entry stood at [`Steps::probe`] when the file's sync failed.
     pub(crate) probed: RefCell<Option<bool>>,
-    /// Each directory opened, in order.
-    pub(crate) opened: RefCell<Vec<PathBuf>>,
+    /// `exists` reads no entry at this path.
+    pub(crate) unseen: Option<PathBuf>,
+    /// The path whose bytes each sync of its parent directory records, before the sync's result.
+    pub(crate) at_sync: Option<PathBuf>,
+    /// The bytes at [`Steps::at_sync`] at each sync of its directory, or none where no file stood.
+    pub(crate) seen_at_sync: RefCell<Vec<Option<Vec<u8>>>>,
     /// Each step, in order: `mkdir <path>`, `write <count>`, `fsync`, `open <path>` and
     /// `sync <path>`.
     pub(crate) log: RefCell<Vec<String>>,
@@ -51,6 +56,15 @@ pub(crate) struct Steps {
 impl Steps {
     fn note(&self, step: String) {
         self.log.borrow_mut().push(step);
+    }
+
+    /// The count of directory syncs logged.
+    pub(crate) fn syncs(&self) -> usize {
+        self.log
+            .borrow()
+            .iter()
+            .filter(|step| step.starts_with("sync "))
+            .count()
     }
 
     /// The steps logged, each path shown with `<d>` in place of `scratch`.
@@ -66,7 +80,6 @@ impl Steps {
 
 impl Files for Steps {
     fn open_directory(&self, path: &Path, links: Links) -> io::Result<File> {
-        self.opened.borrow_mut().push(path.to_path_buf());
         self.note(format!("open {}", path.display()));
         if self.open.as_deref() == Some(path) {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
@@ -101,6 +114,10 @@ impl Files for Steps {
         file.sync_all()
     }
 
+    fn exists(&self, path: &Path) -> bool {
+        self.unseen.as_deref() != Some(path) && path.exists()
+    }
+
     fn mkdir(&self, path: &Path) -> io::Result<()> {
         self.note(format!("mkdir {}", path.display()));
         match &self.mkdir {
@@ -124,6 +141,11 @@ impl Files for Steps {
     fn fsync_directory(&self, directory: &File) -> io::Result<()> {
         let named = fs::read_link(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
         self.note(format!("sync {}", named.display()));
+        if let Some(watched) = &self.at_sync
+            && watched.parent() == Some(named.as_path())
+        {
+            self.seen_at_sync.borrow_mut().push(fs::read(watched).ok());
+        }
         if self.directory_sync.as_deref() == Some(named.as_path()) {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }

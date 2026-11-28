@@ -14,14 +14,16 @@
 //! 8. the parent directory is synced; a failure here returns with the new file at the name.
 //!
 //! A reader of the name therefore sees the previous version or the new one whole, where one writer at a
-//! time writes the name: two writers of one name share `<name>.partial`, so one can publish or remove
-//! the other's file. The controller holds the host reservation for that. The calling process ignores
-//! `SIGXFSZ`, as the interpreter does, so a write past `RLIMIT_FSIZE` fails with `EFBIG` and takes step
-//! 7. Every path is taken in Python's pure form: empty and `.` components dropped, `..` kept. The file
-//! and directory syncs, the directory's opens, `mkdir`, `lstat` and `exists` go through [`Files`]; the
-//! remove, the create, the close, the rename and the `stat` that classifies a failed existence check
-//! are calls of the system by the path's name or on the open file. The module trusts the directories
-//! its caller names and checks no owner.
+//! time writes the name and nothing else writes or removes `<name>.partial`: two writers of one name
+//! share `<name>.partial`, so one can publish or remove the other's file. The host reservation keeps
+//! out only the writers that take the same reservation; it gives no protection from another account
+//! that can change the directory, and the caller establishes that the directories it names are its
+//! own. The calling process ignores `SIGXFSZ`, so a write past the soft `RLIMIT_FSIZE` fails with
+//! `EFBIG` and takes step 7. Every path is taken in Python's pure form: empty and `.` components
+//! dropped, `..` kept. The write, the file and directory syncs, the directory's opens, `mkdir`,
+//! `lstat` and `exists` go through [`Files`]; the remove, the create, the close, the rename and the
+//! `stat` that classifies a failed existence check are calls of the system by the path's name or on
+//! the open file. The module trusts the directories its caller names and checks no owner.
 
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -37,14 +39,28 @@ use crate::host_stop::{Files, Links, sync_directory};
 use crate::ownership::{self, ignored};
 use crate::paths;
 
-/// Writes `text` to `path` whole or not at all, one writer of the name at a time.
+/// Writes `text` to `path` whole or not at all, while one writer at a time writes the name and its
+/// `<name>.partial`: the text goes to `<name>.partial` beside it, which is synced, closed and renamed
+/// over the name, and the parent directory is then synced. The calling process ignores `SIGXFSZ`, so
+/// a write past the soft `RLIMIT_FSIZE` fails with `EFBIG` and the partial file is removed.
 ///
 /// # Errors
 ///
-/// The system error of the step that failed, worded as Python words it with the file it named. A path
-/// whose pure form has no final name, as `/` and `.` have none, is an `EINVAL` error after step 2.
+/// The system error of the step that failed, worded as Python words it with the file it named. A
+/// failure up to the rename leaves the previous version at the name; a failed sync of the parent
+/// directory after the rename returns with the new text at the name. A path whose pure form has no
+/// final name, as `/` and `.` have none, is an `EINVAL` error after step 2.
 pub fn write_file(files: &impl Files, path: &Path, text: &str) -> Result<(), SystemError> {
-    write_file_by(files, create_partial, close, path, text)
+    write_file_by(files, create_partial, close, rename, path, text)
+}
+
+/// Step 6 of [`write_file`]: `rename(partial, path)`.
+///
+/// # Errors
+///
+/// The error of the rename.
+fn rename(partial: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(partial, path)
 }
 
 /// Step 4 of [`write_file`]: `open(partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
@@ -62,12 +78,13 @@ fn create_partial(partial: &Path) -> io::Result<File> {
         .open(partial)
 }
 
-/// [`write_file`] with `create` as its step 4 and `close` as the partial file's close, which a test
-/// passes to fail either.
+/// [`write_file`] with `create` as its step 4, `close` as the partial file's close and `rename` as its
+/// step 6, which a test passes to fail each.
 fn write_file_by(
     files: &impl Files,
     create: impl FnOnce(&Path) -> io::Result<File>,
     close: impl FnOnce(File) -> io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     path: &Path,
     text: &str,
 ) -> Result<(), SystemError> {
@@ -85,7 +102,7 @@ fn write_file_by(
             &[&path],
         ));
     };
-    if let Err(error) = replace(files, create, close, &partial, &path, text) {
+    if let Err(error) = replace(files, create, close, rename, &partial, &path, text) {
         let _ = fs::remove_file(&partial);
         return Err(error);
     }
@@ -97,6 +114,7 @@ fn replace(
     files: &impl Files,
     create: impl FnOnce(&Path) -> io::Result<File>,
     close: impl FnOnce(File) -> io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     partial: &Path,
     path: &Path,
     text: &str,
@@ -127,7 +145,7 @@ fn replace(
         .fsync(&file)
         .map_err(|error| SystemError::of(&error, &[]))?;
     close(file).map_err(|error| SystemError::of(&error, &[]))?;
-    fs::rename(partial, path).map_err(|error| SystemError::of(&error, &[partial, path]))
+    rename(partial, path).map_err(|error| SystemError::of(&error, &[partial, path]))
 }
 
 /// Makes `directory` with each missing ancestor: from the directory up, each path that does not
@@ -205,8 +223,12 @@ pub(super) fn exists(files: &impl Files, path: &Path) -> Result<bool, SystemErro
         .map_err(|error| SystemError::of(error.error(), &[path]))
 }
 
-/// Whether a link stands at `path`'s name, by its `lstat`; an [`ignored`] error reads as none.
+/// Whether a link stands at `path`'s name, by its `lstat`; a path that holds a NUL byte, which no
+/// entry can be named by, and an [`ignored`] error read as none.
 pub(super) fn is_symlink(files: &impl Files, path: &Path) -> Result<bool, SystemError> {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Ok(false);
+    }
     match files.lstat(path) {
         Ok(metadata) => Ok(metadata.file_type().is_symlink()),
         Err(error) if ignored(&error) => Ok(false),
@@ -239,11 +261,9 @@ pub(super) fn episode_file(directory: &[u8], episode: &OsStr, suffix: &str) -> P
 /// The parent of a pure path as Python gives it: the path less its last component, `.` for a
 /// relative path of one component, and the root for the root.
 pub(super) fn parent(path: &Path) -> PathBuf {
-    let (head, _) = paths::split(path.as_os_str().as_bytes());
-    if head.is_empty() {
-        return PathBuf::from(".");
-    }
-    PathBuf::from(OsStr::from_bytes(&head))
+    PathBuf::from(OsStr::from_bytes(&paths::parent_os(
+        path.as_os_str().as_bytes(),
+    )))
 }
 
 /// `<name>.partial` beside a pure path, or none when the path has no final name.

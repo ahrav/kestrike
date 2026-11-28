@@ -30,7 +30,10 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
     };
     let path = Path::new(path);
     let data = read(path).map_err(|error| {
-        Rejected::new(text!("the mappings file cannot be read: ", error.text()))
+        Rejected::new(text!(
+            "the mappings file cannot be read: ",
+            error.to_string()
+        ))
     })?;
     if data.len() > MAPPINGS_BYTES {
         return Err(Rejected::new(text!(

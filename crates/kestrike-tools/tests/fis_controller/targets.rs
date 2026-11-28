@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -28,14 +28,14 @@ fn text(value: &Value) -> &str {
     }
 }
 
-fn request(operator: &Operator) -> Vec<String> {
-    let mut words: Vec<String> = ["ec2", "describe-volumes", "--volume-ids"]
-        .map(str::to_owned)
+fn request(operator: &Operator) -> Vec<OsString> {
+    let mut words: Vec<OsString> = ["ec2", "describe-volumes", "--volume-ids"]
+        .map(OsString::from)
         .into();
-    let shown = |text: &kestrike_tools::json::Text| text.to_str().expect("UTF-8").to_owned();
+    let shown = |text: &kestrike_tools::json::Text| OsString::from(text.to_str().expect("UTF-8"));
     words.extend(operator.volumes().iter().map(shown));
-    words.extend(["--region".to_owned(), shown(operator.region())]);
-    words.extend(["--output", "json"].map(str::to_owned));
+    words.extend([OsString::from("--region"), shown(operator.region())]);
+    words.extend(["--output", "json"].map(OsString::from));
     words
 }
 
@@ -81,6 +81,7 @@ fn answer(row: &Object) -> Answer {
         request: request(&operator),
         value: reply,
         takes,
+        teardown: Duration::ZERO,
     };
     let mut plane = Plane::new(Clock::at(START), vec![scripted]);
     let deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
@@ -122,7 +123,7 @@ fn answer(row: &Object) -> Answer {
             Value::Array(
                 words
                     .iter()
-                    .map(|word| Value::String(word.as_str().into()))
+                    .map(|word| Value::String(word.to_string_lossy().as_ref().into()))
                     .collect(),
             )
         })
@@ -131,7 +132,13 @@ fn answer(row: &Object) -> Answer {
         .calls
         .log
         .iter()
-        .map(|call| call.words[..2].join(" "))
+        .map(|call| {
+            let shown: Vec<_> = call.words[..2]
+                .iter()
+                .map(|w| w.to_string_lossy())
+                .collect();
+            shown.join(" ")
+        })
         .collect();
     let mut got = Object::new();
     got.insert("answer", Value::String(kind.into()));
@@ -353,6 +360,7 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
             request: request(&operator),
             value: Some(described),
             takes: Duration::ZERO,
+            teardown: Duration::ZERO,
         };
         let mut plane = Plane::new(Clock::at(START), vec![scripted]);
         let deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
