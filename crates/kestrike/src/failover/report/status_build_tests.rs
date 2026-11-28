@@ -1468,3 +1468,45 @@ fn the_oldest_stale_claim_stands_and_a_new_tenure_starts_a_new_dwell() {
         "of two claims first observed on one tick, the first listed stands"
     );
 }
+
+/// A named standby whose host reads unknown or in conflict reads `unknown` whatever earlier survey state the shard
+/// takes: an impaired volume or a retirement request, with the standby's live attach of the active volume, counts it
+/// `unknown` and not by the exposure the unjudged standby leaves open. The live twin reads `named`, and the same
+/// shard with its standby's attach ended reads by its exposure.
+#[test]
+fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
+    let standby = |state: ShardState, verdict: HostEvidence, attached: bool| {
+        let hosts = [
+            host_view(11, HostEvidence::Live, None),
+            host_view(12, verdict, None),
+        ];
+        let open = verdict != HostEvidence::Live || !attached;
+        let mut status = row(1, state, open.then_some(9));
+        status.overdue = open;
+        let mut records = records(1, v3(), vec![]);
+        records.record.active = records.active.volume;
+        records.record.standby = Some(host(12));
+        if !attached {
+            records.record.standby = Some(host(13));
+        }
+        let part = build(
+            &hosts,
+            &[(status, Some(records))],
+            &mut Memory::default(),
+            &wide(),
+            5,
+        );
+        let at = part.standby.iter().position(|&n| n == 1).unwrap();
+        assert_eq!(part.standby.iter().sum::<u32>(), 1);
+        STANDBYS[at]
+    };
+    for state in [ShardState::VolumeImpaired, ShardState::RetirementRequested] {
+        for verdict in [HostEvidence::Unknown, HostEvidence::Conflict] {
+            let read = standby(state, verdict, true);
+            assert_eq!(read, Standby::Unknown, "{state:?} {verdict:?}");
+        }
+        assert_eq!(standby(state, HostEvidence::Live, true), Standby::Named);
+        let ended = standby(state, HostEvidence::Unknown, false);
+        assert_eq!(ended, Standby::Past, "{state:?}: an ended standby");
+    }
+}

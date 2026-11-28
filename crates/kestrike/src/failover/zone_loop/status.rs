@@ -144,6 +144,7 @@ pub enum Blocker {
     /// Every remaining candidate lacks recovery or attachment headroom.
     Headroom,
     ControlPlaneUnavailable,
+    /// The store failed a read of the shard's records, or holds no shard record for a shard the census names.
     StoreUnavailable,
     SelfSuspect,
     /// The owner's entry reports the recorded-holder hold.

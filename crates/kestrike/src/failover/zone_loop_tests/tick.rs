@@ -18,9 +18,10 @@ use crate::storage::store::{Client, Item, Key};
 use crate::storage::store_tests::record;
 
 use super::config::config_of;
-use super::observe::{Fixture, S, START, ZONE, volume};
+use super::observe::{Fixture, S, START, ZONE, entry, volume};
 use super::survey::{designate_all, roomy_fixture, warm};
 use super::world::Event;
+use crate::failover::report::VolumeEntry;
 
 fn class(part: &ZonePart, class: Class) -> u32 {
     let at = CLASSES.iter().position(|listed| *listed == class).unwrap();
@@ -946,4 +947,147 @@ fn a_host_reads_silent_before_its_second_report_and_past_the_fresh_window() {
         "an advance exactly the fresh window back is fresh"
     );
     assert_eq!(silent(&mut fixture, &[1, 3], last + fresh + 1), of_three(1));
+}
+
+/// A census slot that the plan counts in flight reads by its exposure while a later survey state, here the owner
+/// read unknown, withholds its step: past the standby target, with the owner's fresh report serving the shard, the
+/// part counts it `past` and lists its served row, as it does for the twin with no census slot, so the
+/// no-standby-past-target alarm sees both.
+#[test]
+fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
+    let part = |slot: bool| {
+        let mut fixture = roomy_fixture(4, 1);
+        let shard = Shard::new(1).unwrap();
+        if slot {
+            let bounds = *fixture.zone.bounds.bounds();
+            let population = Population {
+                cap: fixture.zone.bounds.config().population_cap,
+            };
+            reconciler(&fixture.store)
+                .reserve(
+                    &StandbyGate::qualified(),
+                    &population,
+                    &bounds,
+                    ZONE,
+                    shard,
+                    &roomy(host(4)),
+                    |_| None,
+                    |_| false,
+                )
+                .unwrap();
+        }
+        let target = fixture.zone.bounds.config().standby_target_us;
+        warm(&mut fixture, target / (10 * S) + 2);
+        let read = Client::open(fixture.store.clone(), MemLog::default())
+            .unwrap()
+            .read::<ShardRecord>(Key::Shard(shard))
+            .unwrap();
+        let record = *read.value();
+        let owner = record.owner.get();
+        let serving = VolumeEntry {
+            serving: Some(crate::failover::serving::State::Serving),
+            phase: Some(crate::failover::report::Phase::Serving),
+            ..entry(
+                volume(1).as_str(),
+                1,
+                record.generation.get(),
+                record.attempts,
+            )
+        };
+        for number in 1..=fixture.hosts {
+            let entries = if number == owner { &[serving][..] } else { &[] };
+            fixture.publish(number, entries);
+        }
+        let at = fixture
+            .world
+            .instances
+            .iter()
+            .position(|listed| listed.instance == crate::failover::sim::instance(owner));
+        fixture.world.instances.remove(at.unwrap());
+        let now_us = START + target + 30 * S;
+        let tick = fixture
+            .zone
+            .tick(Ok(fixture.directory()), &mut fixture.world, now_us);
+        let row = tick.survey.status.shards[0];
+        assert_eq!(row.state, ShardState::OwnerUnknown, "slot {slot}");
+        assert!(row.overdue, "slot {slot}");
+        assert_eq!(tick.survey.plan.inflight, usize::from(slot));
+        tick.part
+    };
+    for slot in [true, false] {
+        let part = part(slot);
+        assert_eq!(class(&part, Class::Served), 1, "slot {slot}");
+        assert_eq!(part.standby, [0, 0, 0, 1, 0], "slot {slot}");
+        let rows: Vec<_> = part
+            .rows
+            .iter()
+            .map(|row| (row.class, row.standby))
+            .collect();
+        assert_eq!(rows, [(Class::Served, Standby::Past)], "slot {slot}");
+    }
+}
+
+/// Every store read of a tick can answer while a shard stays unread: a listed shard with a census slot and no shard
+/// record reads silent, its standby unknown and one store-unavailable blocker beside a store flag that reads true. Its
+/// twin with no census slot reads fresh and needs no standby.
+#[test]
+fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
+    let part = |slot: bool| {
+        let mut fixture = roomy_fixture(4, 1);
+        let mut listing = fixture.listing.clone().unwrap();
+        listing.shards = super::directory::listing(4, 2).shards;
+        fixture.listing = Some(listing);
+        if slot {
+            let source = roomy_fixture(4, 2);
+            let bounds = *source.zone.bounds.bounds();
+            let population = Population {
+                cap: source.zone.bounds.config().population_cap,
+            };
+            reconciler(&source.store)
+                .reserve(
+                    &StandbyGate::qualified(),
+                    &population,
+                    &bounds,
+                    ZONE,
+                    Shard::new(2).unwrap(),
+                    &roomy(host(4)),
+                    |_| None,
+                    |_| false,
+                )
+                .unwrap();
+            let key = Key::Standbys(ZONE);
+            let census = Client::open(source.store.clone(), MemLog::default())
+                .unwrap()
+                .read_census(key, &None)
+                .unwrap();
+            let mut owner = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+            owner.create(key, census.value().clone()).unwrap();
+        }
+        warm(&mut fixture, 12);
+        let tick = tick(&mut fixture, START + 200 * S);
+        (tick.survey.status.shards[1], tick.part)
+    };
+    let (row, unread) = part(true);
+    assert_eq!(
+        (row.state, row.blocker),
+        (
+            ShardState::Unobserved(crate::failover::zone_loop::observe::Source::Store(
+                crate::storage::store::StoreError::Absent
+            )),
+            Some(Blocker::StoreUnavailable)
+        )
+    );
+    assert!(unread.flags.store, "every store read answered");
+    assert_eq!(unread.blockers[Blocker::StoreUnavailable.position()], 1);
+    assert_eq!(
+        unread.standby[4], 1,
+        "the unread shard's standby reads unknown"
+    );
+    assert_eq!(class(&unread, Class::Silent), 2);
+    let (row, initial) = part(false);
+    assert_eq!(row.state, ShardState::Initial);
+    assert!(initial.flags.store);
+    assert_eq!(initial.blockers.iter().sum::<u32>(), 0);
+    assert_eq!(initial.standby[4], 0);
+    assert_eq!(class(&initial, Class::Fresh), 1);
 }

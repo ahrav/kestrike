@@ -44,16 +44,21 @@ labels! {
     Standby, pub STANDBYS, [
         /// The record names a standby whose host reads live.
         Named,
-        /// An enrollment holds the shard's census slot, or the tick's plan admitted its reservation. Either
-        /// condition applies regardless of exposure relative to the standby target.
+        /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
+        /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative
+        /// to the standby target. A shard whose census slot the survey reads under another state reads by its named
+        /// standby and its exposure.
         Enrolling,
         /// The shard has had no live named standby for at most the zone's standby target.
         Within,
         /// The shard has had no live named standby for longer than the zone's standby target.
         Past,
-        /// The survey could not judge the standby: the shard is unread or its named standby's host reads unknown.
+        /// The survey could not judge the standby: the shard is unread, or its named standby holds a live attach
+        /// of the active volume and its host reads unknown or in conflict, in every survey state but an enrollment
+        /// that reads `Enrolling`.
         Unknown,
-        /// The shard needs no standby yet: its record stands at `E = 0` or is absent.
+        /// The shard needs no standby yet: its record stands at `E = 0`, or the store holds no shard record and the
+        /// census no slot for it.
         Unneeded,
     ]
 }

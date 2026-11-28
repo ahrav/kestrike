@@ -158,18 +158,34 @@ fn entry_class(entry: &VolumeEntry) -> Class {
     }
 }
 
-/// The standby state the survey gives `status`. An enrollment that holds no census slot reads `Enrolling` only when
-/// the tick's plan admitted its reservation (`reserved`); a withheld one reads by its exposure.
-fn standby(status: &ShardStatus, records: Option<&ShardRecords>, reserved: bool) -> Standby {
+/// The standby state of `status`, first match: `Unneeded` for a record at `E = 0` or an `Initial` shard; `Unknown`
+/// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
+/// in phase `Unreserved` whose reservation the tick's plan admitted (`reserved`); `Unknown` for a named standby
+/// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict, whatever
+/// earlier survey state the shard takes; then `Named` with no exposure, `Past` when overdue and `Within` otherwise.
+/// `verdict` gives the tick's host verdicts, a host the tick did not feed reading unknown, as the planner reads them.
+fn standby(
+    status: &ShardStatus,
+    records: Option<&ShardRecords>,
+    reserved: bool,
+    verdict: impl Fn(Host) -> HostEvidence,
+) -> Standby {
     if records.is_some_and(|held| held.record.attempts == 0) {
         return Standby::Unneeded;
     }
+    let unjudged = records.is_some_and(|held| {
+        let lost = |host| verdict(host) == HostEvidence::Lost;
+        let named = held.record.standby.map(&verdict);
+        matches!(named, Some(HostEvidence::Unknown | HostEvidence::Conflict))
+            && standbys::need_of(&held.record, &held.active, lost).is_none()
+    });
     match status.state {
         ShardState::Initial => Standby::Unneeded,
         ShardState::Unobserved(_) | ShardState::StandbyUnknown => Standby::Unknown,
         ShardState::Enrolling { phase, .. } if phase != EnrollPhase::Unreserved || reserved => {
             Standby::Enrolling
         }
+        _ if unjudged => Standby::Unknown,
         _ if status.exposure_us.is_none() => Standby::Named,
         _ if status.overdue => Standby::Past,
         _ => Standby::Within,
@@ -312,7 +328,7 @@ impl<'a> Builder<'a> {
     pub fn shard(&mut self, status: &ShardStatus, records: Option<&ShardRecords>, reserved: bool) {
         let class = self.class(status, records);
         count_one(&mut self.part.classes[at(CLASSES, class)]);
-        let standby = standby(status, records, reserved);
+        let standby = standby(status, records, reserved, |host| self.verdict(host));
         if standby != Standby::Unneeded {
             count_one(&mut self.part.standby[at(STANDBYS, standby)]);
         }
