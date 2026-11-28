@@ -125,7 +125,7 @@ fn placed(root: &Path, path: &str) -> Result<String, Outside> {
     let home = reached(root, &root.join(directory))?;
     let home = home
         .to_str()
-        .ok_or_else(|| Outside::unnamed(path.to_owned()))?;
+        .ok_or_else(|| Outside::textless(path.to_owned()))?;
     Ok(joined(home, file.unwrap_or("")))
 }
 
@@ -477,8 +477,8 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 /// # Errors
 ///
 /// A module file outside the checkout, which is not read: the refusal of [`placed`] for the file's
-/// name, and for each path attribute that declares a module of the test's path the refusal `loads`
-/// names by the attribute, whichever of them the compiler's `cfg` selects.
+/// name, or the refusal that `loads` names by a path attribute. Every path attribute that declares a
+/// module of the test's path is held, under whatever `cfg` it stands.
 pub fn module_file(
     test: &str,
     root: &Path,

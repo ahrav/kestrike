@@ -96,7 +96,7 @@ impl Outside {
     /// The refusal of the path `named` whose place under its root has no form as text, so no
     /// repository path names where it leads.
     #[must_use]
-    pub fn unnamed(named: String) -> Self {
+    pub fn textless(named: String) -> Self {
         Self {
             named,
             leaves: Leaves::Unknown,
