@@ -5,9 +5,10 @@
 //! `kestrike_tools::plants::judge` with the row's files and outputs. A case of a run builds a
 //! [`fixture::Fixture`] and starts the tool as a child process, beside stand-ins of `campaign` and
 //! `python3` that are this test executable started again in a role ([`standins`]); a case that installs
-//! the signal handlers starts this test executable again for itself. No case changes the test process's
-//! directory, environment, umask or signal dispositions, and a Git command the fixture runs is a child
-//! process.
+//! the signal handlers or adopts orphaned processes starts this test executable again for itself. No
+//! case changes the test process's directory, environment, umask or signal dispositions, and a Git
+//! command the fixture runs is a child process. A stand-in sends a signal through the fixture's guard
+//! alone, to the process its case names and only while that process is its parent.
 //!
 //! An expected reason holds the text a refusal composes from its words and values. Where the reason
 //! carries the text of another reader (the JSON reader's errors, an operating system error), it is that

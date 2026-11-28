@@ -204,7 +204,7 @@ fn a_worktree_listing_that_fails_exits_4_and_names_the_worktree() {
 #[test]
 fn a_worktree_the_run_cannot_remove_after_a_signal_is_named_before_the_signal_s_exit() {
     let mut fx = Fixture::new();
-    let action = "case \" $* \" in *\" add \"*) kill -TERM $PPID; sleep 0.5;; \
+    let action = "case \" $* \" in *\" add \"*) signal_tool TERM; sleep 0.5;; \
                   *\" remove \"*) echo 'a refused removal' >&2; exit 1;; esac";
     let (name, path) = fx.git_shim("worktree", action);
     let done = fx.run(&["p-miss"], &[(name, &path)]);
@@ -230,7 +230,7 @@ fn a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree
     let before = fx.state();
     let (started, finished) = (fx.scratch.join("started"), fx.scratch.join("finished"));
     let add = format!(
-        "touch {}; kill -TERM $PPID; sleep 0.5; \"$real\" \"$@\"; code=$?; touch {}; exit $code",
+        "touch {}; signal_tool TERM; sleep 0.5; \"$real\" \"$@\"; code=$?; touch {}; exit $code",
         started.display(),
         finished.display()
     );

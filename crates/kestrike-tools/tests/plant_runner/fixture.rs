@@ -8,10 +8,17 @@
 //! of the tool runs with the caller's Git variables removed and the system and global configuration
 //! replaced by files of the fixture. The tool runs as `kestrike-tools TOP plant-runner ARGS`, a child
 //! process, with the checkout as its directory.
+//!
+//! A stand-in signals one process, the tool its case started. The fixture publishes the id of each tool
+//! it starts in the file [`TOOL`] of the scratch directory, and a stand-in sends a signal through the
+//! shell function of [`signal_guard`] alone, which sends to that id only while the process is the
+//! stand-in's parent. A stand-in whose starter has ended is a child of the process that adopts orphans,
+//! and sends nothing.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -32,6 +39,93 @@ RESULTS = {0: \"not reproduced\", 1: \"reproduced\", 2: \"rejected input\", 3: \
 def reported(code, verdict):
     return code in (0, 1, 6) and verdict.startswith(RESULTS[code])
 ";
+
+/// The file of a case's scratch directory that holds the id of the one process its stand-ins may
+/// signal, as decimal digits and a line end.
+pub const TOOL: &str = "tool.pid";
+
+/// The shell function `signal_tool`, which reads the file that `guard_file` names.
+const GUARD: &str = r#"signal_tool() {
+  guard_tries=0
+  while [ ! -f "$guard_file" ] && [ "$guard_tries" -lt 200 ]; do
+    sleep 0.05
+    guard_tries=$((guard_tries + 1))
+  done
+  guard_tool=
+  guard_parent=
+  [ -f "$guard_file" ] && read -r guard_tool < "$guard_file"
+  while read -r guard_key guard_value; do
+    case $guard_key in PPid:) guard_parent=$guard_value;; esac
+  done < /proc/$$/status
+  case $guard_tool in '' | *[!0-9]* | 0 | 1) return 1;; esac
+  [ "$guard_parent" = "$guard_tool" ] || return 1
+  kill -"$1" "$guard_tool"
+}
+"#;
+
+/// `signal_guard` is shell text that defines the function `signal_tool` for the stand-ins of `place`.
+/// `signal_tool NAME` waits at most 10 s for the file [`TOOL`] of `place`, reads the id it holds, reads
+/// the id of the shell's parent from `/proc` at that moment, and sends the signal `NAME` to the id of
+/// the file where the two are equal; it then returns the status of `kill`. It sends nothing and returns
+/// 1 where the file is absent after the wait, where its line is no decimal number above 1, and where
+/// the shell's parent is another process or cannot be read. The function keeps its values in variables
+/// whose names start with `guard_`.
+pub fn signal_guard(place: &Path) -> String {
+    format!("guard_file='{}'\n{GUARD}", place.join(TOOL).display())
+}
+
+/// `hand_over` names the process `id` as the one the stand-ins of `place` may signal: it writes the id
+/// to a new file beside [`TOOL`] and renames that file to [`TOOL`], so a stand-in reads the whole id or
+/// finds no file.
+///
+/// # Errors
+///
+/// The staging file exists, or the write or the rename fails.
+pub fn hand_over(place: &Path, id: u32) -> std::io::Result<()> {
+    let staged = place.join(format!("{TOOL}.new"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)?;
+    file.write_all(format!("{id}\n").as_bytes())?;
+    drop(file);
+    fs::rename(&staged, place.join(TOOL))
+}
+
+/// `withdraw` removes the id that [`hand_over`] published in `place`, so a stand-in that starts before
+/// the next id is handed over waits for it.
+pub fn withdraw(place: &Path) {
+    for name in [TOOL.to_owned(), format!("{TOOL}.new")] {
+        match fs::remove_file(place.join(&name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+}
+
+/// `named` hands `child` over as the process the stand-ins of `place` may signal and returns it. A
+/// hand-over that fails kills the child, waits for it and fails the case.
+pub fn named(place: &Path, mut child: Child) -> Child {
+    if let Err(error) = hand_over(place, child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the process id is handed over: {error}");
+    }
+    child
+}
+
+/// A child process a case holds: the drop kills a child that still runs and waits for it.
+pub struct Held(pub Child);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
 
 pub const CAUSE: &str = r#"{"cause": "workload", "evidence": "No run reaches the planted state."}"#;
 
@@ -482,12 +576,19 @@ impl Fixture {
         command
     }
 
-    /// `run_with` runs the tool with `args` and `env` in `cwd`.
+    /// `run_with` runs the tool with `args` and `env` in `cwd`, and hands its id over to the stand-ins
+    /// once it has started.
     pub fn run_with(&self, args: &[OsString], env: &[(OsString, OsString)], cwd: &Path) -> Done {
-        let output = self
+        withdraw(&self.scratch);
+        let tool = self
             .command(args, env, cwd)
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .expect("the tool starts");
+        let output = named(&self.scratch, tool)
+            .wait_with_output()
+            .expect("the tool ends");
         self.no_stand_in_failed();
         Done {
             code: output.status.code().unwrap_or(-1),
@@ -516,7 +617,8 @@ impl Fixture {
     }
 
     /// `spawn` starts the tool on the plants `names`, after `prefix` when one is given, with both
-    /// streams in files of the scratch directory; with `group` it leads a process group of its own.
+    /// streams in files of the scratch directory, and hands over the id of the process it starts; with
+    /// `group` it leads a process group of its own.
     pub fn spawn(&mut self, names: &[&str], prefix: &[&str], group: bool) -> Runner {
         self.spawn_with(names, prefix, group, |_| {})
     }
@@ -552,8 +654,10 @@ impl Fixture {
         }
         defaults(&mut command);
         configure(&mut command);
+        withdraw(&self.scratch);
+        let child = command.spawn().expect("the tool starts");
         Runner {
-            child: command.spawn().expect("the tool starts"),
+            child: named(&self.scratch, child),
             err,
         }
     }
@@ -713,15 +817,17 @@ impl Fixture {
     }
 
     /// `git_shim` writes a `git` first on `PATH` that runs the shell text `action` in place of each Git
-    /// command one of whose arguments is `word`, with the real Git as `$real`, and returns that `PATH`.
+    /// command one of whose arguments is `word`, with the real Git as `$real` and the function of
+    /// [`signal_guard`] as `signal_tool`, and returns that `PATH`.
     pub fn git_shim(&self, word: &str, action: &str) -> (&'static str, String) {
         fs::create_dir_all(&self.bin).expect("the shim's directory is made");
         let real = which("git", &self.path());
         executable(
             &self.bin.join("git"),
             &format!(
-                "#!/bin/sh\nreal={real}\nfor word in \"$@\"; do\n  if [ \"$word\" = {word} ]; then\n    \
-                 {action}\n  fi\ndone\nexec \"$real\" \"$@\"\n"
+                "#!/bin/sh\nreal={real}\n{guard}for word in \"$@\"; do\n  if [ \"$word\" = {word} ]; then\n    \
+                 {action}\n  fi\ndone\nexec \"$real\" \"$@\"\n",
+                guard = signal_guard(&self.scratch)
             ),
         );
         ("PATH", format!("{}:{}", self.bin.display(), self.path()))
