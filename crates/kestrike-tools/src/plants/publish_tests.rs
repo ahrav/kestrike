@@ -7,18 +7,39 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::io::Write;
 
 use super::{
-    Creation, Staging, UNANNOUNCED, conclude, publish, publish_staged, publish_with, staging_with,
-    umask as read_umask,
+    Creation, Staging, UNANNOUNCED, conclude, mask_of, publish, publish_staged, publish_with,
+    staging_with, umask as read_umask,
 };
 use crate::paths::tests::Scratch;
 
+/// `umask` reads the calling thread's mask from its status file as bytes, since the `Name:` line
+/// holds the thread's name as the kernel keeps it, which need be no UTF-8.
 fn umask() -> u32 {
-    let status = fs::read_to_string("/proc/thread-self/status").expect("the status reads");
-    let line = status
-        .lines()
-        .find(|line| line.starts_with("Umask:"))
+    let status = fs::read("/proc/thread-self/status").expect("the status reads");
+    let value = status
+        .split(|byte| *byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Umask:"))
         .expect("a Umask line");
-    u32::from_str_radix(line.trim_start_matches("Umask:").trim(), 8).expect("an octal umask")
+    let value = std::str::from_utf8(value).expect("an octal umask");
+    u32::from_str_radix(value.trim(), 8).expect("an octal umask")
+}
+
+/// The mask is read from a status whose `Name:` line holds a byte that is no UTF-8; a status without
+/// a `Umask:` line, and one whose value is no octal number, name no umask.
+#[test]
+fn the_umask_line_is_read_from_a_status_whose_name_is_no_utf_8() {
+    let status = b"Name:\tkestrike-tools\xc3\nUmask:\t0027\nState:\tR (running)\n";
+    assert_eq!(mask_of(status).expect("the mask reads"), 0o027);
+    for status in [
+        &b"Name:\tkestrike-tools\xff\nState:\tR (running)\n"[..],
+        b"Name:\tx\nUmask:\t00\xff7\n",
+        b"Name:\tx\nUmask:\t0089\n",
+    ] {
+        assert_eq!(
+            mask_of(status).expect_err("no umask").to_string(),
+            "it names no umask"
+        );
+    }
 }
 
 fn staged(dir: &std::path::Path) -> usize {
