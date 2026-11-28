@@ -2666,9 +2666,10 @@ fn snapshot(scene: &Scene<'_, '_>, store: &Shared, keys: &[StoreKey; 2]) -> Snap
 /// REPORTS-CONFER-NO-AUTHORITY: producing, sealing and accepting reports, including foreign reports that name the
 /// owner's shard under a later owner or a flipped standby, and a reconciler status that rows the shard as cold,
 /// leaves the owner's reports and authority and the device double's command counters unchanged, and the report
-/// module's lines other than whole-line comments, its status files included, name no write path. The loop holds no store handle, so the store double's commits and replies stay unchanged with it; one
-/// store write and one authority event afterwards each change the snapshot, so the snapshot detects both kinds of
-/// change.
+/// module's lines other than whole-line comments, its status files included, name no write path and no `Reconciler`
+/// handle, which a handle planted in the status builder shows. The loop holds no store handle, so the store double's
+/// commits and replies stay unchanged with it; one store write and one authority event afterwards each change the
+/// snapshot, so the snapshot detects both kinds of change.
 #[test]
 fn report_grants_no_authority() {
     scene(&[], |mut scene| {
@@ -2803,7 +2804,18 @@ fn report_grants_no_authority() {
         write_paths(&planted)
     });
     assert_eq!(found, PLANTS.map(|_| vec![(recovery.to_owned(), "Device")]));
+    let build = "failover/report/status/build.rs";
+    let planted: Vec<(String, String)> = sources
+        .iter()
+        .filter(|(path, _)| path == build)
+        .map(|(path, text)| (path.clone(), format!("{text}\n{RECONCILER_PLANT}")))
+        .collect();
+    assert_eq!(write_paths(&planted), [(build.to_owned(), "Reconciler")]);
 }
+
+/// A status source that takes the reconciler's handle and retires a volume through `Reconciler::retire`, an entry
+/// point no gate guards and whose call matches no write spelling, so the guard must report the handle itself.
+const RECONCILER_PLANT: &str = "fn planted<S: Store, L: WatermarkLog>(reconciler: &mut Reconciler<S, L>, shard: Shard, volume: VolumeId) {\n    let _ = reconciler.retire(shard, volume);\n}\n";
 
 /// Inside a block comment or string literal, `//` leaves the closing delimiter active, so the guard must report the
 /// `Device` use in the following function signature.
@@ -2832,7 +2844,7 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
         "designate",
         ".run(",
     ];
-    const HANDLES: [&str; 3] = ["Device", "LocalRecords", "LocalSource"];
+    const HANDLES: [&str; 4] = ["Device", "LocalRecords", "LocalSource", "Reconciler"];
     let mut found = Vec::new();
     for (path, text) in sources {
         let code: Vec<&str> = text

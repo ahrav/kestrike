@@ -106,6 +106,46 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
     assert_eq!(second.part.rows[0].standby, Standby::Named);
 }
 
+/// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
+/// enrollment would open an attach reads `enrolling` when the plan reserves its candidate, and under the operator's
+/// zone hold, where the plan leaves it `Enrolling` in phase `Unreserved` and issues no `Reserve`, it reads by its
+/// exposure, `within`, with an exception row of that reading.
+#[test]
+fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
+    use crate::failover::zone_loop::plan::Step;
+    use crate::failover::zone_loop::status::EnrollPhase;
+    let part = |held: bool| {
+        let mut fixture = roomy_fixture(4, 1);
+        warm(&mut fixture, 12);
+        if held {
+            let mut listing = fixture.listing.clone().unwrap();
+            listing.version += 1;
+            listing.zone_hold = true;
+            fixture.listing = Some(listing);
+        }
+        let tick = tick(&mut fixture, START + 200 * S);
+        assert_eq!(tick.survey.plan.holds.operator, held);
+        let state = tick.survey.status.shards[0].state;
+        let unreserved = matches!(
+            state,
+            ShardState::Enrolling {
+                phase: EnrollPhase::Unreserved,
+                ..
+            }
+        );
+        assert!(unreserved, "{state:?}");
+        let reserves =
+            (tick.survey.plan.steps.iter()).any(|step| matches!(step, Step::Reserve { .. }));
+        let rows: Vec<_> = tick.part.rows.iter().map(|row| row.standby).collect();
+        (reserves, tick.part.standby, rows)
+    };
+    assert_eq!(
+        part(false),
+        (true, [0, 1, 0, 0, 0], vec![Standby::Enrolling])
+    );
+    assert_eq!(part(true), (false, [0, 0, 1, 0, 0], vec![Standby::Within]));
+}
+
 /// A shard with no candidate reads `within` while its exposure is inside the standby target and `past` beyond it.
 #[test]
 fn a_shard_without_a_standby_past_its_target_reads_past() {
@@ -394,8 +434,8 @@ fn receipt(store: &Shared, shard: Shard) -> Receipt {
 
 /// A held replacement receipt reads `held` 1; sealing and accepting the status, then another tick, leave the stored
 /// receipt held and the part reading 1, and only the operator's release under `OperatorRelease` makes the next tick
-/// read 0. Control: a sealing step that
-/// also releases the hold leaves the receipt released, which the check reports.
+/// read 0. Control: a sealing step that also releases the hold leaves the stored receipt released and the next tick
+/// reading `held` 0, each checked on its own.
 #[test]
 fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
     let held_at = |seal: &dyn Fn(&ZonePart, &Shared)| {
@@ -413,21 +453,17 @@ fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
         seal(&part, &fixture.store);
         let again = tick(&mut fixture, START + 205 * S).part;
         let held = receipt(&fixture.store, shard).held;
-        let count = again.receipts[3];
-        (
-            held && again.receipts == [1, 0, 0, 1],
-            fixture,
-            reconciler,
-            count,
-        )
+        (held, again.receipts, fixture, reconciler)
     };
     let sealing = |part: &ZonePart, _: &Shared| {
         let bytes = writer().seal(std::slice::from_ref(part), 1, 0).unwrap();
         let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
         assert_eq!(accepted.zones, std::slice::from_ref(part));
     };
-    let (held, mut fixture, mut operator, count) = held_at(&sealing);
-    assert!(held, "sealing leaves the receipt held");
+    let (held, receipts, mut fixture, mut operator) = held_at(&sealing);
+    assert!(held, "sealing leaves the stored receipt held");
+    assert_eq!(receipts, [1, 0, 0, 1], "the next tick reads it held");
+    let count = receipts[3];
     let request = receipt(&fixture.store, Shard::new(1).unwrap()).request;
     operator
         .release_hold(&OperatorRelease::diagnosed(), request)
@@ -446,39 +482,37 @@ fn a_held_receipt_stays_held_through_sealing_until_the_operator_releases_it() {
             .release_hold(&OperatorRelease::diagnosed(), request)
             .unwrap();
     };
+    let (held, receipts, ..) = held_at(&planted);
     assert!(
-        !held_at(&planted).0,
-        "the check sees a seal that releases the hold"
+        !held,
+        "the stored receipt shows a seal that releases the hold"
+    );
+    assert_eq!(
+        receipts,
+        [1, 0, 0, 0],
+        "the next tick's count shows a seal that releases the hold"
     );
 }
 
 type Keys = Vec<(Key, usize, Option<Item>)>;
 
-/// Every store key the history names, with its commit count and its current item.
+/// Every key the store double has committed, in key order, with its commit count and its current item.
 fn store_state(fixture: &Fixture) -> Keys {
-    let mut keys = vec![Key::Standbys(ZONE)];
-    for number in 1..=fixture.shards {
-        let shard = Shard::new(number).unwrap();
-        keys.extend([
-            Key::Shard(shard),
-            Key::Volume(volume(number)),
-            Key::Replacement(shard),
-        ]);
-        keys.extend((0..record().pages.get()).map(|page| Key::Page(shard, page)));
-    }
     let held = fixture.store.0.borrow();
-    keys.into_iter()
-        .map(|key| (key, held.commit_count(&key), held.current(&key).cloned()))
+    (held.keys())
+        .map(|key| (*key, held.commit_count(key), held.current(key).cloned()))
         .collect()
 }
 
-/// How one history's ticks run: the survey alone, the tick with its status sealed and accepted, or the tick with
-/// one planted store write through the loop's request log, as a status step that wrote would issue it.
+/// How one history's ticks run: the survey alone, the tick with its status sealed and accepted, the tick with one
+/// planted store write through the loop's request log, as a status step that wrote would issue it, or the tick with
+/// one commit straight to the store double, outside that log, of a key no tick reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arm {
     Survey,
     Sealed,
     Planted,
+    Raw,
 }
 
 /// One history of ticks over the zone double under `arm`: the store's items and commit counts, and every request
@@ -507,6 +541,13 @@ fn history(arm: Arm) -> (Keys, Vec<Event>) {
                 let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
                 client.replace(&read, *read.value()).unwrap();
             }
+            if arm == Arm::Raw && at == 25 {
+                use crate::storage::store::{Outcome, Store, Write};
+                let key = Key::Page(Shard::new(1).unwrap(), record().pages.get());
+                let mut store = fixture.store.clone();
+                let outcome = store.write(&key, &Write::Create(vec![0]));
+                assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+            }
         }
         if at == 20 {
             designate_all(&fixture);
@@ -517,7 +558,9 @@ fn history(arm: Arm) -> (Keys, Vec<Event>) {
 
 /// REPORTS-CONFER-NO-AUTHORITY: one history run twice, once surveying alone and once building, sealing and
 /// accepting each tick's status, leaves byte-equal store items, commit counts and request logs, reads included, with
-/// no write in either. Control: a status step that issues one store write makes them differ.
+/// no write in either. Controls, each leg on its own: a status step that issues one store write changes the store's
+/// state and logs one write, and one commit outside the loop's request log, to a key no tick reads, changes the
+/// store's state and leaves the log equal.
 #[test]
 fn sealing_the_status_changes_no_store_commit() {
     let surveyed = history(Arm::Survey);
@@ -531,8 +574,15 @@ fn sealing_the_status_changes_no_store_commit() {
     };
     assert_eq!(writes(&sealed.1), 0);
     let planted = history(Arm::Planted);
-    assert_ne!(planted, surveyed, "the comparison sees one store write");
-    assert_eq!(writes(&planted.1), 1);
+    assert_ne!(planted.0, surveyed.0, "the state sees a logged store write");
+    assert_eq!(
+        writes(&planted.1),
+        1,
+        "the log records the logged store write"
+    );
+    let raw = history(Arm::Raw);
+    assert_eq!(raw.1, surveyed.1, "the log misses a commit outside it");
+    assert_ne!(raw.0, surveyed.0, "the state sees a commit outside the log");
 }
 
 /// The loop's own store client carries its tally and alarm into the part: a clean tick reads a clear alarm and no
@@ -843,8 +893,9 @@ fn the_warm_up_hold_reaches_the_part_flags() {
 /// STALE-SERVING through the tick: after a takeover raises the shard record's tenure, the predecessor's last serving
 /// report, held unchanged, ages out before it counts, so every tick reads no stale entry; the same entry in reports
 /// that keep advancing counts once it has been observed stale for longer than the fresh window.
-/// A tick whose directory read fails adds zero to the stale count and preserves each stale entry's dwell: the ticks
-/// after the failed read count one stale entry, matching the uninterrupted run.
+/// A tick whose directory read fails adds zero to the stale count and preserves each stale entry's dwell: every tick
+/// after the failed read reads the stale count and the oldest dwell of the uninterrupted run, whether the read fails
+/// before the dwell passes the fresh window or on the tick it passes it.
 #[test]
 fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
     use super::observe::{entry, owner_of};
@@ -866,7 +917,6 @@ fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
             serving: Some(State::Serving),
             ..entry(volume(1).as_str(), 1, generation, read.value().attempts)
         };
-        fixture.publish(owner, &[serving]);
         tick(&mut fixture, START + 200 * S);
         fixture.publish(owner, &[serving]);
         let mut counts = Vec::new();
@@ -887,28 +937,34 @@ fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
                 false => Ok(fixture.directory()),
             };
             let part = (fixture.zone).tick(directory, &mut fixture.world, now).part;
-            counts.push(part.stale_serving);
+            counts.push((part.stale_serving, part.stale_oldest_us));
         }
         counts
     };
-    assert_eq!(stale(false, None), [0; 8], "a held report ages out");
-    let advancing = stale(true, None);
-    assert_eq!(&advancing[..3], [0, 0, 0], "within the fresh window");
+    assert_eq!(stale(false, None), [(0, None); 8], "a held report ages out");
+    let fresh = Fixture::new(3, 1).zone.bounds.fresh_us();
     assert_eq!(
-        advancing[5..],
-        [1, 1, 1],
-        "a report that keeps claiming the lower tenure counts"
+        fresh,
+        30 * S,
+        "the dwell passes the fresh window on the fifth tick"
     );
-    let interrupted = stale(true, Some(4));
+    let dwelled = |tick: u64| (1, Some(tick * 10 * S));
+    let mut advancing = vec![(0, None); 4];
+    advancing.extend((4..8).map(dwelled));
     assert_eq!(
-        interrupted[4], 0,
-        "a tick without its directory counts nothing"
+        stale(true, None),
+        advancing,
+        "a report that keeps claiming the lower tenure counts once its dwell passes the fresh window"
     );
-    assert_eq!(
-        interrupted[5..],
-        advancing[5..],
-        "the dwell continues across the failed directory read"
-    );
+    for outage in [2, 4] {
+        let mut expected = advancing.clone();
+        expected[outage] = (0, None);
+        assert_eq!(
+            stale(true, Some(outage)),
+            expected,
+            "a tick without its directory counts nothing, and the dwell continues across it (tick {outage})"
+        );
+    }
 }
 
 /// The silent gauge at its bounds. A host reads silent while its one accepted report sets its baseline, and not

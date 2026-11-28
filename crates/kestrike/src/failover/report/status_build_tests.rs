@@ -1276,6 +1276,54 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
     }
 }
 
+/// The status reads each tallied outcome's total in its own slot, the order the wire states: unknown, unavailable,
+/// refused, log. A tally whose four totals differ reads each in its slot, and a total at `u32::MAX` reads `u32::MAX`
+/// in its slot, as does every total past it.
+#[test]
+fn each_store_outcome_reads_its_own_slot_and_saturates_at_the_wire_width() {
+    use crate::storage::store::Tallied;
+    use crate::storage::store::tally_tests::{distinct, totals};
+    let slot = |outcome: Tallied| match outcome {
+        Tallied::Unknown => 0,
+        Tallied::Unavailable => 1,
+        Tallied::Refused => 2,
+        Tallied::Log => 3,
+    };
+    let tally = distinct();
+    let state = StoreState::of(Alarm::Log, &tally);
+    assert_eq!(state.outcomes.len(), Tallied::ALL.len());
+    assert_eq!(state.outcomes, [2, 5, 3, 1], "four distinct totals");
+    for outcome in Tallied::ALL {
+        assert_eq!(
+            u64::from(state.outcomes[slot(outcome)]),
+            tally.total(outcome),
+            "{outcome:?}"
+        );
+    }
+    let max = u64::from(u32::MAX);
+    for (counts, read) in [
+        (
+            [max, max + 1, u64::MAX, 7],
+            [u32::MAX, u32::MAX, u32::MAX, 7],
+        ),
+        (
+            [7, max, max + 1, u64::MAX],
+            [7, u32::MAX, u32::MAX, u32::MAX],
+        ),
+        (
+            [u64::MAX, 7, max, max + 1],
+            [u32::MAX, 7, u32::MAX, u32::MAX],
+        ),
+        (
+            [max + 1, u64::MAX, 7, max],
+            [u32::MAX, u32::MAX, 7, u32::MAX],
+        ),
+    ] {
+        let state = StoreState::of(Alarm::Clear, &totals(counts));
+        assert_eq!(state.outcomes, read, "{counts:?}");
+    }
+}
+
 /// ONE-CLASSIFICATION reads the owner's entry only: another host's serving entry at the record's tenure, listed
 /// before the owner's withdrawn entry, leaves the shard `withdrawn`, and with no owner entry the shard reads
 /// `silent` beside it.
