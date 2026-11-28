@@ -36,8 +36,8 @@
 //! freshness clock or marks a failed read, using the view's send time on the serving clock for either outcome, and
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
 //! with the standby binding of the last volume record, the peers the instance lookup bound and the instances that
-//! record's attach and ended entries bound, when READ-ORDER admits it, and a view record that does not decode ends
-//! the tenure with [`Rerun::Withdrawn`]. A [`Job::Listing`] reads the attachment listing once per listing period.
+//! record's attach and ended entries bound, when READ-ORDER admits it. A missing or undecodable view record ends the
+//! tenure with [`Rerun::Withdrawn`]. A [`Job::Listing`] reads the attachment listing once per listing period.
 //!
 //! A view read that shows a later tenure, another active volume or a retired own volume withdraws the owner as
 //! deposed, and a shard read below the tenure's `(g, E)` withdraws it as a regression; the serving loop ends the
@@ -137,10 +137,12 @@
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
 //! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries carried by a
 //!   page write whose acknowledged commit the turn adopted.
-//! - ROLE-BOUND: a poll's `Deposed` ends the incarnation with [`Exit::Deposed`], or with [`Rerun::Withdrawn`] when
-//!   the owner withdrew on the view's shard read as a regression, and its `Retire` parks it with [`Exit::Retire`],
-//!   each with no write; a `Withdraw` keeps the view running, and under a recorded holder of
-//!   another host while the shard read names this tenure it ends the incarnation with [`Rerun::RecordedHolder`].
+//! - A `Deposed` verdict ends the incarnation with [`Exit::Deposed`] when [`Owner::has_successor`] returns `true`.
+//!   When it returns `false`, `Deposed` ends the incarnation with the exit from [`super::serve::ended`], or with
+//!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. The `Deposed`
+//!   and `Retire` paths perform zero writes (ROLE-BOUND). A `Withdraw` keeps the view running, and under a recorded
+//!   holder of another host while the shard read names this tenure it ends the incarnation with
+//!   [`Rerun::RecordedHolder`].
 
 use std::num::NonZeroU64;
 
@@ -184,10 +186,11 @@ pub enum Open {
     /// refused `Chain`. A record that names none, or that refusal, leaves the log closed until the tenure's next
     /// Publish moves the open back to `Opening`.
     Opened,
-    /// The open ends here because the owner's session names another shard, the suffix bounds or the view's layout
-    /// admit no log, the first View's layout differs from the warm read's layout, a later View's layout differs
-    /// from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another active
-    /// volume, the client withdrew, the chain admits no suffix of the tenure, or the owner withdrew.
+    /// The open ends here because the lane runs over another storage than the owner's, the suffix bounds or the
+    /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
+    /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
+    /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
+    /// tenure, or the owner withdrew.
     Stopped,
 }
 
@@ -536,13 +539,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// that leaves the owner in a state for which [`super::serve::ended`] names one, publishes it whatever the status
     /// period.
     ///
-    /// The turn returns [`Exit::Rerun`] with [`Rerun::Unwound`] if the adopted completion is [`Done::Panicked`], with
-    /// [`Rerun::Withdrawn`] if it shows the client withdrawn, in any state of the open, the exit of an adopted view's
-    /// poll, the exit of a coverage step that failed, the exit of a capture pass that ends the tenure, the exit of a
-    /// planned exit ([`Rerun::Planned`], [`Exit::Stopped`] after an acknowledged transfer, [`Exit::Deposed`] when the
-    /// view after a refused or unknown transfer shows a later tenure, or the exit [`super::serve::ended`] names when an
-    /// earlier cause withdrew the tenure), and `None` otherwise. A panicked job
-    /// loses any set it carried.
+    /// The turn returns [`Exit::Rerun`] with [`Rerun::Unwound`] if the adopted completion is [`Done::Panicked`]; for
+    /// an adopted View, the exit of its poll, and otherwise [`Rerun::Withdrawn`] if its reads show the client withdrawn
+    /// or a record missing or undecodable; [`Rerun::Withdrawn`] if another adopted completion shows the client
+    /// withdrawn, in any state of the open; the exit of a coverage step that failed, the exit of a capture pass that
+    /// ends the tenure, the exit of a planned exit ([`Rerun::Planned`], [`Exit::Stopped`] after an acknowledged
+    /// transfer, [`Exit::Deposed`] when the view after a refused or unknown transfer shows a later tenure, or the exit
+    /// [`super::serve::ended`] names when an earlier cause withdrew the tenure), and `None` otherwise. A panicked job
+    /// loses the set or the listing's plane it carried.
     ///
     /// Each step runs behind a test of conditions it needs, so a turn with no completion to adopt, an open that
     /// ended with no settling Confirm pending, no view, listing or suffix step due, no coverage work and no capture
@@ -861,8 +865,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             false => (polled, listed, stamp),
         });
         let errors = [volume.as_ref().err(), shard.as_ref().err()];
-        let undecoded = (errors.into_iter().flatten()).any(|e| matches!(e, StoreError::Codec(_)));
-        let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || undecoded;
+        let refused = (errors.into_iter().flatten())
+            .any(|e| matches!(e, StoreError::Codec(_) | StoreError::Absent));
+        let ended = client_withdrawn(owner, errors.into_iter().flatten(), now) || refused;
         self.view_at = self.view_at.max(now.saturating_add(1));
         let (volume, shard) = (volume.ok(), shard.ok());
         if let Some(read) = &shard {
@@ -1106,14 +1111,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Verdict::Continue => {}
             Verdict::Unobserved => self.unobserved += 1,
             Verdict::Deposed => {
-                // A shard read below the tenure's `(g, E)` names no later tenure: the owner withdrew on it as a
-                // regression, and the incarnation reruns.
-                if owner.authority_withdrawal() == Some(Cause::Regression) && !owner.has_successor()
-                {
-                    return Some(Exit::Rerun(Rerun::Withdrawn));
+                // A view read or a coverage page fence withdraws the owner before the poll returns `Deposed`.
+                debug_assert!(matches!(
+                    owner.authority_state(),
+                    State::Withdrawn | State::Closed
+                ));
+                if owner.has_successor() {
+                    return Some(Exit::Deposed);
                 }
-                owner.authority_event(Event::Withdraw(Cause::Flipped), now);
-                return Some(Exit::Deposed);
+                return Some(super::serve::ended(owner).unwrap_or(Exit::Rerun(Rerun::Withdrawn)));
             }
             Verdict::Retire(retirement) => {
                 owner.authority_event(Event::Withdraw(cause(retirement.trigger())), now);
@@ -1140,6 +1146,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         (holder && names).then_some(Exit::Rerun(Rerun::RecordedHolder))
     }
 
+    /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
     fn settle(
         &mut self,
         written: Result<(Read<ShardRecord>, bool), WriteRefused>,
@@ -1154,6 +1161,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Ok((read, opened)) => {
                 self.target = Some(Target::of(read.value()));
                 let named = read.value().checkpoint.is_some();
+                let submitted = (self.unsettled.as_ref())
+                    .is_some_and(|unsettled| unsettled.submitted(read.value().checkpoint));
+                if submitted {
+                    self.fulfilled();
+                }
                 self.read = Some(read);
                 self.unsettled = None;
                 if next == Open::Opened && !opened && named {
@@ -1344,21 +1356,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         match confirmed {
             Ok(read) => {
                 let slot = read.value().checkpoint.map(|named| named.slot);
-                if let Some(capture) = self.capture.as_mut()
-                    && slot.is_some()
-                    && slot == self.settling
-                {
-                    capture.publish_due = false;
-                    #[cfg(test)]
-                    {
-                        capture.published += 1;
-                        capture.refusal = None;
-                    }
+                if slot.is_some() && slot == self.settling {
+                    self.fulfilled();
                 }
                 (self.read, self.settling, self.unsettled) = (Some(read), None, None);
             }
             Err(WriteRefused::Tenure) => self.open = Open::Stopped,
             Err(_) => self.read = None,
+        }
+    }
+
+    fn fulfilled(&mut self) {
+        if let Some(capture) = self.capture.as_mut() {
+            capture.publish_due = false;
+            #[cfg(test)]
+            {
+                capture.published += 1;
+                capture.refusal = None;
+            }
         }
     }
 

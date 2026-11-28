@@ -1433,8 +1433,8 @@ fn a_first_publish_that_commits_with_a_lost_reply_still_opens_the_suffix() {
         );
         assert_eq!(
             opened_after,
-            Some((0, proved)),
-            "the suffix opened over the lost reply's checkpoint before any acknowledged Publish"
+            Some((1, proved)),
+            "the suffix opened over the lost reply's checkpoint, which the Confirm counted as published"
         );
         assert_eq!(
             filled,

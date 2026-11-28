@@ -117,9 +117,11 @@ pub enum Rerun {
     /// open, an unheld reservation or an unverified registrant (`Cause::Unverified`) whose lapse no owner poll has
     /// verified (`Owner::lapse_verified`). A deposing command status is one such cause, and so is a verified or closed
     /// unverified withdrawal; the rerun is a new incarnation, never the withdrawn tenure resumed. The tenure's duties
-    /// also end it `Withdrawn`, in any state of the authority, when a store-lane completion shows the store client
-    /// withdrawn (`host::duties::Duties::turn`). The next incarnation's sequence judges the records and the
-    /// reservation again.
+    /// also end it `Withdrawn` (`host::duties::Duties::turn`): in any state of the authority, when a store-lane
+    /// completion shows the store client withdrawn, or when a View finds the volume or shard record missing or
+    /// undecodable and its poll names no exit; and when an owner poll's `Deposed` verdict finds no later tenure
+    /// observed and no exit named by `serve::ended`, as under an open unheld, recorded-holder or unverified
+    /// withdrawal. The next incarnation's sequence judges the records and the reservation again.
     Withdrawn,
     /// The serving tenure's authority withdrew for a planned exit (`Cause::Planned`), whether it is still open or
     /// closed, with no flip requested and no later tenure observed (`serve::ended`). A roll at the tenure's bound, an
