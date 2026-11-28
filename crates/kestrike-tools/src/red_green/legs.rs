@@ -16,7 +16,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -29,14 +29,14 @@ use super::evidence::{self, Evidence};
 use super::reasons;
 use super::record::Leg;
 use super::run::{
-    Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, lock_problem, os,
-    short, warn, words,
+    Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, git_whole,
+    lock_problem, os, short, warn, words, write_new,
 };
 use super::runner;
 use super::tree::{self, Entries};
 use crate::environ::{self, Environ};
 use crate::git;
-use crate::process::{self, FIRST_PAUSE, Interrupt, POLL as PAUSE, drain, joined};
+use crate::process::{self, FIRST_PAUSE, POLL as PAUSE, drain, joined};
 use crate::python;
 use crate::text::{Text, text};
 
@@ -60,8 +60,6 @@ pub(super) struct Run<'a> {
     legs: Vec<(&'static str, Leg)>,
     /// While set, a recorded signal waits for the end of the step.
     holding: bool,
-    /// A record no handler writes, for the Git steps that run whole.
-    whole: Interrupt,
 }
 
 impl<'a> Run<'a> {
@@ -83,7 +81,6 @@ impl<'a> Run<'a> {
             lock: None,
             legs: Vec::new(),
             holding: false,
-            whole: Interrupt::new(),
         }
     }
 
@@ -114,12 +111,18 @@ impl<'a> Run<'a> {
     /// `git` runs a Git step in `cwd`, or the invoking directory; a recorded signal kills it outside a
     /// step that runs whole.
     fn git<S: AsRef<OsStr>>(&self, args: &[S], cwd: Option<&Path>) -> Result<Done, Halt> {
-        let interrupt = if self.holding {
-            &self.whole
+        let done = if self.holding {
+            git_whole(self.env, args, cwd)
         } else {
-            self.facts.interrupt
+            git_step(self.env, args, cwd, self.facts.interrupt)?
         };
-        git_step(self.env, args, cwd, interrupt)?.map_err(|error| could_not_run(&error))
+        done.map_err(|error| could_not_run(&error))
+    }
+
+    /// `checked` acts on a signal recorded by the end of a step ahead of the step's result.
+    fn checked<T>(&self, done: Result<T, Halt>) -> Result<T, Halt> {
+        self.check()?;
+        done
     }
 
     /// `hookless` runs a Git step that builds a leg tree, with hooks disabled, and refuses its failure by
@@ -250,16 +253,7 @@ impl<'a> Run<'a> {
                 }
                 _ => {}
             }
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .and_then(|mut file| {
-                    let wrote = file.write_all(data);
-                    let closed = crate::fixtures::close(file);
-                    wrote.and(closed)
-                })
-                .map_err(|error| failed(&path, error))?;
+            write_new(&path, data, crate::fixtures::close).map_err(|error| failed(&path, error))?;
         }
         Ok(scripts.join(self.sources[0].0))
     }
@@ -267,9 +261,9 @@ impl<'a> Run<'a> {
     /// `compare_tree` refuses a leg whose worktree differs from the entries `named` gives.
     fn compare_tree(&self, leg: &str, tree: &Path, named: &Entries) -> Result<(), Halt> {
         self.check()?;
-        let found = tree::tree_difference(tree, named).map_err(|error| could_not_run(&error))?;
+        let found = tree::tree_difference(tree, named);
         self.check()?;
-        match found {
+        match found.map_err(|error| could_not_run(&error))? {
             Some(path) => Err(Halt::Refused(reasons::tree_reason(leg, &path))),
             None => Ok(()),
         }
@@ -340,7 +334,7 @@ impl<'a> Run<'a> {
             Ok(readers) => readers,
             Err(error) => {
                 terminate(&mut child, None)?;
-                return Err(could_not_run(&error));
+                return self.checked(Err(could_not_run(&error)));
             }
         };
         if let Err(stop) = self.check() {
@@ -417,14 +411,16 @@ impl<'a> Run<'a> {
     pub fn legs(&mut self) -> Result<Option<Text>, Halt> {
         let checked = self.checked;
         self.check()?;
-        self.lock_build()?;
-        let head_files = self.commit_entries(&checked.head)?;
+        let locked = self.lock_build();
+        self.checked(locked)?;
+        let head_files = self.commit_entries(&checked.head);
+        let head_files = self.checked(head_files)?;
         let base_tree = self.add_worktree("base", &checked.base)?;
         let temp = self
             .temp
             .clone()
             .expect("the first worktree made the temporary directory");
-        let runner = self.write_runner(&temp)?;
+        let runner = self.checked(self.write_runner(&temp))?;
         let mut overlay: Vec<OsString> = ["--literal-pathspecs", "checkout"]
             .map(OsString::from)
             .to_vec();
@@ -432,7 +428,7 @@ impl<'a> Run<'a> {
         overlay.push(OsString::from("--"));
         overlay.extend(checked.options.carry.iter().map(os));
         self.run_whole(|run| run.hookless(&overlay, Some(&base_tree)))?;
-        let base_files = self.commit_entries(&checked.base)?;
+        let base_files = self.checked(self.commit_entries(&checked.base))?;
         let named = tree::base_entries(&base_files, &head_files, &checked.options.carry)
             .map_err(|path| Halt::Failed(text!("the head names no carried path ", path.repr())))?;
         self.compare_tree("base", &base_tree, &named)?;
@@ -444,7 +440,7 @@ impl<'a> Run<'a> {
         }
         self.check()?;
         let head_tree = self.add_worktree("head", &checked.head)?;
-        let runner = self.write_runner(&temp)?;
+        let runner = self.checked(self.write_runner(&temp))?;
         self.compare_tree("head", &head_tree, &head_files)?;
         let head = self.run_leg("head", &head_tree, &runner)?;
         let reason = reasons::head_reason(&head);
@@ -479,6 +475,7 @@ impl<'a> Run<'a> {
             args.push(tree.as_os_str().to_os_string());
             self.whole_git(&args)
         };
+        let mut unwritten = None;
         let mut failed = Vec::new();
         for tree in &self.worktrees {
             if keep(remove(tree)).is_none_or(|done| done.code != 0) {
@@ -489,37 +486,40 @@ impl<'a> Run<'a> {
             crate::plants::remove(temp);
         }
         for tree in failed {
-            let Some(removed) = keep(remove(&tree)) else {
-                continue;
+            let removed = remove(&tree);
+            let listed = self.whole_git(&["worktree", "list", "--porcelain"]);
+            let stays = match (removed, listed) {
+                (Ok(removed), Ok(listed)) => {
+                    let entry = [b"worktree ", tree.as_os_str().as_bytes(), b"\n"].concat();
+                    let registered = listed
+                        .stdout
+                        .windows(entry.len())
+                        .any(|window| window == entry.as_slice());
+                    (removed.code != 0 && (registered || tree.exists())).then(|| removed.error())
+                }
+                (Ok(removed), Err(error)) => {
+                    keep(Err(error));
+                    (removed.code != 0).then(|| removed.error())
+                }
+                (Err(error), listed) => {
+                    let why = error.clone();
+                    keep(Err(error));
+                    keep(listed);
+                    Some(why)
+                }
             };
-            let Some(listed) = keep(self.whole_git(&["worktree", "list", "--porcelain"])) else {
-                continue;
-            };
-            let entry = [b"worktree ", tree.as_os_str().as_bytes(), b"\n"].concat();
-            let registered = listed
-                .stdout
-                .windows(entry.len())
-                .any(|window| window == entry.as_slice());
-            if removed.code != 0 && (registered || tree.exists()) {
-                let line = text!(
-                    TOOL,
-                    ": could not remove worktree ",
-                    &tree,
-                    ": ",
-                    removed.error()
-                );
-                warn(&line).map_err(|error| text!(error.to_string()))?;
+            if let Some(why) = stays {
+                let line = text!(TOOL, ": could not remove worktree ", &tree, ": ", why);
+                if let Err(error) = warn(&line) {
+                    unwritten.get_or_insert(text!(error.to_string()));
+                }
             }
         }
-        first.map_or(Ok(()), Err)
+        first.or(unwritten).map_or(Ok(()), Err)
     }
 
     fn whole_git<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Done, Text> {
-        match git_step(self.env, args, None, &self.whole) {
-            Ok(Ok(done)) => Ok(done),
-            Ok(Err(error)) => Err(text!("git: ", error.to_string())),
-            Err(_) => unreachable!("no handler records into the cleanup's own record"),
-        }
+        git_whole(self.env, args, None).map_err(|error| text!("git: ", error.to_string()))
     }
 }
 
@@ -551,8 +551,9 @@ fn session(command: &mut std::process::Command) {
     }
 }
 
-/// `terminate` sends SIGTERM to the runner where `try_wait` reports it running, and waits with no
-/// deadline for its exit and, where `readers` stand, for both its pipes to end.
+/// `terminate` drops `readers` and returns immediately when `try_wait` returns `Ok(Some(_))`. When
+/// `try_wait` returns `Ok(None)`, `terminate` sends the runner SIGTERM and waits with no deadline for its
+/// exit and, when `readers` is `Some(_)`, for EOF on both pipes.
 ///
 /// # Errors
 ///
@@ -561,16 +562,18 @@ fn session(command: &mut std::process::Command) {
 fn terminate(child: &mut Child, readers: Option<(Reader, Reader)>) -> Result<(), Halt> {
     let failed =
         |error: io::Error| Halt::Failed(text!("the runner cannot be stopped: ", error.to_string()));
-    if child.try_wait().map_err(failed)?.is_none() {
-        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-        // SAFETY: `kill` takes two integers and touches no memory of the caller. `try_wait` through
-        // this `Child` has just found the runner unreaped, and the run is its only waiter, as
-        // `Facts::spawn` requires, so `pid` names the runner or its zombie.
-        if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-            return Err(failed(io::Error::last_os_error()));
-        }
-        child.wait().map_err(failed)?;
+    if child.try_wait().map_err(failed)?.is_some() {
+        return Ok(());
     }
+    let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+    // SAFETY: `kill` takes two integers and touches no memory of the caller. `try_wait` through
+    // this `Child` has just found the runner unreaped. `Facts::spawn` requires the run to be its only
+    // waiter, and `run_with` requires SIGCHLD waitable with `SA_NOCLDWAIT` clear, so `pid` names the
+    // runner or its zombie.
+    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+        return Err(failed(io::Error::last_os_error()));
+    }
+    child.wait().map_err(failed)?;
     if let Some((out, err)) = readers {
         joined(out).and_then(|_| joined(err)).map_err(failed)?;
     }

@@ -1870,7 +1870,11 @@ pull request that cites a mutation report, follow
   test is the seeded test that pins it. A reviewer checks that TEXT names the
   intended failure in the base leg's attempt output. The receipt is a local
   record that the pull request cites: it credits no lane or obligation, and
-  `scripts/verify-receipts.py` does not read it. When the command refuses
+  `scripts/verify-receipts.py` does not read it. The command trusts
+  `--artifacts` and each of its parents as given: a user who can write one of
+  them can replace the run directory, send the runner's writes by name into
+  files the starter owns, and supply the evidence the receipt digests, so name
+  a directory only you control. When the command refuses
   because the test body or its `mod` line sits in the fixed production file, or
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed

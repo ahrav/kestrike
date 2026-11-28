@@ -20,7 +20,10 @@ leg's worktree by the `python3` that `PATH` names, with `--attempts 1`, an
 absolute `--artifacts` path and the same package, target, test ID, profile,
 watchdog and cargo, each value joined to its flag. The legs run a copy, in the
 temporary directory, of the runner and its selector as read from the
-checkout's `scripts/` at startup, written afresh before each leg. The command
+checkout's `scripts/` at startup, written afresh before each leg into one
+`scripts` entry of the temporary directory that both legs share; an entry
+there that resolves to a directory, a link to one included, takes the copies
+in its target. The command
 judges the legs by its own rules for the runner's exit codes, verdict and
 `artifact:` line: the receipt's `tool` digests the executable that judges, and
 its `scripts` the bytes the legs ran. A `--cargo` path that holds a
@@ -98,16 +101,25 @@ full commit IDs. The base verdict reads the same attempt bytes that the
 receipt hashes. A refused run writes its receipt with the legs that ran; the
 head leg runs only on a red base. The stderr line `receipt: PATH` names the
 file. The run directory and the file are created exclusively, so an existing
-entry at either path makes the creation fail and stays as it is.
+entry at either path makes the creation fail and stays as it is. The command
+trusts `--artifacts` and each of its parents as given: a user who can write
+one of them can replace the run directory, send the runner's writes by name
+into files the invoking user owns and supply the evidence the receipt
+digests, so `--artifacts` names a directory only the invoking user controls.
 
 Exit 0 is proven, printed as `red-green: ID failed on BASE with "TEXT" and
 passed on HEAD` after `receipt.json` is written. Exit 1 is refused, printed as
-`red-green refused: REASON`; a build directory or a receipt directory that
-cannot be created and a receipt that cannot be written are refusals. A runner
+`red-green refused: REASON`; a build directory, a receipt directory or the
+run's directory under the temporary directory that cannot be created and a
+receipt that cannot be written are refusals. A runner
 file that cannot be read at startup, a Git that cannot start before the run
 directory exists, and any other failure outside these outcomes exit 1 with one
 line `red-green: MESSAGE` on stderr. Result lines and the stderr lines that
 name a path escape control characters, and each stream is written as UTF-8.
+Exit 120 is a result or refusal line that cannot be written to stdout, with
+`red-green: standard output: ERROR` on stderr; a receipt written before it
+keeps its result. Help that cannot be written exits 1 with the same stderr
+line.
 Exit 2 is rejected input, printed on stderr as `red-green rejected: REASON`
 and found before any worktree or build: an option with no value or an empty
 one, or a `--carry` that names no path; a set `GIT_DIR`, `GIT_WORK_TREE`,
@@ -154,13 +166,23 @@ while it waits. On a signal before the legs end, the command sends a running
 runner SIGTERM, which stops the runner's supervised process group, waits for
 the runner to exit and both its streams to end, removes the worktrees and
 exits 128 plus the signal number with no result line and no `receipt.json`. A
-Git step outside the steps named below is killed on a signal. A signal that
+Git step before the legs end, outside the steps named below, is killed on a
+signal. A signal that
 lands while the temporary directory, a worktree or the overlay is being
 created, or while the runner is being started, takes effect once that step
-returns. A signal that lands once a runner has exited and both its streams
+returns, and one recorded by the end of any other step takes effect ahead of
+that step's failure. A signal that lands once a runner has exited and both its streams
 have ended waits until the command has judged that leg: it takes effect before
 a head leg starts, and a run whose last leg has ended finishes. One that lands
 after a runner's exit while a stream is still open ends the run at once and
-signals no process. The waits for the lock and for a runner have no
+signals no process. Each pause of a runner's wait reads the runner's exit and
+the end of both its streams before the record: a pause that finds the runner
+exited and both streams ended takes the leg to its judgment, whatever the
+record gained since the pause before, and one that finds a signal otherwise
+acts on it as above. The waits for the lock and for a runner have no
 deadline: the lock's ends at the holder's release or a signal, and a runner's
-at its exit and the end of both its streams.
+at its exit and the end of both its streams. Once the legs end, the command
+ignores SIGTERM, SIGHUP and SIGINT, and the Git children that remove the
+worktrees start with them ignored. SIGXFSZ is ignored from the start, so a
+write past the file size limit fails and reaches the refusals, and every Git
+child and runner starts with SIGXFSZ at its default action.

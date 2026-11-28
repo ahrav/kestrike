@@ -49,7 +49,7 @@ pub(super) fn file_size_default(command: &mut Command) -> &mut Command {
     unsafe { command.pre_exec(file_size_signal_default) }
 }
 
-/// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`]
+/// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`](crate::process::SIGNALS)
 /// that has a handler and SIGXFSZ to their default actions, unblock the three and receive SIGTERM when the
 /// starting thread ends. A failed `setsid`, signal-mask change or `prctl` fails the start; a child whose parent already
 /// changed exits 1 before it runs the program.

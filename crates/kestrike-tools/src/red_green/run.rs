@@ -19,12 +19,13 @@
 //! cleared, so a second call in the same process reads the first call's signal.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::legs::Run;
@@ -38,6 +39,7 @@ pub(super) use crate::hook::argument as os;
 pub(super) use crate::hook::short;
 use crate::ownership::{self, PathError};
 use crate::paths;
+use crate::plants::UNANNOUNCED;
 use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python;
 use crate::temp_dir::{self, TempDirError};
@@ -133,26 +135,21 @@ pub(super) fn could_not_run(error: &impl std::fmt::Display) -> Halt {
     Halt::Refused(text!("a leg could not run: ", error.to_string()))
 }
 
-pub(super) fn shown(path: &Path) -> Text {
-    Text::from_os(path.as_os_str())
+fn escaped(line: &Text) -> String {
+    let mut bytes = Vec::new();
+    python::say(&mut bytes, line).expect("a write to a vector succeeds");
+    String::from_utf8(bytes).expect("`say` writes ASCII escapes and whole UTF-8 characters")
 }
 
-/// The exit code of a run whose line on standard output could not be written.
-const STREAM_FAILED: u8 = 120;
-
-/// `warn` writes `line` escaped as one line on standard error.
+/// `warn` writes `line` as one escaped line to standard error.
 pub(super) fn warn(line: &Text) -> io::Result<()> {
-    let mut stream = io::stderr().lock();
-    python::say(&mut stream, line).and_then(|()| stream.flush())
+    crate::stream::emit(io::stderr().as_fd(), &escaped(line))
 }
 
 /// `announce` writes `line` escaped as one line on a duplicate of standard output, so a write error such
 /// as `EBADF` on a descriptor opened read-only reaches the caller.
 fn announce(line: &Text) -> io::Result<()> {
-    use std::os::fd::AsFd;
-    let mut bytes = Vec::new();
-    python::say(&mut bytes, line)?;
-    crate::stream::emit(io::stdout().as_fd(), &String::from_utf8_lossy(&bytes))
+    crate::stream::emit(io::stdout().as_fd(), &escaped(line))
 }
 
 /// A finished Git child: its exit code, or the negated signal that ended it, and both streams.
@@ -173,9 +170,29 @@ impl Done {
     }
 }
 
-/// `git_step` runs `git ARGS` in `cwd`, or the invoking directory, with `env` and SIGXFSZ at its default
-/// action, through [`process::capture`]: a signal recorded in `interrupt` while Git runs kills it, and
-/// one recorded by the time Git's result is read ends the step ahead of that result.
+/// The child restores the default SIGXFSZ action before `exec`.
+fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
+    let mut command = git::command(env, "git");
+    command.args(args);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    // SAFETY: the hook runs in the forked child before `exec` and calls only
+    // `file_size_signal_default`, whose contract states that it calls only async-signal-safe functions.
+    unsafe { command.pre_exec(process::file_size_signal_default) };
+    command
+}
+
+fn done(output: Output) -> Done {
+    Done {
+        code: process::exit_code(output.status),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    }
+}
+
+/// If the final check finds a recorded signal, `git_step` returns `Interrupted` regardless of the
+/// capture result.
 ///
 /// # Errors
 ///
@@ -186,21 +203,119 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let mut command = git::command(env, "git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    // SAFETY: the hook runs in the forked child before `exec` and calls only
-    // `file_size_signal_default`, whose contract states that it calls only async-signal-safe functions.
-    unsafe { command.pre_exec(process::file_size_signal_default) };
-    let output = process::capture(&mut command, interrupt)?;
+    let output = process::capture(&mut git_command(env, args, cwd), interrupt)?;
+    settled(output, interrupt)
+}
+
+/// A signal recorded in `interrupt` takes precedence over `output`.
+///
+/// # Errors
+///
+/// The outer error is a recorded signal; the inner one the capture's own error.
+pub(super) fn settled(
+    output: io::Result<Output>,
+    interrupt: &Interrupt,
+) -> Result<io::Result<Done>, Interrupted> {
     interrupt.check()?;
-    Ok(output.map(|output| Done {
-        code: process::exit_code(output.status),
-        stdout: output.stdout,
-        stderr: output.stderr,
-    }))
+    Ok(output.map(done))
+}
+
+/// `git_whole` collects Git's output in the calling thread and waits for Git to exit.
+///
+/// # Errors
+///
+/// `git_whole` propagates errors from [`collected`].
+pub(super) fn git_whole<S: AsRef<OsStr>>(
+    env: &Environ,
+    args: &[S],
+    cwd: Option<&Path>,
+) -> io::Result<Done> {
+    collected(&mut git_command(env, args, cwd)).map(done)
+}
+
+/// `collected` inherits standard input and polls both output pipes in the calling thread until each
+/// ends, then reaps the child. If `read_both` returns an error, `collected` attempts to kill the child
+/// and waits for it if the kill succeeds.
+///
+/// # Errors
+///
+/// `collected` retries interrupted polls and reads. It returns other poll or read errors and reports
+/// spawn, kill, or wait failures.
+pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pipes = [
+        child
+            .stdout
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+        child
+            .stderr
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+    ];
+    let mut read = [Vec::new(), Vec::new()];
+    if let Err(error) = read_both(pipes, &mut read) {
+        return Err(match child.kill().and_then(|()| child.wait()) {
+            Ok(_) => error,
+            Err(stop) => io::Error::other(format!("{error}; the child cannot be stopped: {stop}")),
+        });
+    }
+    let status = child.wait()?;
+    let [stdout, stderr] = read;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Polling both pipes lets the child write to either stream while the other stays open and idle.
+fn read_both(mut pipes: [Option<File>; 2], read: &mut [Vec<u8>; 2]) -> io::Result<()> {
+    let mut chunk = vec![0u8; 65536];
+    loop {
+        let open: Vec<usize> = (0..pipes.len())
+            .filter(|&index| pipes[index].is_some())
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let mut fds: Vec<libc::pollfd> = open
+            .iter()
+            .map(|&index| libc::pollfd {
+                fd: pipes[index].as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        let count = libc::nfds_t::try_from(fds.len()).expect("two descriptors fit nfds_t");
+        // SAFETY: `fds` holds `count` initialized `pollfd` values that outlive the call, each naming a
+        // descriptor that `pipes` owns.
+        if unsafe { libc::poll(fds.as_mut_ptr(), count, -1) } == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        for (&index, polled) in open.iter().zip(&fds) {
+            if polled.revents == 0 {
+                continue;
+            }
+            let Some(pipe) = pipes[index].as_mut() else {
+                continue;
+            };
+            match pipe.read(&mut chunk) {
+                Ok(0) => pipes[index] = None,
+                Ok(count) => read[index].extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
 }
 
 /// `words` is the text of `args` joined by single spaces.
@@ -235,8 +350,8 @@ pub fn resolved_by(
 }
 
 /// `temp_root` is `TMPDIR` when it is set and not empty, and `/tmp` otherwise.
-fn temp_root() -> PathBuf {
-    match std::env::var_os("TMPDIR") {
+pub(super) fn temp_root(value: Option<OsString>) -> PathBuf {
+    match value {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => PathBuf::from("/tmp"),
     }
@@ -294,7 +409,10 @@ impl Checks<'_> {
         if found.is_empty() {
             return Ok(());
         }
-        let shown: Vec<Text> = found.iter().map(|path| shown(path)).collect();
+        let shown: Vec<Text> = found
+            .iter()
+            .map(|path| Text::from_os(path.as_os_str()))
+            .collect();
         Err(Halt::Rejected(text!(
             "another user owns or can write ",
             Text::join(", ", &shown),
@@ -328,7 +446,7 @@ impl Checks<'_> {
             )));
         }
         self.stop()?;
-        let temp_root = Self::resolved_path(&temp_root())?;
+        let temp_root = Self::resolved_path(&temp_root(std::env::var_os("TMPDIR")))?;
         let foreign = ownership::foreign_toolchain_paths_for(&temp_root, self.facts.uid)
             .map_err(|error| Self::failed(&error))?;
         self.shared(
@@ -494,7 +612,8 @@ fn install(interrupt: &'static Interrupt) -> io::Result<()> {
     let handled = process::handled_set();
     process::mask(libc::SIG_BLOCK, &handled)?;
     let registered = process::SIGNALS.into_iter().try_for_each(|signal| {
-        // SAFETY: the action is one atomic compare-exchange on a static, which is async-signal-safe.
+        // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded increment,
+        // so the action is async-signal-safe.
         unsafe { signal_hook::low_level::register(signal, move || interrupt.record(signal)) }
             .map(drop)
     });
@@ -534,7 +653,7 @@ fn said(line: &Text, code: u8) -> u8 {
         Ok(()) => code,
         Err(error) => {
             let _ = warn(&text!(TOOL, ": standard output: ", error.to_string()));
-            STREAM_FAILED
+            UNANNOUNCED
         }
     }
 }
@@ -567,6 +686,17 @@ fn executable() -> Option<String> {
     Some(python::hexdigest(&data))
 }
 
+pub(super) fn write_new(
+    path: &Path,
+    data: &[u8],
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let wrote = file.write_all(data);
+    let closed = close(file);
+    wrote.and(closed)
+}
+
 /// `run` is the tool's entry with the host's facts.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     run_with(top, args, &Facts::host())
@@ -575,6 +705,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// `run_with` runs the tool from the checkout at `top` with `args` and `facts`, prints its lines and
 /// returns its exit code. It installs the signal handlers once the arguments read, so the caller holds
 /// no thread of its own then.
+///
+/// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
+/// `Facts::spawn` requires the run to be the runner's only waiter. SIGXFSZ stays ignored after every
+/// return, help and argument errors included.
 pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     if let Err(error) = process::ignore_file_size_signal() {
         return failed(&text!("SIGXFSZ cannot be ignored: ", error.to_string()));
@@ -587,14 +721,13 @@ pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     let options = match options::read(args, TOOL, USAGE, &help) {
         Parsed::Run(options) => options,
         Parsed::Help(text) => {
-            let mut out = io::stdout().lock();
-            return match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+            return match crate::stream::emit(io::stdout().as_fd(), &text) {
                 Ok(()) => 0,
-                Err(_) => 1,
+                Err(error) => failed(&text!("standard output: ", error.to_string())),
             };
         }
         Parsed::Refused { code, text } => {
-            let _ = io::stderr().lock().write_all(text.as_bytes());
+            let _ = crate::stream::emit(io::stderr().as_fd(), &text);
             return code;
         }
     };
@@ -603,7 +736,11 @@ pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     }
     let env = git::push_environ();
     let checks = Checks { facts, env: &env };
-    match checks.checked(options) {
+    let checked = checks.checked(options);
+    if let Err(Interrupted(signal)) = facts.interrupt.check() {
+        return interrupted(signal);
+    }
+    match checked {
         Ok(checked) => finish(&checked, &sources, facts, &env),
         Err(Halt::Rejected(reason)) => match warn(&text!(TOOL, " rejected: ", reason)) {
             Ok(()) => 2,
@@ -646,17 +783,14 @@ fn finish(
 ) -> u8 {
     let name = facts.run_name.clone().unwrap_or_else(run_name);
     let mut parts = Path::new(&name).components();
-    if !matches!(
-        (parts.next(), parts.next()),
-        (Some(Component::Normal(_)), None)
-    ) {
+    let (Some(Component::Normal(leaf)), None) = (parts.next(), parts.next()) else {
         return failed(&text!(
             "the run directory's name ",
             Text::from_os(&name).repr(),
             " is not one path component"
         ));
-    }
-    let directory = checked.parent.join(name);
+    };
+    let directory = checked.parent.join(leaf);
     let target_dir = &checked.target_dir;
     let stopped = || {
         facts
@@ -671,7 +805,11 @@ fn finish(
     // The build directory comes first: in the default layout the receipt directory's parent is one of its
     // ancestors, so it takes the build directory's mode 0700.
     let exists = |path: &Path| Ok(ownership::status(path)?.is_some());
-    if let Err(error) = ownership::make_private_with(target_dir, facts.uid, &exists) {
+    let made = ownership::make_private_with(target_dir, facts.uid, &exists);
+    if let Some(code) = stopped() {
+        return code;
+    }
+    if let Err(error) = made {
         return refused(&text!(
             "the build directory ",
             target_dir,
@@ -682,7 +820,11 @@ fn finish(
     if let Some(code) = stopped() {
         return code;
     }
-    if let Err(error) = create_receipt_directory(&directory) {
+    let made = create_receipt_directory(&directory);
+    if let Some(code) = stopped() {
+        return code;
+    }
+    if let Err(error) = made {
         return refused(&text!(
             "the receipt directory ",
             &directory,
@@ -695,10 +837,12 @@ fn finish(
     }
     let mut run = Run::new(facts, env, checked, &directory, sources);
     let outcome = run.legs();
-    if let Err(error) = process::ignore_signals() {
+    let ignored = process::ignore_signals();
+    let removed = run.remove_trees();
+    if let Err(error) = ignored {
         return failed(&text!("the signal handlers: ", error.to_string()));
     }
-    if let Err(message) = run.remove_trees() {
+    if let Err(message) = removed {
         return failed(&message);
     }
     let reason = match outcome {
@@ -749,15 +893,7 @@ fn receipt(
     };
     let result = record::result(reason.as_ref());
     let path = directory.join("receipt.json");
-    let wrote = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .and_then(|mut file| {
-            let wrote = file.write_all(written.as_bytes());
-            let closed = crate::fixtures::close(file);
-            wrote.and(closed)
-        });
+    let wrote = write_new(&path, written.as_bytes(), crate::fixtures::close);
     let reason = match wrote {
         Err(error) => Some(text!(
             "the receipt ",
@@ -790,3 +926,7 @@ fn receipt(
     );
     said(&line, 0)
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
