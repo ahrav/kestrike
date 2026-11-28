@@ -177,9 +177,9 @@ fn a_signal_recorded_by_the_end_of_a_git_step_ends_the_run_ahead_of_its_result()
         for signalled in [true, false] {
             let fx = Fixture::new();
             let kill = if signalled {
-                "kill -TERM \"$PPID\"; "
+                fx.signal_tool("TERM")
             } else {
-                ""
+                String::new()
             };
             let env = fx.git_wrapper(&format!(
                 "case \"$*\" in \"{step}\"*) {kill}exit 1;; esac\nexec GIT \"$@\"\n"
@@ -431,4 +431,49 @@ fn a_result_line_that_cannot_be_written_exits_120() {
         let (_, receipt) = fx.receipt(&done);
         assert!(text(at(&receipt, "result")).starts_with(result), "{plan}");
     }
+}
+
+/// The stand-ins' signal goes only to the process the test names as the tool under test. A shell whose
+/// parent is the named process signals it; one whose named process is another, a sleeping child of this
+/// test, sends nothing and leaves it running.
+#[test]
+fn a_stand_in_signals_only_the_tool_the_test_names() {
+    let fx = Fixture::new();
+    let named = fx.state.join("named.pid");
+    let got = fx.state.join("got");
+    let snippet = super::support::signal_named(&named, "TERM");
+    let outer = |name: &str| {
+        format!(
+            "trap \"touch '{}'; exit 0\" TERM\n{name}\n/bin/sh -c \"$1\"\nsleep 2\n",
+            got.display()
+        )
+    };
+    let control = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(outer(&format!("echo $$ > '{}'", named.display())))
+        .arg("sh")
+        .arg(&snippet)
+        .status()
+        .expect("the control's shell runs");
+    assert!(control.success());
+    assert!(got.exists(), "the named parent gets the signal");
+    fs::remove_file(&got).expect("the mark goes");
+    fs::remove_file(&named).expect("the name goes");
+    let mut other = Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .expect("the other process starts");
+    let other_pid = i32::try_from(other.id()).expect("a process ID fits i32");
+    let tested = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(outer(&format!("echo {other_pid} > '{}'", named.display())))
+        .arg("sh")
+        .arg(&snippet)
+        .status()
+        .expect("the tested shell runs");
+    assert!(tested.success());
+    assert!(!got.exists(), "the parent that is not named gets no signal");
+    assert_alive(other_pid);
+    let _ = other.kill();
+    let _ = other.wait();
 }

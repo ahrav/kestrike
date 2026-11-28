@@ -598,19 +598,45 @@ impl Fixture {
     /// `red_green` runs `call` in the role to its end with `call.input` on its standard input, within
     /// the bound of [`Running::finish`].
     pub fn red_green(&self, call: &Call) -> Done {
-        Running::start_with(self.start(call), &call.input).finish()
+        let running = Running::start_with(self.start(call), &call.input);
+        self.name_tool(&running);
+        running.finish()
     }
 
     /// `tool` runs `call` through the built binary to its end with `call.input` on its standard input,
     /// within the bound of [`Running::finish`].
     pub fn tool(&self, call: &Call) -> Done {
-        Running::start_with(self.start_tool(call), &call.input).finish()
+        let running = Running::start_with(self.start_tool(call), &call.input);
+        self.name_tool(&running);
+        running.finish()
     }
 
     /// `spawn_tool` starts `call` through the built binary with an empty standard input and both
     /// output streams read by threads of their own.
     pub fn spawn_tool(&self, call: &Call) -> Running {
-        Running::start(self.start_tool(call))
+        let running = Running::start(self.start_tool(call));
+        self.name_tool(&running);
+        running
+    }
+
+    /// `name_tool` publishes the process ID of `running`, the tool under test, as the file
+    /// [`Fixture::tool_pid`], written beside it and renamed into place.
+    fn name_tool(&self, running: &Running) {
+        let next = self.state.join("tool.pid.next");
+        write(&next, running.pid().to_string());
+        fs::rename(&next, self.tool_pid()).expect("the tool's process ID is published");
+    }
+
+    /// `tool_pid` is the file that names the process ID of the tool under test.
+    pub fn tool_pid(&self) -> PathBuf {
+        self.state.join("tool.pid")
+    }
+
+    /// `signal_tool` is shell text that sends `signal` to the tool under test and to no other process:
+    /// it waits up to 10 s for [`Fixture::tool_pid`], then signals that ID only while it equals both the
+    /// shell's `$PPID` and its parent's ID read at that moment.
+    pub fn signal_tool(&self, signal: &str) -> String {
+        signal_named(&self.tool_pid(), signal)
     }
 
     /// `receipts` is each `receipt.json` in a run directory under the repository's `target/red-green/`.
@@ -1014,4 +1040,15 @@ pub fn wait_for(path: &Path) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// `signal_named` is the text of [`Fixture::signal_tool`] for the process ID that `named` holds.
+pub fn signal_named(named: &Path, signal: &str) -> String {
+    let named = named.display();
+    format!(
+        "i=0; while [ ! -s '{named}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; \
+         tool=$(cat '{named}' 2>/dev/null); parent=$(cut -d' ' -f4 /proc/$$/stat); \
+         if [ -n \"$tool\" ] && [ \"$tool\" = \"$PPID\" ] && [ \"$tool\" = \"$parent\" ]; then \
+         kill -{signal} \"$tool\"; fi; "
+    )
 }

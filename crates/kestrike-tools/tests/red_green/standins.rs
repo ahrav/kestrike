@@ -176,7 +176,8 @@ if __name__ == "__main__":
         own.rename(held)
         os.mkfifo(own)
         marker = Path(os.environ["FAKE_STATE"]) / f"{Path.cwd().name}-fed"
-        subprocess.Popen([sys.executable, "-c", FEEDER, str(own), str(held), str(os.getppid()), str(marker)],
+        named = Path(os.environ["FAKE_STATE"]) / "tool.pid"
+        subprocess.Popen([sys.executable, "-c", FEEDER, str(own), str(held), str(named), str(marker)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     if mode == "holder":
@@ -191,13 +192,13 @@ if __name__ == "__main__":
     sys.exit(done.returncode)
 "#;
 
-/// The feeder takes the named pipe, the artifact's bytes beside it, the tool's process ID and a marker
-/// path. Once the tool has opened the pipe to read the artifact, it sends the tool SIGTERM and creates
-/// `MARKER.sent`, then writes the bytes, creates `MARKER.written` and closes the pipe; a write the tool
+/// The feeder takes the named pipe, the artifact's bytes beside it, the file in which the test names the
+/// tool's process ID, and a marker path. Once the tool has opened the pipe to read the artifact, it sends
+/// SIGTERM to the process that file names, and to no other, and creates `MARKER.sent`, then writes the bytes, creates `MARKER.written` and closes the pipe; a write the tool
 /// no longer reads fails and leaves no `MARKER.written`.
 const FEEDER: &str = r#"
 import errno, os, signal, sys, time
-fifo, held, tool, marker = sys.argv[1:]
+fifo, held, named, marker = sys.argv[1:]
 data = open(held, "rb").read()
 deadline = time.monotonic() + 60
 while True:
@@ -208,7 +209,7 @@ while True:
         if error.errno != errno.ENXIO or time.monotonic() > deadline:
             raise
         time.sleep(0.01)
-os.kill(int(tool), signal.SIGTERM)
+os.kill(int(open(named).read()), signal.SIGTERM)
 open(marker + ".sent", "w").close()
 time.sleep(0.2)
 os.set_blocking(fd, True)

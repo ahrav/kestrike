@@ -166,8 +166,9 @@ fn a_build_left_by_a_killed_runner_keeps_the_build_lock() {
 fn a_signal_during_the_final_cleanup_lets_the_run_finish() {
     let fx = Fixture::new();
     let delivered = fx.state.join("delivered");
+    let signal = fx.signal_tool("TERM");
     let env = fx.git_wrapper(&format!(
-        "case \"$*\" in \"worktree remove \"*) [ -e '{0}' ] || {{ touch '{0}'; kill -TERM \"$PPID\"; \
+        "case \"$*\" in \"worktree remove \"*) [ -e '{0}' ] || {{ touch '{0}'; {signal}\
          echo 'fatal: refused' >&2; exit 1; }};;\nesac\nexec GIT \"$@\"\n",
         delivered.display()
     ));
@@ -310,9 +311,10 @@ fn a_sigterm_during_the_overlay_waits_for_it_and_starts_no_leg() {
         fx.state.join("overlay.txt"),
         fx.state.join("overlay-finished"),
     );
+    let signal = fx.signal_tool("TERM");
     let env = fx.git_wrapper(&format!(
         "GIT \"$@\"\nstatus=$?\ncase \"$*\" in \"{HOOKLESS}--literal-pathspecs checkout \"*)\n  touch '{}'; \
-         kill -TERM \"$PPID\"; sleep 1; touch '{}' ;;\nesac\nexit \"$status\"\n",
+         {signal}sleep 1; touch '{}' ;;\nesac\nexit \"$status\"\n",
         marker.display(),
         finished.display()
     ));
@@ -347,9 +349,10 @@ fn a_sigterm_during_the_overlay_waits_for_it_and_starts_no_leg() {
 fn a_sigterm_between_legs_starts_no_head_leg_and_removes_the_worktrees() {
     let fx = Fixture::new();
     let (marker, finished) = (fx.state.join("between.txt"), fx.state.join("add-finished"));
+    let signal = fx.signal_tool("TERM");
     let env = fx.git_wrapper(&format!(
         "GIT \"$@\"\nstatus=$?\ncase \"$*\" in \"{HOOKLESS}worktree add --quiet --detach \"*/head\" \"*)\n  \
-         GIT worktree lock \"$7\"; touch '{}'; kill -TERM \"$PPID\"; sleep 1; touch '{}' ;;\nesac\n\
+         GIT worktree lock \"$7\"; touch '{}'; {signal}sleep 1; touch '{}' ;;\nesac\n\
          exit \"$status\"\n",
         marker.display(),
         finished.display()
