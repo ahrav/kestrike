@@ -701,9 +701,11 @@ type CommandRow<'l, 'd> = (
     Counted,
 );
 
-/// A declaration without `options` gives no verdict with the missing key, a recorded path that holds a
-/// NUL byte gives no verdict as a value error, and the kill attempt reads the package of the
-/// declaration file under the root, apart from the package the command check reads from `declared`.
+/// A declaration without `options` gives no verdict with the missing key, a recorded path whose
+/// resolution looks up a name with a NUL byte gives no verdict as a value error, a NUL in a component
+/// the resolution leaves unread behind a self-link and a later `..` cancels leaves the command the
+/// declared one, and the kill attempt reads the package of the declaration file under the root, apart
+/// from the package the command check reads from `declared`.
 #[test]
 fn a_genmc_command_check_quotes_its_key_and_value_errors() {
     let declared = declaration();
@@ -755,11 +757,20 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
         .display()
         .to_string();
     let nul = "the lane's build or command is not the declared one: embedded null byte";
+    let unread_nul = |evidence: &Path| {
+        std::os::unix::fs::symlink("loop", evidence.join("loop")).expect("the link is made");
+        format!(
+            "--dump-error-graph={}/loop/bad\0/../../genmc-{CASE}.dot",
+            evidence.display()
+        )
+    };
     #[rustfmt::skip]
     let rows: Vec<CommandRow<'_, '_>> = vec![
         (Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &declared, 3, Box::new(nul_graph), (Verdict::NoVerdict, nul.to_owned(), None)),
         (Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &declared, 4, Box::new(move |_| nul_manifest.clone()),
          (Verdict::NoVerdict, nul.to_owned(), None)),
+        (Lane::new(POSITIVE, POSITIVE_GRAPH, "0"), &declared, 3, Box::new(unread_nul),
+         (Verdict::Survived, "judge_case accepts the positive declaration".to_owned(), Some(3))),
         (Lane::new(&killing, &killing_graph, "42"), &moved, 4, Box::new(move |_| other.display().to_string()),
          (Verdict::Killed, "judge_case accepts the violation declaration".to_owned(), Some(0))),
     ];
