@@ -17,7 +17,7 @@ use crate::classes::{WORD, compiled, is_word};
 use crate::genmc::{bodies, normalized, read_source};
 use crate::json::{Integer, Text, Value};
 use crate::paths::joined;
-use crate::python::{equal, repr, str_of, truthy};
+use crate::python::{equal, repr, same, str_of, truthy};
 
 static ORDERING: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"^(?:{WORD}+::)*Ordering::({WORD}+)$")));
@@ -58,7 +58,7 @@ fn count_is(count: usize, wanted: Option<&Value>) -> bool {
     }
 }
 
-/// `contains` is Python's `needle in container` for JSON values: an array's member by equality, an
+/// `contains` is Python's `needle in container` for JSON values: an array's member by [`same`], an
 /// object's key, or a substring of a text.
 ///
 /// # Errors
@@ -67,7 +67,7 @@ fn count_is(count: usize, wanted: Option<&Value>) -> bool {
 /// of an object, and a needle other than a text in a text.
 fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
     match (container, needle) {
-        (Value::Array(items), _) => Ok(items.iter().any(|item| equal(item, needle))),
+        (Value::Array(items), _) => Ok(items.iter().any(|item| same(item, needle))),
         (Value::Object(_), Value::Array(_) | Value::Object(_)) => {
             Err(Error::Type("a transcribed file is unhashable".into()))
         }
@@ -338,7 +338,7 @@ fn anchor_drift(
             if matches!(anchor, Value::Array(_) | Value::Object(_)) {
                 return Err(Error::Type("an anchor is unhashable".into()));
             }
-            let places = if ids.iter().any(|id| equal(id, anchor)) {
+            let places = if ids.iter().any(|id| same(id, anchor)) {
                 let other = match anchor {
                     Value::String(anchor) => sites.get(&(anchor.clone(), side)),
                     _ => None,

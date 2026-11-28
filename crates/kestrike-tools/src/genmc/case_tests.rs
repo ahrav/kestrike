@@ -547,7 +547,10 @@ fn a_case_is_judged_by_the_lines_its_rules_read() {
 
 /// A declared intrinsics list that Python can sort but that holds members other than texts is an
 /// intrinsics mismatch, its reason naming the members in Python's sorted order and repr; a list Python
-/// cannot sort ends the judgment with a type error.
+/// cannot sort ends the judgment with a type error. Members that are equal as Python values are passed
+/// over inside arrays whatever their JSON kinds and key order, an integer orders against a float by
+/// exact value, and a list that holds a `NaN` takes the order CPython's comparisons give it: the last
+/// row of each loop places its last member by the binary search, past the `NaN`.
 #[test]
 fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() {
     let declared = declaration();
@@ -568,6 +571,42 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
         ("[null]", "[None]"),
         (r#"[{"a": 1}]"#, "[{'a': 1}]"),
         ("[[2], [1, 3]]", "[[1, 3], [2]]"),
+        (
+            r#"[[{"a":1,"b":2},2],[{"b":2,"a":1},1]]"#,
+            "[[{'b': 2, 'a': 1}, 1], [{'a': 1, 'b': 2}, 2]]",
+        ),
+        (r#"[[1.0,"b"],[1,"a"]]"#, "[[1, 'a'], [1.0, 'b']]"),
+        ("[[1,2],[1.0,1]]", "[[1.0, 1], [1, 2]]"),
+        (
+            "[9007199254740993, 9007199254740992.0]",
+            "[9007199254740992.0, 9007199254740993]",
+        ),
+        (
+            "[[9007199254740993, 1], [9007199254740992.0, 0]]",
+            "[[9007199254740992.0, 0], [9007199254740993, 1]]",
+        ),
+        (
+            "[[9007199254740992, 1], [9007199254740992.0, 0]]",
+            "[[9007199254740992.0, 0], [9007199254740992, 1]]",
+        ),
+        (
+            "[0.5, -1, false, true, -0.0, 0]",
+            "[-1, False, -0.0, 0, 0.5, True]",
+        ),
+        ("[-1.5, -1, -2, -1.0]", "[-2, -1.5, -1, -1.0]"),
+        (
+            r#"[[1, [2, "x"]], [1.0, [2.0, "a"]]]"#,
+            "[[1.0, [2.0, 'a']], [1, [2, 'x']]]",
+        ),
+        (r#"[["b"], ["a", 1], []]"#, "[[], ['a', 1], ['b']]"),
+        ("[3, 2, 1, 5, 4]", "[1, 2, 3, 4, 5]"),
+        ("[[NaN, 2], [NaN, 1]]", "[[nan, 1], [nan, 2]]"),
+        ("[3, 2, NaN, 1]", "[1, 2, 3, nan]"),
+        ("[2, NaN, 3, 1]", "[2, nan, 1, 3]"),
+        (
+            "[1, 5, NaN, 9, 10, 11, 12, 3]",
+            "[1, 3, 5, nan, 9, 10, 11, 12]",
+        ),
     ] {
         assert_eq!(
             refusal(judge(intrinsics)),
@@ -584,6 +623,10 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
         "[null, null]",
         r#"[{}, {}]"#,
         r#"[[1], ["a"]]"#,
+        r#"[[true,"x"],[1,0]]"#,
+        r#"[[1,2],[true,"x"]]"#,
+        r#"[NaN, "a"]"#,
+        r#"[[1], [5, "a"], [NaN], [9], [10], [11], [12], [5, 1]]"#,
     ] {
         assert!(
             matches!(judge(intrinsics), Err(Error::Type(_))),

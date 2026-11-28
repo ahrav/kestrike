@@ -297,3 +297,148 @@ fn the_transcribed_files_are_a_membership_as_python_reads_one() {
     }
     assert!(matches!(checked("7"), Err(Error::Type(_))));
 }
+
+/// The counts `among` and `matching` compare with the occurrences as Python's `!=` compares numbers:
+/// a float or a boolean of the count's value is that count, and a text, a `NaN` or another value is
+/// not. Each row is the drift of one binding of the planted source.
+#[test]
+fn an_occurrence_count_is_a_number_by_its_value_whatever_its_json_kind() {
+    let scratch = planted();
+    let two_loads = |counts: &str| {
+        let site = format!(r#""scope": ["fn two_loads"], "call": "cell.load", {counts}"#);
+        drift_of(
+            &scratch.0,
+            &production("first-match", "load", "[]", r#"["SeqCst"]"#, &site),
+            false,
+        )
+    };
+    let one_load = |counts: &str| {
+        let site = format!(r#""scope": ["fn weakened"], "call": "cell.load", {counts}"#);
+        drift_of(
+            &scratch.0,
+            &production("weakened", "load", "[]", r#"["SeqCst"]"#, &site),
+            false,
+        )
+    };
+    let appears = ["first-match: the production cell.load appears 2 times in fn two_loads"];
+    let operands = ["first-match: the production cell.load operands are [[], []], bound []"];
+    let none: [&str; 0] = [];
+    #[rustfmt::skip]
+    let rows: [(&str, &[&str]); 11] = [
+        (r#""among": 2, "matching": 2"#, &none),
+        (r#""among": 2.0, "matching": 2.0"#, &none),
+        (r#""among": 2.0, "matching": 2"#, &none),
+        (r#""among": 2e0, "matching": 2"#, &none),
+        (r#""among": 2, "matching": true"#, &operands),
+        (r#""among": 2, "matching": 1.0"#, &operands),
+        (r#""among": 1, "matching": 2"#, &appears),
+        (r#""among": true, "matching": 2"#, &appears),
+        (r#""among": "2", "matching": 2"#, &appears),
+        (r#""among": NaN, "matching": 2"#, &appears),
+        (r#""among": 2.5, "matching": 2"#, &appears),
+    ];
+    for (counts, wanted) in rows {
+        assert_eq!(two_loads(counts), wanted, "{counts}");
+    }
+    let once = ["weakened: the production cell.load appears 1 times in fn weakened"];
+    #[rustfmt::skip]
+    let rows: [(&str, &[&str]); 5] = [
+        (r#""among": 1"#, &none),
+        (r#""among": 1.0"#, &none),
+        (r#""among": true"#, &none),
+        (r#""among": false"#, &once),
+        (r#""among": 0"#, &once),
+    ];
+    for (counts, wanted) in rows {
+        assert_eq!(one_load(counts), wanted, "{counts}");
+    }
+}
+
+/// A production file is among the transcribed files where a member equals it as a Python value: a
+/// number of another JSON kind, `null`, and the reader's one `NaN` are members, after which the file,
+/// being no text, is a type error; a file equal to no member drifts.
+#[test]
+fn a_transcribed_file_is_a_member_by_the_equality_of_python_values() {
+    let scratch = planted();
+    let drift = |transcribed: &str, file: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": {transcribed}, "strengths": [], "bindings": [
+                {{"id": "weakened", "kind": "load", "operands": [], "orderings": ["SeqCst"],
+                  "production": {{"file": {file}, "scope": ["fn weakened"], "call": "cell.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0)
+    };
+    assert_eq!(
+        drift(r#"["src/p.rs/"]"#, r#""src/p.rs/""#).expect("the source reads"),
+        Vec::<String>::new()
+    );
+    for (transcribed, file) in [
+        ("[1.0]", "1"),
+        ("[true]", "1"),
+        ("[1]", "true"),
+        ("[NaN]", "NaN"),
+        ("[null]", "null"),
+    ] {
+        let found = drift(transcribed, file);
+        assert!(
+            matches!(found, Err(Error::Type(_))),
+            "{file} in {transcribed}: {found:?}"
+        );
+    }
+    for (transcribed, file) in [("[2]", "1"), (r#"["1"]"#, "1")] {
+        assert_eq!(
+            drift(transcribed, file).expect("the declaration is read"),
+            ["weakened: 1 is not among the transcribed files"],
+            "{file} in {transcribed}"
+        );
+    }
+}
+
+/// The repository's declaration resolves with no drift. It holds `"among": 2` three times and
+/// `"matching": 2` twice as integers and no count of another JSON kind, so its counts compare as they
+/// are written; one of them raised to 3 drifts, and the same one written `2.0` does not.
+#[test]
+fn the_repository_s_declaration_resolves_with_its_counts_as_written() {
+    use crate::json::Value;
+    let declared = crate::genmc::case::tests::declaration();
+    assert_eq!(
+        transcription_drift(&declared, &root()).expect("the sources read"),
+        Vec::<String>::new()
+    );
+    let text = fs::read_to_string(root().join("verification/genmc/expected.json"))
+        .expect("the declaration reads");
+    let two = Value::Integer(crate::json::Integer::from(2_u64));
+    let mut counts = Vec::new();
+    let Value::Object(object) = &declared else {
+        panic!("the declaration is an object");
+    };
+    let Some(Value::Array(bindings)) = object.get("bindings") else {
+        panic!("the declaration lists its bindings");
+    };
+    for site in bindings
+        .iter()
+        .flat_map(|entry| ["production", "kernel"].map(|side| super::present(entry, side)))
+        .filter_map(|site| site.expect("a binding is an object"))
+    {
+        let Value::Object(site) = site else {
+            panic!("a site is an object");
+        };
+        counts.extend(["among", "matching"].map(|key| site.get(key)));
+    }
+    let counts: Vec<&Value> = counts.into_iter().flatten().collect();
+    assert_eq!(counts, [&two; 5]);
+    assert_eq!(text.matches(r#""among": 2"#).count(), 3);
+    let raised = parse(&text.replacen(r#""among": 2"#, r#""among": 3"#, 1)).expect("JSON");
+    assert_eq!(
+        transcription_drift(&raised, &root())
+            .expect("the sources read")
+            .len(),
+        1
+    );
+    let float = parse(&text.replacen(r#""among": 2"#, r#""among": 2.0"#, 1)).expect("JSON");
+    assert_eq!(
+        transcription_drift(&float, &root()).expect("the sources read"),
+        Vec::<String>::new()
+    );
+}

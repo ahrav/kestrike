@@ -14,7 +14,7 @@ use super::refusal::{
 };
 use crate::classes::{SPACE, compiled};
 use crate::json::{Integer, Text, Value};
-use crate::python::{decimal, equal, repr, str_of};
+use crate::python::{decimal, equal, less, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
 
@@ -208,60 +208,56 @@ fn integer(digits: &str) -> Result<Integer, Error> {
 }
 
 /// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, in the order
-/// Python's `sorted` gives them: texts by code point, numbers (a boolean as 0 or 1) by value, and arrays
-/// member by member.
+/// Python's `sorted` gives them by [`less`]: texts by code point, numbers (a boolean as 0 or 1) by exact
+/// value, and arrays member by member.
+///
+/// The members compare in the sequence CPython's sort compares a list of fewer than 64: the run at the
+/// start, which is reversed where it strictly descends, then each later member placed by a binary
+/// search for the last position it is not below. A list of 64 or more whose members have one order
+/// sorts to that order.
 ///
 /// # Errors
 ///
-/// [`Error::Type`] for a value Python cannot iterate, as [`listed`] says, and for two or more members
+/// [`Error::Type`] for a value Python cannot iterate, as [`listed`] says, and for two compared members
 /// Python cannot order: an object, null, or members of two of the kinds above, here or inside arrays.
 fn sorted_values(value: &Value, what: &str) -> Result<Vec<Value>, Error> {
-    let mut sorted: Vec<Value> = Vec::new();
-    for item in listed(value, what)?.iter() {
-        let mut at = sorted.len();
-        while at > 0 {
-            match python_less(item, &sorted[at - 1]) {
-                Some(true) => at -= 1,
-                Some(false) => break,
-                None => {
-                    return Err(Error::Type(format!(
-                        "{what} cannot be sorted: {} and {} have no order",
-                        repr(item),
-                        repr(&sorted[at - 1])
-                    )));
-                }
+    let mut sorted = listed(value, what)?.into_owned();
+    let below = |left: &Value, right: &Value| {
+        less(left, right).ok_or_else(|| {
+            Error::Type(format!(
+                "{what} cannot be sorted: {} and {} have no order",
+                repr(left),
+                repr(right)
+            ))
+        })
+    };
+    if sorted.len() < 2 {
+        return Ok(sorted);
+    }
+    let mut run = 2;
+    if below(&sorted[1], &sorted[0])? {
+        while run < sorted.len() && below(&sorted[run], &sorted[run - 1])? {
+            run += 1;
+        }
+        sorted[..run].reverse();
+    } else {
+        while run < sorted.len() && !below(&sorted[run], &sorted[run - 1])? {
+            run += 1;
+        }
+    }
+    for placed in run..sorted.len() {
+        let (mut low, mut high) = (0, placed);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if below(&sorted[placed], &sorted[middle])? {
+                high = middle;
+            } else {
+                low = middle + 1;
             }
         }
-        sorted.insert(at, item.clone());
+        sorted[low..=placed].rotate_right(1);
     }
     Ok(sorted)
-}
-
-/// `number` is a JSON number or a boolean as Python's comparison reads it.
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
-        Value::Integer(integer) => integer.to_string().parse().ok(),
-        Value::Float(float) => Some(*float),
-        _ => None,
-    }
-}
-
-/// `python_less` is Python's `left < right` for JSON values, `None` where Python raises its type error.
-fn python_less(left: &Value, right: &Value) -> Option<bool> {
-    match (left, right) {
-        (Value::String(left), Value::String(right)) => Some(left < right),
-        (Value::Integer(left), Value::Integer(right)) => Some(left < right),
-        (Value::Array(left), Value::Array(right)) => {
-            for (left, right) in left.iter().zip(right) {
-                if left != right {
-                    return python_less(left, right);
-                }
-            }
-            Some(left.len() < right.len())
-        }
-        _ => Some(number(left)? < number(right)?),
-    }
 }
 
 /// The result of one complete case run whose text, exit and graph match `declared`, a case's
