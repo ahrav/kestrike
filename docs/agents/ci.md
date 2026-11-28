@@ -1444,16 +1444,26 @@ directory its path is reached through, from the root down and through links,
 gives its group or every user write access without the sticky bit: such a
 user could swap a worktree or a directory on the way between the
 steps that name them. It also refuses a directory there whose path passes
-through a link or a directory that such a user owns in a directory its group
+through a link that such a user owns in a directory its group
 or every user can write, a sticky one included, since that user can replace
-the entry: `/tmp/build/tmp` is refused where another user made `/tmp/build`.
+the link. A link that another user owns is trusted where the directory that
+holds it gives its group and other users no write access. A directory above
+the scratch directory that another account owns is refused whatever the mode
+of the directory that holds it, since its owner can rename what stands below
+it between any two steps: `/tmp/build/tmp` is refused where another user made
+`/tmp/build`, and `/home/alice/tmp` is refused for every pusher but Alice and
+root. The remedy for a refused directory is a `TMPDIR` outside it.
 The sentence names the scratch directory and the entry. It
-reads the statuses again before each worktree it adds. A link or a directory
-that another user owns is trusted where the directory that holds it gives its
-group and other users no write access. The default `/tmp` is sticky and
-root's, and passes. Where root's directories read as another id, as in a user
-namespace that maps the pushing user alone, such a `/tmp` passes on the way
-to a `TMPDIR` the user owns and is refused as the scratch directory itself.
+reads the statuses again before each worktree it adds. The default `/tmp` is
+sticky and root's, and passes. Inside a user namespace that maps the pushing
+user alone, root's directories and every other account's read as one id, the
+one in `/proc/sys/kernel/overflowuid`, which no line of `/proc/self/uid_map`
+covers. The tool cannot tell root's directory from another account's there,
+and passes a directory with that owner where the directory that holds it
+gives its group and other users no write access: such a `/home` and `/tmp`
+pass on the way to a `TMPDIR` the user owns, and such a `/tmp` is refused as
+the scratch directory itself. Where either file cannot be read, or a range of
+the map covers that id, a directory with that owner is refused.
 A build the launcher starts, and the programs that build starts, make their
 own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three

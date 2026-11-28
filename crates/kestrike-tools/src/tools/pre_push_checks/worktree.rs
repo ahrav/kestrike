@@ -23,10 +23,12 @@
 //! a link that a user other than the real user and root owns in a directory its group or every user can
 //! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
 //! [`foreign_entry`] tests the owner of each entry along the path.
-//! In a group-writable or world-writable directory, an entry passes the [`foreign_entry`] owner test only if the tool's real user or root owns it.
-//! In a directory writable only by its owner, an entry of any owner passes the [`foreign_entry`] owner test.
-//! When a user namespace maps only a nonroot real UID, root-owned directories appear to have the overflow UID.
-//! When only the owner of `/` can write to `/`, `/tmp` with the overflow UID passes the [`foreign_entry`] owner test on the path to a user-owned `TMPDIR`.
+//! A link passes the owner test when the tool's real user or root owns it, and when the directory that holds it gives its group and other users no write access.
+//! A directory on the way passes the owner test when the tool's real user or root owns it.
+//! The owner of a directory can rename what stands below it between any two steps, so [`scratch`] refuses a parent below a directory that another account owns, and the remedy is a `TMPDIR` outside that directory.
+//! When a user namespace maps only a nonroot real UID, root-owned directories and every other account's directories appear to have the overflow UID, and the tool reads one owner for both.
+//! [`unmapped`] returns that UID when no range of the namespace's map covers it.
+//! A directory with that owner passes the owner test inside a directory that gives its group and other users no write access, so `/home` and `/tmp` pass on the path to a user-owned `TMPDIR`.
 //! [`scratch`] rejects that `/tmp` as the scratch directory itself.
 //!
 //! Cargo and rustup search the ancestors of their working directory for configuration. For a row with
@@ -91,6 +93,12 @@ const STICKY: u32 = 0o1000;
 
 /// The most links [`foreign_entry`] reads on one path, the most Linux follows in one path's resolution.
 const MAX_LINKS: usize = 40;
+
+/// The file that holds the id an owner reads as when the process's user namespace maps no id to it.
+const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
+
+/// The file that holds the id ranges the process's user namespace maps.
+const MAP: &str = "/proc/self/uid_map";
 
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
@@ -518,7 +526,7 @@ pub(super) enum Exposure {
     Writable,
     /// A link on the way that [`planted`] holds for.
     Linked,
-    /// The path traversal encounters a directory whose owner and parent mode satisfy [`planted`].
+    /// A directory on the way that [`barred`] holds for.
     Planted,
 }
 
@@ -533,8 +541,8 @@ pub(super) fn exposed(owner: u32, mode: u32, user: u32) -> Option<Exposure> {
     }
 }
 
-/// `writable` holds for a mode with a group or other write bit and no sticky bit, the one test of a
-/// directory above the scratch parent, whose owner the tool trusts.
+/// `writable` holds for a mode with a group or other write bit and no sticky bit, the mode test of the
+/// scratch parent and of each directory above it.
 pub(super) fn writable(mode: u32) -> bool {
     mode & SHARED != 0 && mode & STICKY == 0
 }
@@ -545,9 +553,45 @@ pub(super) fn planted(owner: u32, holder: u32, user: u32) -> bool {
     holder & SHARED != 0 && ![user, 0].contains(&owner)
 }
 
+/// `barred` holds for a directory on the way whose `owner` differs from both `user` and root, in a
+/// directory of any mode `holder`. The one owner it passes beside them is `unmapped`, the id of
+/// [`unmapped`], in a directory whose mode has no group or other write bit.
+pub(super) fn barred(owner: u32, holder: u32, user: u32, unmapped: Option<u32>) -> bool {
+    ![user, 0].contains(&owner) && (holder & SHARED != 0 || unmapped != Some(owner))
+}
+
+/// `unmapped` returns the id in `overflow` when no line of `map` covers it. `overflow` is the text of
+/// [`OVERFLOW`], decimal digits and a line feed. Each line of `map`, the text of [`MAP`], holds three
+/// decimal numbers: the first id of a range inside the namespace, the first id outside it and the
+/// range's length. Root's directories read as that id in a user namespace that maps the pushing user
+/// alone. A text of another form returns `None`.
+pub(super) fn unmapped(overflow: &str, map: &str) -> Option<u32> {
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| text.parse::<u32>().ok()).flatten()
+    };
+    let id = number(overflow.strip_suffix('\n')?)?;
+    for line in map.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let first = number(fields.next()?)?;
+        number(fields.next()?)?;
+        let length = number(fields.next()?)?;
+        if fields.next().is_some() || (id >= first && id - first < length) {
+            return None;
+        }
+    }
+    Some(id)
+}
+
+/// `overflow` is [`unmapped`] of the two files' text, and `None` where either file cannot be read.
+fn overflow() -> Option<u32> {
+    let text = |path: &str| fs::read_to_string(path).ok();
+    unmapped(&text(OVERFLOW)?, &text(MAP)?)
+}
+
 /// `foreign_entry` resolves the absolute `path` from the root with `lstat`, following each link through
-/// its target, and returns the first link or directory whose owner and containing
-/// directory's mode satisfy [`planted`].
+/// its target, and returns the first link whose owner and containing directory's mode satisfy
+/// [`planted`], or the first directory that [`barred`] holds for, given the id `unmapped`.
 /// It returns a link with [`Exposure::Linked`].
 /// `foreign_entry` returns qualifying directories, including the final directory, with [`Exposure::Planted`].
 /// A `..` component participates only in path resolution.
@@ -563,6 +607,7 @@ pub(super) fn foreign_entry(
     trusted: &Path,
     path: &Path,
     user: u32,
+    unmapped: Option<u32>,
 ) -> Result<Option<(PathBuf, Exposure)>, Unusable> {
     let fault = |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
     let mut path = path.to_path_buf();
@@ -580,13 +625,15 @@ pub(super) fn foreign_entry(
                 Err(error) => return Err(fault(&entry, error)),
             };
             let exposure = if found.is_symlink() {
-                Some(Exposure::Linked)
+                planted(found.uid(), mode, user).then_some(Exposure::Linked)
             } else {
-                (found.is_dir() && name != Component::ParentDir).then_some(Exposure::Planted)
+                (found.is_dir()
+                    && name != Component::ParentDir
+                    && barred(found.uid(), mode, user, unmapped))
+                .then_some(Exposure::Planted)
             };
             if let Some(exposure) = exposure
                 && !trusted.starts_with(&entry)
-                && planted(found.uid(), mode, user)
             {
                 return Ok(Some((entry, exposure)));
             }
@@ -706,8 +753,8 @@ impl Unusable {
                          another user owns"
                     ),
                     Exposure::Planted => format!(
-                        "the scratch directory {parent} is reached through {entry}, which another \
-                         user owns in a directory that its group or other users can write"
+                        "the scratch directory {parent} is reached through the directory {entry}, \
+                         which another user owns"
                     ),
                     Exposure::Owned | Exposure::Writable => {
                         let cause = if *exposure == Exposure::Owned {
@@ -725,10 +772,14 @@ impl Unusable {
                         }
                     }
                 };
+                let outside = match exposure {
+                    Exposure::Planted => format!(" outside {entry}"),
+                    _ => String::new(),
+                };
                 Ok((
                     format!(
-                        "pre-push: {named}; set TMPDIR to a directory that you own and only you can \
-                         write"
+                        "pre-push: {named}; set TMPDIR to a directory{outside} that you own and \
+                         only you can write"
                     ),
                     2,
                 ))
@@ -763,12 +814,13 @@ fn parent() -> Result<PathBuf, Unusable> {
     checked(&chosen)
 }
 
-/// `checked` is [`judged`] for the tool's real user.
+/// `checked` is [`judged`] for the tool's real user and the id [`overflow`] reads.
 pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
-    judged(Path::new("/"), chosen, real_uid())
+    judged(Path::new("/"), chosen, real_uid(), overflow())
 }
 
-/// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`,
+/// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`
+/// and the id `unmapped` of [`unmapped`],
 /// the status of each directory in which that path looks a name up, from the root down and through the
 /// links along the path, then the owner of each entry [`foreign_entry`] tests, then the status of the path itself,
 /// following links. A path that names no directory, an absent one included, is returned as it is, and
@@ -781,7 +833,12 @@ pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
 /// entry [`foreign_entry`] returns, or for the path itself where [`exposed`] refuses it, and
 /// [`Unusable::Fault`] where the working directory or a link on the way cannot be read, or a `stat` or
 /// an `lstat` fails with another error than an absent path's.
-pub(super) fn judged(trusted: &Path, chosen: &OsStr, user: u32) -> Result<PathBuf, Unusable> {
+pub(super) fn judged(
+    trusted: &Path,
+    chosen: &OsStr,
+    user: u32,
+    unmapped: Option<u32>,
+) -> Result<PathBuf, Unusable> {
     let fault = |error: crate::ownership::PathError| Unusable::Fault(error.to_string());
     let read = || {
         let parent =
@@ -797,7 +854,7 @@ pub(super) fn judged(trusted: &Path, chosen: &OsStr, user: u32) -> Result<PathBu
                 });
             }
         }
-        if let Some((at, exposure)) = foreign_entry(trusted, &parent, user)? {
+        if let Some((at, exposure)) = foreign_entry(trusted, &parent, user, unmapped)? {
             let exposure = if exposure == Exposure::Planted && at == parent {
                 Exposure::Owned
             } else {

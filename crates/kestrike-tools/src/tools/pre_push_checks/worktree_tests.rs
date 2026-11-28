@@ -1,8 +1,8 @@
 use std::io::Cursor;
 
 use super::{
-    Exposure, Taken, Unusable, exposed, foreign_entry, letters, placed, planted, taken, unrunnable,
-    writable,
+    Exposure, Taken, Unusable, barred, exposed, foreign_entry, letters, placed, planted, taken,
+    unmapped, unrunnable, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -107,11 +107,14 @@ fn a_link_is_judged_by_its_owner_where_others_can_write_its_directory() {
 }
 
 /// The walk reads the path's own name and each name on the way, through each link's target: read for a
-/// user other than the one who made them, the test's own links are another user's. A link in a sticky
+/// user other than the one who made them, the test's own links are another user's. With the maker's id
+/// as the unmapped overflow id, the maker's directories read as root's do in a user namespace that
+/// maps the reader alone. A link in a sticky
 /// directory that others can write is returned as the path's last name, as a name on the way, after
 /// `..`, and behind a link that stands in a private directory; a link in a private directory, an
 /// absent name and a link that names itself return none, and so does every path read for the links'
-/// owner.
+/// owner. Read for another user with no unmapped id, every path is refused at the first directory
+/// below the layout's root.
 #[test]
 fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -154,15 +157,26 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
     ];
     for (path, expected) in rows {
         assert_eq!(
-            foreign_entry(&scratch.0, &path, me),
+            foreign_entry(&scratch.0, &path, me, None),
             Ok(None),
             "{}",
             path.display()
         );
         if me != 0 {
             assert_eq!(
-                foreign_entry(&scratch.0, &path, other),
+                foreign_entry(&scratch.0, &path, other, Some(me)),
                 Ok(expected),
+                "{}",
+                path.display()
+            );
+            let first = if path.starts_with(&shared) {
+                &shared
+            } else {
+                &closed
+            };
+            assert_eq!(
+                foreign_entry(&scratch.0, &path, other, None),
+                Ok(Some((first.clone(), Exposure::Planted))),
                 "{}",
                 path.display()
             );
@@ -172,7 +186,7 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
         .expect("the mode is set");
     if me != 0 {
         assert_eq!(
-            foreign_entry(&scratch.0, &shared.join("own/inner"), other),
+            foreign_entry(&scratch.0, &shared.join("own/inner"), other, Some(me)),
             Ok(None)
         );
     }
@@ -210,39 +224,149 @@ fn off_linux_the_host_stop_row_alone_is_skipped_with_its_line() {
     assert!(line.contains("the workspace job runs them"), "{line}");
 }
 
+/// The texts of the two files in the initial user namespace, in one that maps the pushing user alone,
+/// and in one whose second range covers the overflow id.
+const OVERFLOW: &str = "65534\n";
+const FULL: &str = "         0          0 4294967295\n";
+const ALONE: &str = "      1000       1000          1\n";
+const RANGES: &str = "         0       1000          1\n         1     100000      65536\n";
+
 #[test]
-fn a_directory_on_the_way_is_judged_by_its_owner_and_the_mode_of_the_directory_that_holds_it() {
+fn the_unmapped_id_is_the_overflow_id_that_no_range_of_the_map_covers() {
+    for (shape, overflow, map, expected) in [
+        ("the initial namespace", OVERFLOW, FULL, None),
+        ("the pushing user alone", OVERFLOW, ALONE, Some(65_534)),
+        ("a second range that covers the id", OVERFLOW, RANGES, None),
+        ("another overflow id", "4242\n", ALONE, Some(4242)),
+        ("a map with no line", OVERFLOW, "", Some(65_534)),
+        (
+            "a range that ends below the id",
+            OVERFLOW,
+            "0 0 65534\n",
+            Some(65_534),
+        ),
+        ("a range that ends at the id", OVERFLOW, "0 0 65535\n", None),
+        (
+            "a range that starts at the id",
+            OVERFLOW,
+            "65534 100 1\n",
+            None,
+        ),
+        (
+            "a range that starts above the id",
+            OVERFLOW,
+            "65535 100 1\n",
+            Some(65_534),
+        ),
+        (
+            "a range whose start and length sum past 32 bits",
+            OVERFLOW,
+            "1 0 4294967295\n",
+            None,
+        ),
+        ("an overflow id with no line feed", "65534", ALONE, None),
+        ("an empty overflow id", "", ALONE, None),
+        ("an overflow id with a sign", "+65534\n", ALONE, None),
+        ("an overflow id past 32 bits", "4294967296\n", ALONE, None),
+        ("an overflow id of two lines", "65534\n65534\n", ALONE, None),
+        ("a line of two numbers", OVERFLOW, "1000 1000\n", None),
+        ("a line of four numbers", OVERFLOW, "1000 1000 1 1\n", None),
+        ("a line with a letter", OVERFLOW, "1000 1000 x\n", None),
+        ("an empty line", OVERFLOW, "1000 1000 1\n\n", None),
+    ] {
+        assert_eq!(unmapped(overflow, map), expected, "{shape}");
+    }
+}
+
+/// A directory on the way passes for its owner where the pushing user or root owns it. Another owner
+/// is refused in a directory of any mode. The one exception is the unmapped overflow id in a
+/// directory that its group and other users cannot write: root's directory as a user namespace that
+/// maps the pushing user alone reads it.
+#[test]
+fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_root() {
     use std::os::unix::fs::PermissionsExt;
 
     let user = 1000;
-    for (shape, owner, holder, expected) in [
+    for (shape, owner, holder, map, expected) in [
         (
-            "a directory another user made in a sticky directory everyone can write",
+            "row 1: another user's directory in a sticky directory everyone can write",
             1001,
             0o041_777,
+            FULL,
             true,
         ),
         (
-            "a root-owned directory that reads as another id in a directory no other account can write",
+            "row 2: root's directory read as the unmapped overflow id, in a directory no other \
+             account can write",
             65_534,
             0o040_555,
+            ALONE,
             false,
         ),
         (
-            "a directory of another account that is no root in a directory only root can write",
+            "row 3: a directory of another account that is no root, in a directory only root can \
+             write",
             1001,
             0o040_755,
+            FULL,
+            true,
+        ),
+        (
+            "row 4: the pushing user's own directory in a sticky directory everyone can write",
+            1000,
+            0o041_777,
+            FULL,
             false,
         ),
         (
-            "the pushing user's own directory in a sticky directory everyone can write",
-            1000,
-            0o041_777,
-            false,
+            "row 5: the account whose id equals the overflow id, with the initial namespace's map",
+            65_534,
+            0o040_755,
+            FULL,
+            true,
         ),
+        (
+            "row 6: that owner where a range of the map covers the overflow id",
+            65_534,
+            0o040_755,
+            RANGES,
+            true,
+        ),
+        (
+            "the unmapped overflow id in a sticky directory everyone can write",
+            65_534,
+            0o041_777,
+            ALONE,
+            true,
+        ),
+        (
+            "another account beside the unmapped overflow id",
+            1001,
+            0o040_755,
+            ALONE,
+            true,
+        ),
+        ("root's directory", 0, 0o041_777, FULL, false),
     ] {
-        assert_eq!(planted(owner, holder, user), expected, "{shape}");
+        assert_eq!(
+            barred(owner, holder, user, unmapped(OVERFLOW, map)),
+            expected,
+            "{shape}"
+        );
     }
+    assert!(
+        barred(65_534, 0o040_755, user, unmapped("4242\n", ALONE)),
+        "the exception follows the file's id"
+    );
+    assert!(!barred(4242, 0o040_755, user, unmapped("4242\n", ALONE)));
+    assert!(
+        barred(65_534, 0o040_755, user, None),
+        "a file that cannot be read leaves no exception"
+    );
+    assert!(
+        barred(1000, 0o040_755, 0, None),
+        "root trusts no other user"
+    );
 
     let scratch = crate::paths::tests::Scratch::new("foreign-entry");
     let layout = &scratch.0;
@@ -265,18 +389,56 @@ fn a_directory_on_the_way_is_judged_by_its_owner_and_the_mode_of_the_directory_t
     }
     let me = crate::ownership::real_uid();
     let other = me + 1;
-    let made = Some((layout.join("shared/made"), Exposure::Planted));
-    for (row, parent, reader, expected) in [
-        (1, "shared/made/parent", other, made),
-        (2, "closed/tmp/absent", other, None),
-        (3, "home/account/scratch/parent", other, None),
-        (4, "shared/made/parent", me, None),
+    let refused = |directory: &str| Some((layout.join(directory), Exposure::Planted));
+    for (shape, parent, reader, id, expected) in [
+        (
+            "another user's directory in a sticky directory",
+            "shared/made/parent",
+            other,
+            Some(me),
+            refused("shared/made"),
+        ),
+        (
+            "the unmapped id's directories to an absent name",
+            "closed/tmp/absent",
+            other,
+            Some(me),
+            None,
+        ),
+        (
+            "the unmapped id's directories in directories no one else can write",
+            "home/account/scratch/parent",
+            other,
+            Some(me),
+            None,
+        ),
+        (
+            "another account's directories with no unmapped id",
+            "home/account/scratch/parent",
+            other,
+            None,
+            refused("home"),
+        ),
+        (
+            "another account's directory above a sticky one",
+            "closed/tmp/absent",
+            other,
+            None,
+            refused("closed"),
+        ),
+        (
+            "the pushing user's own directories",
+            "shared/made/parent",
+            me,
+            None,
+            None,
+        ),
     ] {
         if reader == me || me != 0 {
             assert_eq!(
-                foreign_entry(layout, &layout.join(parent), reader),
+                foreign_entry(layout, &layout.join(parent), reader, id),
                 Ok(expected),
-                "row {row}: {parent}"
+                "{shape}: {parent}"
             );
         }
     }
@@ -294,10 +456,10 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
     assert_eq!(
         line(exposed("/tmp/build", Exposure::Planted)),
         (
-            format!(
-                "pre-push: the scratch directory /tmp/build/tmp is reached through /tmp/build, which \
-                 another user owns in a directory that its group or other users can write; {advice}"
-            ),
+            "pre-push: the scratch directory /tmp/build/tmp is reached through the directory \
+             /tmp/build, which another user owns; set TMPDIR to a directory outside /tmp/build \
+             that you own and only you can write"
+                .to_owned(),
             2
         )
     );

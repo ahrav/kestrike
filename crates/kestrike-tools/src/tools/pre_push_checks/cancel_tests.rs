@@ -508,10 +508,12 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
         .expect("the mode is restored");
 }
 
-/// The scratch check judges the parent's owner and each link on the way for the user it is given. Read
+/// The scratch check judges the parent's owner and each entry on the way for the user it is given. Read
 /// for the user who made them, a private directory and a link to it in a sticky directory that others
-/// can write both pass. Read for another user, the directory is refused as another user's, and the link
-/// is refused first, by its own path.
+/// can write both pass. Read for another user to whom the maker's id is the unmapped overflow id, the
+/// directory is refused as another user's, the link is refused first, by its own path, and a
+/// directory below is refused for the directory on the way. Read for another user with no unmapped
+/// id, the first directory below the trusted one is refused.
 #[test]
 fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() {
     use std::os::unix::fs::PermissionsExt;
@@ -533,14 +535,17 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
     for path in [&private, &link, &below] {
-        assert_eq!(judged(&scratch.0, path.as_os_str(), me), Ok(path.clone()));
+        assert_eq!(
+            judged(&scratch.0, path.as_os_str(), me, None),
+            Ok(path.clone())
+        );
     }
     if me == 0 {
         return;
     }
     for (path, exposure) in [(&private, Exposure::Owned), (&link, Exposure::Linked)] {
         assert_eq!(
-            judged(&scratch.0, path.as_os_str(), me + 1),
+            judged(&scratch.0, path.as_os_str(), me + 1, Some(me)),
             Err(Unusable::Exposed {
                 parent: path.clone(),
                 at: path.clone(),
@@ -549,10 +554,18 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         );
     }
     assert_eq!(
-        judged(&scratch.0, below.as_os_str(), me + 1),
+        judged(&scratch.0, below.as_os_str(), me + 1, Some(me)),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: private.clone(),
+            exposure: Exposure::Planted
+        })
+    );
+    assert_eq!(
+        judged(&scratch.0, below.as_os_str(), me + 1, None),
+        Err(Unusable::Exposed {
+            parent: below.clone(),
+            at: shared.clone(),
             exposure: Exposure::Planted
         })
     );

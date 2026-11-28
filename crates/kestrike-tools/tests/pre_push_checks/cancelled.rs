@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Instant;
 
 use super::chaos_checks::contract;
@@ -703,6 +704,9 @@ fn a_stand_in_signals_its_parent_only_where_the_parent_is_the_tool() {
         .args(["-c", body, "sh"])
         .arg(&stand_in)
         .env("STUB_TOOL", &other)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("the parent starts");
     assert!(
@@ -729,6 +733,9 @@ fn a_stand_in_signals_its_parent_only_where_the_parent_is_the_tool() {
         .command("/bin/sh")
         .args(["-c", &own, "sh"])
         .arg(&stand_in)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("the parent starts");
     let status = parent.wait().expect("the parent is reaped");
