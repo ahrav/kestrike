@@ -57,8 +57,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<Vec<u8>> {
 /// file, and reads through that descriptor at most one byte past [`HELPER_BOUND`] and at most `bound`
 /// bytes, one byte past the soft file size limit. A read past [`HELPER_BOUND`] is refused first; a
 /// read that filled `bound` is refused with `EFBIG` by that same bound, whatever the limit reads
-/// later, so the bytes staged at `to` and returned are the whole source. A refused source leaves no
-/// file at `to`.
+/// later, so the bytes staged at `to` and returned are the whole source. A source refused by its kind
+/// or by either bound leaves no file at `to`; a write that fails leaves what [`write_new`] leaves.
 fn copy_within(from: &Path, to: &Path, bound: u64) -> io::Result<Vec<u8>> {
     let source = OpenOptions::new()
         .read(true)
