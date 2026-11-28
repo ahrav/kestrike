@@ -355,7 +355,7 @@ fn reference_stop<'v>(read: &Value, stop: Option<&'v Value>) -> Option<&'v Value
     stop.filter(|stop| number(read) >= number(stop))
 }
 
-fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
+pub(super) fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
     let rel = said!("records/", shard, ".jsonl");
     let rows = observed
         .files
@@ -364,7 +364,7 @@ fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
     checked_list(rows)
 }
 
-fn roles(evidence: &Evidence) -> &Value {
+pub(super) fn roles(evidence: &Evidence) -> &Value {
     evidence
         .file("injection/roles.json")
         .expect("the layout requires the roles")
@@ -376,6 +376,12 @@ fn stopped_report(evidence: &Evidence) -> Option<&Value> {
         checked_field(stopped, "instance") == instance
             && *checked_text(checked_field(stopped, "state")) == "stopped"
     })
+}
+
+pub(super) fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
+    let roles = roles(evidence);
+    let shard = shard.to_str().expect("a shard's name is ASCII");
+    checked_field(checked_field(roles, "shards"), shard)
 }
 
 fn pins(evidence: &Evidence) -> BTreeMap<&Text, &Value> {
@@ -492,12 +498,9 @@ impl Word {
     }
 }
 
-pub fn found_or_held(
-    found: Vec<Text>,
-    held: Text,
-    met: bool,
-    unknown: Vec<Text>,
-) -> (Word, Vec<Text>, bool) {
+pub type Verdict = (Word, Vec<Text>, bool);
+
+pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> Verdict {
     if !found.is_empty() {
         (Word::Disproven, found, met)
     } else if !unknown.is_empty() {
@@ -541,7 +544,6 @@ pub fn reach(evidence: &Evidence) -> Reach {
     let error = number(checked_member(p, "clock_error_seconds"));
     let stop = evidence.file("injection/stop.json");
     let read = checked_field(roles, "time");
-    let pins = pins(evidence);
     let mut unshown = Vec::new();
     match stop.filter(|stop| checked_field(stop, "instance") == instance) {
         None => unshown.push(said!(
@@ -558,13 +560,7 @@ pub fn reach(evidence: &Evidence) -> Reach {
                  unobserved"
             ));
         }
-        Some(stop) => unshown.extend(between(
-            evidence,
-            &pins,
-            read,
-            checked_field(stop, "time"),
-            &error,
-        )),
+        Some(stop) => unshown.extend(between(evidence, read, checked_field(stop, "time"), &error)),
     }
     unshown.extend(report_problem(evidence, stop, &error));
     let shown = unshown.is_empty();
@@ -615,13 +611,7 @@ fn report_problem(evidence: &Evidence, stop: Option<&Value>, error: &Decimal) ->
 /// `between` reports coverage gaps before role mismatches. It checks each shard's coverage against the
 /// span from the roles read at `read` to the stop at `stop`, then each version inside that span, or
 /// within the clock error of either end, against the owner and standby of the roles mark.
-fn between(
-    evidence: &Evidence,
-    pins: &BTreeMap<&Text, &Value>,
-    read: &Value,
-    stop: &Value,
-    error: &Decimal,
-) -> Vec<Text> {
+fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> Vec<Text> {
     let p = evidence.package();
     let coverage = members(
         evidence
@@ -649,7 +639,7 @@ fn between(
         let rows = evidence
             .file(&rel)
             .expect("the layout requires each shard's records");
-        let pin = pins[shard];
+        let pin = role(evidence, shard);
         let fields = ["owner", "standby"];
         for v in checked_list(rows) {
             let at = checked_field(v, "time");
