@@ -826,6 +826,38 @@ fn a_preempt_refused_for_the_devices_loss_loses_the_volume_and_drops_nothing() {
 }
 
 #[test]
+fn a_preempt_submit_that_unwinds_withdraws_fill_admission() {
+    use super::super::MetadataOutcome;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, control, registry, _time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+    for _ in 0..64 {
+        if dev.metadata_outcome() == MetadataOutcome::Unformatted {
+            (dev.format_from(super::super::volume_fixture::fixture_format))
+                .expect("fresh media formats");
+        }
+        if dev.metadata_outcome() == MetadataOutcome::Open {
+            break;
+        }
+        ticks(&mut dev, &control, 1);
+    }
+    assert_eq!(
+        dev.begin_replay(storage.feed_contract(), 0),
+        Ok(crate::storage::Readiness::Live)
+    );
+    assert_eq!(storage.readiness.fill_refusal(), None);
+    registry.borrow_mut().unwind = true;
+    let unwound = catch_unwind(AssertUnwindSafe(|| poll_and_reclaim(&mut dev, &record)));
+    registry.borrow_mut().unwind = false;
+    assert!(unwound.is_err(), "the preempt submit unwinds");
+    assert!(
+        storage.readiness.fill_refusal().is_some(),
+        "a caught unwind leaves fills refused"
+    );
+}
+
+#[test]
 fn a_deposing_status_while_a_preempt_is_outstanding_withdraws_and_the_preempt_changes_nothing() {
     use super::bootstrap_tests::submitted;
     use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};

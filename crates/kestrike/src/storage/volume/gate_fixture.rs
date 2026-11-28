@@ -253,6 +253,8 @@ pub(crate) struct Registry {
     pub(crate) acquired_rtype: u8,
     /// The refusal every reservation submit returns while set, before the driver logs the command.
     pub(crate) refuse: Option<RefusalReason>,
+    /// While set, every reservation submit unwinds before the driver logs the command.
+    pub(crate) unwind: bool,
     /// The status the next Report completes with in place of success; its bytes are written either way.
     pub(crate) report_status: Option<DeviceStatus>,
     /// The next command other than a Report that reaches execution short-circuits with this status, an ended-key
@@ -316,6 +318,7 @@ impl Default for Registry {
             after_acquire: None,
             acquired_rtype: 2,
             refuse: None,
+            unwind: false,
             report_status: None,
             mutation_status: None,
             fail_after: None,
@@ -538,6 +541,10 @@ unsafe impl Disk for Reserving {
         let mut registry = self.registry.borrow_mut();
         if let Some(reason) = registry.refuse {
             return Err(SubmitRefusal { reason, code: None });
+        }
+        if registry.unwind {
+            drop(registry);
+            std::panic::panic_any("the reservation submit unwinds");
         }
         let own = self.own;
         let attached = match command {

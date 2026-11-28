@@ -850,10 +850,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .ordinal
             .checked_add(1)
             .ok_or(Unsent::Deferred)?;
-        let token = self
-            .table
-            .submit_reservation(command(ordinal), ordinal)
-            .map_err(Unsent::Refused)?;
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        let submitted = self.table.submit_reservation(command(ordinal), ordinal);
+        withdrawal.returned();
+        let token = submitted.map_err(Unsent::Refused)?;
         self.authority.ordinal = ordinal;
         Ok(token)
     }
