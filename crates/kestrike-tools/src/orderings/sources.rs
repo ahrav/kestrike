@@ -460,13 +460,11 @@ pub fn diagnostics(text: &str) -> Vec<String> {
 }
 
 /// The count of commas of its bracket before the message argument of the macro or method `name`, as
-/// [`DIAGNOSTIC`] names it: 1 for `assert!` and `debug_assert!`, 2 for their `_eq` and `_ne` forms, and
+/// [`DIAGNOSTIC`] names it from its first letter on: 1 for `assert!` and `debug_assert!`, 2 for their `_eq` and `_ne` forms, and
 /// 0 for `panic!`, `unreachable!` and `expect` (Rust standard library, the macros' and
 /// `Option::expect`'s documentation).
 fn message_commas(name: &str) -> usize {
-    let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-    let name = name.trim_end_matches(|c: char| c == '!' || c.is_whitespace());
-    match name {
+    match name.trim_end_matches(|c: char| c == '!' || c.is_whitespace()) {
         "assert" | "debug_assert" => 1,
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
         _ => 0,
@@ -509,10 +507,10 @@ pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
             continue;
         };
         let name = named.get_match().as_str();
-        if !at_message(&view, index, start, message_commas(name)) {
+        let leading = name.len() - name.trim_start_matches(['.', ' ', '\t', '\n']).len();
+        if !at_message(&view, index, start, message_commas(&name[leading..])) {
             continue;
         }
-        let leading = name.len() - name.trim_start_matches(['.', ' ', '\t', '\n']).len();
         let macro_at = window + named.get_match().start() + leading;
         let lexeme = &text[start..end];
         let open = lexeme.find('"').expect("a string lexeme holds a quote");

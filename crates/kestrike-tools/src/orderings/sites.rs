@@ -50,7 +50,7 @@ use regex::{Match, Regex};
 
 use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
 use crate::production_text::{analyzed, closing};
-use crate::rust_text::{ahead, back};
+use crate::rust_text::{Lexeme, ahead, back, lexemes};
 use crate::text::strip_str;
 
 /// The hooks a strength type defines, which a file mentions as `S::NAME`.
@@ -375,22 +375,36 @@ fn single_ordering(name: &str) -> bool {
         || (name.starts_with("fetch_") && name != "fetch_update")
 }
 
+/// Whether `c` is white space as Rust's lexer reads it.
+fn is_rust_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200e}' | '\u{200f}')
+}
+
 /// Whether the argument at `offset` of a call's brackets is its last: no comma of the brackets' depth
-/// stands after it, unless only white space stands between that comma and the closing bracket.
-fn last_argument(scanned: &str, offset: usize) -> bool {
-    let mut depth = 0_usize;
-    let mut comma = false;
-    for byte in scanned[offset..].bytes() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' if depth == 0 => return true,
-            b')' | b']' | b'}' => depth -= 1,
-            b',' if depth == 0 => comma = true,
-            _ if comma && !byte.is_ascii_whitespace() => return false,
+/// stands after it, unless white space and comments alone stand between that comma and the closing
+/// bracket. A string or char literal after the comma, which the scanned text blanks, is an argument.
+fn last_argument(view: View<'_>, offset: usize) -> bool {
+    let (mut depth, mut comma) = (0_usize, None);
+    let mut end = view.scanned.len();
+    for (index, c) in view.scanned[offset..].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => {
+                end = offset + index;
+                break;
+            }
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 && comma.is_none() => comma = Some(offset + index + 1),
             _ => {}
         }
     }
-    true
+    let Some(after) = comma else {
+        return true;
+    };
+    view.scanned[after..end].chars().all(is_rust_space)
+        && !lexemes(&view.source[after..end])
+            .iter()
+            .any(|(kind, ..)| matches!(kind, Lexeme::String | Lexeme::Char))
 }
 
 /// The method of the call at whose argument `offset` an ordering is misplaced: the brackets of a call of
@@ -398,7 +412,7 @@ fn last_argument(scanned: &str, offset: usize) -> bool {
 fn misplaced(view: View<'_>, offset: usize) -> Option<&str> {
     called(view, offset)
         .map(|(_, name)| name)
-        .filter(|name| single_ordering(name) && !last_argument(view.scanned, offset))
+        .filter(|name| single_ordering(name) && !last_argument(view, offset))
 }
 
 /// The op of the call argument at `offset`, read from the atomic method whose argument it is. The one
@@ -408,8 +422,13 @@ fn call_op(view: View<'_>, offset: usize) -> Op {
     let Some((index, name)) = called(view, offset) else {
         return Op::Unread;
     };
-    if misplaced(view, offset).is_some() {
-        return Op::Unread;
+    if single_ordering(name) {
+        return match name {
+            _ if !last_argument(view, offset) => Op::Unread,
+            "load" => Op::Load,
+            "store" => Op::Store,
+            _ => Op::Rmw,
+        };
     }
     let (mut depth, mut commas, mut generic) = (0_isize, 0_usize, false);
     for byte in scanned[index + 1..offset].bytes() {
@@ -424,10 +443,6 @@ fn call_op(view: View<'_>, offset: usize) -> Op {
         }
     }
     match (name, generic, commas) {
-        ("load", ..) => Op::Load,
-        ("store", ..) => Op::Store,
-        ("swap", ..) => Op::Rmw,
-        _ if name.starts_with("fetch_") && name != "fetch_update" => Op::Rmw,
         (_, true, _) => Op::Unread,
         ("compare_exchange" | "compare_exchange_weak", _, 2) | ("fetch_update", _, 0) => Op::Rmw,
         ("compare_exchange" | "compare_exchange_weak", _, 3) | ("fetch_update", _, 1) => Op::Load,

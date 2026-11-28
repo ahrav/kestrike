@@ -151,19 +151,19 @@ struct Scoped {
 struct Matched {
     text: String,
     offsets: Vec<usize>,
-    blanked: Vec<usize>,
+    spaces: Vec<usize>,
 }
 
 impl Matched {
     fn new(source: &str, production: &str) -> Self {
-        let (raw, blanked) = (source.as_bytes(), production.as_bytes());
+        let (raw, produced) = (source.as_bytes(), production.as_bytes());
         let mut text = String::with_capacity(production.len());
         let mut offsets = vec![0; production.len() + 1];
         let mut spaces = Vec::new();
         for (at, code) in source.char_indices() {
             offsets[at] = text.len();
             let end = at + code.len_utf8();
-            if raw[at..end] == blanked[at..end] {
+            if raw[at..end] == produced[at..end] {
                 text.push(code);
             } else {
                 spaces.push(text.len());
@@ -174,7 +174,7 @@ impl Matched {
         Self {
             text,
             offsets,
-            blanked: spaces,
+            spaces,
         }
     }
 }
@@ -276,7 +276,7 @@ fn match_row(row: &Row<'_>, scoped: &mut Scoped, refusals: &mut Refusals) -> Opt
     let Matched {
         text,
         offsets,
-        blanked,
+        spaces,
     } = &scoped.matched;
     let find = row.find.to_str();
     let count = find.map_or(0, |find| text.matches(find).count());
@@ -290,7 +290,7 @@ fn match_row(row: &Row<'_>, scoped: &mut Scoped, refusals: &mut Refusals) -> Opt
     let start = text
         .find(find)
         .expect("a find that occurs once has a first offset");
-    if blanked
+    if spaces
         .iter()
         .any(|&space| start <= space && space < start + find.len())
     {
@@ -745,7 +745,7 @@ fn check_references(
                     row.path
                 ),
             );
-        } else if !(nonblank(call) && called && headers) {
+        } else if !(called && headers) {
             refusals.refuse(
                 "reference",
                 text!(
@@ -920,16 +920,15 @@ fn check_enclosing(
         .match_indices(body.as_str())
         .map(|(at, _)| at)
         .find(|&at| at < place && place < at + body.len());
-    match occurrence {
-        Some(at) if body.contains(&find) => {
-            if nested(body, place - at) {
-                refusals.refuse(
-                    "enclosing item",
-                    text!(name, ": its site lies in an item nested in ", joined),
-                );
-            }
-        }
-        _ => lacks(refusals, 1),
+    let Some(at) = occurrence.filter(|_| body.contains(&find)) else {
+        lacks(refusals, 1);
+        return Ok(());
+    };
+    if nested(body, place - at) {
+        refusals.refuse(
+            "enclosing item",
+            text!(name, ": its site lies in an item nested in ", joined),
+        );
     }
     Ok(())
 }

@@ -1951,13 +1951,27 @@ fn the_model_source_lookup_keeps_its_counting() {
 }
 
 /// The readings of message literals: an operand of `assert!` is no message and the literal after its
-/// first comma is one, and a window that opens inside a longer name reads the name's tail as a name.
+/// first comma is one, each other macro and `expect` reads the literal at its own message argument, and
+/// a window that opens inside a longer name reads the name's tail as a name.
 #[test]
-fn the_message_literals_keep_their_reading() {
+fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(
         diagnostic_sites("assert!(state == \"ready\", \"other\");\n"),
         [("other".to_owned(), 1)]
     );
+    for (source, message) in [
+        ("debug_assert!(s == \"x\", \"m\");\n", "m"),
+        ("assert_ne!(s, \"x\", \"m\");\n", "m"),
+        ("debug_assert_eq!(\"x\", s, \"m\", \"y\");\n", "m"),
+        ("panic!(\"m\", \"x\");\n", "m"),
+        ("s.expect(\"m\");\n", "m"),
+    ] {
+        assert_eq!(
+            diagnostic_sites(source),
+            [(message.to_owned(), 1)],
+            "{source}"
+        );
+    }
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
     assert_eq!(diagnostic_sites(&padded), [("m".to_owned(), 1)]);
     let checked = format!("xcheck!{}(x, c\"n\");\n", " ".repeat(34));

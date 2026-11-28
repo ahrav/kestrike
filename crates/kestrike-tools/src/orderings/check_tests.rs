@@ -4088,7 +4088,9 @@ fn with_extra(function: &str, planted: Vec<Value>) -> Plants<'static> {
 
 /// The production text blanks a test-only statement with one space per code point. A find that covers
 /// that blank is refused as covering test-only text, with exit 1 and no credit. With the same code
-/// points written as spaces in the source, the same find and replace are accepted.
+/// points written as spaces in the source, the same find and replace are accepted, as is a find that
+/// stands beside the blank and covers none of it. A find that covers the blank's last or first code
+/// point alone, and one that holds no site, draw the same refusal.
 #[test]
 fn a_find_across_a_blanked_test_only_statement_is_refused() {
     let call = "std::sync::atomic::fence(Ordering::SeqCst);";
@@ -4115,48 +4117,25 @@ fn a_find_across_a_blanked_test_only_statement_is_refused() {
     );
     let report = accepted(planted(blank.clone()));
     assert_eq!(*member(&report, "sites"), value("30"));
-}
-
-/// In `return ::std::sync::atomic::fence(..);` the fence site starts at `::`. A row whose replace
-/// deletes the `return` is refused as no fence step, with exit 1 and no credit; the row whose replace
-/// keeps `return ` is accepted.
-#[test]
-fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
-    let call = "return ::std::sync::atomic::fence(Ordering::SeqCst);";
-    let planted = |replace: &str| {
-        let fields = [("find", string(call)), ("replace", string(replace))];
-        with_extra(
-            &format!("fn extra() {{\n    {call}\n}}"),
-            vec![planted_row(&fields)],
-        )
-    };
-    refused(
-        planted(""),
-        "step",
-        "planted: its replace is not its find after one fence step",
-    );
-    accepted(planted("return "));
-}
-
-/// In `std::sync::atomic::r#fence(..);` the fence site is the whole call. A row whose replace keeps
-/// `std::sync::atomic::r#` is refused as no fence step, with exit 1 and no credit; the row whose replace
-/// deletes the call is accepted.
-#[test]
-fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
-    let call = "std::sync::atomic::r#fence(Ordering::SeqCst);";
-    let planted = |replace: &str| {
-        let fields = [("find", string(call)), ("replace", string(replace))];
-        with_extra(
-            &format!("fn extra() {{\n    {call}\n}}"),
-            vec![planted_row(&fields)],
-        )
-    };
-    refused(
-        planted("std::sync::atomic::r#"),
-        "step",
-        "planted: its replace is not its find after one fence step",
-    );
-    accepted(planted(""));
+    let beside = [("find", string(call)), ("replace", string(""))];
+    let function = format!("fn extra() {{\n    #[cfg(test)]\n    {statement}\n    {call}\n}}");
+    let adjacent =
+        format!("fn extra() {{\n    #[cfg(test)] {statement}{call}#[cfg(test)] {statement}\n}}");
+    for function in [function.clone(), adjacent] {
+        accepted(with_extra(&function, vec![planted_row(&beside)]));
+    }
+    let covers = format!("planted: its find covers test-only text of {FILL}");
+    let unsited = format!("fn extra() {{\n    {blank}");
+    let first = "fn extra() {\n     ".to_owned();
+    for find in [format!(" \n    {call}"), first, unsited] {
+        let fields = [("find", string(&find)), ("replace", string(&find))];
+        let (report, _) = checked(with_extra(&function, vec![planted_row(&fields)]));
+        assert_eq!(
+            messages_of(&report, "find"),
+            std::slice::from_ref(&covers),
+            "{find:?}"
+        );
+    }
 }
 
 /// A site as a case expects it: its line, its text and its op.
@@ -4179,11 +4158,104 @@ fn read_sites(path: &str, text: &str) -> (Vec<(usize, String, &'static str)>, Ve
     (found, reading.defects().to_vec())
 }
 
+/// In `return ::std::sync::atomic::fence(..);` the fence site starts at `::`. A row whose replace
+/// deletes the `return` is refused as no fence step, with exit 1 and no credit; the row whose replace
+/// keeps `return ` is accepted. `gen` is such a keyword; `crate`, the weak keyword `union` and the raw
+/// identifier `r#return` stay path segments. With no space or only a line break before the `::`, the
+/// callee is one the matcher cannot delimit.
+#[test]
+fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
+    let call = "return ::std::sync::atomic::fence(Ordering::SeqCst);";
+    let planted = |replace: &str| {
+        let fields = [("find", string(call)), ("replace", string(replace))];
+        with_extra(
+            &format!("fn extra() {{\n    {call}\n}}"),
+            vec![planted_row(&fields)],
+        )
+    };
+    refused(
+        planted(""),
+        "step",
+        "planted: its replace is not its find after one fence step",
+    );
+    accepted(planted("return "));
+    let fence = "::std::sync::atomic::fence(Ordering::SeqCst);";
+    for (word, site) in [
+        ("gen ", fence.to_owned()),
+        ("crate ", format!("crate {fence}")),
+        ("self ", format!("self {fence}")),
+        ("super ", format!("super {fence}")),
+        ("Self ", format!("Self {fence}")),
+        ("union ", format!("union {fence}")),
+        ("r#return ", format!("return {fence}")),
+    ] {
+        let text = format!("fn extra() {{\n    {word}{fence}\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (vec![(2, site, "fence")], Vec::new()),
+            "{word}"
+        );
+    }
+    for (gap, line) in [("", 2), ("\n", 3)] {
+        let text = format!("fn extra() {{\n    return{gap}{fence}\n}}\n");
+        let (sites, defects) = read_sites(FILL, &text);
+        assert_eq!(
+            (sites.iter().map(|site| site.2).collect::<Vec<_>>(), defects),
+            (
+                vec!["unread"],
+                vec![format!(
+                    "{FILL}:{line}: a fence callee the matcher cannot delimit hides the sites it \
+                     names from the matcher"
+                )]
+            ),
+            "{gap:?}"
+        );
+    }
+}
+
+/// In `std::sync::atomic::r#fence(..);` the fence site is the whole call. A row whose replace keeps
+/// `std::sync::atomic::r#` is refused as no fence step, with exit 1 and no credit; the row whose replace
+/// deletes the call is accepted. White space may stand between the `::` and the `r#`, and a bare
+/// `r#fence(..)` call is a site that starts at `fence`.
+#[test]
+fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
+    let call = "std::sync::atomic::r#fence(Ordering::SeqCst);";
+    let planted = |replace: &str| {
+        let fields = [("find", string(call)), ("replace", string(replace))];
+        with_extra(
+            &format!("fn extra() {{\n    {call}\n}}"),
+            vec![planted_row(&fields)],
+        )
+    };
+    refused(
+        planted("std::sync::atomic::r#"),
+        "step",
+        "planted: its replace is not its find after one fence step",
+    );
+    accepted(planted(""));
+    for (call, site) in [
+        (
+            "std::sync::atomic:: r#fence(Ordering::SeqCst);",
+            "std::sync::atomic:: r#fence(Ordering::SeqCst);",
+        ),
+        ("r#fence(Ordering::SeqCst);", "fence(Ordering::SeqCst);"),
+    ] {
+        let text = format!("fn extra() {{\n    {call}\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (vec![(2, site.to_owned(), "fence")], Vec::new()),
+            "{call}"
+        );
+    }
+}
+
 /// An ordering before the last argument of `fetch_or` is no site: it is refused as a spelling that hides
 /// its site, with exit 1 and no credit, and the two rows that weaken it hold no site. With `AcqRel` as
 /// the last argument, the call is an `rmw` site and its two rows are accepted. A nested load is a load,
-/// a store whose value holds `>>` is a store, a call of no atomic method orders nothing, and a strength
-/// constant mentioned before the last argument is unread despite its pin.
+/// a store whose value holds `>>` is a store, a call of no atomic method orders nothing, a trailing
+/// comma with white space or a comment leaves the ordering last, a bracketed or literal argument after
+/// it does not, and a strength constant
+/// mentioned before the last argument is unread despite its pin.
 #[test]
 fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
     let planted = |call: &str| {
@@ -4248,6 +4320,47 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             .collect();
         assert_eq!(read_sites(FILL, text), (expected, Vec::new()), "{text}");
     }
+    for last in [
+        "Ordering::Release,\n    ",
+        "Ordering::Release, /* v */ ",
+        "Ordering::Release,\u{85}",
+    ] {
+        let text = format!("fn f(x: &A, v: u64) {{\n    x.store(v, {last});\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (
+                vec![(2, "Ordering::Release".to_owned(), "store")],
+                Vec::new()
+            ),
+            "{last:?}"
+        );
+    }
+    for later in ["(v)", "()", "\"\"", "r#\"a\"#", "b'a'", "v,"] {
+        let text =
+            format!("fn f(x: &A, v: u64) {{\n    x.store(Ordering::Release, {later});\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (
+                Vec::new(),
+                vec![format!(
+                    "{FILL}:2: Ordering::Release before the last argument of store hides its site \
+                     from the matcher"
+                )]
+            ),
+            "{later}"
+        );
+    }
+    let swapped = "fn f(x: &A) {\n    x.swap(Ordering::AcqRel as u64, Ordering::Relaxed);\n}\n";
+    assert_eq!(
+        read_sites(FILL, swapped),
+        (
+            Vec::new(),
+            vec![format!(
+                "{FILL}:2: Ordering::AcqRel before the last argument of swap hides its site from \
+                 the matcher"
+            )]
+        )
+    );
     let constant = |call: &str| {
         format!(
             "impl Strength for Sequential {{\n    const RELOAD: Ordering = Ordering::SeqCst;\n}}\nfn visit<W: EraWord, S: Strength>(record: &W) {{\n    {call}\n}}\n"
@@ -4266,19 +4379,19 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
     }
 }
 
-/// A decided catalog whose first survivor's passed entry holds a `failure` member, the number 7 or
-/// null, is refused for that disposition's shape, with exit 1 and no credit. The same catalog without
-/// the member is accepted and credited.
+/// A decided catalog in which the last of a survivor's several passed entries holds a `failure`
+/// member, the number 7 or null, is refused for that disposition's shape, with exit 1 and no credit. The
+/// same catalog without the member is accepted and credited.
 #[test]
 fn a_survivor_whose_passed_entry_holds_a_failure_is_refused() {
     let id = items(get(&catalog(), "rows"))
         .iter()
-        .find(|entry| !items(get(get(entry, "unrun"), "needs")).is_empty())
+        .find(|entry| items(get(get(entry, "unrun"), "needs")).len() > 1)
         .map(|entry| match get(entry, "id") {
             Value::String(id) => id.to_string(),
             id => panic!("an id is a string: {id:?}"),
         })
-        .expect("a row needs a run");
+        .expect("a row needs two runs");
     let planted = |failure: Option<&'static str>| {
         let id = id.clone();
         with_catalog(move |catalog| {
@@ -4290,7 +4403,8 @@ fn a_survivor_whose_passed_entry_holds_a_failure_is_refused() {
                 panic!("{id} lists its passed runs");
             };
             if let Some(failure) = failure {
-                object(&mut passed[0]).insert("failure", value(failure));
+                let last = passed.last_mut().expect("the row passes a run");
+                object(last).insert("failure", value(failure));
             }
         })
     };
@@ -4298,8 +4412,11 @@ fn a_survivor_whose_passed_entry_holds_a_failure_is_refused() {
         "{id}: its survives disposition lacks a field, holds an empty one or has the wrong shape"
     );
     for failure in ["7", "null"] {
-        sentence(planted(Some(failure)), "disposition", &message);
-        refused(planted(Some(failure)), "disposition", &message);
+        let report = refused(planted(Some(failure)), "disposition", &message);
+        assert_eq!(
+            messages_of(&report, "disposition"),
+            std::slice::from_ref(&message)
+        );
     }
     let report = accepted(planted(None));
     assert_eq!(*member(&report, "credited"), Value::Bool(true));
@@ -4452,7 +4569,8 @@ fn a_package_that_names_no_directory_is_unreadable() {
 /// An assertion's operand is no message literal: an unrun need whose failure is the operand of
 /// `assert!` is refused, with exit 1 and no credit. With the two literals swapped, the failure is the
 /// message and is accepted. A failure in one message and one operand is accepted, and `loom_site`
-/// returns the message's line; a literal after a `<` of the bracket's depth still reads as a message.
+/// returns the message's line. A literal after a `<`, a `>` or a `|` of the assertion's own depth reads
+/// as a message; behind a `|` inside a nested bracket it is an operand.
 #[test]
 fn an_assertion_operand_is_no_message_literal() {
     let model = "crates/kestrike/src/storage/fill_model.rs";
@@ -4496,7 +4614,18 @@ fn an_assertion_operand_is_no_message_literal() {
         loom_site(test, "planted twice", &read),
         Some((model.to_owned(), line))
     );
-    accepted(planted("assert!(pick::<u8, u8>() == \"planted operand\");", failure).0);
+    for assertion in [
+        "assert!(pick::<u8>() == \"planted operand\");",
+        "assert!(state > \"planted operand\");",
+        "assert!(state.chars().all(|c| \"planted operand\".contains(c)));",
+        "assert!(pick::<u8, u8>() == \"planted operand\");",
+    ] {
+        let expected = !assertion.contains("all(");
+        let (report, code) = checked(planted(assertion, failure).0);
+        assert_eq!(code == 0, expected, "{assertion}: {report:?}");
+    }
+    let pipe = "assert!(state.len() | 1 == \"planted operand\".len());";
+    accepted(planted(pipe, failure).0);
 }
 
 /// A scope header that normalizes to empty text resolves to no body: the committed scope with empty
