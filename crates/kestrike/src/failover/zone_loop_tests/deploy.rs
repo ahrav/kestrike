@@ -22,7 +22,6 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
 
 use std::num::NonZeroU32;
 
-use crate::failover::evidence::Pair;
 use crate::failover::planned::{Kind, RequestKey, Sequence, decode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -88,9 +87,9 @@ impl Zone {
         }
         listed(listing);
         warm(&mut fixture, 12);
-        designate_all(&fixture);
-        if enrolled {
-            enroll_standbys(&fixture);
+        match enrolled {
+            true => designate_all(&fixture),
+            false => super::survey::designate_all_unenrolled(&fixture),
         }
         let mut zone = Self {
             fixture,
@@ -230,10 +229,7 @@ pub(super) fn enroll_standbys(fixture: &Fixture) {
         let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
         let (active, standby) = (read.value().active, read.value().standby.unwrap());
         let held = client.read::<VolumeRecord>(Key::Volume(active)).unwrap();
-        let pair = Pair {
-            key: held.value().attach_key(standby).unwrap(),
-            ..crate::failover::evidence_tests::pair(9, 9, 9)
-        };
+        let pair = super::survey::standby_pair(held.value(), standby);
         let bounds = fixture.zone.bounds.bounds();
         let enrolled = held.value().enroll(standby, pair, bounds).unwrap().unwrap();
         client.replace(&held, enrolled).unwrap();
@@ -676,7 +672,6 @@ impl Zone {
             (fixture.zone).survey(directory, &mut fixture.world, START + step * 10 * S);
         }
         designate_all(&fixture);
-        enroll_standbys(&fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
@@ -1167,10 +1162,10 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
     zone.rebuild(Vec::new());
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let survey = zone.step();
-    let state = survey.plan.shards[0].state;
-    assert_eq!(
-        state,
-        crate::failover::zone_loop::status::ShardState::Protected
+    assert!(
+        !survey.plan.shards[0].protected,
+        "{:?}",
+        survey.plan.shards[0]
     );
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
@@ -1737,7 +1732,6 @@ impl Zone {
             (fixture.zone).survey(directory, &mut fixture.world, START + step * 10 * S);
         }
         designate_all(&fixture);
-        enroll_standbys(&fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,
@@ -1850,41 +1844,19 @@ fn an_unknown_delivery_is_not_resent_once_the_record_leaves_the_admitted_tenure(
 #[test]
 fn an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard() {
     use std::collections::BTreeSet;
-
-    use crate::failover::zone_loop::evidence::HostEvidence;
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.step();
     let record = zone.record();
-    // The first survey, of at most twelve, that reads terminated and silent host `number` lost.
-    let lost = |zone: &mut Zone, number: u64| {
-        zone.instance_state(number, InstanceState::Terminated);
-        zone.silent.push(number);
-        (0..12)
-            .map(|_| zone.step())
-            .find(|survey| {
-                let view = survey.observation.zone.as_ref().unwrap();
-                let found = view
-                    .hosts
-                    .iter()
-                    .find(|view| view.entry.host == host(number));
-                found.unwrap().verdict == HostEvidence::Lost
-            })
-            .expect("the terminated host reads lost")
-    };
-    let held = |zone: &Zone, survey: &Survey| {
-        let deploy = zone.fixture.zone.deploy.as_ref();
-        crate::failover::zone_loop::deploy::held(deploy, &survey.observation)
-    };
-    let survey = lost(&mut zone, TARGET);
+    let survey = read_lost(&mut zone, TARGET);
     assert_eq!(
-        held(&zone, &survey),
+        held_on(&zone, &survey),
         BTreeSet::from([record.shard]),
         "a live owner's transfer holds its shard while its target reads lost"
     );
-    let survey = lost(&mut zone, OWNER);
+    let survey = read_lost(&mut zone, OWNER);
     let standing = zone.record();
     assert_eq!(
         (standing.owner, standing.generation, standing.attempts),
@@ -1894,9 +1866,104 @@ fn an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard()
     assert_eq!(standing.standby, Some(host(TARGET)));
     assert_eq!(zone.unreleased(), 1, "the transfer stays in flight");
     assert_eq!(
-        held(&zone, &survey),
+        held_on(&zone, &survey),
         BTreeSet::new(),
         "with its owner and its named standby lost, the shard takes the steps of its fresh takeover"
+    );
+}
+
+/// The first survey, of at most twelve, that reads terminated and silent host `number` lost.
+fn read_lost(zone: &mut Zone, number: u64) -> Survey {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    zone.instance_state(number, InstanceState::Terminated);
+    zone.silent.push(number);
+    (0..12)
+        .map(|_| zone.step())
+        .find(|survey| {
+            let view = survey.observation.zone.as_ref().unwrap();
+            let found = view
+                .hosts
+                .iter()
+                .find(|view| view.entry.host == host(number));
+            found.unwrap().verdict == HostEvidence::Lost
+        })
+        .expect("the terminated host reads lost")
+}
+
+/// The shards the deploy phase holds on `survey`.
+fn held_on(
+    zone: &Zone,
+    survey: &Survey,
+) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
+    let deploy = zone.fixture.zone.deploy.as_ref();
+    crate::failover::zone_loop::deploy::held(deploy, &survey.observation)
+}
+
+/// A transfer's target that holds a live attach of the active volume with no enrolled pair cannot take over, so
+/// once the owner reads lost the shard needs a fresh host and the transfer holds it no longer; under a live owner
+/// the transfer holds it.
+#[test]
+fn an_unreleased_transfer_whose_owner_reads_lost_beside_an_unenrolled_target_holds_no_shard() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    let record = zone.record();
+    // The target's attach ends, its pair goes with it, and the target attaches again: a live attach with no pair.
+    let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+    let read = client
+        .read::<VolumeRecord>(Key::Volume(record.active))
+        .unwrap();
+    let mut ended = read.value().clone();
+    let seq = ended.live(host(TARGET)).unwrap();
+    let entry = ended.events.iter_mut().find(|event| event.seq == seq);
+    let era = {
+        let entry = entry.unwrap();
+        entry.kind = crate::failover::records::EventKind::Ended;
+        entry.era
+    };
+    let read = client.replace(&read, ended).unwrap();
+    let mut dropped = read.value().clone();
+    dropped.pairs.retain(|pair| pair.host != host(TARGET));
+    let read = client.replace(&read, dropped).unwrap();
+    let mut again = read.value().clone();
+    again
+        .push(
+            crate::failover::records::EventKind::Attach,
+            host(TARGET),
+            era,
+        )
+        .unwrap();
+    client.replace(&read, again).unwrap();
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::from([record.shard]),
+        "a live owner's transfer holds its shard while its target's pair is unenrolled"
+    );
+    let survey = read_lost(&mut zone, OWNER);
+    let standing = zone.record();
+    assert_eq!(
+        (standing.owner, standing.generation, standing.attempts),
+        (record.owner, record.generation, record.attempts),
+        "the record stays at the admitted tenure"
+    );
+    assert_eq!(standing.standby, Some(host(TARGET)));
+    let active = &crate::failover::zone_loop::actuate::records(
+        survey.observation.zone.as_ref().unwrap(),
+        record.shard,
+    )
+    .unwrap()
+    .active;
+    assert!(active.live(host(TARGET)).is_some() && active.enrolled(host(TARGET)).is_none());
+    assert_eq!(zone.unreleased(), 1, "the transfer stays in flight");
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::new(),
+        "with its owner lost and its named standby's pair unenrolled, the shard takes the steps of its fresh takeover"
     );
 }
 
@@ -1986,7 +2053,6 @@ impl Zone {
         warm(&mut fixture, 12);
         super::survey::designate_attached(&fixture, 1, host(7));
         super::survey::designate_attached(&fixture, 2, host(8));
-        enroll_standbys(&fixture);
         let mut zone = Self {
             fixture,
             now_us: START + 200 * S,

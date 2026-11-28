@@ -189,9 +189,10 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
 
 When the shard record names a live, attached standby and the census entry names another host, the shard is
 displaced (SLOT-HOST in `failover/zone_loop/plan.rs`). Its exposure clock stays closed while the standby is live and
-attached, so its status reads `named` or `enrolling`, never `past`, and no row of its own fires. The one exception:
-once the owner reads lost and the standby's live attach holds no enrolled pair, the shard needs a fresh host, its
-clock runs and it reads `within`, then `past`, where `no-standby-past-target` counts it. A slot host whose
+attached with its pair enrolled, so its status reads `named` or `enrolling`, never `past`, and no row of its own
+fires. While the standby's live attach holds no enrolled pair the clock runs. The shard then reads `enrolling`
+while the plan reads it `Enrolling` in phase `Reserved` or later, which the entry host's enrollment gives it, and
+`within`, then `past`, only otherwise, where `no-standby-past-target` counts it. A slot host whose
 live, unenrolled entry the loop never requested is stuck after `attach_stuck_us` (900 s) of surveys that read the
 shard displaced; the plan ends that entry and the named standby takes the census entry back. A displaced shard that
 stays so shows only as its blocker.

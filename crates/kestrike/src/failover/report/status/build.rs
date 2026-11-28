@@ -41,6 +41,7 @@ use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
+use crate::failover::zone_loop::plan::need_of;
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::{Alarm, Tally};
@@ -164,10 +165,10 @@ fn entry_class(entry: &VolumeEntry) -> Class {
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0` or an `Initial` shard; `Unknown`
 /// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
 /// in phase `Unreserved` whose reservation the tick's plan admitted (`reserved`); `Unknown` for a named standby
-/// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict and
-/// `standbys::need_of` gives the shard no need, whatever earlier survey state the shard takes; then `Named` with no
-/// exposure, `Past` when overdue and `Within` otherwise. A lost owner whose named standby's live attach holds no
-/// enrolled pair has a need, so its shard reads by its exposure.
+/// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict and the plan's
+/// `need_of` gives the shard no need, whatever earlier survey state the shard takes; then `Named` with no exposure,
+/// `Past` when overdue and `Within` otherwise. A named standby whose live attach holds no enrolled pair leaves the
+/// shard a need, so its shard reads by its exposure.
 /// `verdict` gives the tick's host verdicts, a host the tick did not feed reading unknown, as the planner reads them.
 fn standby(
     status: &ShardStatus,
@@ -182,7 +183,7 @@ fn standby(
         let lost = |host| verdict(host) == HostEvidence::Lost;
         let named = held.record.standby.map(&verdict);
         matches!(named, Some(HostEvidence::Unknown | HostEvidence::Conflict))
-            && standbys::need_of(&held.record, &held.active, lost).is_none()
+            && need_of(held, lost).is_none()
     });
     match status.state {
         ShardState::Initial => Standby::Unneeded,
@@ -359,7 +360,7 @@ impl<'a> Builder<'a> {
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
-        if let Some(need) = standbys::need_of(record, &records.active, lost) {
+        if let Some(need) = need_of(records, lost) {
             count_one(&mut self.part.needs[need_at(need)]);
         }
         if let Some(receipt) = records.receipt.as_ref()

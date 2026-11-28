@@ -30,8 +30,9 @@
 //!   budgets (TRANSFER-HOLD in `zone_loop::plan`). [`withhold`] drops a designation that would pair an owner host
 //!   and a standby host that each hold an unreleased action or report an exit in progress or an active roll, unless
 //!   the owner reads lost, so a fresh takeover's designation goes ahead. When a shard's owner is lost and its named
-//!   standby is absent or lost, [`need_of`] returns [`Need::Fresh`] and [`held`] leaves the shard out, so the fresh
-//!   takeover's steps go ahead while the action stays in flight.
+//!   standby is absent, lost, or holds a live attach of the active volume with no enrolled pair, [`need_of`] returns
+//!   [`Need::Fresh`] and [`held`] leaves the shard out, so the fresh takeover's steps go ahead while the action stays
+//!   in flight.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -45,13 +46,13 @@ use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Observation as View, Reason,
     RebuildError, ShardFact, State, TickOutcome,
 };
-use crate::failover::standbys::{Need, need_of};
+use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Plan, Step, Survey};
+use crate::failover::zone_loop::plan::{Plan, Step, Survey, need_of};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
@@ -395,7 +396,8 @@ pub(super) fn status(
 }
 
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
-/// less each whose owner reads lost with its named standby absent or lost ([`Need::Fresh`]).
+/// less each whose owner reads lost with its named standby absent, lost, or holding a live attach of the active
+/// volume with no enrolled pair ([`Need::Fresh`]).
 pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeSet<Shard> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeSet::new();
@@ -413,7 +415,7 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
             let standing = record.owner == action.host
                 && record.generation == generation
                 && record.attempts == attempts;
-            let fresh = need_of(record, &records.active, lost) == Some(Need::Fresh);
+            let fresh = need_of(records, lost) == Some(Need::Fresh);
             (standing && !fresh).then_some(shard)
         })
         .collect()

@@ -49,13 +49,15 @@ labels! {
         /// to the standby target. A shard whose census slot the survey reads under another state reads by its named
         /// standby and its exposure.
         Enrolling,
-        /// The shard has had no live named standby for at most the zone's standby target.
+        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
+        /// for at most the zone's standby target.
         Within,
-        /// The shard has had no live named standby for longer than the zone's standby target.
+        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
+        /// for longer than the zone's standby target.
         Past,
         /// The survey could not judge the standby: the shard is unread, or its named standby holds a live attach
-        /// of the active volume and its host reads unknown or in conflict, in every survey state but an enrollment
-        /// that reads `Enrolling`.
+        /// of the active volume with its pair enrolled and its host reads unknown or in conflict, in every survey
+        /// state but an enrollment that reads `Enrolling`.
         Unknown,
         /// The shard needs no standby yet: its record stands at `E = 0`, or the store holds no shard record and the
         /// census no slot for it.

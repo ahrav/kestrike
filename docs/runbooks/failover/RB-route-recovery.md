@@ -71,9 +71,10 @@ an owner whose attach has ended, and this guide routes the row by the state alon
 recovers the shard through a fresh attach and takeover; its cost is the whole host's health bit
 ([RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target)). No row names the parked owner. `owner-attach-ended`
 fires for its shard, and `need-fresh` fires beside it while `E` is above 0 and the record names no live standby,
-or names one whose live attach of the active volume holds no enrolled pair, since `need_of` counts an owner whose
-attach is not live as lost and, once the owner counts lost, a named standby with no enrolled pair as lost too
-(`failover/standbys.rs`). With a live named standby whose pair is enrolled `need_of` returns no need, and only
+or names one whose live attach of the active volume holds no enrolled pair, since `need_of`
+(`failover/zone_loop/plan.rs`, which wraps `need_of` of `failover/standbys.rs`) counts an owner whose attach is not
+live as lost, and a named standby whose live attach holds no enrolled pair as lost too. With a live named standby
+whose pair is enrolled `need_of` returns no need, and only
 `owner-attach-ended` fires. At `E = 0` it returns no need either: a
 newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
 `owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no

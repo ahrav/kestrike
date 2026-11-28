@@ -255,11 +255,12 @@ fn the_survey_and_the_owner_entry_give_each_serving_class() {
     }
 }
 
-/// RECORD-LOSS in the need counts: the part counts the need the plan schedules, which `standbys::need_of` judges
+/// RECORD-LOSS in the need counts: the part counts the need the plan schedules, which `plan::need_of` judges
 /// over the active volume's record. With hosts 12, 13 and 15 live, an owner whose attach ended needs a fresh host
-/// and a named standby whose attach ended needs a standby; with both attaches live the shard counts in neither slot,
-/// unless the owner's attach ended and the standby's pair is not enrolled, which needs a fresh host; a record of
-/// another volume leaves the count to the hosts' verdicts.
+/// and a named standby whose attach ended needs a standby; with both attaches live and the standby's pair enrolled
+/// the shard counts in neither slot; a named standby whose live attach holds no enrolled pair counts as a lost one,
+/// so its shard needs a standby under a live owner and a fresh host under an owner whose attach ended; and a record
+/// of another volume leaves the count to the hosts' verdicts.
 #[test]
 fn an_ended_attach_of_the_active_volume_counts_as_the_need_the_plan_schedules() {
     let live = |number| host_view(number, HostEvidence::Live, Some(reported(number, vec![])));
@@ -275,9 +276,6 @@ fn an_ended_attach_of_the_active_volume_counts_as_the_need_the_plan_schedules() 
         volume: record().active,
         ..v3()
     };
-    assert_eq!(needs(12, Some(15), active()), [0, 0], "both attaches live");
-    assert_eq!(needs(12, Some(13), active()), [1, 0], "the standby's ended");
-    assert_eq!(needs(13, None, active()), [0, 1], "the owner's ended");
     let enrolled = |standby: u64| {
         let volume = active();
         let pair = crate::failover::evidence::Pair {
@@ -289,6 +287,14 @@ fn an_ended_attach_of_the_active_volume_counts_as_the_need_the_plan_schedules() 
             .unwrap()
             .unwrap()
     };
+    assert!(active().live(host(15)).is_some() && active().enrolled(host(15)).is_none());
+    assert_eq!(
+        needs(12, Some(15), enrolled(15)),
+        [0, 0],
+        "both attaches live"
+    );
+    assert_eq!(needs(12, Some(13), active()), [1, 0], "the standby's ended");
+    assert_eq!(needs(13, None, active()), [0, 1], "the owner's ended");
     assert_eq!(
         needs(13, Some(15), enrolled(15)),
         [0, 0],
@@ -298,6 +304,11 @@ fn an_ended_attach_of_the_active_volume_counts_as_the_need_the_plan_schedules() 
         needs(13, Some(15), active()),
         [0, 1],
         "a live standby with no enrolled pair covers no ended owner"
+    );
+    assert_eq!(
+        needs(12, Some(15), active()),
+        [1, 0],
+        "a live owner beside a standby with no enrolled pair"
     );
     assert_ne!(v3().volume, record().active);
     assert_eq!(needs(13, None, v3()), [1, 0], "another volume's record");
@@ -1537,9 +1548,8 @@ fn the_oldest_stale_claim_stands_and_a_new_tenure_starts_a_new_dwell() {
 /// A named standby whose host reads unknown or in conflict reads `unknown` whatever earlier survey state the shard
 /// takes: an impaired volume or a retirement request, with the standby's live attach of the active volume, counts it
 /// `unknown` and not by the exposure the unjudged standby leaves open. The live twin reads `named`, and the same
-/// shard with its standby's attach ended reads by its exposure. So does the shard of an owner that counts lost whose
-/// standby's live attach holds no enrolled pair, which `standbys::need_of` gives a fresh need; with the pair enrolled
-/// it reads `unknown`.
+/// shard with its standby's attach ended, or live with no enrolled pair, reads by its exposure: the plan gives that
+/// shard a need whatever the standby's host and the owner read; with the pair enrolled it reads `unknown`.
 #[test]
 fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     // The record names `named` standby: host 12 holds a live attach with an enrolled pair, host 15 a live attach
@@ -1548,7 +1558,7 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     let read = |state: ShardState, owner: HostEvidence, verdict: HostEvidence, named: u64| {
         let fed = if named == 15 { 15 } else { 12 };
         let hosts = [host_view(11, owner, None), host_view(fed, verdict, None)];
-        let open = verdict != HostEvidence::Live || named == 13;
+        let open = verdict != HostEvidence::Live || named != 12;
         let mut status = row(1, state, open.then_some(9));
         status.overdue = open;
         let mut records = records(1, v3(), vec![]);
@@ -1565,6 +1575,10 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
         assert_eq!(part.standby.iter().sum::<u32>(), 1);
         STANDBYS[at]
     };
+    let active = v3();
+    assert!(active.live(host(12)).is_some() && active.enrolled(host(12)).is_some());
+    assert!(active.live(host(13)).is_none());
+    assert!(active.live(host(15)).is_some() && active.enrolled(host(15)).is_none());
     let (live, lost, unknown) = (
         HostEvidence::Live,
         HostEvidence::Lost,
@@ -1572,8 +1586,10 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
     );
     for state in [ShardState::VolumeImpaired, ShardState::RetirementRequested] {
         for verdict in [HostEvidence::Unknown, HostEvidence::Conflict] {
-            let read = read(state, live, verdict, 12);
-            assert_eq!(read, Standby::Unknown, "{state:?} {verdict:?}");
+            let enrolled = read(state, live, verdict, 12);
+            assert_eq!(enrolled, Standby::Unknown, "{state:?} {verdict:?}");
+            let unenrolled = read(state, live, verdict, 15);
+            assert_eq!(unenrolled, Standby::Past, "{state:?} {verdict:?}: no pair");
         }
         assert_eq!(read(state, live, live, 12), Standby::Named);
         let ended = read(state, live, unknown, 13);

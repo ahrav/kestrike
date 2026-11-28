@@ -33,8 +33,9 @@
 //!   flight before the plan.
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
-//!   shard's clock when it reads the shard without a live named standby and closes it when it reads the shard with
-//!   one. A survey that reads the shard `Initial` removes its clock and opens none; a shard at `E = 0` that an
+//!   shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live attach
+//!   of the active volume, and closes it when it reads the shard with one. A survey that reads the shard `Initial`
+//!   removes its clock and opens none; a shard at `E = 0` that an
 //!   earlier rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other shard
 //!   does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open clock keeps counting and
 //!   can cross the target. Strictly past `standby_target_us` the shard reads overdue. Each admission of a directory,
@@ -73,8 +74,8 @@ pub enum EnrollPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
-    /// The shard record names a standby whose host reads live and has a live attach of the active volume, and
-    /// `standbys::need_of` gives the shard no need.
+    /// The shard record names a standby whose host reads live and has a live attach of the active volume with its
+    /// pair enrolled for that attach.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,

@@ -367,6 +367,25 @@ fn reclaimable(record: &ShardRecord, host: Host) -> bool {
     record.attempts > 0 && host != record.owner && record.standby != Some(host)
 }
 
+/// Whether `host` is the record's standby with a live attach of the active volume that holds no enrolled pair.
+/// Its takeover refuses `Local::Unenrolled` before the CAS, so [`need_of`] and `Zone::protected` read such a standby
+/// as lost, whether or not the census entry names it, until its pair enrolls.
+fn unfinished(records: &ShardRecords, host: Host) -> bool {
+    let (record, active) = (&records.record, &records.active);
+    record.standby == Some(host)
+        && active.volume == record.active
+        && active.live(host).is_some()
+        && active.enrolled(host).is_none()
+}
+
+/// The shard's need under the caller's loss evidence `lost`: [`standbys::need_of`] with an [`unfinished`] standby
+/// read as lost. The plan, the transfer hold (`zone_loop::deploy`) and the status part's need counts
+/// (`report::status`) all read the need here, so each gives a shard the need the plan schedules.
+pub(crate) fn need_of(records: &ShardRecords, lost: impl Fn(Host) -> bool) -> Option<Need> {
+    let lost = |host| lost(host) || unfinished(records, host);
+    standbys::need_of(&records.record, &records.active, lost)
+}
+
 pub(super) fn unreleased(volume: &VolumeRecord, host: Host) -> bool {
     volume
         .latest(host)
@@ -559,17 +578,15 @@ impl<'a> Zone<'a> {
         era.is_none_or(|era| era >= MIN_ERA) && unlisted
     }
 
-    /// Whether the record names a standby that reads live, holds a live attach of the active volume and leaves the
-    /// shard no need: `standbys::need_of` counts a standby with no enrolled pair lost once the owner reads lost.
+    /// Whether the record names a standby that reads live and holds a live attach of the active volume with its pair
+    /// enrolled, so the shard has no need ([`need_of`]).
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
-        let standby = record.standby;
-        let need = standbys::need_of(record, &records.active, |host| self.lost(host));
-        standby.is_some_and(|standby| {
+        record.standby.is_some_and(|standby| {
             self.verdict(standby) == HostEvidence::Live
                 && !standbys::standby_ended(record, &records.active, standby)
-        }) && need.is_none()
-            && !self.reenrolling(records)
+                && !unfinished(records, standby)
+        })
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
@@ -579,18 +596,6 @@ impl<'a> Zone<'a> {
         let slot = self.census.slot(records.record.shard);
         displaced(records, slot, |host| {
             self.verdict(host) == HostEvidence::Live
-        })
-    }
-
-    /// When `reenrolling` is true, the shard still needs `Need::Standby` even if `standbys::need_of` returns `None`.
-    /// The standby's slot qualifies even when its target differs from the record's target.
-    fn reenrolling(&self, records: &ShardRecords) -> bool {
-        let record = &records.record;
-        let slot = self.census.slot(record.shard);
-        record.standby.is_some_and(|standby| {
-            records.active.live(standby).is_some()
-                && records.active.enrolled(standby).is_none()
-                && slot.is_some_and(|slot| slot.host == standby)
         })
     }
 
@@ -844,9 +849,9 @@ impl<'a> Zone<'a> {
             return done(ShardState::Initial, None);
         }
         let host_side = self.host_side(records, owner);
-        let need = match standbys::need_of(record, &records.active, |host| self.lost(host)) {
+        let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
-            None if self.reenrolling(records) || self.displaced(records).is_some() => Need::Standby,
+            None if self.displaced(records).is_some() => Need::Standby,
             None => {
                 return match protected {
                     true => done(
@@ -1141,7 +1146,7 @@ impl<'a> Zone<'a> {
         }
         let (seq, host) = (volume.live_attaches())
             .find(|&(_, host)| reclaimable(record, host) && end_ready(volume, host).is_some())?;
-        let need = standbys::need_of(record, volume, |host| self.lost(host))
+        let need = need_of(records, |host| self.lost(host))
             .or_else(|| self.displaced(records).map(|_| Need::Standby))?;
         let mut freed = records.clone();
         let entry = freed

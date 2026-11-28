@@ -1473,6 +1473,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn need_of",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/flip.rs",
      "symbol": "pub fn transferred",
      "sha256": null
@@ -1524,6 +1529,11 @@
     {
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need_of",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn need_of",
      "sha256": null
     },
     {
