@@ -350,33 +350,6 @@ fn a_message_outside_every_check_invocation_sits_in_none() {
     }
 }
 
-/// Binds a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`. The socket is
-/// bound under the short name `s` beside `path` and renamed, so the bound address stays within the
-/// length a socket address holds.
-pub(crate) fn socket_at(path: &Path) {
-    let short = path.parent().expect("the socket has a directory").join("s");
-    drop(std::os::unix::net::UnixListener::bind(&short).expect("the socket binds"));
-    fs::rename(&short, path).expect("the socket takes its name");
-}
-
-pub(crate) fn fifo_at(path: &Path) {
-    let made = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success());
-}
-
-/// The result of `work`, run on a thread of its own, or a panic once `work` has run for ten seconds:
-/// a read that waits on a FIFO fails its test and leaves the rest of the run going.
-pub(crate) fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sender.send(work()));
-    receiver
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the work ends within ten seconds")
-}
-
 /// A FIFO at the graph path is no graph and is not opened: it has no writer, so an open that waited
 /// for one would pass the time limit.
 #[test]
@@ -390,55 +363,6 @@ fn a_graph_that_is_a_fifo_is_no_graph_and_is_read_without_waiting() {
     match checked {
         Err(Error::Refusal(refusal)) => assert_eq!(refusal.reason(), "c left no error graph"),
         other => panic!("a refusal, not {other:?}"),
-    }
-}
-
-/// The graph is the nonempty regular file the lookup of its path names. A socket, a directory, a link
-/// to nothing and an empty file that no one may read are no graph. A nonempty file that may not be
-/// read is the open's error, for every user but root, who reads it and finds no event.
-#[test]
-fn an_entry_that_is_no_nonempty_regular_file_is_no_graph() {
-    use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("check-graph-entry");
-    let line = Integer::from(line_of(DEPARTURE));
-    let checked = |path: &Path| check_graph("c", "", path, ("0", "4"), ("join_kernel.rs", &line));
-    let closed = |path: &Path, text: &str| {
-        fs::write(path, text).expect("the file writes");
-        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("the mode is set");
-    };
-    let plants: [(&str, &dyn Fn(&Path)); 4] = [
-        ("a socket", &socket_at),
-        ("a directory", &|path| {
-            fs::create_dir(path).expect("the directory is made");
-        }),
-        ("a link to nothing", &|path| {
-            std::os::unix::fs::symlink("absent", path).expect("the link is made");
-        }),
-        ("an empty file closed to all", &|path| closed(path, "")),
-    ];
-    for (entry, plant) in plants {
-        let path = scratch.0.join(entry.replace(' ', "-"));
-        plant(&path);
-        match checked(&path) {
-            Err(Error::Refusal(refusal)) => {
-                assert_eq!(refusal.reason(), "c left no error graph", "{entry}");
-            }
-            other => panic!("{entry}: a refusal, not {other:?}"),
-        }
-    }
-    let path = scratch.0.join("closed.dot");
-    closed(&path, "x\n");
-    match checked(&path) {
-        Err(Error::Os(error)) if crate::ownership::real_uid() != 0 => {
-            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-        }
-        Err(Error::Refusal(refusal)) if crate::ownership::real_uid() == 0 => assert_eq!(
-            refusal.reason(),
-            format!(
-                "c's graph marks errors [], the run reported ('0', '4') at join_kernel.rs:{line}"
-            )
-        ),
-        other => panic!("the open's error, not {other:?}"),
     }
 }
 
@@ -709,4 +633,111 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
             "{intrinsics}"
         );
     }
+}
+
+/// Binds a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`. The socket is
+/// bound under the short name `s` beside `path` and renamed, so the bound address stays within the
+/// length a socket address holds.
+pub(crate) fn socket_at(path: &Path) {
+    let short = path.parent().expect("the socket has a directory").join("s");
+    drop(std::os::unix::net::UnixListener::bind(&short).expect("the socket binds"));
+    fs::rename(&short, path).expect("the socket takes its name");
+}
+
+pub(crate) fn fifo_at(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+}
+
+/// The result of `work`, run on a thread of its own, or a panic once `work` has run for ten seconds:
+/// a read that waits on a FIFO fails its test and leaves the rest of the run going.
+pub(crate) fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(work()));
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the work ends within ten seconds")
+}
+
+/// The graph is the nonempty regular file the lookup of its path names. A socket, a directory, a link
+/// to nothing and an empty file that no one may read are no graph. A nonempty file that may not be
+/// read is the open's error, for every user but root, who reads it and finds no event.
+#[test]
+fn an_entry_that_is_no_nonempty_regular_file_is_no_graph() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("check-graph-entry");
+    let line = Integer::from(line_of(DEPARTURE));
+    let checked = |path: &Path| check_graph("c", "", path, ("0", "4"), ("join_kernel.rs", &line));
+    let closed = |path: &Path, text: &str| {
+        fs::write(path, text).expect("the file writes");
+        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("the mode is set");
+    };
+    let plants: [(&str, &dyn Fn(&Path)); 4] = [
+        ("a socket", &socket_at),
+        ("a directory", &|path| {
+            fs::create_dir(path).expect("the directory is made");
+        }),
+        ("a link to nothing", &|path| {
+            std::os::unix::fs::symlink("absent", path).expect("the link is made");
+        }),
+        ("an empty file closed to all", &|path| closed(path, "")),
+    ];
+    for (entry, plant) in plants {
+        let path = scratch.0.join(entry.replace(' ', "-"));
+        plant(&path);
+        match checked(&path) {
+            Err(Error::Refusal(refusal)) => {
+                assert_eq!(refusal.reason(), "c left no error graph", "{entry}");
+            }
+            other => panic!("{entry}: a refusal, not {other:?}"),
+        }
+    }
+    let path = scratch.0.join("closed.dot");
+    closed(&path, "x\n");
+    match checked(&path) {
+        Err(Error::Os(error)) if crate::ownership::real_uid() != 0 => {
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        Err(Error::Refusal(refusal)) if crate::ownership::real_uid() == 0 => assert_eq!(
+            refusal.reason(),
+            format!(
+                "c's graph marks errors [], the run reported ('0', '4') at join_kernel.rs:{line}"
+            )
+        ),
+        other => panic!("the open's error, not {other:?}"),
+    }
+}
+
+/// A failure that is a list is searched as the text [`crate::python::str_of`] gives it, which writes
+/// the code point U+0378, one that Unicode 13.0 leaves unassigned, as itself in 5 code points:
+/// a kernel whose check message holds the code point carries the failure, and a kernel that spells the
+/// six characters `\u0378` does not. A failure that is a text is searched as it stands.
+#[test]
+fn a_list_failure_with_an_unassigned_code_point_is_searched_as_the_library_writes_it() {
+    let scratch = Scratch::new("check-line-unassigned");
+    let package = scratch.0.join("verification/genmc/packages/kernels/src");
+    fs::create_dir_all(&package).expect("the package is made");
+    fs::write(
+        scratch.0.join("verification/genmc/expected.json"),
+        r#"{"package": "verification/genmc/packages/kernels"}"#,
+    )
+    .expect("the declaration writes");
+    let file = parse(r#"{"file": "src/k.rs"}"#).expect("JSON");
+    let failure = parse(r#"["\u0378"]"#).expect("JSON");
+    assert_eq!(crate::python::str_of(&failure).len(), 5);
+    let line = |kernel: &str, message: &Value| {
+        fs::write(package.join("k.rs"), kernel).expect("the kernel writes");
+        check_line(&scratch.0, &file, message)
+    };
+    let holds = "fn f() {\n    check!(a, c\"['\u{378}']\");\n}\n";
+    assert_eq!(line(holds, &failure).ok(), Some(2));
+    let spells = "fn f() {\n    check!(a, c\"['\\u0378']\");\n}\n";
+    let found = line(spells, &failure);
+    assert!(matches!(found, Err(Error::Refusal(_))), "{found:?}");
+    let text = Value::String("\u{378}".into());
+    let plain = "fn f() {\n    check!(a, c\"\u{378}\");\n}\n";
+    assert_eq!(line(plain, &text).ok(), Some(2));
 }

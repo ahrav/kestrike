@@ -3,8 +3,8 @@ use std::path::Path;
 
 use super::{LOOM_REBUILT, Outcome, Verdict, case_exit, genmc_result, loom_result};
 use crate::genmc::case::tests::{
-    DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, fifo_at, in_time, line_of,
-    root, socket_at, violation, violation_graph,
+    DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, root, violation,
+    violation_graph,
 };
 use crate::genmc::read_source;
 use crate::json::{Integer, Value};
@@ -893,6 +893,7 @@ fn a_genmc_failure_that_is_no_text_is_the_kill_attempt_s_check_as_it_stands() {
 /// run survives.
 #[test]
 fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
+    use crate::genmc::case::tests::{fifo_at, in_time, socket_at};
     let declared = declaration();
     let (killing, killing_graph) = named_violation(DEPARTURE);
     let kill = Some((DEPARTURE, KERNEL));
@@ -947,4 +948,32 @@ fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
             );
         }
     }
+}
+
+/// The exit file is opened by its name and read to its end, so a FIFO at its path holds the read until
+/// a writer has opened and closed it: after a second with no writer the read still waits, and the
+/// empty text a writer leaves is no exit code.
+#[test]
+fn an_exit_file_that_is_a_fifo_is_read_once_a_writer_closes_it() {
+    use crate::genmc::case::tests::fifo_at;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+    let scratch = Scratch::new("case-exit-fifo");
+    let exit = scratch.0.join(format!("genmc-{CASE}.exit"));
+    fifo_at(&exit);
+    let (sender, receiver) = channel();
+    let evidence = scratch.0.clone();
+    std::thread::spawn(move || sender.send(case_exit(&evidence, CASE)));
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(1)),
+        Err(RecvTimeoutError::Timeout),
+        "the read waits for a writer"
+    );
+    drop(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&exit)
+            .expect("the fifo opens for writing while a reader waits"),
+    );
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(None));
 }

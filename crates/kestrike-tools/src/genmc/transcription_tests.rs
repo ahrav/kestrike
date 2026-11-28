@@ -562,3 +562,59 @@ fn a_text_normalizes_with_its_surrogates_as_code_points() {
     wanted.extend(spelled("b c"));
     assert_eq!(normalized(mixed), wanted);
 }
+
+/// An empty scope header stands at every place of a text that no word character adjoins, and its body
+/// is the next brace block, so each empty header after `fn f` multiplies the scopes: over `n` nested
+/// blocks, `n` empty headers give C(2n-1, n) scopes, each held as its own text before the count is
+/// read. One block and one header is the one scope that holds the call.
+#[test]
+fn empty_scope_headers_expand_to_every_nested_block_before_the_count_is_read() {
+    let scratch = Scratch::new("transcription-expansion");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    let drift = |blocks: usize| {
+        let source = format!(
+            "fn f() {}g(); {}\n",
+            "{ ".repeat(blocks),
+            "} ".repeat(blocks)
+        );
+        fs::write(scratch.0.join("src/n.rs"), source).expect("the source writes");
+        let scope = format!(r#"["fn f"{}]"#, r#", """#.repeat(blocks));
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/n.rs"], "strengths": [], "bindings": [
+                {{"id": "deep", "kind": "call", "operands": [], "orderings": [],
+                  "production": {{"file": "src/n.rs", "scope": {scope}, "call": "g"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    assert_eq!(drift(1), Vec::<String>::new());
+    for (blocks, scopes) in [(2, 3), (3, 10), (4, 35), (5, 126), (6, 462), (8, 6435)] {
+        assert_eq!(
+            drift(blocks),
+            [format!(
+                "deep: the production scope fn f{} in src/n.rs appears {scopes} times",
+                " > ".repeat(blocks)
+            )],
+            "{blocks}"
+        );
+    }
+    let planted = planted();
+    let weakened = |scope: &str| {
+        let site = format!(r#""scope": {scope}, "call": "cell.load""#);
+        drift_of(
+            &planted.0,
+            &production("weakened", "load", "[]", r#"["SeqCst"]"#, &site),
+            false,
+        )
+    };
+    #[rustfmt::skip]
+    let rows = [
+        (r#"[""]"#, "weakened: the production scope the file in src/p.rs/ appears 26 times"),
+        (r#"["", ""]"#, "weakened: the production scope  >  in src/p.rs/ appears 32 times"),
+        ("[]", "weakened: the production cell.load appears 5 times in the file"),
+    ];
+    for (scope, wanted) in rows {
+        assert_eq!(weakened(scope), [wanted], "{scope}");
+    }
+    assert_eq!(weakened(r#"["fn weakened", ""]"#), Vec::<String>::new());
+}
