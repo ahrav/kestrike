@@ -41,8 +41,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: the condition ended; record it. `report-schema` fires on a rise of its
-  count, and the loop counts an unchanged refused report once: a count that stands still shows no new refused report,
-  not that the refusals ended; go to step G2.
+  count, and the loop counts a run of equal refused reports once: a count that stands still shows no new refused
+  report, not that the refusals ended; go to step G2.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field and the record's sequence.

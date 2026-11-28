@@ -19,12 +19,14 @@
 //!   key from the directory's reconciler projection. A repeat of the host's last accepted report keeps the held
 //!   report and its advance stamp. Any other authenticated duplicate counts as an unanswered read, once for each
 //!   run of consecutive reads that return its bytes.
-//!   [`Observation::dropped`] counts every refusal but a repeat, and the status memory counts each distinct
-//!   refused report of a host once, by its kind.
+//!   [`Observation::dropped`] counts every refusal but a repeat, and the status memory counts a run of equal refused
+//!   reports of a host once, by its kind. An accepted report, a repeat of the host's last accepted report and an
+//!   admitted change of the host's report key end the run; any other duplicate leaves it standing.
 //! - ANSWERED-SILENCE: an unanswered report read, a report that marks a recorded earlier boot as returning, and a
 //!   tick that ends at the directory restart the silent window a loss from silence needs ([`tick_evidence`]).
 //!   A call more than `LISTING_GAP_TICKS` ticks after the previous call marks every zone host's read unanswered.
-//!   `admit` forgets the report stamps of each host `Directory::rekeyed` names, which restarts that host's window.
+//!   `admit` forgets the report stamps of each host `Directory::rekeyed` names, which restarts that host's window,
+//!   and the tag of its last accepted report and its refused digests.
 //! - DIRECTORY-SUCCESSION: a loop admits its first snapshot of the bounds' zone, then a snapshot that repeats the
 //!   last admitted one with its report keys or that `Directory::succeeds` admits over it; any other ends the tick
 //!   as [`Source::Succession`]. The succession rule spans the ticks of one `ZoneLoop`. When an admitted snapshot
@@ -543,6 +545,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.reports.forget(host);
                 self.tags.remove(&host);
                 self.refused.remove(&host);
+                self.telemetry.forget(host);
             }
         }
         self.directory = Some(next.clone());
@@ -577,10 +580,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     if let Some(tag) = tag {
                         self.tags.insert(host, tag);
                     }
-                    self.telemetry.accepted(host);
+                    self.telemetry.forget(host);
                     self.reports.accepted(report, admission, now_us);
                 }
-                Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {}
+                Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
+                    self.telemetry.forget(host);
+                }
                 Err(ReportError::Duplicate) => {
                     dropped += 1;
                     if tag.is_none() || standing != tag {

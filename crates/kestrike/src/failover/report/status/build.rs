@@ -53,8 +53,8 @@ type Tenure = (ShardGeneration, ActivatedEpoch);
 pub struct Memory {
     /// The loop's event counts since it started.
     pub events: Events,
-    /// Per host, the digest of the last report the loop refused from it, so an unchanged refused report counts
-    /// once.
+    /// Per host, the digest of the last report the loop refused from it since [`Memory::forget`] last dropped the
+    /// host's digest, so a run of equal refused reports counts once.
     refused: BTreeMap<Host, [u8; 32]>,
     since: BTreeMap<Shard, (Class, u64)>,
     /// Per shard the last tick could not read, the class and first-observed time it held when last read.
@@ -65,8 +65,9 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Counts a report the loop refused from `host` with `error` once per distinct report: a refused report whose
-    /// digest equals the one the memory holds for the host counts nothing. The digest covers the length and every
+    /// Counts a report the loop refused from `host` with `error` once per run of equal refused reports: a refused
+    /// report whose digest equals the one the memory holds for the host counts nothing, and [`Memory::forget`] ends
+    /// the run. The digest covers the length and every
     /// byte of a delivery of at most the report's `MAX_LEN`, and the length and first `MAX_LEN` bytes of a longer
     /// one, which the reader refuses by its length alone.
     pub(crate) fn refused(&mut self, host: Host, bytes: &[u8], error: ReportError) {
@@ -78,8 +79,10 @@ impl Memory {
         }
     }
 
-    /// Drops the refused digest of `host`, whose report the loop accepted.
-    pub(crate) fn accepted(&mut self, host: Host) {
+    /// Drops the refused digest of `host`, so the host's next refused report counts. The zone loop drops it when it
+    /// accepts the host's report, when it reads a repeat of the last report it accepted from the host, and when it
+    /// admits a directory that changes the host's report key.
+    pub(crate) fn forget(&mut self, host: Host) {
         self.refused.remove(&host);
     }
 
