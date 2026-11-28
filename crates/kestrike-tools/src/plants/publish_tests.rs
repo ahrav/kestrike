@@ -130,7 +130,7 @@ fn a_file_published_with_a_creation_mode_takes_the_bits_of_a_file_created_beside
 fn a_score_takes_the_publishing_thread_s_mask() {
     let scratch = Scratch::new("publish");
     let target = scratch.0.join("score.json");
-    let own: libc::mode_t = if umask() == 0o077 { 0o027 } else { 0o077 };
+    let own: u32 = if umask() == 0o077 { 0o027 } else { 0o077 };
     let mode = std::thread::spawn(move || {
         // SAFETY: on success, `unshare(CLONE_FS)` gives the calling thread a private filesystem
         // context.
@@ -151,7 +151,7 @@ fn a_score_takes_the_publishing_thread_s_mask() {
     })
     .join()
     .expect("the thread ends");
-    assert_eq!(mode, 0o666 & !u32::from(own));
+    assert_eq!(mode, 0o666 & !own);
     assert_ne!(
         mode,
         0o666 & !umask(),
