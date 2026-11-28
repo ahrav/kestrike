@@ -2876,6 +2876,9 @@ fn a_genmc_failure_that_is_no_one_check_message_is_refused() {
 
 /// A failure the kernel file spells as a `c"..."` literal only in a comment, outside a `check!` call or
 /// in its condition is refused; a plain string beside the one message draws no `reference` refusal.
+/// The kernel is read as its bytes decode, where a lone carriage return ends no line: the one check
+/// behind a line comment and a carriage return stands in that comment and is refused, and with a line
+/// feed in the carriage return's place it is the one message.
 #[test]
 fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
     let literal = "c\"a follower's record was freed or reissued under it\"";
@@ -2900,6 +2903,16 @@ fn a_genmc_failure_spelled_c_only_in_a_comment_is_refused() {
         (
             "a plain duplicate beside it",
             format!("check!(false, {literal}); let _plain = ({plain})"),
+            false,
+        ),
+        (
+            "a lone carriage return between a line comment and the check",
+            format!("// note\r{call}"),
+            true,
+        ),
+        (
+            "a line feed between a line comment and the check",
+            format!("// note\n{call}"),
             false,
         ),
     ];
