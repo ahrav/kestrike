@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use super::standins::stub_runner;
 use super::support::{
-    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, SPAWN, SPAWNED, assert_alive, assert_ended,
-    assert_gone, at, keys, kill, pid_in, private_dir, read, root, state_of, text, wait_for, write,
+    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, SPAWN, SPAWNED, assert_alive, assert_gone, at,
+    keys, kill, pid_in, private_dir, read, root, state_of, text, wait_for, write,
 };
 
 pub fn stub_top(fx: &Fixture) -> PathBuf {
@@ -481,9 +481,10 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
 }
 
 /// Red-green handles a signal recorded during spawn as soon as it registers the runner: the first
-/// recorded signal determines red-green's exit status, and the runner ends before red-green exits. If
-/// spawn fails, red-green uses the first recorded signal to determine its exit status; with no signal
-/// recorded, red-green refuses the run.
+/// recorded signal determines red-green's exit status, and red-green reaps the runner before it exits.
+/// If spawn fails, red-green uses the first recorded signal to determine its exit status; with no
+/// signal recorded, red-green refuses the run. A runner the start has already reaped gets no SIGTERM,
+/// and the run still exits 143.
 #[test]
 fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
     let fx = Fixture::new();
@@ -497,7 +498,11 @@ fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
         ..Call::default()
     });
     stopped(&fx, &done, libc::SIGINT);
-    assert_ended(pid_in(&spawned));
+    assert_eq!(
+        state_of(pid_in(&spawned)),
+        None,
+        "the run reaped the started runner"
+    );
     let fx = Fixture::new();
     let env = fx.with_env(&[(SPAWN, OsStr::new("fail"))]);
     let done = fx.red_green(&Call {
@@ -517,4 +522,12 @@ fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
         "red-green refused: a leg could not run: spawn failed\n"
     );
     assert_eq!(fx.receipts().len(), 1);
+    let fx = Fixture::new();
+    let env = fx.with_env(&[(SPAWN, OsStr::new("reaped"))]);
+    let done = fx.red_green(&Call {
+        env: Some(env),
+        ..Call::default()
+    });
+    stopped(&fx, &done, libc::SIGTERM);
+    assert_eq!(fx.build_legs(), ["base"]);
 }

@@ -4,12 +4,12 @@
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
 use kestrike_tools::red_green::run::lock_problem;
 
+use super::signals::stopped;
 use super::support::{Call, Fixture, at, chmod, me, text, write};
 
 /// A run started while another holds the lock prints the waiting line once, makes no worktree, no
@@ -24,8 +24,7 @@ fn a_run_waits_for_the_build_lock_before_any_worktree_and_holds_it_through_both_
         .create(true)
         .open(target.join("red-green.lock"))
         .expect("the lock opens");
-    // SAFETY: `flock` takes the descriptor `lock` owns and a flag.
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    lock.lock().expect("the test holds the lock");
     let running = fx.spawn_tool(&Call::default());
     let waiting = format!(
         "red-green: waiting for another run that builds in {}\n",
@@ -45,6 +44,34 @@ fn a_run_waits_for_the_build_lock_before_any_worktree_and_holds_it_through_both_
         .map(|build| kestrike_tools::json::text(at(build, "lock_held")))
         .collect();
     assert_eq!(held, ["true", "true"]);
+}
+
+/// A signal while the run waits for the lock ends it at the next pause, while the test still holds
+/// the lock.
+#[test]
+fn a_signal_while_the_run_waits_for_the_build_lock_stops_it() {
+    let fx = Fixture::new();
+    let target = fx.repo.join("target/red-green/build");
+    fs::create_dir_all(&target).expect("made");
+    let lock = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(target.join("red-green.lock"))
+        .expect("the lock opens");
+    lock.lock().expect("the test holds the lock");
+    let running = fx.spawn_tool(&Call::default());
+    assert_eq!(
+        running.first_stderr_line(),
+        Some(format!(
+            "red-green: waiting for another run that builds in {}\n",
+            target.display()
+        ))
+    );
+    running.signal(libc::SIGTERM);
+    let done = running.finish();
+    stopped(&fx, &done, libc::SIGTERM);
+    assert!(fx.builds().is_empty());
+    drop(lock);
 }
 
 /// A lock file that an earlier run left with content reaches each leg as empty standard input.
@@ -95,6 +122,13 @@ fn a_build_lock_another_user_can_write_is_refused() {
         Some("another user owns or can write it")
     );
     assert_eq!(lock_problem(&status, me()), None);
+    if me() != 0 {
+        let root_owned = fs::metadata("/bin/sh").expect("root's shell stats");
+        assert_eq!(
+            lock_problem(&root_owned, me()),
+            Some("another user owns or can write it")
+        );
+    }
     // The control: the lock file of mode 0644 that its owner judges lets both legs build.
     let done = fx.red_green(&Call::default());
     assert_eq!(done.code, 0, "{}", done.shown());

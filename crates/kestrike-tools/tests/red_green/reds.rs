@@ -8,10 +8,9 @@ use std::path::PathBuf;
 use kestrike_tools::red_green::expected::unframed;
 use kestrike_tools::text::Text;
 
-use super::standins::stub_runner;
 use super::support::{
     EXPECT, FAILED, Fixture, NO_EVIDENCE, TEST, TWO_LINES, assert_gone, at, has, json_of, keys,
-    pid_in, private_dir, root, sha256, text, texts, write,
+    pid_in, private_dir, root, sha256, text, texts,
 };
 
 /// Each wrong red is refused by a reason of its own, the receipt's result is that refusal, and the legs
@@ -279,17 +278,7 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
         "red-green refused: the runner did not complete the base leg: exit 2, verdict 'rejected input: \
          cargo metadata exited 1'\n"
     );
-    let scripts = fx.root.join("scripts");
-    private_dir(&scripts);
-    fs::copy(
-        root().join("scripts/select-tests.py"),
-        scripts.join("select-tests.py"),
-    )
-    .expect("copied");
-    write(
-        &scripts.join("reproduce-test.py"),
-        stub_runner(&root().join("scripts/reproduce-test.py")),
-    );
+    let top = super::signals::stub_top(&fx);
     for (plan, reason, legs) in [
         (
             "{}",
@@ -325,7 +314,7 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
         ),
     ] {
         fx.plan(plan);
-        let done = fx.run(|call| call.top = Some(fx.root.clone()));
+        let done = fx.run(|call| call.top = Some(top.clone()));
         assert_eq!(done.code, 1, "{plan}: {}", done.shown());
         let line = done.line();
         assert!(line.starts_with(&format!("red-green refused: {reason}")), "{plan}: {line}");
@@ -338,7 +327,8 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
 /// Both legs run the runner read at startup: a base build that replaces the runner under the top
 /// changes that file and no leg, and one that replaces the copy beside the leg worktrees changes the
 /// base leg's copy alone, since the head leg gets a fresh copy; the receipt digests the bytes read at
-/// startup.
+/// startup. A link the base build leaves at its copy's name is replaced by the head's copy, and the file
+/// it names keeps its bytes.
 #[test]
 fn both_legs_run_the_runner_read_at_startup() {
     let fx = Fixture::new();
@@ -375,6 +365,21 @@ fn both_legs_run_the_runner_read_at_startup() {
         );
         fx.assert_checkout_unchanged();
     }
+    let planted = fx.root.join("planted.py");
+    fs::write(&planted, "planted\n").expect("the planted file is written");
+    fs::copy(root().join("scripts/reproduce-test.py"), &runner).expect("copied");
+    fx.plan(&format!(
+        r#"{{"base": {{"link_runner": {}}}}}"#,
+        json_of(&text_value(&planted.to_string_lossy()))
+    ));
+    let done = fx.run(|call| call.top = Some(fx.root.clone()));
+    assert_eq!(done.code, 0, "a link at the base's copy: {}", done.shown());
+    assert_eq!(
+        fs::read_to_string(&planted).expect("the planted file reads"),
+        "planted\n",
+        "the head's copy replaces the link and leaves its target"
+    );
+    fx.assert_checkout_unchanged();
 }
 
 fn text_value(text: &str) -> kestrike_tools::json::Value {

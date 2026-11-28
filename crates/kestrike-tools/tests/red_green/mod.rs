@@ -5,6 +5,7 @@
 //! [`support::Fixture::tool`] or [`support::Fixture::spawn_tool`] starts the built binary.
 #![cfg(target_os = "linux")]
 
+mod children;
 mod defects;
 mod directories;
 mod git_steps;

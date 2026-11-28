@@ -62,6 +62,12 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
             sha256(&root().join("scripts").join(name))
         );
     }
+    let image = std::env::current_exe().expect("the test executable is known");
+    assert_eq!(
+        text(at(at(&receipt, "tool"), "executable")),
+        sha256(&image),
+        "the role's receipt digests the test executable it runs"
+    );
     for (leg, commit, code, verdict, dirty) in [
         (
             "base",

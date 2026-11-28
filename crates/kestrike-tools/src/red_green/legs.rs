@@ -29,8 +29,8 @@ use super::evidence::{self, Evidence};
 use super::reasons;
 use super::record::Leg;
 use super::run::{
-    Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, lock_problem, os, short,
-    warn, words,
+    Checked, Done, Facts, Halt, TEMP_PREFIX, TOOL, could_not_run, git_step, lock_problem, os,
+    short, warn, words,
 };
 use super::runner;
 use super::tree::{self, Entries};

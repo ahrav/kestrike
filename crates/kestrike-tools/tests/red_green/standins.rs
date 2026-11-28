@@ -46,6 +46,8 @@ if outcome.endswith("-receipt"):
     else:
         receipt.symlink_to(state / "planted.txt")
     outcome = "pass"
+if outcome == "other-test":
+    test, outcome = "storage::device::table_tests::another_test", "fail"
 if outcome == "pass":
     print(f"test {test} ... ok\n\nPASSED_LINE")
     sys.exit(0)
@@ -97,9 +99,29 @@ with (state / "builds.txt").open("a") as out:
     out.write(json.dumps({"leg": tree.name, "argv": sys.argv[1:], "lock_held": held, "stdin": sys.stdin.read(),
                           "runner_session": os.getsid(os.getppid()),
                           "target_dir": os.environ.get("CARGO_TARGET_DIR"),
-                          "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR")}) + "\n")
+                          "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR"),
+                          "staged": sorted(os.listdir(tree.parent / "scripts"))}) + "\n")
+if leg.get("stage"):
+    (tree.parent / "scripts" / leg["stage"]).write_text("left by the base build\n")
 if leg.get("replace"):
     Path(leg["replace"]).write_text("import sys\nprint('Traceback (most recent call last): replaced')\nsys.exit(1)\n")
+if leg.get("link_runner"):
+    copy = tree.parent / "scripts" / "reproduce-test.py"
+    copy.unlink()
+    copy.symlink_to(leg["link_runner"])
+if leg.get("link_temp"):
+    temp = tree.parent
+    os.rename(temp, str(temp) + ".moved")
+    os.symlink(leg["link_temp"], temp)
+if leg.get("unlock"):
+    fcntl.flock(0, fcntl.LOCK_UN)
+    with open(Path(os.environ["CARGO_TARGET_DIR"]) / "red-green.lock", "a") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (state / "unlocked-held").write_text("false")
+            fcntl.flock(probe, fcntl.LOCK_UN)
+        except BlockingIOError:
+            (state / "unlocked-held").write_text("true")
 if leg.get("build_hang"):
     (state / "supervised.pid").write_text(str(os.getpid()))
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
@@ -118,7 +140,12 @@ print(json.dumps({"reason": "compiler-artifact", "target": target,
 /// The stub runner loads the real runner at `REAL` and, by the leg's `stub` mode, stops at once or runs
 /// the real runner and changes what it printed or left: no verdict, no announcement, no stderr file,
 /// an announcement of the base leg's artifact, or, in the mode `fifo`, the artifact moved aside and a
-/// named pipe in its place that [`FEEDER`] fills once the runner has exited.
+/// named pipe in its place that [`FEEDER`] fills once the runner has exited. The mode `fifo` places a
+/// signal inside the tool's read of the artifact because that read opens the named pipe and blocks on
+/// it; a tool that refuses an artifact that is no regular file reads no pipe, and these rows then need
+/// another way into that read. In the mode `holder`, the stub writes its process ID to `stub.pid`,
+/// leaves a `sleep` that holds its standard error open with its process ID in `holder.pid`, and exits
+/// with the real runner's output.
 const STUB_RUNNER: &str = r#"import importlib.util, json, os, subprocess, sys
 from pathlib import Path
 FEEDER = FEEDER_TEXT
@@ -152,6 +179,13 @@ if __name__ == "__main__":
         subprocess.Popen([sys.executable, "-c", FEEDER, str(own), str(held), str(os.getppid()), str(marker)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
+    if mode == "holder":
+        state = Path(os.environ["FAKE_STATE"])
+        (state / "stub.pid").write_text(str(os.getpid()))
+        holder = subprocess.Popen(["/usr/bin/sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  start_new_session=True)
+        (state / "holder.pid.new").write_text(str(holder.pid))
+        (state / "holder.pid.new").rename(state / "holder.pid")
     sys.stdout.write(out)
     sys.stderr.write(err)
     sys.exit(done.returncode)
@@ -159,7 +193,7 @@ if __name__ == "__main__":
 
 /// The feeder takes the named pipe, the artifact's bytes beside it, the tool's process ID and a marker
 /// path. Once the tool has opened the pipe to read the artifact, it sends the tool SIGTERM and creates
-/// `MARKER.sent`, then writes the bytes, closes the pipe and creates `MARKER.written`; a write the tool
+/// `MARKER.sent`, then writes the bytes, creates `MARKER.written` and closes the pipe; a write the tool
 /// no longer reads fails and leaves no `MARKER.written`.
 const FEEDER: &str = r#"
 import errno, os, signal, sys, time
@@ -181,8 +215,8 @@ os.set_blocking(fd, True)
 view = memoryview(data)
 while view:
     view = view[os.write(fd, view):]
-os.close(fd)
 open(marker + ".written", "w").close()
+os.close(fd)
 "#;
 
 /// `executable` is the test executable's text, with the result lines and the expected text set in.
@@ -198,5 +232,8 @@ pub fn executable() -> String {
 pub fn stub_runner(real: &std::path::Path) -> String {
     STUB_RUNNER
         .replace("FEEDER_TEXT", &format!("{FEEDER:?}"))
-        .replace("REAL", &format!("'{}'", real.display()))
+        .replace(
+            "REAL",
+            &kestrike_tools::text::Text::from_os(real.as_os_str()).repr(),
+        )
 }

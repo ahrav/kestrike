@@ -317,18 +317,22 @@ fn rejected_input_starts_no_worktree_and_no_build() {
         },
         &[&reason],
     );
-    let reason = format!("can write {}, {}, ", owned.display(), root.display());
-    case(
-        "build-directory-owned",
-        &|c| {
-            c.env = env(&[
-                ("CARGO_TARGET_DIR", owned.as_os_str()),
-                ("TMPDIR", OsStr::new("/")),
-                (UID, OsStr::new(&other)),
-            ])
-        },
-        &[&reason],
-    );
+    // Root's directories pass whatever user ID judges them, so this row needs a test user other than
+    // root.
+    if me() != 0 {
+        let reason = format!("can write {}, {}, ", owned.display(), root.display());
+        case(
+            "build-directory-owned",
+            &|c| {
+                c.env = env(&[
+                    ("CARGO_TARGET_DIR", owned.as_os_str()),
+                    ("TMPDIR", OsStr::new("/")),
+                    (UID, OsStr::new(&other)),
+                ])
+            },
+            &[&reason],
+        );
+    }
     case(
         "no-merge-base",
         &|c| c.base = s(""),

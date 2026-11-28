@@ -19,6 +19,8 @@ use kestrike_tools::process::INTERRUPT;
 use kestrike_tools::red_green::run::{Facts, run_with};
 use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 
+pub use crate::pre_push_checks::push::executable;
+
 use super::standins;
 
 pub const TEST: &str = "storage::device::table_tests::a_poll_reports_each_completion_once";
@@ -125,6 +127,12 @@ fn role() {
             Err(std::io::Error::other("spawn failed"))
         }
         "error" => Err(std::io::Error::other("spawn failed")),
+        "reaped" => {
+            let mut child = command.spawn()?;
+            child.wait()?;
+            INTERRUPT.record(libc::SIGTERM);
+            Ok(child)
+        }
         _ => command.spawn(),
     };
     let facts = Facts {
@@ -161,12 +169,15 @@ static HOST: std::sync::Once = std::sync::Once::new();
 /// to becomes this process's zombie and is never reaped by another.
 fn prepare_host() {
     HOST.call_once(|| {
+        let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
         // SAFETY: `umask` takes an integer and always succeeds; `prctl` with
-        // `PR_SET_CHILD_SUBREAPER` reads its integer arguments alone.
-        unsafe {
+        // `PR_SET_CHILD_SUBREAPER` reads its four variadic operands as `unsigned long`, which each one
+        // is, and touches no memory of the caller.
+        let set = unsafe {
             libc::umask(0o022);
-            assert_eq!(libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), 0);
-        }
+            libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, unused, unused, unused)
+        };
+        assert_eq!(set, 0, "the test process becomes a subreaper");
     });
 }
 
@@ -199,26 +210,6 @@ pub fn private_dir(path: &Path) {
         .create(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     chmod(path, 0o700);
-}
-
-/// `executable` writes `text` at `path` with mode 0755 through a child process, the one process that holds
-/// the file open for writing, since `execve` refuses a file some process holds open for writing and a
-/// child another test thread forks holds every descriptor of the test process until its own `execve`.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
 }
 
 pub fn os(bytes: &[u8]) -> &OsStr {
@@ -587,14 +578,33 @@ impl Fixture {
         command
     }
 
-    /// `red_green` runs `call` in the role to its end with `call.input` on its standard input.
-    pub fn red_green(&self, call: &Call) -> Done {
-        finish(self.start(call), &call.input)
+    /// `start_tool_after` prepares the run of `call` as [`Fixture::start_tool`] does, with `/bin/sh`
+    /// running `script` first and then starting the built binary in its place.
+    pub fn start_tool_after(&self, call: &Call, script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!("{script}\nexec \"$0\" \"$@\""))
+            .arg(BINARY)
+            .arg(call.top.clone().unwrap_or_else(root))
+            .arg("red-green")
+            .args(self.command(call))
+            .current_dir(call.cwd.as_deref().unwrap_or(&self.repo))
+            .env_clear()
+            .envs(call.env.as_ref().unwrap_or(&self.env).iter().cloned());
+        command
     }
 
-    /// `tool` runs `call` through the built binary to its end with `call.input` on its standard input.
+    /// `red_green` runs `call` in the role to its end with `call.input` on its standard input, within
+    /// the bound of [`Running::finish`].
+    pub fn red_green(&self, call: &Call) -> Done {
+        Running::start_with(self.start(call), &call.input).finish()
+    }
+
+    /// `tool` runs `call` through the built binary to its end with `call.input` on its standard input,
+    /// within the bound of [`Running::finish`].
     pub fn tool(&self, call: &Call) -> Done {
-        finish(self.start_tool(call), &call.input)
+        Running::start_with(self.start_tool(call), &call.input).finish()
     }
 
     /// `spawn_tool` starts `call` through the built binary with an empty standard input and both
@@ -835,25 +845,6 @@ fn code_of(status: std::process::ExitStatus) -> i32 {
         .expect("an exited run has a code or a signal")
 }
 
-/// `finish` runs `command` to its end with `input` on its standard input.
-fn finish(mut command: Command, input: &[u8]) -> Done {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the run starts");
-    let mut stdin = child.stdin.take().expect("the input is piped");
-    stdin.write_all(input).expect("the input reaches the run");
-    drop(stdin);
-    let output = child.wait_with_output().expect("the run ends");
-    Done {
-        code: code_of(output.status),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
-}
-
 /// A run in progress: the child, a thread that reads its standard output to its end, and one that
 /// hands over the first line of its standard error and then reads the rest. A run still going when
 /// the value drops is killed and reaped.
@@ -864,15 +855,30 @@ pub struct Running {
     first: std::sync::mpsc::Receiver<String>,
 }
 
+/// The bound within which [`Running::finish`] waits for a run's exit and both its streams' end.
+const FINISH: Duration = Duration::from_secs(120);
+
 impl Running {
-    fn start(mut command: Command) -> Self {
+    /// `start` starts `command` with an empty standard input.
+    pub fn start(command: Command) -> Self {
+        Self::start_with(command, &[])
+    }
+
+    /// `start_with` starts `command` with `input`, which the pipe's buffer holds, as its standard input.
+    pub fn start_with(mut command: Command, input: &[u8]) -> Self {
         use std::io::{BufRead, Read};
         let mut child = command
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("the run starts");
+        let written = child.stdin.take().map(|mut stdin| stdin.write_all(input));
+        if !matches!(written, Some(Ok(()))) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the input reaches the run: {written:?}");
+        }
         let mut out = child.stdout.take().expect("the output is piped");
         let err = child.stderr.take().expect("the errors are piped");
         let stdout = std::thread::spawn(move || {
@@ -914,22 +920,39 @@ impl Running {
         self.first.recv_timeout(Duration::from_secs(30)).ok()
     }
 
-    /// `finish` waits up to 60 s for the run's exit and both streams' end; a run that outlasts the bound
-    /// is killed and fails the case.
+    /// `finish` waits up to 120 s for the run's exit and both streams' end. A run that outlasts the bound
+    /// is killed and reaped where it still runs, and fails the case with no join of a reader whose pipe
+    /// a descendant holds.
     pub fn finish(mut self) -> Done {
         let mut child = self.child.take().expect("the run is held");
         let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("the run's state reads") {
-                break status;
+        let mut exited = false;
+        loop {
+            if !exited {
+                exited = match child.try_wait() {
+                    Ok(status) => status.is_some(),
+                    Err(error) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("the run's state reads: {error}");
+                    }
+                };
             }
-            if start.elapsed() > Duration::from_secs(60) {
+            let ended = |reader: &Option<std::thread::JoinHandle<Vec<u8>>>| {
+                reader.as_ref().is_some_and(|reader| reader.is_finished())
+            };
+            if exited && ended(&self.stdout) && ended(&self.stderr) {
+                break;
+            }
+            if start.elapsed() > FINISH {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the run outlived 60 s");
+                panic!("the run or its streams outlived {FINISH:?}");
             }
             std::thread::sleep(Duration::from_millis(20));
-        };
+        }
+        // `try_wait` reaped the run and keeps its status, which `wait` returns.
+        let status = child.wait().expect("the run's status reads");
         let stdout = self
             .stdout
             .take()
@@ -972,16 +995,6 @@ pub fn assert_alive(pid: i32) {
     assert!(
         state.is_some_and(|state| state != 'Z'),
         "process {pid} runs: {state:?}"
-    );
-}
-
-/// `assert_ended` asserts at once, with no wait, that the process `pid` has ended: its entry is gone
-/// or it is a zombie.
-pub fn assert_ended(pid: i32) {
-    let state = state_of(pid);
-    assert!(
-        state.is_none_or(|state| state == 'Z'),
-        "process {pid} has ended: {state:?}"
     );
 }
 
