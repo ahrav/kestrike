@@ -1133,7 +1133,7 @@ class CheckLine(unittest.TestCase):
             return JUDGE.check_line({"file": file}, message)
 
     def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
-        self.assertEqual((len(self.recorded["lines"]), len(self.recorded["counts"])), (12, 17))
+        self.assertEqual((len(self.recorded["lines"]), len(self.recorded["counts"])), (16, 21))
         for message, line in self.recorded["lines"].items():
             with self.subTest(message=message):
                 self.assertEqual(self.line(message), line)

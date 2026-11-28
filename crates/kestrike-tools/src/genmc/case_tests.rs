@@ -435,7 +435,11 @@ fn kernel_root() -> Scratch {
 /// is not the last argument, one a later string or char literal follows, one outside every invocation,
 /// one of a longer macro name however far its `(` stands, one after a letter or a number outside ASCII,
 /// one in `[..]` or `{..}` and one carried twice are each refused with the count of invocations that
-/// carry it.
+/// carry it. White space is the lexer's: a check behind U+200E, a prefix behind U+200F and a call with
+/// those marks between its name, its `!`, its bracket and its `)` are live, and a combining mark before
+/// the name or before the prefix joins a name and leaves no invocation. A string or char literal between
+/// the name, the `!` and the bracket leaves none either, as in a macro's matcher, and comments of any
+/// length there keep the invocation.
 #[test]
 fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     let scratch = kernel_root();
@@ -445,8 +449,8 @@ fn a_check_line_is_its_one_live_invocation_counted_by_line_feeds() {
     };
     let text = |message: &str| Value::String(message.into());
     let (_, rows) = check_lines();
-    assert_eq!(rows.len(), 29, "the recorded rows are read");
-    assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 12);
+    assert_eq!(rows.len(), 37, "the recorded rows are read");
+    assert_eq!(rows.iter().filter(|(_, wanted)| wanted.is_ok()).count(), 16);
     for (message, wanted) in rows {
         let message = message.as_str();
         match (line("src/k.rs", text(message)), wanted) {

@@ -239,9 +239,14 @@ static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
 /// The name of the macro whose last argument is a kernel's message.
 const CHECK: &str = "check";
 
-/// What stands between a message and the `)` of its call: white space, with at most one comma in it.
+/// The white space of the Rust lexer: U+0009 to U+000D, U+0020, U+0085, U+200E, U+200F, U+2028 and
+/// U+2029.
+const LEXER_SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{200e}\u{200f}\u{2028}\u{2029}";
+
+/// What stands between a message and the `)` of its call: white space of [`LEXER_SPACE`], with at most
+/// one comma in it.
 static LAST_ARGUMENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\A{SPACE}*(?:,{SPACE}*)?\)")));
+    LazyLock::new(|| compiled(&format!(r"\A[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?\)")));
 
 /// The code points of the source in each window before a bracket.
 const WINDOW: usize = 40;
@@ -644,24 +649,41 @@ pub fn c_literals(text: &str) -> Vec<String> {
 }
 
 /// Whether `c` can be part of a name that ends where a `check` or a `c` prefix starts: an ASCII
-/// letter, digit or `_`, and every character outside ASCII that is no white space. The rule reads no
-/// table of letters, so it gives one answer wherever it is held.
+/// letter, digit or `_`, and every character outside ASCII that is no white space of
+/// [`LEXER_SPACE`]. The rule reads no table of letters, so it gives one answer wherever it is held.
 fn joins_a_name(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_alphanumeric() || c == '_'
     } else {
-        !is_space(u32::from(c))
+        !LEXER_SPACE.contains(c)
     }
 }
 
-/// The offset of the name of the `check!` call whose bracket opens at `open` in `view`, a text with its
-/// comments and literals blanked: the bracket is `(`, only white space stands between it, the `!` and
-/// the name `check`, and no character that [`joins_a_name`] stands before the name.
+/// `text` as the check scan reads it, each offset kept: a comment of `lexemes` is spaces, and a
+/// string or char literal is quote marks, one for each byte, so a literal is neither white space nor
+/// a bracket.
+fn marked(text: &str, lexemes: &[(Lexeme, usize, usize)]) -> String {
+    let mut view = String::with_capacity(text.len());
+    let mut index = 0;
+    for &(kind, start, end) in lexemes {
+        view.push_str(&text[index..start]);
+        if matches!(kind, Lexeme::String | Lexeme::Char) {
+            view.push_str(&"\"".repeat(end - start));
+        } else {
+            view.push_str(&blank(&text[start..end]));
+        }
+        index = end;
+    }
+    view.push_str(&text[index..]);
+    view
+}
+
+/// The offset of the name of the `check!` call whose bracket opens at `open` in `view`, a text that
+/// [`marked`] gives: the bracket is `(`, only white space of [`LEXER_SPACE`] and comments stand
+/// between it, the `!` and the name `check`, and no character that [`joins_a_name`] stands before the
+/// name.
 fn check_name(view: &str, open: usize) -> Option<usize> {
-    let spaced = |text: &str| -> usize {
-        text.trim_end_matches(|c: char| is_space(u32::from(c)))
-            .len()
-    };
+    let spaced = |text: &str| -> usize { text.trim_end_matches(|c| LEXER_SPACE.contains(c)).len() };
     if view.as_bytes()[open] != b'(' {
         return None;
     }
@@ -674,13 +696,14 @@ fn check_name(view: &str, open: usize) -> Option<usize> {
 /// outside comments and literals, its message: the `c` stands right before the quote with no character
 /// that [`joins_a_name`] before it, the literal's innermost open bracket is the `(` of a `check!`, as
 /// [`check_name`] reads it, and between the literal and the call's `)` stand only white space, comments
-/// and at most one comma. The line is that of the macro's name, counted by the line feeds before it,
-/// where a failed check reports its location.
+/// and at most one comma. White space is the lexer's, [`LEXER_SPACE`], and a string or char literal is
+/// none, wherever it stands. The line is that of the macro's name, counted by the line feeds before
+/// it, where a failed check reports its location.
 pub fn check_sites(text: &str) -> Vec<(String, usize)> {
-    let view = code(text);
     let lexemes = lexemes(text);
+    let view = marked(text, &lexemes);
     let mut found = Vec::new();
-    for (at, &(kind, start, end)) in lexemes.iter().enumerate() {
+    for &(kind, start, end) in &lexemes {
         let prefixed = kind == Lexeme::String
             && text.as_bytes()[start] == b'"'
             && start > 0
@@ -695,15 +718,7 @@ pub fn check_sites(text: &str) -> Vec<(String, usize)> {
         let Some(name) = opener(&view, start).and_then(|open| check_name(&view, open)) else {
             continue;
         };
-        let Some(closed) = LAST_ARGUMENT.find(&view[end..]) else {
-            continue;
-        };
-        let close = end + closed.end();
-        let literal_between = lexemes[at + 1..]
-            .iter()
-            .take_while(|&&(_, start, _)| start < close)
-            .any(|&(kind, _, _)| matches!(kind, Lexeme::String | Lexeme::Char));
-        if !literal_between {
+        if LAST_ARGUMENT.is_match(&view[end..]) {
             found.push((text[start + 1..end - 1].to_owned(), line_of(text, name)));
         }
     }

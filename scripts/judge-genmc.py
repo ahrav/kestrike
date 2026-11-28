@@ -280,7 +280,9 @@ def check_config(evidence):
 
 
 CHECK = "check"
-LAST_ARGUMENT = re.compile(r"\s*(?:,\s*)?\)")
+# The white space of the Rust lexer.
+LEXER_SPACE = "\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029"
+LAST_ARGUMENT = re.compile(f"[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?\\)")
 
 
 def opener(scanned, offset):
@@ -299,26 +301,37 @@ def opener(scanned, offset):
 
 def joins_a_name(char):
     """Whether `char` can be part of a name that ends where a `check` or a `c` prefix starts: an ASCII letter,
-    digit or `_`, and every character outside ASCII that is no white space. The rule reads no table of letters,
-    so it gives one answer wherever it is held."""
+    digit or `_`, and every character outside ASCII that is no white space of `LEXER_SPACE`. The rule reads no
+    table of letters, so it gives one answer wherever it is held."""
     if char.isascii():
         return char.isalnum() or char == "_"
-    return not char.isspace()
+    return char not in LEXER_SPACE
+
+
+def marked(text, lexemes):
+    """`text` as the check scan reads it, each offset kept: a comment of `lexemes` is spaces, and a string or char
+    literal is quote marks, one for each character, so a literal is neither white space nor a bracket."""
+    pieces, index = [], 0
+    for kind, start, end in lexemes:
+        literal = kind in ("string", "char")
+        pieces += [text[index:start], '"' * (end - start) if literal else rc11.blank(text[start:end])]
+        index = end
+    return "".join([*pieces, text[index:]])
 
 
 def check_name(scanned, index):
-    """The offset of the name of the `check!` call whose bracket opens at `index` in `scanned`, or -1: the bracket
-    is `(`, only white space stands between it, the `!` and the name `check`, and no character that
-    `joins_a_name` stands before the name."""
+    """The offset of the name of the `check!` call whose bracket opens at `index` in `scanned`, a text that `marked`
+    gives, or -1: the bracket is `(`, only white space of `LEXER_SPACE` and comments stand between it, the `!` and
+    the name `check`, and no character that `joins_a_name` stands before the name."""
     if index < 0 or scanned[index] != "(":
         return -1
     at = index
-    while at and scanned[at - 1].isspace():
+    while at and scanned[at - 1] in LEXER_SPACE:
         at -= 1
     if not at or scanned[at - 1] != "!":
         return -1
     at -= 1
-    while at and scanned[at - 1].isspace():
+    while at and scanned[at - 1] in LEXER_SPACE:
         at -= 1
     at -= len(CHECK)
     if at < 0 or not scanned.startswith(CHECK, at) or (at and joins_a_name(scanned[at - 1])):
@@ -331,26 +344,18 @@ def check_sites(text):
     comments and literals, its message: the `c` stands right before the quote with no character that
     `joins_a_name` before it, the literal's innermost open bracket is the `(` of a `check!`, as `check_name`
     reads it, and between the literal and the call's `)` stand only white space, comments and at most one comma.
-    The line is that of the macro's name, counted by the line feeds before it, where a failed check reports its
-    location."""
-    scanned = rc11.masked(text)
+    White space is the lexer's, `LEXER_SPACE`, and a string or char literal is none, wherever it stands. The line
+    is that of the macro's name, counted by the line feeds before it, where a failed check reports its location."""
     lexemes = list(rc11.rust_lexemes(text))
+    scanned = marked(text, lexemes)
     found = []
-    for at, (kind, start, end) in enumerate(lexemes):
+    for kind, start, end in lexemes:
         if kind != "string" or text[start] != '"' or not start or text[start - 1] != "c":
             continue
         if start > 1 and joins_a_name(text[start - 2]):
             continue
         name = check_name(scanned, opener(scanned, start))
-        closed = LAST_ARGUMENT.match(scanned, end)
-        if name < 0 or not closed:
-            continue
-        between = []
-        for other, begun, _ in lexemes[at + 1:]:
-            if begun >= closed.end():
-                break
-            between.append(other)
-        if not any(other in ("string", "char") for other in between):
+        if name >= 0 and LAST_ARGUMENT.match(scanned, end):
             found.append((text[start + 1:end - 1], text.count("\n", 0, name) + 1))
     return found
 
