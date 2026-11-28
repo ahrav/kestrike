@@ -38,9 +38,8 @@
 //! Each function returns a value or a typed error and prints nothing; [`Failure`] is the error of a
 //! phase's step, and the narrower errors ([`SystemError`], [`Unremoved`]) convert into it or carry
 //! the system's error. The calling process ignores `SIGXFSZ`, so a write past the soft `RLIMIT_FSIZE` returns `EFBIG` and takes the write's cleanup; under the
-//! signal's default action the process ends in the write. The module makes no call and starts no
-//! process of its own; a phase makes those through a [`Seam`], and [`call`] and [`start`] read the
-//! signal record before they ask it.
+//! signal's default action the process ends in the write. A phase makes its calls and starts its
+//! case through a [`Seam`], and [`call`] and [`start`] read the signal record before they ask it.
 //!
 //! The module trusts the directories its caller names: it writes and removes the marks, the marker
 //! and the files under them by name with the caller's authority and checks no owner.
@@ -49,7 +48,12 @@
 //! to this module: the observer log, the marker and the marks join it into their names as supplied,
 //! and the module checks no name itself.
 //!
-//! [`Aws::call`] starts the `--aws` command as a child process and stops it at the call's limit.
+//! The call and what a phase reads from it: [`Aws::call`] starts the `--aws` command as a child
+//! process and stops it at the call's limit; [`paged`], [`acknowledged`], [`readable`], [`observed`]
+//! and [`listed`] check a reply's shape; [`mapped_volume`] reads the target volume from the mappings
+//! file the caller names; [`check_targets`] reads that file and describes the contract's volumes
+//! through the seam, and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
+//! template, and [`Binding::unbound`] compares the first observed experiment with it.
 
 mod arguments;
 mod aws;

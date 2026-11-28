@@ -1,7 +1,8 @@
+//! The real call over a stand-in `aws`: its words and environment, each end that gives no reply,
+//! the limit, and a signal.
+
 use std::ffi::OsString;
-use std::io::{self, Write};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,19 +10,21 @@ use kestrike_tools::fis_controller::{
     self, Aws, Deadlines, Failure, Launch, Seam, check_operator, words,
 };
 use kestrike_tools::hardware_host::System;
-use kestrike_tools::host_stop::{self, Delivered, Ended, Interrupted, Record, Signal, output};
+use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{Text, Value};
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::case::Case;
 use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::stand_in::StandIn;
+use crate::fis_support::stand_in::{StandIn, gone};
+use crate::fis_support::window::{PATH, ignores, passed, role, window};
 use crate::fis_support::{delivered, operator, value};
 
 struct Real {
     aws: Aws,
     clocks: System,
+    calls: usize,
 }
 
 impl Real {
@@ -29,6 +32,7 @@ impl Real {
         Self {
             aws: Aws::new(&stand_in.aws()).expect("the command splits"),
             clocks: System,
+            calls: 0,
         }
     }
 }
@@ -43,6 +47,7 @@ impl Seam for Real {
         words: &[OsString],
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
+        self.calls += 1;
         self.aws.call(record, words, limit)
     }
 
@@ -64,13 +69,6 @@ fn call_words(call: &[&str]) -> Vec<OsString> {
 
 fn ok() -> Value {
     value(r#"{"ok": 1}"#)
-}
-
-fn gone(pid: &str) -> bool {
-    let pid: i32 = pid.parse().expect("the stand-in wrote its process ID");
-    // SAFETY: With signal 0, `kill` checks process existence and signaling permission; `ESRCH` means the process is absent.
-    let sent = unsafe { libc::kill(pid, 0) };
-    sent == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[test]
@@ -130,6 +128,15 @@ fn an_aws_call_never_outlives_the_run_deadline() {
 
 #[test]
 fn a_call_gives_the_stand_in_its_words_and_the_caller_s_environment() {
+    if role().as_deref() != Some("words") {
+        let name =
+            "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment";
+        passed(
+            "words",
+            &window(name, "words", &[], &[("AWS_MAX_ATTEMPTS", "7")]),
+        );
+        return;
+    }
     let stand_in = StandIn::new("aws-words");
     let quoted = Text::from(format!(
         "{} 'a b' \"c\"",
@@ -165,16 +172,39 @@ fn a_call_gives_the_stand_in_its_words_and_the_caller_s_environment() {
         ]
         .concat()
     );
-    let inherited = std::env::var("AWS_MAX_ATTEMPTS").unwrap_or_else(|_| "-".to_owned());
-    assert_ne!(
-        inherited, "1",
-        "the run's own AWS_MAX_ATTEMPTS=1 hides which call sets it"
-    );
-    let path = std::env::var("PATH").expect("the run has a PATH");
-    assert_eq!(stand_in.logged("path.log"), vec![path; 3]);
+    assert_eq!(stand_in.logged("path.log"), [PATH; 3]);
+    assert_eq!(stand_in.logged("attempts.log"), ["1", "7", "7"]);
+}
+
+#[test]
+fn an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs() {
+    let name = "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs";
+    let Some(role) = role() else {
+        for (role, option) in [
+            ("ignored", "--ignore-signal=CHLD"),
+            ("default", "--default-signal=CHLD"),
+        ] {
+            passed(role, &window(name, role, &[option], &[]));
+        }
+        return;
+    };
+    let ignored = role == "ignored";
     assert_eq!(
-        stand_in.logged("attempts.log"),
-        ["1".to_owned(), inherited.clone(), inherited]
+        ignores(libc::SIGCHLD),
+        ignored,
+        "the window starts with SIGCHLD as its role names"
+    );
+    let stand_in = StandIn::new("aws-chld");
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let reply = aws.call(&mut record, &describe, Duration::from_secs(30));
+    assert_eq!(reply, Ok((!ignored).then(ok)), "{role}");
+    assert_eq!(
+        stand_in.logged("calls.log").len(),
+        usize::from(!ignored),
+        "{role}"
     );
 }
 
@@ -234,6 +264,27 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
     );
     assert!(gone(&stand_in.pid()), "the child was killed and reaped");
 
+    let late = call_words(&["ec2", "late", "3"]);
+    for (limit, reply) in [(2, None), (30, Some(ok()))] {
+        assert_eq!(
+            aws.call(&mut record, &late, Duration::from_secs(limit)),
+            Ok(reply),
+            "a reply whose child ends 3 s after the start, under a limit of {limit} s"
+        );
+    }
+    for (left, reply) in [(2.0, None), (30.0, Some(ok()))] {
+        let mut real = Real::over(&stand_in);
+        let mut deadlines = Deadlines::new(0.05, 60.0).expect("the seconds are admitted");
+        deadlines.set_run(Some(
+            fis_controller::now(&System).expect("the clock reads") + left,
+        ));
+        assert_eq!(
+            fis_controller::call(&mut real, &deadlines, &mut record, &late, None),
+            Ok(reply),
+            "the same reply under a run deadline {left} s away"
+        );
+    }
+
     for (seconds, deadline, started) in [
         (0.0, None, false),
         (10.0, Some(-1.0), false),
@@ -248,6 +299,11 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
         let describe = call_words(&["ec2", "describe-volumes"]);
         let reply = fis_controller::call(&mut real, &deadlines, &mut record, &describe, deadline);
         assert_eq!(reply, Ok(started.then(ok)), "{seconds} {deadline:?}");
+        assert_eq!(
+            real.calls,
+            usize::from(started),
+            "{seconds} {deadline:?}: the seam is asked once for a live limit and not at all for a spent one"
+        );
         let logged: &[&str] = if started {
             &["ec2 describe-volumes"]
         } else {
@@ -328,6 +384,27 @@ fn a_signal_ends_an_armed_call_and_a_stored_one_ends_it_before_the_stand_in_runs
     assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
     assert!(gone(&stand_in.pid()), "the child was killed and reaped");
 
+    let mut unstartable = stand_in.aws();
+    unstartable.push_str(" ");
+    unstartable.push_code_point(0xd800).expect("a code point");
+    let aws = Aws::new(&unstartable).expect("the command splits");
+    for (armed, ended) in [
+        (true, Err(Interrupted(Signal::Interrupt))),
+        (false, Ok(None)),
+    ] {
+        let store = delivered();
+        store.deliver(Signal::Interrupt);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        assert_eq!(
+            aws.call(&mut record, &hang, Duration::from_secs(20)),
+            ended,
+            "a stored signal is read ahead of a command that starts no child: armed {armed}"
+        );
+    }
+
     for armed in [true, false] {
         let stand_in = StandIn::new("aws-stored");
         let aws = Aws::new(&stand_in.aws()).expect("the command splits");
@@ -350,78 +427,4 @@ fn a_signal_ends_an_armed_call_and_a_stored_one_ends_it_before_the_stand_in_runs
             assert_eq!(stand_in.logged("calls.log"), ["ec2 describe-volumes"]);
         }
     }
-}
-
-fn writer(mut writer: io::PipeWriter) -> mpsc::Receiver<(Instant, io::Result<()>)> {
-    let (done, written) = mpsc::channel();
-    thread::spawn(move || {
-        let ended = writer.write_all(&vec![0; 1 << 20]);
-        let _ = done.send((Instant::now(), ended));
-    });
-    written
-}
-
-fn piped(program: &str, args: &[&str], stdin: io::PipeReader) -> Command {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command
-}
-
-#[test]
-fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
-    let store = Delivered::new();
-    let mut record = Record::new(&store);
-    let (reader, sender) = io::pipe().expect("the pipe is made");
-    let written = writer(sender);
-    let command = piped("/usr/bin/sleep", &["30"], reader);
-    let ended = output(
-        &mut record,
-        command,
-        &["judge", "run"],
-        Duration::from_millis(300),
-    );
-    let Err(Ended::Failed(failed)) = ended else {
-        panic!("the child ended with {ended:?}");
-    };
-    assert_eq!(failed.what(), "judge run");
-    let cut = matches!(
-        failed.failure(),
-        host_stop::Failure::NoAnswer(reason) if reason.starts_with("timed out after")
-    );
-    assert!(cut, "{failed}");
-    let (_, ended) = written
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the writer's end closes once the child is reaped");
-    assert_eq!(
-        ended.map_err(|error| error.kind()),
-        Err(io::ErrorKind::BrokenPipe)
-    );
-
-    let (reader, sender) = io::pipe().expect("the pipe is made");
-    let written = writer(sender);
-    let closing = ["-c", "exec 0<&-; exec /usr/bin/sleep 2"];
-    let command = piped("/bin/sh", &closing, reader);
-    let ended = output(
-        &mut record,
-        command,
-        &["judge", "run"],
-        Duration::from_secs(30),
-    );
-    let returned = Instant::now();
-    assert_eq!(ended, Ok(String::new()));
-    let (broke, ended) = written
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the writer's end closes");
-    assert_eq!(
-        ended.map_err(|error| error.kind()),
-        Err(io::ErrorKind::BrokenPipe)
-    );
-    assert!(
-        returned.duration_since(broke) > Duration::from_secs(1),
-        "the pipe broke when the child closed its input, while the wait ran"
-    );
 }

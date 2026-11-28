@@ -3,15 +3,17 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{
     AWS, Call, CallFailed, Delivered, Ended, Failure, Interrupted, Record, SLICE, Signal, launch,
+    output,
 };
 
 use super::{PLACE, ROLE, Scratch, first_start, gone, no_marker, passed, start_window, starts};
@@ -742,4 +744,77 @@ fn an_empty_path_entry_names_the_working_directory() {
     .expect("the window starts");
     passed("empty", &output);
     assert_eq!(standin.started().len(), 2, "the window ran its calls");
+}
+
+fn writer(mut writer: io::PipeWriter) -> mpsc::Receiver<io::Result<()>> {
+    let (done, written) = mpsc::channel();
+    thread::spawn(move || {
+        let ended = writer.write_all(&vec![0; 1 << 20]);
+        let _ = done.send(ended);
+    });
+    written
+}
+
+fn piped(program: &str, args: &[&str], stdin: io::PipeReader) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).stdin(stdin);
+    command
+}
+
+#[test]
+fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let (reader, sender) = io::pipe().expect("the pipe is made");
+    let written = writer(sender);
+    let command = piped("/usr/bin/sleep", &["30"], reader);
+    let ended = output(
+        &mut record,
+        command,
+        &["judge", "run"],
+        Duration::from_millis(300),
+    );
+    let Err(Ended::Failed(failed)) = ended else {
+        panic!("the child ended with {ended:?}");
+    };
+    assert_eq!(failed.what(), "judge run");
+    let cut = matches!(
+        failed.failure(),
+        Failure::NoAnswer(reason) if reason.starts_with("timed out after")
+    );
+    assert!(cut, "{failed}");
+    let ended = written
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the writer's end closes once the child is reaped");
+    assert_eq!(
+        ended.map_err(|error| error.kind()),
+        Err(io::ErrorKind::BrokenPipe)
+    );
+
+    let scratch = Scratch::new("launch-gate");
+    let gate = scratch.0.join("gate");
+    let (reader, sender) = io::pipe().expect("the pipe is made");
+    let written = writer(sender);
+    let held = r#"exec 0<&-; while [ ! -e "$1" ]; do /usr/bin/sleep 0.05; done; printf released"#;
+    let gate_text = gate.to_str().expect("the scratch path is UTF-8");
+    let command = piped("/bin/sh", &["-c", held, "sh", gate_text], reader);
+    let (broke, ended) = thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            output(
+                &mut record,
+                command,
+                &["judge", "run"],
+                Duration::from_secs(60),
+            )
+        });
+        let broke = written.recv_timeout(Duration::from_secs(10));
+        fs::write(&gate, b"").expect("the gate opens");
+        (broke, call.join().expect("the call returns"))
+    });
+    assert_eq!(
+        broke.map(|ended| ended.map_err(|error| error.kind())),
+        Ok(Err(io::ErrorKind::BrokenPipe)),
+        "the pipe broke when the child closed its input, while the child was held"
+    );
+    assert_eq!(ended, Ok("released".to_owned()));
 }

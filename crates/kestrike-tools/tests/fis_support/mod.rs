@@ -5,6 +5,9 @@
 //! What the FIS controller's cases share: a scratch directory per case, a listing of a directory, the
 //! file steps of [`steps`], the clock of [`clock`], and the plane of [`plane`] with its calls of
 //! [`calls`], its starts of [`starts`] and its case of [`case`].
+//!
+//! The rows of [`rows`], the stand-in `aws` of [`stand_in`], the takeover check of [`takeover`] and
+//! the windows of [`window`].
 
 #![cfg(target_os = "linux")]
 
@@ -18,6 +21,7 @@ pub(crate) mod stand_in;
 pub(crate) mod starts;
 pub(crate) mod steps;
 pub(crate) mod takeover;
+pub(crate) mod window;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

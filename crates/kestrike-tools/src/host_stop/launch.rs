@@ -160,6 +160,18 @@ fn run(
     output(record, command, call.argv, call.cut)
 }
 
+/// `output` spawns `command` with piped standard output and standard error and leaves its standard input as the caller set it.
+/// The caller reads `record` before the call; `output` reads it in each turn of the wait.
+/// `output` drops `command` after the spawn, which releases the caller's copy of a pipe end given as standard input.
+/// `argv` names the call in a failure. `cut` counts from the spawn's return.
+/// At the cut or a raised signal, `output` kills the child and waits for it.
+/// A reader thread of a pipe that a descendant of the child holds open ends when that pipe closes or carries bytes.
+///
+/// # Errors
+///
+/// [`Ended::Interrupted`] for a signal the record raised in the wait; [`Ended::Failed`] for an ignored
+/// SIGCHLD, a start, a reader thread, a wait or a read that fails, output other than UTF-8, the cut,
+/// or an exit other than 0.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -258,10 +270,7 @@ fn command(program: PathBuf, call: &Call<'_>) -> Command {
             .env("AWS_MAX_ATTEMPTS", "1")
             .env("AWS_RETRY_MODE", "standard");
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.stdin(Stdio::null());
     command
 }
 

@@ -1,14 +1,14 @@
 //! Shape checks of decoded `ec2` and `fis` replies, and [`TERMINAL`], the ended experiment states.
-//! A reader that returns an `Option` gives `None` for a reply of another shape.
-//! The controller treats that `None` as a lost reply.
+//! Reply readers that return `Option` use `None` for a shape mismatch.
+//! [`faulting`] and [`partial`] return `Some` for every experiment [`observed`] accepts.
 //!
 //! [`experiment`] makes up to three `get-experiment` calls and sleeps one poll after each reply
 //! [`observed`] refuses, the third included.
 
-use std::ffi::OsString;
-
+use super::aws::words;
 use super::deadline::{Deadlines, call};
 use super::failure::Failure;
+use super::operator::Operator;
 use super::seam::Seam;
 use crate::host_stop::Record;
 use crate::json::{Object, Value};
@@ -152,7 +152,8 @@ pub fn faulting(experiment: &Value) -> Option<bool> {
     Some(is(object(fault_state)?.get("status"), "running"))
 }
 
-/// The reader checks actions in document order and stops at the first `failed` status.
+/// Whether an action reports the status `failed`: `Some(true)` at the first such action in document
+/// order, `Some(false)` when no action reports it.
 /// The experiment, its `actions` and each action and action `state` read before that stop must be
 /// objects where present; any other type gives `None`.
 pub fn partial(experiment: &Value) -> Option<bool> {
@@ -167,8 +168,9 @@ pub fn partial(experiment: &Value) -> Option<bool> {
     Some(false)
 }
 
-/// `experiment` uses `words` as the `get-experiment` arguments, makes up to three calls within
-/// `deadline`, and returns the first experiment that [`observed`] accepts.
+/// `experiment` makes up to three `fis get-experiment` calls for `id` within `deadline`, and returns
+/// the first experiment that [`observed`] accepts.
+/// If [`words`] returns `None`, `experiment` treats all three tries as unread replies.
 ///
 /// # Errors
 ///
@@ -178,11 +180,21 @@ pub fn experiment(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
     record: &mut Record<'_>,
-    words: &[OsString],
+    operator: &Operator,
+    id: &Text,
     deadline: Option<f64>,
 ) -> Result<Option<Value>, Failure> {
+    let (fis, get, flag) = (
+        Text::from("fis"),
+        Text::from("get-experiment"),
+        Text::from("--id"),
+    );
+    let request = words(&[&fis, &get, &flag, id], operator);
     for _ in 0..3 {
-        let got = call(seam, deadlines, record, words, deadline)?;
+        let got = match &request {
+            Some(request) => call(seam, deadlines, record, request, deadline)?,
+            None => None,
+        };
         if let Some(experiment) = got.as_ref().and_then(observed) {
             return Ok(Some(experiment.clone()));
         }

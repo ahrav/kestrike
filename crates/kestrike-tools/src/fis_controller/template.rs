@@ -137,7 +137,7 @@ impl<'a> Template<'a> {
         ]))
     }
 
-    /// `bound` compares `experiment` with [`Template::document`] for an empty request tag.
+    /// `bound` compares the `fault` action's ID, parameters and targets, the `Volumes` target group, `roleArn` and `stopConditions` of `experiment` with [`Template::document`].
     /// `bound` returns `false` if [`Template::document`] returns an error.
     pub fn bound(&self, least: &Value, experiment: &Value) -> bool {
         let Ok(expected) = self.document(&Text::new(), least) else {
@@ -147,6 +147,7 @@ impl<'a> Template<'a> {
     }
 }
 
+/// `role_arn` holds six fields separated by `:`; `partition` returns the second.
 fn partition(role_arn: &Text) -> Text {
     let mut head = role_arn.clone();
     for _ in 0..4 {
@@ -161,10 +162,10 @@ fn get<'v>(value: &'v Value, key: &str) -> &'v Value {
         .expect("the template document holds the member")
 }
 
-fn or_empty(value: Option<&Value>) -> Value {
+fn or_empty<'v>(value: Option<&'v Value>, empty: &'v Value) -> &'v Value {
     match value {
-        Some(value) if truthy(value) => value.clone(),
-        _ => Value::Object(Object::new()),
+        Some(value) if truthy(value) => value,
+        _ => empty,
     }
 }
 
@@ -189,16 +190,19 @@ fn matches(expected: &Value, experiment: &Value) -> Option<bool> {
     let have = fields(actions.get("fault").unwrap_or(&empty))?;
     let want = get(get(expected, "actions"), "fault");
     let listed = conditions(observed.get("stopConditions").unwrap_or(&none))?;
-    let targets = or_empty(observed.get("targets"));
-    let Some(volumes) = only(fields(&targets)?, "Volumes") else {
+    let targets = or_empty(observed.get("targets"), &empty);
+    let Some(volumes) = only(fields(targets)?, "Volumes") else {
         return Some(false);
     };
-    let theirs = group(Some(volumes))?;
-    let ours = group(Some(get(get(expected, "targets"), "Volumes")))?;
+    let theirs = group(volumes)?;
+    let ours = group(get(get(expected, "targets"), "Volumes"))?;
     Some(
         only(actions, "fault").is_some()
             && equal(have.get("actionId").unwrap_or(&null), get(want, "actionId"))
-            && equal(&or_empty(have.get("parameters")), get(want, "parameters"))
+            && equal(
+                or_empty(have.get("parameters"), &empty),
+                get(want, "parameters"),
+            )
             && equal(have.get("targets").unwrap_or(&null), get(want, "targets"))
             && equal(&theirs, &ours)
             && equal(
@@ -210,11 +214,11 @@ fn matches(expected: &Value, experiment: &Value) -> Option<bool> {
 }
 
 /// `group` retains truthy target-group members and sorts `resourceArns`.
-fn group(group: Option<&Value>) -> Option<Value> {
-    let members = match group {
-        Some(value) if truthy(value) => fields(value)?,
-        _ => return Some(Value::Object(Object::new())),
-    };
+fn group(group: &Value) -> Option<Value> {
+    if !truthy(group) {
+        return Some(Value::Object(Object::new()));
+    }
+    let members = fields(group)?;
     let mut kept = Object::new();
     for (key, value) in members.iter().filter(|(_, value)| truthy(value)) {
         let value = if *key == "resourceArns" {
@@ -260,13 +264,15 @@ impl Binding {
         Self::default()
     }
 
+    /// Whether the comparison of [`Binding::unbound`] has run, whatever it found.
     pub fn checked(&self) -> bool {
         self.checked
     }
 
     /// The first call compares `experiment` with `template` through [`Template::bound`].
     /// A mismatch records the sorted `resourceArns` of the experiment's `Volumes` target group as
-    /// `unbound_targets`, or an empty list where [`sorted`] returns `None`.
+    /// `unbound_targets`, or an empty list for `resourceArns` that are absent or that do not sort.
+    /// Every call returns whether `section` holds `unbound_targets`; calls after the first read `section` alone.
     pub fn unbound(
         &mut self,
         section: &mut Section,

@@ -68,12 +68,20 @@ impl Aws {
             child.env("AWS_MAX_ATTEMPTS", "1");
         }
         let ended = output(record, child, &[], limit);
-        record.read()?;
-        match ended {
-            Ok(stdout) => Ok(json::parse(&stdout).ok()),
-            Err(Ended::Interrupted(signal)) => Err(signal),
-            Err(Ended::Failed(_)) => Ok(None),
-        }
+        reply(record, ended)
+    }
+}
+
+/// An interruption from `record.read()` takes precedence over any `ended` result.
+fn reply(
+    record: &mut Record<'_>,
+    ended: Result<String, Ended>,
+) -> Result<Option<Value>, Interrupted> {
+    record.read()?;
+    match ended {
+        Ok(stdout) => Ok(json::parse(&stdout).ok()),
+        Err(Ended::Interrupted(signal)) => Err(signal),
+        Err(Ended::Failed(_)) => Ok(None),
     }
 }
 
@@ -93,3 +101,7 @@ pub fn words(call: &[&Text], operator: &Operator) -> Option<Vec<OsString>> {
     ]);
     Some(words)
 }
+
+#[cfg(test)]
+#[path = "aws_tests.rs"]
+mod tests;

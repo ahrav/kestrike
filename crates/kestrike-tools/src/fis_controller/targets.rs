@@ -26,7 +26,6 @@ pub enum Target {
     Eligible,
     /// The verdict and the reason the caller records.
     Refused(Verdict, Text),
-    /// The phase's deadline cut the describe call; the caller records the window's end.
     Cut,
 }
 
@@ -98,11 +97,14 @@ fn refused(reason: Text) -> Target {
 /// After the target list and mappings pass validation, [`check_targets`] describes all target volumes in one `ec2 describe-volumes` call under `deadline`.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
 /// [`least_latency`] supplies the initial value of `least` for the episode.
+/// Under a profile with `latency_ms`, each volume that reaches the latency step writes its type's floor to `least` before the bounds are compared.
+/// That write stands when the comparison refuses or fails; every earlier return leaves `least` as it was.
 ///
 /// # Errors
 ///
 /// A clock read can report a system error and a call a signal from the [`Record`].
-/// [`Failure::Unreadable`] identifies a failed member lookup when the key is absent or the containing value is not an object.
+/// [`Failure::Unreadable`] identifies a failed member lookup: an absent key, a container that is not an object, or an array of eligible types read at a position outside it.
+/// [`Failure::Unreadable`] also reports eligible types that are not iterable and latency bounds that are not two numbers.
 pub fn check_targets(
     seam: &mut impl Seam,
     deadlines: &Deadlines,

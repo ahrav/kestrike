@@ -1,18 +1,13 @@
+//! The experiment template and the binding of an observed experiment, on the rows of `rows.json`.
+
 use kestrike_tools::fis_controller::{
     Binding, Failure, Opening, Section, Template, check_operator, least_latency,
 };
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::equal;
 
-use crate::fis_support::rows::{ABSENT, RAISES, changed, rows};
+use crate::fis_support::rows::{ABSENT, RAISES, changed, rows, text};
 use crate::fis_support::{VOLUME, member, operator, profiles, value};
-
-fn name(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("the row's text is UTF-8"),
-        other => panic!("a string, not {other:?}"),
-    }
-}
 
 fn section() -> Section {
     Section::new(Opening {
@@ -31,18 +26,18 @@ fn built(function: &str, row: &Object) -> Value {
     let contract = changed(&operator("2"), row, "operator");
     let operator = check_operator(&contract).expect("the row's contract is admitted");
     let file = changed(&profiles(), row, "profiles");
-    let profile_name = Text::from(row.get("profile").map_or("fis-read-latency", name));
+    let profile_name = Text::from(row.get("profile").map_or("fis-read-latency", text));
     let profile = member(
         &file,
-        &["profiles", name(&Value::String(profile_name.clone()))],
+        &["profiles", text(&Value::String(profile_name.clone()))],
     );
-    let episode = Text::from(row.get("episode").map_or("unit", name));
+    let episode = Text::from(row.get("episode").map_or("unit", text));
     let default = least_latency(&profiles()).expect("the checked-in file holds the default");
     let least = row.get("least").unwrap_or(&default);
     let template = Template::new(&operator, profile, &profile_name, &episode);
     match function {
         "template" => {
-            let request = Text::from(name(row.get("request").expect("the row's request")));
+            let request = Text::from(text(row.get("request").expect("the row's request")));
             match template.document(&request, least) {
                 Ok(document) => document,
                 Err(Failure::Unreadable(_)) => Value::String(RAISES.into()),
@@ -71,14 +66,19 @@ fn built(function: &str, row: &Object) -> Value {
 }
 
 fn hold(function: &str, case: &str) -> Vec<(usize, Value)> {
-    rows(function, Some(case))
+    rows(function, case)
         .into_iter()
         .map(|(at, row)| {
             let (got, want) = (
                 built(function, &row),
                 row.get("want").expect("the row's value"),
             );
-            assert!(equal(&got, want), "row {at}: {got:?} is not {want:?}");
+            let same = if function == "template" {
+                got == *want
+            } else {
+                equal(&got, want)
+            };
+            assert!(same, "row {at}: {got:?} is not {want:?}");
             (at, got)
         })
         .collect()
@@ -88,7 +88,7 @@ fn hold(function: &str, case: &str) -> Vec<(usize, Value)> {
 fn the_disabled_direction_takes_the_target_type_s_least_latency() {
     for (at, document) in hold("template", "least") {
         let parameters = member(&document, &["actions", "fault", "parameters"]);
-        let read = |key| name(member(parameters, &[key])).to_owned();
+        let read = |key| text(member(parameters, &[key])).to_owned();
         assert_eq!(
             (
                 read("readIOLatencyMilliseconds"),
@@ -157,4 +157,62 @@ fn unbound_targets_that_are_arrays_are_recorded_as_an_empty_list() {
     let (mut binding, mut section) = (Binding::new(), section());
     assert!(binding.unbound(&mut section, &template, &least, &sample));
     assert_eq!(section.get("unbound_targets"), Some(&value("[]")));
+}
+
+#[test]
+fn an_action_id_binds_by_its_kind_and_its_value() {
+    let contract = operator("2");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let file = profiles();
+    let Value::Object(mut profile) = member(&file, &["profiles", "fis-pause"]).clone() else {
+        panic!("a profile is an object");
+    };
+    profile.insert("action", value("1"));
+    let profile = Value::Object(profile);
+    let (profile_name, episode) = (Text::from("fis-pause"), Text::from("unit"));
+    let template = Template::new(&operator, &profile, &profile_name, &episode);
+    let least = least_latency(&file).expect("the file holds the default");
+    let own = template
+        .document(&Text::new(), &least)
+        .expect("the template is built");
+    assert!(template.bound(&least, &own));
+    let Value::Object(mut other) = own.clone() else {
+        panic!("a template is an object");
+    };
+    let Some(Value::Object(actions)) = other.get_mut("actions") else {
+        panic!("a template holds its actions");
+    };
+    let Some(Value::Object(fault)) = actions.get_mut("fault") else {
+        panic!("a template holds its fault");
+    };
+    fault.insert("actionId", Value::Bool(true));
+    assert!(!template.bound(&least, &Value::Object(other)));
+}
+
+#[test]
+fn the_binding_compares_with_the_least_latency_it_is_given() {
+    let contract = operator("2");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let file = profiles();
+    let (profile_name, episode) = (Text::from("fis-read-latency"), Text::from("unit"));
+    let profile = member(&file, &["profiles", "fis-read-latency"]);
+    let template = Template::new(&operator, profile, &profile_name, &episode);
+    let (created, later) = (value("10"), value("1"));
+    let sent = template
+        .document(&Text::from("request"), &created)
+        .expect("the template is built");
+    let edited = template
+        .document(&Text::from("request"), &later)
+        .expect("the template is built");
+    assert_ne!(sent, edited);
+    assert!(template.bound(&created, &sent));
+    assert!(!template.bound(&later, &sent));
+    assert!(template.bound(&later, &edited));
+    for (sample, unbound) in [(&sent, true), (&edited, false)] {
+        let (mut binding, mut section) = (Binding::new(), section());
+        assert_eq!(
+            binding.unbound(&mut section, &template, &later, sample),
+            unbound
+        );
+    }
 }

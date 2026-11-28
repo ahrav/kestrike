@@ -10,6 +10,7 @@ use super::error::Rejected;
 use super::failure::SystemError;
 use crate::text::{Text, text};
 
+/// The binder's byte bound on a mappings file: 65,535 peers' next hops of at most 34 bytes each, plus 1 MiB.
 pub const MAPPINGS_BYTES: usize = 65535 * 34 + (1 << 20);
 
 /// `mapped_volume` returns the value from the first line keyed by `nvme.volume`.

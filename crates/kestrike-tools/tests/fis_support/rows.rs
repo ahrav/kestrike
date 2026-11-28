@@ -1,3 +1,9 @@
+//! The rows of `tests/fis_controller/rows.json`. A row names its function in `fn` and its group in
+//! `case`, holds the function's input, and holds the expected value in `want`.
+//! `operator` and `profiles` list changes of the base contract and the checked-in profiles file, each
+//! a path and a new value. [`ABSENT`] as a new value removes the member, and [`RAISES`] as an
+//! expected value stands for a read that fails.
+
 use std::fs;
 
 use kestrike_tools::json::{Object, Value};
@@ -7,7 +13,7 @@ use super::{tree, value};
 pub(crate) const RAISES: &str = "<raises>";
 pub(crate) const ABSENT: &str = "<absent>";
 
-pub(crate) fn rows(function: &str, case: Option<&str>) -> Vec<(usize, Object)> {
+pub(crate) fn rows(function: &str, case: &str) -> Vec<(usize, Object)> {
     let path = tree().join("crates/kestrike-tools/tests/fis_controller/rows.json");
     let Value::Array(all) = value(&fs::read_to_string(&path).expect("the rows read")) else {
         panic!("the rows are an array");
@@ -20,13 +26,20 @@ pub(crate) fn rows(function: &str, case: Option<&str>) -> Vec<(usize, Object)> {
             other => panic!("row {at} is {other:?}"),
         })
         .filter(|(_, row)| is(row.get("fn"), function))
-        .filter(|(_, row)| case.is_none_or(|case| is(row.get("case"), case)))
+        .filter(|(_, row)| is(row.get("case"), case))
         .collect();
     assert!(
         !found.is_empty(),
-        "rows of {function} {case:?} stand in the file"
+        "rows of {function} {case} stand in the file"
     );
     found
+}
+
+pub(crate) fn text(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("the row's text is UTF-8"),
+        other => panic!("a string, not {other:?}"),
+    }
 }
 
 pub(crate) fn is(value: Option<&Value>, text: &str) -> bool {
