@@ -395,17 +395,63 @@ pub(super) fn is_rust_space(c: char) -> bool {
     )
 }
 
+/// Whether the `<` at `at` of `scanned` opens a qualified path, `<T as Trait>::NAME`. Past white space,
+/// the `<` stands at the start of the text, after one of `=!&|^+-*/%<>([{,;.`, or after a word of
+/// [`KEYWORDS`] other than `true` and `false`. An `r#` prefix makes the word an identifier. The angle
+/// scan counts `<` and `>` outside brackets, the `>` of `->` aside, and the `>` that closes the group
+/// must be followed by `::` after optional white space.
+fn qualified_path(scanned: &str, at: usize) -> bool {
+    let prior = scanned[..at].trim_end_matches(is_rust_space);
+    let operand = match prior.chars().next_back() {
+        None => true,
+        Some(c) if is_word(c) => {
+            let word = prior.trim_end_matches(is_word);
+            let name = &prior[word.len()..];
+            !matches!(name, "true" | "false")
+                && KEYWORDS.contains(&name)
+                && !word.ends_with("r#")
+        }
+        Some(c) => "=!&|^+-*/%<>([{,;.".contains(c),
+    };
+    if !operand {
+        return false;
+    }
+    let (mut depth, mut angles) = (0_usize, 0_usize);
+    for (index, c) in scanned[at..].char_indices() {
+        let here = at + index;
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return false,
+            ')' | ']' | '}' => depth -= 1,
+            ';' if depth == 0 => return false,
+            '<' if depth == 0 => angles += 1,
+            '>' if depth == 0 && !scanned[..here].ends_with('-') => {
+                angles -= 1;
+                if angles == 0 {
+                    return scanned[here + 1..]
+                        .trim_start_matches(is_rust_space)
+                        .starts_with("::");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Whether the argument at `offset` of a call's brackets is its last: every comma of the brackets'
 /// depth after it is a trailing one, with white space and comments alone between it and the closing
-/// bracket. Commas inside a turbofish, `::<..>`, separate generic arguments, and `last_argument` gives
-/// false for a call whose closing bracket stands inside a turbofish. A string or char literal
-/// of the production text after the comma, which the scanned text blanks, is an argument.
+/// bracket. `last_argument` passes over the commas inside a turbofish, `::<..>`, and inside the angle
+/// group of a [`qualified_path`], and gives false for a call whose closing bracket stands inside either.
+/// A string or char literal of the production text after the comma, which the scanned text blanks, is
+/// an argument.
 fn last_argument(view: View<'_>, offset: usize) -> bool {
     let scanned = view.scanned;
-    let turbofish = |at: usize| {
+    let opens = |at: usize| {
         scanned[..at]
             .trim_end_matches(is_rust_space)
             .ends_with("::")
+            || qualified_path(scanned, at)
     };
     let (mut depth, mut generic, mut comma) = (0_usize, 0_usize, None);
     let mut end = scanned.len();
@@ -418,7 +464,7 @@ fn last_argument(view: View<'_>, offset: usize) -> bool {
                 break;
             }
             ')' | ']' | '}' => depth -= 1,
-            '<' if depth == 0 && (generic > 0 || turbofish(at)) => generic += 1,
+            '<' if depth == 0 && (generic > 0 || opens(at)) => generic += 1,
             '>' if depth == 0 && generic > 0 && !scanned[..at].ends_with('-') => generic -= 1,
             ',' if depth == 0 && generic == 0 && comma.is_none() => comma = Some(at + 1),
             _ => {}

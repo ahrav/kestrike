@@ -4360,6 +4360,8 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "Ordering::Release.keep::<u8, u16>()",
         "Ordering::Release.keep::<Vec<u8>, fn(u8) -> u8>(),",
         "Ordering::Release, #[cfg(test)] \"probe\"",
+        "if Ordering::Release == <Result<u8, u16> as Pick>::ORDER { a } else { b }",
+        "Ordering::Release | <() as Mode<u8, u16>>::TAG",
     ] {
         let text = format!("fn f(x: &A, v: u64) {{\n    x.store(v, {last});\n}}\n");
         assert_eq!(
@@ -4382,7 +4384,11 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "\u{a0}",
         "\"probe\"",
     ] {
-        for first in ["Ordering::Release", "Ordering::Release.keep::<u8, u16>()"] {
+        for first in [
+            "Ordering::Release",
+            "Ordering::Release.keep::<u8, u16>()",
+            "Ordering::Release | <() as Mode<u8, u16>>::TAG",
+        ] {
             let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, {later});\n}}\n");
             assert_eq!(
                 read_sites(FILL, &text),
@@ -4397,6 +4403,17 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             );
         }
     }
+    let compared = "fn f(x: &A) {\n    x.store(Ordering::Release == o && w < v, v > ::e);\n}\n";
+    assert_eq!(
+        read_sites(FILL, compared),
+        (
+            Vec::new(),
+            vec![format!(
+                "{FILL}:2: Ordering::Release before the last argument of store hides its site from \
+                 the matcher"
+            )]
+        )
+    );
     let swapped = "fn f(x: &A) {\n    x.swap(Ordering::AcqRel as u64, Ordering::Relaxed);\n}\n";
     assert_eq!(
         read_sites(FILL, swapped),
@@ -4441,6 +4458,14 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             "rmw",
         ),
         ("record.fetch_add(1, S::RELOAD, \"probe\");", "unread"),
+        (
+            "record.fetch_add(1, S::RELOAD | <() as Mode<u8, u16>>::TAG);",
+            "rmw",
+        ),
+        (
+            "record.fetch_add(S::RELOAD | <() as Mode<u8, u16>>::TAG, 1);",
+            "unread",
+        ),
     ] {
         let expected = vec![(2, "Ordering::SeqCst".to_owned(), op)];
         assert_eq!(
