@@ -5,11 +5,11 @@ use super::{
     LOOM_REBUILT, Outcome, Verdict, case_exit, checked_command, genmc_result, loom_result,
 };
 use crate::genmc::case::tests::{
-    DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, root, violation,
-    violation_graph,
+    DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, packaged, root,
+    violation, violation_graph,
 };
 use crate::genmc::read_source;
-use crate::json::{Integer, Value};
+use crate::json::{Integer, Text, Value};
 use crate::orderings::sources::tests::loom_site;
 use crate::paths::tests::Scratch;
 
@@ -825,15 +825,11 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
             evidence.display()
         )
     };
-    let Value::Object(mut away) = declared.clone() else {
-        panic!("the declaration is an object");
-    };
-    away.insert("package", Value::String("/kernels/pkg".into()));
-    let away = Value::Object(away);
+    let away = packaged("/kernels/pkg");
     let outside = format!(
         "the lane's build or command is not the declared one: '/kernels/run-{CASE}/Cargo.toml' is not \
-         in the subpath of '{}' OR one path is relative and the other is absolute.",
-        root().display()
+         in the subpath of {} OR one path is relative and the other is absolute.",
+        Text::from_os(root().as_os_str()).repr()
     );
     #[rustfmt::skip]
     let rows: Vec<CommandRow<'_, '_>> = vec![
@@ -886,11 +882,7 @@ type RootsRow<'l, 'd> = (&'l str, Lane<'l>, &'d Value, Option<&'l str>, bool, &'
 #[test]
 fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
     let declared = declaration();
-    let Value::Object(mut away) = declared.clone() else {
-        panic!("the declaration is an object");
-    };
-    away.insert("package", Value::String("/kernels/pkg".into()));
-    let away = Value::Object(away);
+    let away = packaged("/kernels/pkg");
     let violated = violation(1);
     #[rustfmt::skip]
     let rows: [RootsRow<'_, '_>; 7] = [
@@ -933,6 +925,21 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
             checked_command(&root(), declared, CASE, &scratch.0).expect("the command check passes")
         });
         assert_eq!(outcome.roots(), wanted.as_ref(), "{row}");
+        let held = outcome.roots().cloned();
+        let moved = outcome.moved(CASE);
+        assert_eq!(
+            (moved.verdict(), moved.executions(), moved.roots()),
+            (Verdict::NoVerdict, None, held.as_ref()),
+            "{row}: moved"
+        );
+        assert_eq!(
+            moved.reason(),
+            format!(
+                "the lane's build or command is not the declared one: {CASE} ran under another \
+                 evidence directory or checkout than the cases before it"
+            ),
+            "{row}: moved"
+        );
     }
 }
 

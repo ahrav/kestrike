@@ -170,22 +170,28 @@ fn a_genmc_lane_past_its_deadline_gives_no_verdict_for_every_case() {
     );
 }
 
-/// How the `spelled` stand-in writes a lane call's cases: the case whose graph option names the evidence
-/// directory through the link `here`, the case whose manifest names the checkout through the link
-/// `checkout`, the case whose exit file holds no number, and the case whose intrinsics are no UTF-8.
+/// How the `spelled` stand-in writes a lane call's cases: the cases whose graph option names the evidence
+/// directory through the link `here`, the cases whose manifest names the checkout through the link
+/// `checkout`, the case whose graph option names the evidence directory under the root `//`, the case
+/// whose exit file holds no number, the case whose intrinsics are no UTF-8, and the case whose output
+/// file the lane leaves out.
 #[derive(Clone, Copy)]
 struct Spelling {
-    graph: Option<&'static str>,
-    checkout: Option<&'static str>,
+    graph: &'static [&'static str],
+    checkout: &'static [&'static str],
+    doubled: Option<&'static str>,
     unexited: Option<&'static str>,
     unread: Option<&'static str>,
+    absent: Option<&'static str>,
 }
 
 const PLAIN: Spelling = Spelling {
-    graph: None,
-    checkout: None,
+    graph: &[],
+    checkout: &[],
+    doubled: None,
     unexited: None,
     unread: None,
+    absent: None,
 };
 
 thread_local! {
@@ -212,12 +218,17 @@ fn spelled(
     let spelling = SPELLING.with(std::cell::Cell::get);
     for case in &argv[4..] {
         let case = case.to_str().expect("a case name is UTF-8");
-        let named = |which: Option<&str>, linked: &str, plain: PathBuf| {
-            if which == Some(case) {
+        let named = |which: &[&str], linked: &str, plain: PathBuf| {
+            if which.contains(&case) {
                 evidence.join(linked)
             } else {
                 plain
             }
+        };
+        let graph = if spelling.doubled == Some(case) {
+            PathBuf::from(format!("/{}", evidence.display()))
+        } else {
+            named(spelling.graph, "here", evidence.clone())
         };
         let code = if spelling.unexited == Some(case) {
             "x"
@@ -229,12 +240,16 @@ fn spelled(
             .write_under(
                 &evidence,
                 &declaration(),
-                &named(spelling.graph, "here", evidence.clone()),
+                &graph,
                 &named(spelling.checkout, "checkout", top()),
             );
         if spelling.unread == Some(case) {
             std::fs::write(evidence.join(format!("genmc-{case}.intrinsics")), b"\xff")
                 .expect("the intrinsics write");
+        }
+        if spelling.absent == Some(case) {
+            std::fs::remove_file(evidence.join(format!("genmc-{case}.txt")))
+                .expect("the output is removed");
         }
     }
     Ok((Some(0), 1.0))
@@ -243,8 +258,10 @@ fn spelled(
 /// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
 /// of the first case with roots: a case whose graph option or manifest names its directory through a link
 /// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
-/// keep theirs, as every case does where no case is linked. A first case with no exit code gives the
-/// roots too. A later call of `genmc` holds no roots of an earlier one, and a case of an earlier lane call
+/// keep theirs, as every case does where no case is linked. A graph directory under `//` is another
+/// directory than the same one under `/`. Two later cases under other roots, the same or each its own,
+/// both get no verdict. A first case with no exit code gives the roots too, and a case the lane left no
+/// output for gives none and keeps its own reason, first or between two cases with roots. A later call of `genmc` holds no roots of an earlier one, and a case of an earlier lane call
 /// is held to its own call's roots alone.
 ///
 /// The arms `weaken-roots-unread` pin which failure is named for a case that has two: a linked case
@@ -291,6 +308,13 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             Value::Null,
         )
     };
+    let absent = |_: &str| {
+        (
+            "no verdict".to_owned(),
+            "the lane left no output".to_owned(),
+            Value::Null,
+        )
+    };
     type Wanted = fn(&str) -> (String, String, Value);
     let interrupt = Interrupt::new();
     let launch = Launch::new(&interrupt);
@@ -315,15 +339,24 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
         assert_eq!(got, wanted, "{label}");
     };
     let middle = Some("credit-seq-empty");
+    let linked: &[&str] = &["credit-seq-empty"];
+    let last: &[&str] = &["terminal-own"];
+    let both: &[&str] = &["credit-seq-empty", "terminal-own"];
     #[rustfmt::skip]
-    let rows: [(&str, Spelling, [Wanted; 3]); 6] = [
+    let rows: [(&str, Spelling, [Wanted; 3]); 11] = [
         ("weaken-roots-plain", PLAIN, [survived, survived, survived]),
-        ("weaken-roots-graph", Spelling { graph: middle, ..PLAIN }, [survived, moved, survived]),
-        ("weaken-roots-checkout", Spelling { checkout: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-graph", Spelling { graph: linked, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-checkout", Spelling { checkout: linked, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-doubled", Spelling { doubled: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-twice", Spelling { graph: both, ..PLAIN }, [survived, moved, moved]),
+        ("weaken-roots-two-others", Spelling { graph: linked, checkout: last, ..PLAIN }, [survived, moved, moved]),
         ("weaken-roots-unexited", Spelling { unexited: middle, ..PLAIN }, [survived, unexited, survived]),
-        ("weaken-roots-unexited-graph", Spelling { graph: middle, unexited: middle, ..PLAIN }, [survived, moved, survived]),
-        ("weaken-roots-first-unexited", Spelling { graph: middle, unexited: Some("join-production"), ..PLAIN },
+        ("weaken-roots-unexited-graph", Spelling { graph: linked, unexited: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-first-unexited", Spelling { graph: linked, unexited: Some("join-production"), ..PLAIN },
          [unexited, moved, survived]),
+        ("weaken-roots-first-absent", Spelling { graph: linked, absent: Some("join-production"), ..PLAIN },
+         [absent, survived, moved]),
+        ("weaken-roots-middle-absent", Spelling { graph: last, absent: middle, ..PLAIN }, [survived, absent, moved]),
     ];
     for (label, spelling, wanted) in rows {
         check(label, spelling, wanted);
@@ -332,7 +365,7 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let mut runner = standing(&scratch, &launch, spelled, |_| {});
     let mut runs: Runs = BTreeMap::new();
     let graph = Spelling {
-        graph: middle,
+        graph: linked,
         ..PLAIN
     };
     judged(&mut runner, &mut runs, &three, graph).expect("the lane is judged");
@@ -360,7 +393,7 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let unreadable = "invalid utf-8 sequence of 1 bytes from index 0";
     #[rustfmt::skip]
     let unread = [
-        ("weaken-roots-unread", Spelling { graph: middle, unread: middle, ..PLAIN }),
+        ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }),
         ("weaken-roots-unread-plain", Spelling { unread: middle, ..PLAIN }),
     ];
     for (label, spelling) in unread {

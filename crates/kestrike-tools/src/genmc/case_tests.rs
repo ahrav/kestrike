@@ -43,6 +43,15 @@ pub(crate) fn declaration() -> Value {
     parse(&text).expect("the declaration is JSON")
 }
 
+/// The declaration with the declared package `package`.
+pub(crate) fn packaged(package: &str) -> Value {
+    let Value::Object(mut declared) = declaration() else {
+        panic!("the declaration is an object");
+    };
+    declared.insert("package", Value::String(package.into()));
+    Value::Object(declared)
+}
+
 pub(crate) fn case(declared: &Value, name: &str) -> Value {
     let mut declared = declared.clone();
     Value::Object(case_of(&mut declared, name).clone())

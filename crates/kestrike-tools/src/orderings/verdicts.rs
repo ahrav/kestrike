@@ -204,12 +204,15 @@ impl Outcome {
     }
 
     /// The outcome of case `case` of a lane call whose roots differ from those of the call's cases before
-    /// it: no verdict and no executions.
-    pub fn moved(case: &str) -> Self {
-        Self::none(format!(
-            "the lane's build or command is not the declared one: {case} ran under another evidence \
-             directory or checkout than the cases before it"
-        ))
+    /// it: a [`Verdict::NoVerdict`] outcome that keeps the case's own roots.
+    pub fn moved(self, case: &str) -> Self {
+        Self {
+            roots: self.roots,
+            ..Self::none(format!(
+                "the lane's build or command is not the declared one: {case} ran under another evidence \
+                 directory or checkout than the cases before it"
+            ))
+        }
     }
 
     /// The roots of the case's command, where its command check passed.
@@ -291,6 +294,19 @@ pub fn genmc_result(
         }
         Err(error) => return Err(error),
     };
+    Ok(judged(root, declared, case, kill, evidence, planted, code)?.under(roots))
+}
+
+/// The judgment of case `case` behind its passed command check, as [`genmc_result`] gives it.
+fn judged(
+    root: &Path,
+    declared: &Value,
+    case: &str,
+    kill: Option<(&Value, &str)>,
+    evidence: &Path,
+    planted: bool,
+    code: Option<&Integer>,
+) -> Result<Outcome, Error> {
     let check_log = evidence.join(format!("check-{case}.txt"));
     let rebuilt = |check_log: &Path| -> Result<bool, Error> {
         Ok(match open_file(check_log).map_err(Error::Os)? {
@@ -299,10 +315,12 @@ pub fn genmc_result(
         })
     };
     if planted && !rebuilt(&check_log)? {
-        return Ok(Outcome::none("no evidence that the kernel rebuilt".to_owned()).under(roots));
+        return Ok(Outcome::none(
+            "no evidence that the kernel rebuilt".to_owned(),
+        ));
     }
     let Some(code) = code else {
-        return Ok(Outcome::none("no exit code".to_owned()).under(roots));
+        return Ok(Outcome::none("no exit code".to_owned()));
     };
     let text = read_replaced(&evidence.join(format!("genmc-{case}.txt"))).map_err(Error::Os)?;
     let called = evidence.join(format!("genmc-{case}.intrinsics"));
@@ -344,14 +362,14 @@ pub fn genmc_result(
                         str_of(member(declaration, "expect")?)
                     ),
                     executions: Some(judged.executions().clone()),
-                    roots: Some(roots),
+                    roots: None,
                 });
             }
             Err(error @ (Error::Refusal(_) | Error::Os(_))) => reasons.push(error.to_string()),
             Err(error) => return Err(error),
         }
     }
-    Ok(Outcome::none(reasons.join("; ")).under(roots))
+    Ok(Outcome::none(reasons.join("; ")))
 }
 
 #[cfg(test)]

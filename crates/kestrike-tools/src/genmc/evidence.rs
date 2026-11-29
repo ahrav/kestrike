@@ -20,8 +20,8 @@ const OPTION: &str = "--dump-error-graph=";
 /// The directory a case's command dumped its graph into and the checkout its manifest lies in, as the
 /// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
 /// manifest argument with as many last parts removed as the declared manifest has under the checkout
-/// root, and none where the manifest is the root itself; an absolute path's root, `/` or `//`, is its
-/// first part. Both are read from the text alone as pure POSIX paths, so a link, a `..` step, a `//`
+/// root, and an empty list where the checkout root is the manifest itself; an absolute path's root, `/`
+/// or `//`, is its first part. Both are read from the text alone as pure POSIX paths, so a link, a `..` step, a `//`
 /// root or a relative spelling gives other roots than the plain path, while redundant slashes, `.` steps
 /// and a trailing slash give the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ fn resolved(path: &Path) -> Result<PathBuf, Error> {
 }
 
 /// The roots of the command `argv` where it is the declared one, and `None` where it is another. `depth`
-/// is the count of the manifest's parts under the checkout root.
+/// is the count of the manifest's parts under the checkout root; a depth of 0 gives an empty checkout.
 fn ran_declared(
     argv: &[String],
     record: &Value,
@@ -237,6 +237,14 @@ fn ran_declared(
 /// for another failed lookup. The graph path, the declared package and then the checkout root are read
 /// first, for an absolute package as for a relative one, and a manifest outside the checkout root is
 /// refused ahead of every other member and argument.
+///
+/// The manifest of an absolute package lies under the checkout root where its text has the root's
+/// root text and begins with the root's components, each component as [`parts`] reads it. The manifest
+/// is read as text alone, so a manifest spelled through a link into the checkout lies outside it and
+/// one that leaves it by a `..` step behind the root's components lies under it. A relative package is
+/// joined to the resolved root and lies under it. The value error's text is `'<manifest>' is not in the
+/// subpath of '<root>' OR one path is relative and the other is absolute.`, with each path as
+/// [`Text::repr`] writes it.
 pub fn check_command(
     root: &Path,
     name: &str,
@@ -269,12 +277,9 @@ pub fn check_command(
         (PathBuf::from(tail), depth)
     } else {
         let depth = parts(&tail).1.len();
-        let mut manifest = checkout.into_os_string();
-        if !manifest.as_bytes().ends_with(b"/") {
-            manifest.push("/");
-        }
+        let mut manifest = checkout;
         manifest.push(tail);
-        (PathBuf::from(manifest), depth)
+        (manifest, depth)
     };
     let options = member(expected, "options")?;
     let Some(roots) = ran_declared(argv, record, options, &graph, &manifest, depth)? else {

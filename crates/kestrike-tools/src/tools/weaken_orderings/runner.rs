@@ -30,7 +30,7 @@ use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, GENMC, OUTSIDE, family_kernel, row_entries};
 use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
-use crate::orderings::verdicts::{LOOM_REBUILT, Outcome, case_exit, genmc_result, loom_result};
+use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::single;
 use crate::process::{Interrupt, captured};
@@ -841,11 +841,7 @@ impl Runner<'_> {
                     }
                     None => false,
                 };
-                let outcome = if moved {
-                    Outcome::moved(named)
-                } else {
-                    outcome
-                };
+                let outcome = if moved { outcome.moved(named) } else { outcome };
                 let executions = outcome
                     .executions()
                     .cloned()

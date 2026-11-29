@@ -1,10 +1,11 @@
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
 use super::{Roots, check_command, check_config, relative_to};
-use crate::genmc::case::tests::{declaration, root};
+use crate::genmc::case::tests::{declaration, packaged, root};
 use crate::genmc::refusal::Error;
-use crate::json::{Object, Value, parse};
+use crate::json::{Object, Text, Value, parse};
 use crate::paths::tests::Scratch;
 
 const LSE_CONFIG: &str = "{\"target\":{\"cfg(target_arch = \\\"aarch64\\\")\":{\"rustdocflags\":[\"-C\",\
@@ -95,13 +96,6 @@ fn command(evidence: &Path) -> Command {
     Command { argv, env }
 }
 
-/// Roots as a pair of texts: the graph's directory and the checkout's parts.
-type Pair = (String, Vec<String>);
-
-fn pair(roots: &Roots) -> Pair {
-    (roots.graph.clone(), roots.checkout.clone())
-}
-
 /// The parts of `path` as Python's `PurePosixPath.parts` gives them: the root `/`, then each component.
 fn parts_of(path: &Path) -> Vec<String> {
     path.components()
@@ -113,28 +107,34 @@ fn parts_of(path: &Path) -> Vec<String> {
 }
 
 /// The roots of the lane's own command for `evidence`: the evidence directory and the checkout root.
-fn lane_roots(evidence: &Path) -> Pair {
-    (evidence.display().to_string(), parts_of(&root()))
+fn lane_roots(evidence: &Path) -> Roots {
+    Roots {
+        graph: evidence.display().to_string(),
+        checkout: parts_of(&root()),
+    }
 }
 
-/// The declaration with the declared package `package`.
-fn packaged(package: &str) -> Value {
-    let Value::Object(mut declared) = declaration() else {
-        panic!("the declaration is an object");
-    };
-    declared.insert("package", Value::String(package.into()));
-    Value::Object(declared)
+/// The checkout root as the value error writes it.
+fn quoted_root() -> String {
+    Text::from_os(root().as_os_str()).repr()
 }
 
 /// The value error a package `manifest` outside the checkout gives, with the checkout root.
 fn outside(manifest: &str) -> String {
     format!(
-        "'{manifest}' is not in the subpath of '{}' OR one path is relative and the other is absolute.",
-        root().display()
+        "'{manifest}' is not in the subpath of {} OR one path is relative and the other is absolute.",
+        quoted_root()
     )
 }
 
-fn commanded(evidence: &Path, command: &Command) -> Result<Pair, String> {
+/// An item of a recorded command as a refusal lists it, with the evidence directory written `<EV>`.
+fn listed_item(item: &str, evidence: &Path) -> String {
+    Text::from(item)
+        .repr()
+        .replace(&evidence.display().to_string(), "<EV>")
+}
+
+fn commanded(evidence: &Path, command: &Command) -> Result<Roots, String> {
     let record = parse(
         r#"{"binary": {"path": "/genmc/build/bin/genmc"}, "rustc": {"name": "nightly-2026-07-27", "toolchain": "/toolchain"}}"#,
     )
@@ -148,7 +148,6 @@ fn commanded(evidence: &Path, command: &Command) -> Result<Pair, String> {
         &command.env,
         evidence,
     )
-    .map(|roots| pair(&roots))
     .map_err(|error| match error {
         Error::Refusal(refusal) => refusal
             .reason()
@@ -185,12 +184,7 @@ fn a_command_is_the_identified_genmc_with_the_cases_own_graph_and_manifest() {
         let shown: Vec<String> = changed
             .argv
             .iter()
-            .map(|item| {
-                format!(
-                    "'{}'",
-                    item.replace(&evidence.display().to_string(), "<EV>")
-                )
-            })
+            .map(|item| listed_item(item, evidence))
             .collect();
         assert_eq!(
             commanded(evidence, &changed),
@@ -291,7 +285,10 @@ fn a_command_path_counts_by_its_resolved_form() {
     deeper.extend(["verification".to_owned(), "genmc".to_owned()]);
     assert_eq!(
         commanded(evidence, &spelled),
-        Ok((evidence.display().to_string(), deeper))
+        Ok(Roots {
+            graph: evidence.display().to_string(),
+            checkout: deeper
+        })
     );
     let mut bare = command(evidence);
     bare.argv[3] = evidence
@@ -302,12 +299,7 @@ fn a_command_path_counts_by_its_resolved_form() {
     let shown: Vec<String> = bare
         .argv
         .iter()
-        .map(|item| {
-            format!(
-                "'{}'",
-                item.replace(&evidence.display().to_string(), "<EV>")
-            )
-        })
+        .map(|item| listed_item(item, evidence))
         .collect();
     assert_eq!(
         commanded(evidence, &bare),
@@ -327,7 +319,7 @@ fn a_command_path_counts_by_its_resolved_form() {
     let plain = format!("{ev}/{dot}");
     let manifest = format!("{top}/{run}");
     let lane = lane_roots(evidence);
-    let under = |graph: String, checkout: Vec<String>| (graph, checkout);
+    let under = |graph: String, checkout: Vec<String>| Roots { graph, checkout };
     let mut linked = parts_of(evidence);
     linked.push("checkout".to_owned());
     let mut doubled = parts_of(&root());
@@ -342,16 +334,16 @@ fn a_command_path_counts_by_its_resolved_form() {
     let mut upward = vec!["..".to_owned(); steps];
     upward.extend(parts_of(&root()).into_iter().skip(1));
     #[rustfmt::skip]
-    let rows: [(&str, String, String, Pair); 9] = [
+    let rows: [(&str, String, String, Roots); 9] = [
         ("the lane's spelling", plain.clone(), manifest.clone(), lane.clone()),
-        ("a graph through a link", format!("{ev}/here/{dot}"), manifest.clone(), under(format!("{ev}/here"), lane.1.clone())),
+        ("a graph through a link", format!("{ev}/here/{dot}"), manifest.clone(), under(format!("{ev}/here"), lane.checkout.clone())),
         ("a manifest through a link", plain.clone(), format!("{ev}/checkout/{run}"), under(ev.clone(), linked)),
-        ("a graph with a `..` step", format!("{ev}/sub/../{dot}"), manifest.clone(), under(format!("{ev}/sub/.."), lane.1.clone())),
-        ("a graph under `//`", format!("/{ev}/{dot}"), manifest.clone(), under(format!("/{ev}"), lane.1.clone())),
+        ("a graph with a `..` step", format!("{ev}/sub/../{dot}"), manifest.clone(), under(format!("{ev}/sub/.."), lane.checkout.clone())),
+        ("a graph under `//`", format!("/{ev}/{dot}"), manifest.clone(), under(format!("/{ev}"), lane.checkout.clone())),
         ("a manifest under `//`", plain.clone(), format!("/{manifest}"), under(ev.clone(), doubled)),
         ("redundant slashes", format!("{ev}//{dot}"), format!("{top}//verification///genmc/packages/run-join-production/Cargo.toml"), lane.clone()),
         ("`.` steps and a trailing slash", format!("{ev}/./{dot}/"), format!("{top}/./{run}/"), lane.clone()),
-        ("a relative manifest", plain, relative.clone(), under(ev, upward)),
+        ("a relative manifest", plain, relative, under(ev, upward)),
     ];
     for (row, graph, manifest, wanted) in rows {
         let mut spelled = command(evidence);
@@ -366,7 +358,7 @@ fn a_command_path_counts_by_its_resolved_form() {
 #[test]
 fn relative_to_reads_the_two_texts_alone() {
     #[rustfmt::skip]
-    let rows: [(&str, &str, Option<&[&str]>); 9] = [
+    let rows: [(&str, &str, Option<&[&str]>); 10] = [
         ("/a/b/c", "/a", Some(&["b", "c"])),
         ("/a//./b/", "/a/", Some(&["b"])),
         ("/a/b", "/a/b", Some(&[])),
@@ -374,6 +366,7 @@ fn relative_to_reads_the_two_texts_alone() {
         ("/a/b", "//a", None),
         ("///a/b", "/a", Some(&["b"])),
         ("/a/../b", "/b", None),
+        ("/a/../b", "/a", Some(&["..", "b"])),
         ("a/b", "/a", None),
         ("/ab/c", "/a", None),
     ];
@@ -487,7 +480,11 @@ fn the_admitted_target_table_admits_nothing_beside_it() {
 /// package outside the root, under `/` or `//`, is a value error with the manifest in its normal form and
 /// the resolved root, behind a link loop at the root and ahead of the argument count, the declared
 /// options and a NUL in an argument, each of which the lane's own package reaches. A root that is the
-/// manifest itself leaves no part of the checkout.
+/// manifest itself leaves no part of the checkout, and so does a manifest argument of as many parts as
+/// the manifest has under the root, or fewer. The value error writes an assigned and an unassigned code
+/// point of the manifest as they are, and a root byte outside UTF-8 as its surrogate escape. An absolute
+/// package under the root with a `..` step behind the root's components is no value error and ends in
+/// the refusal that names the manifest with that step.
 #[test]
 fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
     let scratch = Scratch::new("check-command-root");
@@ -511,7 +508,7 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
         )
     };
     let roots = |result: Result<Roots, Error>| match result {
-        Ok(roots) => pair(&roots),
+        Ok(roots) => roots,
         other => panic!("the declared command, not {other:?}"),
     };
     let valued = |result: Result<Roots, Error>| match result {
@@ -553,16 +550,19 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
     let own = format!("{}/pkg", evidence.display());
     assert_eq!(
         roots(check(&manifest, &packaged(&own), &itself)),
-        (evidence.display().to_string(), Vec::new())
+        Roots {
+            graph: evidence.display().to_string(),
+            checkout: Vec::new()
+        }
     );
     #[rustfmt::skip]
     let spelled = [
         ("///kernels/pkg", outside("/kernels/run-join-production/Cargo.toml")),
         ("/kernels/./x//pkg", outside("/kernels/x/run-join-production/Cargo.toml")),
         ("/ker'nels/pkg", format!(
-            "\"/ker'nels/run-join-production/Cargo.toml\" is not in the subpath of '{}' OR one path is \
+            "\"/ker'nels/run-join-production/Cargo.toml\" is not in the subpath of {} OR one path is \
              relative and the other is absolute.",
-            root().display()
+            quoted_root()
         )),
     ];
     for (package, wanted) in spelled {
@@ -570,6 +570,75 @@ fn the_manifest_stands_under_the_resolved_root_with_the_packages_own_root() {
             valued(check(&root(), &packaged(package), &good.argv)),
             wanted,
             "{package}"
+        );
+    }
+    let assigned = format!(
+        "'/k\u{e9}r/run-join-production/Cargo.toml' is not in the subpath of {} OR one path is relative \
+         and the other is absolute.",
+        quoted_root()
+    );
+    assert_eq!(
+        valued(check(&root(), &packaged("/k\u{e9}r/pkg"), &good.argv)),
+        assigned
+    );
+    let unassigned = format!(
+        "'/k\u{378}r/run-join-production/Cargo.toml' is not in the subpath of {} OR one path is \
+         relative and the other is absolute.",
+        quoted_root()
+    );
+    assert_eq!(
+        valued(check(&root(), &packaged("/k\u{378}r/pkg"), &good.argv)),
+        unassigned
+    );
+    let unnamed = evidence.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    fs::create_dir(&unnamed).expect("the directory is made");
+    assert_eq!(
+        valued(check(&unnamed, &packaged("/kernels/pkg"), &good.argv)),
+        format!(
+            "'/kernels/run-join-production/Cargo.toml' is not in the subpath of '{}/\\udcff' OR one \
+             path is relative and the other is absolute.",
+            evidence.display()
+        )
+    );
+    let stepped = format!(
+        "{}/verification/genmc/x/../packages/kernels",
+        root().display()
+    );
+    let refused = |result: Result<Roots, Error>| match result {
+        Err(Error::Refusal(refusal)) => refusal.reason().to_owned(),
+        other => panic!("a refusal, not {other:?}"),
+    };
+    let reason = refused(check(&root(), &packaged(&stepped), &good.argv));
+    assert!(
+        reason.ends_with(&format!(
+            " {}/verification/genmc/x/../packages/run-join-production/Cargo.toml",
+            root().display()
+        )),
+        "{reason}"
+    );
+    let written = parts_of(evidence).len() + 1;
+    for count in [written, written + 1] {
+        let parents = vec!["d"; count - 2].join("/");
+        let target = root().join(format!("{parents}/run-join-production/Cargo.toml"));
+        let short = evidence.join(format!("m{count}"));
+        std::os::unix::fs::symlink(&target, &short).expect("the link is made");
+        let deep = packaged(&format!("{parents}/pkg"));
+        let mut linked = good.argv.clone();
+        linked[4] = short.display().to_string();
+        assert_eq!(
+            roots(check(&root(), &deep, &linked)),
+            Roots {
+                graph: evidence.display().to_string(),
+                checkout: Vec::new()
+            },
+            "a manifest argument of {written} parts under a depth of {count}"
+        );
+        let mut full = good.argv.clone();
+        full[4] = target.display().to_string();
+        assert_eq!(
+            roots(check(&root(), &deep, &full)),
+            lane_roots(evidence),
+            "the full manifest under a depth of {count}"
         );
     }
     let mut one = good.argv.clone();
@@ -784,7 +853,7 @@ fn a_graph_argument_under_a_double_slash_root_is_not_the_declared_graph() {
         let mut command = command(evidence);
         command.argv[3] = format!("--dump-error-graph={}{rest}", evidence.display());
         commanded(evidence, &command)
-            .map(|(graph, _)| graph)
+            .map(|roots| roots.graph)
             .map_err(|reason| {
                 reason
                     .split_once(", not genmc ")
