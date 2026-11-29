@@ -26,6 +26,7 @@ use super::operator::Operator;
 use super::profiles::Manifest;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
 use super::targets::least_latency;
+use super::template::Binding;
 use super::whole::{episode_file, is_symlink};
 use crate::environ::Environ;
 use crate::hardware_host::{BOOT_ID, Observer, Reservation};
@@ -165,6 +166,9 @@ pub struct Episode<'a, C> {
     pub(super) restoration: Option<bool>,
     /// Whether [`Episode::run`] has been called.
     pub(super) ran: bool,
+    pub(super) watched: bool,
+    pub(super) stop_requested: bool,
+    pub(super) binding: Binding,
 }
 
 impl<'a, C> Episode<'a, C> {
@@ -216,13 +220,9 @@ impl<'a, C> Episode<'a, C> {
         let multi_attach =
             matches!(&opening.attachment, Value::String(mode) if *mode == ATTACHMENT_MODES[1]);
         let section = Section::new(opening);
-        let lane_profile = lane(profile, "profile")?;
-        let observer = observer(
-            invocation.observer,
-            invocation.episode,
-            lane_profile.clone(),
-        );
-        if let Some(log) = observer.path()
+        let named = field(field(profile, "lane")?, "profile")?;
+        let unnamed = observer(invocation.observer, invocation.episode, Text::new());
+        if let Some(log) = unnamed.path()
             && is_symlink(files, log)?
         {
             return Err(linked("the observer log ", log));
@@ -237,7 +237,13 @@ impl<'a, C> Episode<'a, C> {
             return Err(linked("the receipt path ", &receipt));
         }
         let close_seconds = close_seconds(profile, invocation.hardware_manifest)?;
-        let lane_role = lane(profile, "role")?;
+        let lane_profile = string(named, "profile")?;
+        let observer = observer(
+            invocation.observer,
+            invocation.episode,
+            lane_profile.clone(),
+        );
+        let lane_role = lane(profile, "role").unwrap_or_default();
         let least = least_latency(profiles)?;
         let marks = Marks::new(Path::new(invocation.artifacts), invocation.episode)?;
         let marker = Marker::new(
@@ -276,6 +282,9 @@ impl<'a, C> Episode<'a, C> {
             terminal: false,
             restoration: None,
             ran: false,
+            watched: false,
+            stop_requested: false,
+            binding: Binding::new(),
         })
     }
 
@@ -340,6 +349,25 @@ impl<'a, C> Episode<'a, C> {
     }
 }
 
+impl<C> Episode<'_, C> {
+    /// Whether the episode observed its experiment's end.
+    pub fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    /// The restoration poll's result, once a poll completed behind the experiment's observed end;
+    /// none before that, and none behind a poll that failed or was interrupted.
+    pub fn restoration(&self) -> Option<bool> {
+        self.restoration
+    }
+
+    /// The binding of the episode's experiment to its template, which every phase that reads the
+    /// experiment shares.
+    pub fn binding(&self) -> &Binding {
+        &self.binding
+    }
+}
+
 /// The member `key` of an object of the profiles file.
 pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failure> {
     match value {
@@ -349,10 +377,12 @@ pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failur
     .ok_or_else(|| Failure::Unreadable(text!("the FIS profiles file holds no ", key)))
 }
 
-/// The member `key` of the lane of `profile`, a string: the construction reads the lane's profile
-/// where it names the observer log, and its role behind the lane's close seconds.
 pub(super) fn lane(profile: &Value, key: &str) -> Result<Text, Failure> {
-    match field(field(profile, "lane")?, key)? {
+    string(field(field(profile, "lane")?, key)?, key)
+}
+
+fn string(value: &Value, key: &str) -> Result<Text, Failure> {
+    match value {
         Value::String(name) => Ok(name.clone()),
         other => Err(Failure::Unreadable(text!(
             "the profile's lane ",
