@@ -484,14 +484,28 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             "0\n",
             FULL,
             0,
-            Mapping::Whole,
+            indistinct(0),
         ),
         (
             "an overflow id equal to the user's with the full map",
             "1000\n",
             FULL,
             0,
-            Mapping::Whole,
+            indistinct(1000),
+        ),
+        (
+            "an overflow id of 0 and a map of another form",
+            "0\n",
+            "x\n",
+            0,
+            indistinct(0),
+        ),
+        (
+            "an overflow id equal to the user's and a map of another form",
+            "1000\n",
+            "1000 1000 0\n",
+            0,
+            indistinct(1000),
         ),
         (
             "two ranges that cover every id",
@@ -942,6 +956,10 @@ fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
         )
     };
     let partial = |overflow: u32, root: bool| Mapping::Partial { overflow, root };
+    let colliding = format!("{user}\n");
+    let collided = Mapping::Indistinct {
+        overflow: Some(user),
+    };
     let rooted = if me == 0 {
         Mapping::Indistinct { overflow: Some(0) }
     } else {
@@ -950,7 +968,7 @@ fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
     for (name, overflow, map, expected) in [
         ("root", Some(&own), Some(alone.as_str()), rooted),
         ("mapped", Some(&other), Some(&alone), partial(free, false)),
-        ("whole", Some(&own), Some(FULL), Mapping::Whole),
+        ("whole", Some(&other), Some(FULL), Mapping::Whole),
         (
             "empty",
             Some(&other),
@@ -973,7 +991,15 @@ fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
         ),
         ("no-overflow", None, Some(&alone), Mapping::Unread),
         ("no-overflow-whole", None, Some(FULL), Mapping::Whole),
-        ("no-map", Some(&own), None, Mapping::Unread),
+        ("no-map", Some(&other), None, Mapping::Unread),
+        ("no-map-colliding", Some(&colliding), None, collided),
+        (
+            "other-map-colliding",
+            Some(&colliding),
+            Some("x\n"),
+            collided,
+        ),
+        ("whole-colliding", Some(&colliding), Some(FULL), collided),
         ("neither", None, None, Mapping::Unread),
     ] {
         assert_eq!(
@@ -1045,7 +1071,8 @@ fn the_host_s_two_files_read_as_the_mapping_of_their_text_and_owner() {
         (Ok(overflow), Ok(map), Ok(found)) => {
             let expected = mapping(&overflow, &map, found.uid(), me);
             assert_ne!(expected, Mapping::Unread, "{overflow:?} {map:?}");
-            if map == FULL {
+            let collides = [format!("{me}\n"), "0\n".to_owned()].contains(&overflow);
+            if map == FULL && !collides {
                 assert_eq!(expected, Mapping::Whole);
             }
             assert_eq!(
@@ -1309,23 +1336,23 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             2
         )
     );
-    let remedy = "push from a host or a user namespace that maps your user id and whose \
-                  kernel.overflowuid is neither 0 nor that id";
+    let named = |id: u32| {
+        format!(
+            "kernel.overflowuid is {id}, and an account that a user namespace or a mount leaves \
+             unmapped reads as that id, as root or you do; push as an account whose id differs \
+             from it, have the administrator set kernel.overflowuid to another value, or push \
+             from a host or a user namespace that maps your user id and where the two differ"
+        )
+    };
     for (overflow, cause) in [
-        (
-            Some(0),
-            "leaves user ids unmapped and kernel.overflowuid is 0, so a directory of an unmapped \
-             account reads as root's or yours",
-        ),
-        (
-            Some(1000),
-            "leaves user ids unmapped and kernel.overflowuid is 1000, so a directory of an \
-             unmapped account reads as root's or yours",
-        ),
+        (Some(0), named(0)),
+        (Some(1000), named(1000)),
         (
             None,
-            "leaves your user id unmapped and kernel.overflowuid cannot be read, so a directory \
-             of an unmapped account reads as yours",
+            "this user namespace leaves your user id unmapped and kernel.overflowuid cannot be \
+             read, so a directory of an unmapped account reads as yours; push from a host or a \
+             user namespace that maps your user id"
+                .to_owned(),
         ),
     ] {
         let indistinct = Unusable::Indistinct {
@@ -1335,10 +1362,7 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         assert_eq!(
             line(indistinct),
             (
-                format!(
-                    "pre-push: the scratch directory /tmp/build/tmp is refused: this user \
-                     namespace {cause}; {remedy}"
-                ),
+                format!("pre-push: the scratch directory /tmp/build/tmp is refused: {cause}"),
                 2
             )
         );

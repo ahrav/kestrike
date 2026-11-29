@@ -651,10 +651,20 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
         assert_eq!(judged, Ok(private.clone()), "{map:?}");
     }
     let full = "0 0 4294967295\n";
-    for overflow in [0, me] {
-        let (mapping, judged) = read(overflow, full);
-        assert_eq!(mapping, Mapping::Whole, "{overflow}");
-        assert_eq!(judged, Ok(private.clone()), "{overflow}");
+    for (overflow, map) in [(0, full), (me, full), (0, "x\n"), (me, "x\n")] {
+        let (mapping, judged) = read(overflow, map);
+        let overflow = Some(overflow);
+        assert_eq!(mapping, Mapping::Indistinct { overflow }, "{map:?}");
+        let refused = Unusable::Indistinct {
+            parent: private.clone(),
+            overflow,
+        };
+        assert_eq!(judged, Err(refused), "{map:?}");
+    }
+    for (map, expected) in [(full, Mapping::Whole), ("x\n", Mapping::Unread)] {
+        let (mapping, judged) = read(free, map);
+        assert_eq!(mapping, expected, "{map:?}");
+        assert_eq!(judged, Ok(private.clone()), "{map:?}");
     }
 }
 
@@ -737,13 +747,21 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
         })
     };
     let own = format!("{me}\n");
+    let free = [65_534, 65_533, 65_532]
+        .into_iter()
+        .find(|id| ![0, me].contains(id))
+        .expect("one of three ids is neither root's nor the user's");
+    let other = format!("{free}\n");
     let full = "0 0 4294967295\n";
     assert_eq!(check(Some(&own), Some(&alone)), refused(Some(me)));
-    assert_eq!(check(Some(&own), Some(full)), Ok(private.clone()));
+    assert_eq!(check(Some(&own), Some(full)), refused(Some(me)));
+    assert_eq!(check(Some(&own), None), refused(Some(me)));
+    assert_eq!(check(Some(&other), Some(&alone)), Ok(private.clone()));
+    assert_eq!(check(Some(&other), Some(full)), Ok(private.clone()));
+    assert_eq!(check(Some(&other), None), Ok(private.clone()));
     assert_eq!(check(None, Some("")), refused(None));
     assert_eq!(check(None, Some(full)), Ok(private.clone()));
     assert_eq!(check(None, Some(&alone)), Ok(private.clone()));
-    assert_eq!(check(Some(&own), None), Ok(private.clone()));
     assert_eq!(check(None, None), Ok(private.clone()));
 }
 

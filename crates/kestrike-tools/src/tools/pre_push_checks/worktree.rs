@@ -28,8 +28,8 @@
 //! The owner of a directory can rename what stands below it between any two steps, so [`scratch`] refuses a parent below a directory that another account owns, and the remedy is a `TMPDIR` outside that directory.
 //! Every `TMPDIR` path includes `/`. If another account owns `/`, use a host or user namespace where root or the real user owns `/`.
 //! The kernel reports every unmapped owner as the overflow id. [`mapping`] reads [`OVERFLOW`] and [`MAP`] to interpret that id.
-//! [`scratch`] refuses the scratch directory when the map leaves ids unmapped and the overflow id is 0 or the real user's id, or the real user's id is unmapped: an unmapped account then reads as root or as the user.
-//! Otherwise the owner tests treat an owner with the overflow id as unmapped before they compare it with the user's id and root's.
+//! [`scratch`] refuses the scratch directory under any map when the overflow id equals 0 or the real user's id: an unmapped owner's reported id then matches a trusted id. [`scratch`] also refuses the directory when the map leaves the real user's id unmapped.
+//! With a partial map, an owner's reported id equal to the overflow id counts as unmapped ahead of the comparison with the user's id and root's.
 //! Root is unmapped when [`OVERFLOW`], which the initial namespace's root owns, reads as owned by the overflow id and no range of the map covers that id, as in a namespace that maps the pushing user alone.
 //! Root and every other unmapped account then read as one owner. A directory with that owner passes the owner test inside a directory that gives its group and other users no write access, so `/`, `/home` and `/tmp` pass on the path to a user-owned `TMPDIR`.
 //! [`scratch`] rejects that `/tmp` as the scratch directory itself.
@@ -629,7 +629,18 @@ pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bo
 /// `mapping` reads the overflow id from `overflow` and the mapped ranges from `map`. `owner` is the
 /// owner of [`OVERFLOW`] and `user` the real user's id.
 pub(super) fn mapping(overflow: &str, map: &str, owner: u32, user: u32) -> Mapping {
-    let Some(ranges) = ranges(map) else {
+    classed(overflow, ranges(map), owner, user)
+}
+
+fn classed(overflow: &str, ranges: Option<Vec<(u32, u32)>>, owner: u32, user: u32) -> Mapping {
+    let overflow = overflow
+        .strip_suffix('\n')
+        .and_then(number)
+        .filter(|id| *id <= LARGEST);
+    if overflow.is_some_and(|id| id == 0 || id == user) {
+        return Mapping::Indistinct { overflow };
+    }
+    let Some(ranges) = ranges else {
         return Mapping::Unread;
     };
     let mapped: u64 = ranges.iter().map(|(_, length)| u64::from(*length)).sum();
@@ -641,14 +652,9 @@ pub(super) fn mapping(overflow: &str, map: &str, owner: u32, user: u32) -> Mappi
             .iter()
             .any(|(first, length)| id >= *first && id - first < *length)
     };
-    let overflow = overflow
-        .strip_suffix('\n')
-        .and_then(number)
-        .filter(|id| *id <= LARGEST);
     match overflow {
         _ if !covers(user) => Mapping::Indistinct { overflow },
         None => Mapping::Unread,
-        Some(id) if id == 0 || id == user => Mapping::Indistinct { overflow },
         Some(id) => Mapping::Partial {
             overflow: id,
             root: owner == id && !covers(id),
@@ -697,11 +703,9 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
 }
 
 fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping {
-    let Some((map, _)) = file(MAP, MAP_LIMIT) else {
-        return Mapping::Unread;
-    };
     let (overflow, owner) = file(OVERFLOW, OVERFLOW_LIMIT).unwrap_or_default();
-    mapping(&overflow, &map, owner, user)
+    let ranges = file(MAP, MAP_LIMIT).and_then(|(map, _)| ranges(&map));
+    classed(&overflow, ranges, owner, user)
 }
 
 fn kernel(name: &str, limit: u64) -> Option<(String, u32)> {
@@ -988,18 +992,21 @@ impl Unusable {
             Self::Indistinct { parent, overflow } => {
                 let cause = match overflow {
                     Some(id) => format!(
-                        "leaves user ids unmapped and kernel.overflowuid is {id}, so a directory \
-                         of an unmapped account reads as root's or yours"
+                        "kernel.overflowuid is {id}, and an account that a user namespace or a \
+                         mount leaves unmapped reads as that id, as root or you do; push as an \
+                         account whose id differs from it, have the administrator set \
+                         kernel.overflowuid to another value, or push from a host or a user \
+                         namespace that maps your user id and where the two differ"
                     ),
-                    None => "leaves your user id unmapped and kernel.overflowuid cannot be read, \
-                             so a directory of an unmapped account reads as yours"
+                    None => "this user namespace leaves your user id unmapped and \
+                             kernel.overflowuid cannot be read, so a directory of an unmapped \
+                             account reads as yours; push from a host or a user namespace that \
+                             maps your user id"
                         .to_owned(),
                 };
                 Ok((
                     format!(
-                        "pre-push: the scratch directory {} is refused: this user namespace \
-                         {cause}; push from a host or a user namespace that maps your user id \
-                         and whose kernel.overflowuid is neither 0 nor that id",
+                        "pre-push: the scratch directory {} is refused: {cause}",
                         shown(parent)
                     ),
                     2,
@@ -1051,6 +1058,7 @@ fn parent() -> Result<PathBuf, Unusable> {
     checked(&chosen)
 }
 
+/// `checked` reads the mapping from procfs and judges every directory on the path, `/` included.
 pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
     checked_with(kernel, None, chosen)
 }
