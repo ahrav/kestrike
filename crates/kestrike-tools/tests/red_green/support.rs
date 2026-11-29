@@ -970,23 +970,34 @@ impl Running {
     }
 
     /// `signal_ahead_of_exit` sends `signal` to the run so that the run finds it recorded when the step
-    /// of the shell stand-in at `place` has ended. It stops the run with SIGSTOP, sends `signal`, which
-    /// stays pending, creates the `signalled` mark, waits up to 30 s until the stand-in's shell has
-    /// exited, and continues the run. The stopped run reaps no child, so the shell's ID in the `reached`
-    /// mark names that shell or its zombie throughout.
+    /// of the shell stand-in at `place` has ended. The stand-in closes its output ahead of its hold, so
+    /// the run's readers end and the run's one thread takes the signal. This waits up to 10 s for the
+    /// shell's whole ID in the `reached` mark and for the run to have one thread, stops the run with
+    /// SIGSTOP, sends `signal`, which stays pending, creates the `signalled` mark, waits up to 30 s
+    /// until the stand-in's shell has exited, and continues the run. The stopped run reaps no child, so
+    /// the shell's ID names that shell or its zombie throughout.
     pub fn signal_ahead_of_exit(&self, place: &Place, signal: i32) {
         place.await_reached();
-        let shell = pid_in(&place.reached());
-        let reaches = |pid: i32, state: char, bound: u64| {
+        let within = |bound: u64, what: &str, holds: &dyn Fn() -> bool| {
             let start = Instant::now();
-            while state_of(pid) != Some(state) {
-                assert!(
-                    start.elapsed() < Duration::from_secs(bound),
-                    "process {pid} never read {state}: {:?}",
-                    state_of(pid)
-                );
+            while !holds() {
+                assert!(start.elapsed() < Duration::from_secs(bound), "{what}");
                 std::thread::sleep(Duration::from_millis(5));
             }
+        };
+        let reached = place.reached();
+        within(10, "the reached mark never held a whole line", &|| {
+            read(&reached).ends_with('\n')
+        });
+        let shell = pid_in(&reached);
+        let threads = format!("/proc/{}/task", self.pid());
+        within(10, "the run never came down to one thread", &|| {
+            fs::read_dir(&threads).is_ok_and(|entries| entries.count() == 1)
+        });
+        let reaches = |pid: i32, state: char, bound: u64| {
+            within(bound, &format!("process {pid} never read {state}"), &|| {
+                state_of(pid) == Some(state)
+            });
         };
         self.signal(libc::SIGSTOP);
         reaches(self.pid(), 'T', 10);

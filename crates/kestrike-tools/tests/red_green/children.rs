@@ -180,7 +180,7 @@ fn a_signal_recorded_by_the_end_of_a_git_step_ends_the_run_ahead_of_its_result()
             let fx = Fixture::new();
             let place = fx.place("step");
             let hold = if signalled {
-                place.hold()
+                format!("exec >/dev/null 2>&1; {}", place.hold())
             } else {
                 String::new()
             };
