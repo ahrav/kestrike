@@ -21,6 +21,7 @@ pub(crate) mod case;
 pub(crate) mod clock;
 pub(crate) mod deletion;
 pub(crate) mod episode;
+pub(crate) mod fis;
 pub(crate) mod owner;
 pub(crate) mod plane;
 pub(crate) mod rejections;

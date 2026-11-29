@@ -65,6 +65,15 @@
 //! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and
 //! [`LaneCase`] is the case it starts, which a seam hands out.
 //!
+//! The watch from the start's acknowledgement to the experiment's end: [`Episode::watch`] marks the
+//! fault's start once the fault action runs, waits for the case's first timeout behind that mark and
+//! then for the experiment's end, and stops early on a stop the case proves under the fault;
+//! [`Episode::stop`] stops the acknowledged experiment and [`Episode::await_end`] waits for its end;
+//! [`Episode::restored`] polls for each target's `ok` row and keeps a completed poll's result, true
+//! or false, once the episode has observed its end, so a later caller makes no call; a poll that
+//! fails or is interrupted leaves no result, and a later call polls again. The fault-end mark follows
+//! a confirmed restoration alone. The episode holds the [`Binding`] its phases share.
+//!
 //! [`Episode::delete_template`] deletes the episode's template inside one effect window, first
 //! finding it by its creation tag where only the tag is known, and behind a confirmed deletion
 //! lists the template's experiments. [`Episode::template_experiments`] is that listing, returned as
@@ -92,8 +101,10 @@ mod run;
 mod seam;
 mod seconds;
 mod section;
+mod stop;
 mod targets;
 mod template;
+mod watch;
 mod whole;
 
 pub use arguments::positive_seconds;
