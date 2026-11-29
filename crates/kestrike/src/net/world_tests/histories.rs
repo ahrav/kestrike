@@ -718,7 +718,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 57] = [
+const CHECKS: [(&str, Obligation); 58] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -850,6 +850,10 @@ const CHECKS: [(&str, Obligation); 57] = [
     (I10_HELD_COUNT_READ, Obligation::Contain),
     (
         "the upload whose write unwound ended unpublished",
+        Obligation::History,
+    ),
+    (
+        "the owner validated no fragment after the known result",
         Obligation::History,
     ),
     (

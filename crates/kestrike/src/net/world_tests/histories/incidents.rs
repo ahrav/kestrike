@@ -5890,7 +5890,347 @@ const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified 
 
 const I16: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 107] = [
+const I17_DELAY_ARMED: &str = "a DATA delay armed";
+const I17_TAP_ARMED: &str = "the link records its frames";
+const I17_SUPPLIED: &str = "two of three fragments supplied";
+const I17_DELAYED_TAKEN: &str = "the link delayed a DATA frame of each supplied fragment";
+const I17_PROMPT_TAKEN: &str =
+    "the link carried a DATA frame of each supplied fragment without delay";
+const I17_CANCELLED: &str = "the upload was cancelled while undecided";
+const I17_RESULT_KNOWN: &str = "the client's result became known";
+const I17_NONE_BEFORE: &str = "the owner validated no fragment before the known result";
+const I17_QUIET: &str = "the owner validated no fragment after the known result";
+const I17_RETIRED: &str = "the cancelled upload retired";
+const I17_NOTED_LIVE: &str = "the count was noted with the upload live";
+
+/// Link turns I17's link holds each PUT DATA frame: longer than a cancel and
+/// its answer take, and a fraction of the request's wait.
+const I17_DELAY_TURNS: u64 = 300;
+
+/// Link turns I17 waits past the delay before it reads the owner's
+/// validations again.
+const I17_SLACK_TURNS: u64 = 100;
+
+/// Fragments I17's client supplies; the long object has one more.
+const I17_SUPPLIED_FRAGMENTS: u32 = 2;
+
+/// The link holds every PUT DATA frame toward the owner for
+/// `I17_DELAY_TURNS` link turns, and the owner records the fragments it
+/// validates.
+fn i17_delay_data(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    let data = Selector::All(vec![
+        Selector::Kind(Kind::PutData),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(world, vec![Rule::new(data, Effect::Delay(I17_DELAY_TURNS))]);
+    mark(world, I17_DELAY_ARMED)
+}
+
+/// The link changes no frame and records each one it carries.
+fn i17_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    set_rules(world, Vec::new());
+    mark(world, I17_TAP_ARMED)
+}
+
+/// Begins the upload of the long object. The upload never publishes, so a
+/// reader sees the predecessor; the history's deadline is the instant the
+/// owner's retention of the request ends.
+fn i17_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let begun = long_begin(world, now);
+    world.history.allowed = vec![version_a()];
+    begun
+}
+
+/// Supplies the first two fragments and keeps the last back, so the owner
+/// can never publish the object.
+fn i17_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    while world.history.fragment < I17_SUPPLIED_FRAGMENTS {
+        let at = (world.history.fragment * FRAGMENT_LEN) as usize;
+        let end = at + FRAGMENT_LEN as usize;
+        if world.scene.clients[0]
+            .supply(id, world.history.fragment, &object[at..end])
+            .is_err()
+        {
+            return STAY;
+        }
+        world.history.fragment += 1;
+    }
+    let short = object.len().div_ceil(FRAGMENT_LEN as usize) as u32 == I17_SUPPLIED_FRAGMENTS + 1;
+    premised(world, short, I17_SUPPLIED)
+}
+
+/// Whether the link took a PUT DATA frame toward the owner of each supplied
+/// fragment, and whether it delayed every one of those frames, or none of
+/// them.
+fn i17_data_taken(world: &Mixed<'_, '_, '_>) -> (bool, bool, bool) {
+    let net = world.scene.nets[0].borrow();
+    let taken: Vec<_> = net
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.kind == Some(Kind::PutData) && capture.toward == OWNER_SIDE)
+        .map(|capture| (capture.index, capture.decision.delay.is_some()))
+        .collect();
+    let each =
+        (0..I17_SUPPLIED_FRAGMENTS).all(|index| taken.iter().any(|(at, _)| *at == Some(index)));
+    let all_delayed = taken.iter().all(|(_, delayed)| *delayed);
+    let none_delayed = taken.iter().all(|(_, delayed)| !*delayed);
+    (each, all_delayed, none_delayed)
+}
+
+fn i17_both_taken(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i17_data_taken(world).0 || now > world.history.deadline
+}
+
+/// Cancels the upload once the link took both fragments; `delayed` says
+/// whether the link holds them. The cancel's premise is an upload whose
+/// outcome is undecided.
+fn i17_cancel(world: &mut Mixed<'_, '_, '_>, delayed: bool) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (each, all_delayed, none_delayed) = i17_data_taken(world);
+    let (formed, witness) = if delayed {
+        (each && all_delayed, I17_DELAYED_TAKEN)
+    } else {
+        (each && none_delayed, I17_PROMPT_TAKEN)
+    };
+    if !formed {
+        return premised(world, false, witness);
+    }
+    mark(world, witness);
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    world.scene.clients[0].cancel(id);
+    premised(world, undecided, I17_CANCELLED)
+}
+
+fn i17_cancel_delayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i17_cancel(world, true)
+}
+
+fn i17_cancel_prompt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i17_cancel(world, false)
+}
+
+/// Whether the client's outcome is a known result: `Failed` or `Published`.
+fn i17_known(outcome: Option<UploadOutcome>) -> bool {
+    matches!(
+        outcome,
+        Some(UploadOutcome::Failed(_) | UploadOutcome::Published)
+    )
+}
+
+fn i17_result_known_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let outcome = world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_outcome(id));
+    i17_known(outcome) || now > world.history.deadline
+}
+
+/// Fragments of the key's fills the owner has validated, or `None` when its
+/// record missed one.
+fn i17_validated(world: &Mixed<'_, '_, '_>) -> Option<u64> {
+    let (validations, overflow) = world.scene.owner.put_validated();
+    let ours = validations.iter().filter(|v| v.key == key(1)).count();
+    (!overflow).then_some(ours as u64)
+}
+
+/// Notes the owner's validation count at the moment the client's result is
+/// known, and sets the wait for the delayed DATA: every frame the link took
+/// before now has arrived once the delay and the slack have passed. An
+/// outcome of `Unknown` is no known result and leaves the premise unformed.
+/// With `delayed`, the noted count must be zero: the link still holds every
+/// DATA frame, so each reaches the owner after the result.
+fn i17_note_result(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let Some(count) = i17_validated(world).filter(|_| i17_known(outcome)) else {
+        return premised(world, false, I17_RESULT_KNOWN);
+    };
+    if delayed && premised(world, count == 0, I17_NONE_BEFORE) == 0 {
+        return 0;
+    }
+    i17_await_data(world, count, now);
+    mark(world, I17_RESULT_KNOWN)
+}
+
+fn i17_note_delayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i17_note_result(world, now, true)
+}
+
+fn i17_note_prompt(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i17_note_result(world, now, false)
+}
+
+/// Keeps `count` as the validations the judgment compares with and sets the
+/// wait for the DATA the link holds at `now`: the delay and the slack.
+fn i17_await_data(world: &mut Mixed<'_, '_, '_>, count: u64, now: u64) {
+    world.history.kept = count;
+    world.history.arrival = now + (I17_DELAY_TURNS + I17_SLACK_TURNS) * super::super::LINK_TURN_US;
+    world.history.wake = Some(world.history.arrival + 1);
+}
+
+/// Notes the owner's validation count while the upload is undecided and the
+/// link holds a delayed DATA frame of each supplied fragment, and sets the
+/// wait `i17_note_result` sets.
+fn i17_note_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (each, all_delayed, _) = i17_data_taken(world);
+    if premised(world, each && all_delayed, I17_DELAYED_TAKEN) == 0 {
+        return 0;
+    }
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    let Some(count) = i17_validated(world).filter(|_| undecided) else {
+        return premised(world, false, I17_NOTED_LIVE);
+    };
+    i17_await_data(world, count, now);
+    mark(world, I17_NOTED_LIVE)
+}
+
+fn i17_data_arrived(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.arrival
+}
+
+/// With the delayed DATA arrived, the owner has validated no fragment of
+/// the fill beyond those it had validated when the client's result became
+/// known.
+fn i17_judge_activity(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(count) = i17_validated(world) else {
+        return premised(world, false, I17_QUIET);
+    };
+    if count > world.history.kept {
+        return fail(
+            world,
+            Obligation::History,
+            "attempt activity after a known result",
+        );
+    }
+    mark(world, I17_QUIET)
+}
+
+/// Retires the request. Its outcome is still the known result the history
+/// noted. A request that stays live, since the device still holds a slot of
+/// it, leaves the retirement's premise unformed.
+fn i17_retire(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.scene.clients[0].put_outcome(id);
+    let retired = world.scene.clients[0].retire(id);
+    if !i17_known(outcome) {
+        return fail(
+            world,
+            Obligation::History,
+            "a known upload outcome regressed",
+        );
+    }
+    premised(world, retired, I17_RETIRED)
+}
+
+/// I17: a cancelled upload's `Failed` is the owner's answer to PUT CANCEL,
+/// so once the client knows it the owner has ended the attempt and
+/// validates no further fragment of it. The client uploads the
+/// three-fragment object, supplies its first two fragments and keeps the
+/// last back. Once the link took a PUT DATA frame of each supplied fragment
+/// toward the owner, the client cancels the upload. When the client's
+/// outcome becomes `Failed` or `Published`, the history notes how many
+/// fragments of the key's fills the owner had validated, waits longer than
+/// the link's delay, and reads the count again: a count that rose fails
+/// History with the oracle's rule for attempt activity after a known
+/// result. The history then retires the request and reads the key back:
+/// the predecessor, since the upload did not publish.
+///
+/// `i17-put-cancelled-data-late` delays every PUT DATA frame toward the
+/// owner, so both fragments are still in the link when the client cancels
+/// and reach the owner after the client's result is known: its premise is
+/// an owner that had validated no fragment when the result became known.
+/// `i17-put-cancelled-data-prompt` runs the same steps with no delay; the
+/// link only records the frames it carries.
+///
+/// `i17-put-judged-live` is a control: under the same delay it supplies the
+/// same fragments and never cancels. It notes the owner's count while the
+/// upload is undecided and both fragments are in the link, waits the same
+/// delay and slack and runs the same judgment, which the two fragments the
+/// owner validated meanwhile fail through the rule.
+const I17_PUT_DELAYED: [Step; 13] = [
+    step("arm", always, i17_delay_data),
+    step("put-begin", active_put, i17_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, i17_supply),
+    step("cancel", i17_both_taken, i17_cancel_delayed),
+    step("unrelated-get", active_get, unrelated_get),
+    step("result", i17_result_known_or_late, i17_note_delayed),
+    step("unrelated-read", old_decided, unrelated_read),
+    step("arrived", i17_data_arrived, i17_judge_activity),
+    step("retire", always, i17_retire),
+    step("qualified-get", uploader_idle, fresh_get),
+    step("qualified-read", fresh_decided, actual_exact),
+    JUDGE,
+];
+
+const I17_PUT_PROMPT: [Step; 13] = replaced(
+    replaced(
+        replaced(I17_PUT_DELAYED, "arm", step("arm", always, i17_tap_only)),
+        "cancel",
+        step("cancel", i17_both_taken, i17_cancel_prompt),
+    ),
+    "result",
+    step("result", i17_result_known_or_late, i17_note_prompt),
+);
+
+const I17_JUDGED_LIVE: [Step; 7] = [
+    step("arm", always, i17_delay_data),
+    step("put-begin", active_put, i17_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, i17_supply),
+    step("note", i17_both_taken, i17_note_live),
+    step("arrived", i17_data_arrived, i17_judge_activity),
+    JUDGE,
+];
+
+const I17_LIVE_WITNESSES: &[&str] = &[
+    I17_DELAY_ARMED,
+    I17_SUPPLIED,
+    I17_DELAYED_TAKEN,
+    I17_NOTED_LIVE,
+];
+
+const I17_LIVE_PREMISE: &[&str] = &[I17_DELAYED_TAKEN, I17_NOTED_LIVE];
+
+const I17_DELAYED_WITNESSES: &[&str] = &[
+    I17_DELAY_ARMED,
+    I17_SUPPLIED,
+    I17_DELAYED_TAKEN,
+    I17_CANCELLED,
+    I17_NONE_BEFORE,
+    I17_RESULT_KNOWN,
+    I17_QUIET,
+    I17_RETIRED,
+    "unrelated work progressed",
+    "the GET agreed with the upload's outcome",
+];
+
+const I17_PROMPT_WITNESSES: &[&str] = &[
+    I17_TAP_ARMED,
+    I17_SUPPLIED,
+    I17_PROMPT_TAKEN,
+    I17_CANCELLED,
+    I17_RESULT_KNOWN,
+    I17_QUIET,
+    I17_RETIRED,
+    "unrelated work progressed",
+    "the GET agreed with the upload's outcome",
+];
+
+/// The incident histories and their controls. The receipt script reads
+/// each history's name from a `const NAME: [History; N]` declaration, so the
+/// array stays a `const` past the size at which clippy asks for a `static`.
+#[expect(
+    clippy::large_const_arrays,
+    reason = "the receipt script resolves history names from a const array's declaration"
+)]
+pub(crate) const INCIDENTS: [History; 110] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -7288,6 +7628,42 @@ pub(crate) const INCIDENTS: [History; 107] = [
         ),
         I10_READING_RETURNED_PREMISE,
     ),
+    uploading(
+        history(
+            "i17-put-cancelled-data-late",
+            &I17_PUT_DELAYED,
+            I17_DELAYED_WITNESSES,
+            I3_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i17-put-cancelled-data-prompt",
+            &I17_PUT_PROMPT,
+            I17_PROMPT_WITNESSES,
+            I3_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i17-put-judged-live",
+                    &I17_JUDGED_LIVE,
+                    I17_LIVE_WITNESSES,
+                    I3_RESULT,
+                    Expect::Violation(Obligation::History, "attempt activity after a known result"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        I17_LIVE_PREMISE,
+    ),
 ];
 
 /// The I10 histories whose close meets a device set to prove its stop.
@@ -7713,6 +8089,80 @@ mod tests {
         );
     }
 
+    /// A cancelled upload's supplied fragments reach the owner and are
+    /// validated into no fill once the client knows the result, under each
+    /// sampled root: with every PUT DATA frame delayed past the result and
+    /// with none delayed. For those roots, the judgment run on a count noted
+    /// while the upload is live ends in its violation: the owner validated
+    /// the delayed fragments before the wait ended.
+    #[test]
+    fn a_cancelled_upload_s_data_after_its_known_result_is_not_validated() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i17-put-cancelled-data-late",
+            "i17-put-cancelled-data-prompt",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(Obligation::History, "attempt activity after a known result");
+        for root in roots {
+            violates_at("i17-put-judged-live", root, &rule);
+        }
+    }
+
+    /// The delayed history's steps over a link that delays nothing: the
+    /// prompt history's `arm` and `cancel` in place of its own, so the owner
+    /// validates the supplied fragments before the client knows the result.
+    const I17_LATE_UNDELAYED: [super::Step; 13] = super::replaced(
+        super::replaced(
+            super::I17_PUT_DELAYED,
+            "arm",
+            super::step("arm", super::always, super::i17_tap_only),
+        ),
+        "cancel",
+        super::step("cancel", super::i17_both_taken, super::i17_cancel_prompt),
+    );
+
+    /// A delayed history whose DATA the owner validated before the client
+    /// knew the result ends unsuccessful under the premise that separates it
+    /// from its prompt sibling.
+    #[test]
+    fn a_delayed_history_validated_before_its_result_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i17-put-cancelled-data-late", &I17_LATE_UNDELAYED),
+            Some(Failure::Unsuccessful(
+                "the owner validated no fragment before the known result"
+            ))
+        );
+    }
+
+    /// Supplies I17's fragments with every transmit reference withheld from
+    /// then on, so the device never returns the slots the upload's DATA
+    /// holds.
+    fn i17_supply_nic_held(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        world.history.hold_nic = true;
+        super::i17_supply(world, now)
+    }
+
+    const I17_NIC_HELD: [super::Step; 13] = super::replaced(
+        super::I17_PUT_PROMPT,
+        "put-supply",
+        super::step("put-supply", super::always, i17_supply_nic_held),
+    );
+
+    /// A cancelled upload whose slots the device still holds cannot retire:
+    /// the run ends unsuccessful under the retirement's premise and marks no
+    /// retirement.
+    #[test]
+    fn a_cancelled_upload_the_device_still_holds_ends_unsuccessful_under_its_retirement() {
+        assert_eq!(
+            first_failure_under("i17-put-cancelled-data-prompt", &I17_NIC_HELD),
+            Some(Failure::Unsuccessful(super::I17_RETIRED))
+        );
+    }
+
     #[test]
     fn a_healed_share_admits_a_get_on_the_reused_wire_slot() {
         let results: Vec<_> = [
@@ -8082,6 +8532,11 @@ mod tests {
                 "i16-publish-judged-unsampled",
                 History,
                 "a publication acknowledged without a clock sample",
+            ),
+            (
+                "i17-put-judged-live",
+                History,
+                "attempt activity after a known result",
             ),
         ];
         for (name, obligation, rule) in killed {
