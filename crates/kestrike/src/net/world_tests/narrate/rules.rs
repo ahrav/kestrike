@@ -350,6 +350,7 @@ const HISTORY_SHARED: &[&str] = &[
     "an attempt validated one fragment twice",
     "the attempt's phases are out of order",
     "a visibility end by expiry before the deadline",
+    "an exclusive custodian retook an incarnation it had returned",
 ];
 
 /// The cluster checker and the tenure-binding history steps raise the same

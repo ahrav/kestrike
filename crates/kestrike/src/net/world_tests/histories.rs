@@ -37,6 +37,7 @@ mod cancelled_reads;
 mod cancelled_uploads;
 mod closed_references;
 pub(crate) mod cohorts;
+mod command_tokens;
 mod copies;
 mod covered_successors;
 mod deadline_edges;
@@ -57,6 +58,7 @@ mod late_results;
 mod lent_commands;
 mod lost_completes;
 mod lost_results;
+mod middle_fragments;
 mod named_gets;
 mod old_rights;
 mod peer_charges;
@@ -998,6 +1000,8 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&peer_charges::CHECKS)
         .chain(&rekeys::CHECKS)
         .chain(&refused::CHECKS)
+        .chain(&middle_fragments::CHECKS)
+        .chain(&command_tokens::CHECKS)
         .filter(|(check, _)| marks.contains(check))
         .map(|&(_, obligation)| obligation)
         .collect()
@@ -6117,6 +6121,8 @@ fn scenarios() -> impl Iterator<Item = &'static History> {
         .chain(peer_charges::PEER_CHARGES.iter())
         .chain(rekeys::REKEYS.iter())
         .chain(refused::REFUSED_GETS.iter())
+        .chain(middle_fragments::MIDDLE_FRAGMENTS.iter())
+        .chain(command_tokens::COMMAND_TOKENS.iter())
 }
 
 /// The scenario a history's name selects.
@@ -7604,6 +7610,26 @@ mod tests {
                 "df1-put-unsupplied-judged-not-started",
                 History,
                 "a deferred upload ended with an outcome its deadline cannot give",
+            ),
+            (
+                "mf1-get-middle-data-dropped-read-altered",
+                Bytes,
+                "a complete read returned bytes other than the label's content",
+            ),
+            (
+                "mf1-get-middle-data-dropped-read-as-resident",
+                History,
+                "a qualified GET missed the visible version's exact bytes",
+            ),
+            (
+                "ct1-reads-in-sequence-second-read-altered",
+                Bytes,
+                "a complete read returned bytes other than the label's content",
+            ),
+            (
+                "ct1-reads-in-sequence-second-token-read-as-first",
+                Custody,
+                "an exclusive custodian retook an incarnation it had returned",
             ),
         ];
         let unsuccessful = [
