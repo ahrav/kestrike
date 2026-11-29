@@ -152,6 +152,8 @@ mod rename_tests;
 mod replay_control;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod restore_second_read_tests;
 mod rings;
 #[cfg(test)]
 mod rings_tests;
