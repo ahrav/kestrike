@@ -15,9 +15,12 @@
 /// a line and writes one JSON answer a line that repeats the request's `n`. Each step that calls the
 /// runner or the judge catches `Exception` and `SystemExit` and answers with the kind, the class name and
 /// `str(error)`; a result of another type than the check reads is a failed step of the kind `type`
-/// with the name of the type found, except in `cases`, where a coverage name that is no text raises a
-/// `TypeError` inside the step. At the end of its input it exits 0; an interrupt ends it with exit
-/// status 130 and a closed answer descriptor with exit status 1, each without a traceback.
+/// with the name of the type found, an error raised while the question reads a result of `definitions`
+/// among them, except in `cases`, where a coverage name that is no text raises a `TypeError` inside
+/// the step. A `definitions` step that gives no value leaves no pattern for `identifiers`. The path of
+/// `file` is opened as the bytes the request's text stands for. At the end of its input it exits 0; an
+/// interrupt ends it with exit status 130, and a closed answer descriptor or a request cut short by the
+/// caller's end with exit status 1, each without a traceback.
 pub(super) const QUESTION: &str = r#"import importlib.util, json, os, sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -55,22 +58,33 @@ def started():
         return False
     say({'n': 0, 'ok': None})
     return True
-def definitions(request):
-    global identifier
-    try:
-        found = runner.definitions(request['text'])
-        read = runner.IDENTIFIER
-    except (Exception, SystemExit) as error:
-        return {'failed': raised(error)}
-    identifier = read
-    if not isinstance(found, Mapping) or not all(isinstance(name, str) for name in found):
+def shown(found):
+    if not isinstance(found, Mapping):
         return {'failed': typed(found)}
+    for name in found:
+        if not isinstance(name, str):
+            return {'failed': typed(name)}
     if 'Next' not in found:
         return {'ok': {'names': [*found], 'next': None}}
     entry = found['Next']
     if not isinstance(entry, (tuple, list)) or len(entry) < 3 or not isinstance(entry[2], str):
         return {'failed': typed(entry)}
     return {'ok': {'names': [*found], 'next': entry[2]}}
+def definitions(request):
+    global identifier
+    identifier = None
+    try:
+        found = runner.definitions(request['text'])
+        read = runner.IDENTIFIER
+    except (Exception, SystemExit) as error:
+        return {'failed': raised(error)}
+    try:
+        answer = shown(found)
+    except (Exception, SystemExit):
+        answer = {'failed': typed(found)}
+    if 'ok' in answer:
+        identifier = read
+    return answer
 def identifiers(request):
     lists = []
     for text in request['texts']:
@@ -78,8 +92,11 @@ def identifiers(request):
             found = identifier.findall(text)
         except (Exception, SystemExit) as error:
             return {'failed': raised(error)}
-        if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
+        if not isinstance(found, list):
             return {'failed': typed(found)}
+        odd = [name for name in found if not isinstance(name, str)]
+        if odd:
+            return {'failed': typed(odd[0])}
         lists.append(found)
     return {'ok': lists}
 def cases(request):
@@ -98,7 +115,8 @@ def cases(request):
     return {'ok': rows}
 def file(request):
     try:
-        code = judge.code_text(judge.source_text(Path(request['resolved'])), request['cited'])
+        resolved = Path(os.fsdecode(request['resolved'].encode('utf-8', 'surrogateescape')))
+        code = judge.code_text(judge.source_text(resolved), request['cited'])
     except (Exception, SystemExit) as error:
         return {'step': 'read', 'failed': raised(error)}
     if not isinstance(code, str):
@@ -118,6 +136,6 @@ try:
             say({'n': request['n'], **asks[request['ask']](request)})
 except KeyboardInterrupt:
     raise SystemExit(130)
-except BrokenPipeError:
+except (BrokenPipeError, ValueError):
     raise SystemExit(1)
 "#;

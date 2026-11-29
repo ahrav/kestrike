@@ -72,11 +72,14 @@ pub(super) fn reply(value: Value, number: u64) -> Result<Reply, Refused> {
         Some(Value::Integer(_)) => return Err(Refused::Number),
         _ => return Err(Refused::Shape),
     }
-    let step = match (object.len(), object.remove("step")) {
-        (2, None) => None,
-        (3, Some(Value::String(step))) => Some(step),
-        _ => return Err(Refused::Shape),
+    let step = match object.remove("step") {
+        None => None,
+        Some(Value::String(step)) => Some(step),
+        Some(_) => return Err(Refused::Shape),
     };
+    if object.len() != 2 {
+        return Err(Refused::Shape);
+    }
     match (object.remove("ok"), object.remove("failed")) {
         (Some(value), None) if step.is_none() => Ok(Reply::Ok(value)),
         (None, Some(Value::Object(failed))) => Ok(Reply::Failed(failed, step)),
@@ -85,24 +88,20 @@ pub(super) fn reply(value: Value, number: u64) -> Result<Reply, Refused> {
 }
 
 /// `raised` reads a failed step: its kind, its class and, for a raised error, its text.
-pub(super) fn raised(failed: &Object) -> Result<Failed, Refused> {
-    let text = |key| match failed.get(key) {
-        Some(Value::String(text)) => Ok(text.clone()),
-        _ => Err(Refused::Shape),
-    };
-    let kind = text("kind")?;
+pub(super) fn raised(failed: &Object) -> Option<Failed> {
+    let text = |key| string(failed.get(key)?);
     let class = text("class")?;
-    match (kind.to_str(), failed.len()) {
-        (Some("exception"), 3) => Ok(Failed::Exception {
+    match (text("kind")?.to_str()?, failed.len()) {
+        ("exception", 3) => Some(Failed::Exception {
             class,
             text: text("text")?,
         }),
-        (Some("exit"), 3) => Ok(Failed::Exit {
+        ("exit", 3) => Some(Failed::Exit {
             class,
             text: text("text")?,
         }),
-        (Some("type"), 2) => Ok(Failed::Type { class }),
-        _ => Err(Refused::Shape),
+        ("type", 2) => Some(Failed::Type { class }),
+        _ => None,
     }
 }
 
@@ -114,28 +113,38 @@ pub(super) fn string(value: &Value) -> Option<Text> {
     }
 }
 
-/// `strings` is the list of texts `value` holds.
-pub(super) fn strings(value: &Value) -> Option<Vec<Text>> {
+/// `list` is the items of the array `value`, each read by `item`.
+pub(super) fn list<T>(value: &Value, item: impl FnMut(&Value) -> Option<T>) -> Option<Vec<T>> {
     match value {
-        Value::Array(items) => items.iter().map(string).collect(),
+        Value::Array(items) => items.iter().map(item).collect(),
         _ => None,
     }
 }
 
-/// `members` is the values of `keys` in `value`, an object with those members and no other.
+/// `strings` is the list of texts `value` holds.
+pub(super) fn strings(value: &Value) -> Option<Vec<Text>> {
+    list(value, string)
+}
+
+/// `members` is the values of `keys` in the object `value`, which holds those members and no other.
 pub(super) fn members<'a, const N: usize>(
     value: &'a Value,
     keys: [&str; N],
 ) -> Option<[&'a Value; N]> {
-    let Value::Object(object) = value else {
-        return None;
-    };
+    match value {
+        Value::Object(object) => fields(object, keys),
+        _ => None,
+    }
+}
+
+/// `fields` is the values of `keys` in `object`, which holds those members and no other.
+pub(super) fn fields<'a, const N: usize>(
+    object: &'a Object,
+    keys: [&str; N],
+) -> Option<[&'a Value; N]> {
     if object.len() != N {
         return None;
     }
-    let mut found = Vec::with_capacity(N);
-    for key in keys {
-        found.push(object.get(key)?);
-    }
-    found.try_into().ok()
+    let found: Option<Vec<&Value>> = keys.iter().map(|key| object.get(key)).collect();
+    found?.try_into().ok()
 }

@@ -6,7 +6,8 @@
 //! module's own wait can give.
 
 use std::fs;
-use std::process::Stdio;
+use std::os::fd::OwnedFd;
+use std::time::Instant;
 
 use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, start};
 use crate::environ::Environ;
@@ -33,6 +34,14 @@ done
 
 const KILLED: &str = "; the module sent SIGKILL to `python3` and reaped it";
 
+/// The load's answer of a loaded root.
+const LOADED: &str = "{\"n\": 0, \"ok\": null}\n";
+
+/// A body that answers the load and one request, reads nothing more, and stays: only a signal ends it
+/// before 60 s.
+const ONE_THEN_STAY: &str =
+    "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
+
 /// A stand-in in a directory of its own, the root it is started for and the environment that names it.
 struct Stand {
     scratch: Scratch,
@@ -54,7 +63,7 @@ impl Stand {
     }
 
     fn start(&self) -> Result<Started, Failure> {
-        start(&self.scratch.0.join("root"), &self.env, Stdio::null())
+        start(&self.scratch.0.join("root"), &self.env, null())
     }
 
     /// `loaded` starts the child, which must load, and returns its handle with its id and start time,
@@ -71,6 +80,15 @@ impl Stand {
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.scratch.0.join(name)).expect("the stand-in's file reads")
     }
+}
+
+/// `null` is the null device open for writing, the children's standard error.
+fn null() -> OwnedFd {
+    fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens")
+        .into()
 }
 
 /// `start_time` is field 22 of `/proc/<pid>/stat`, or `None` where no process has the id.
@@ -94,11 +112,16 @@ fn texts(items: &[&str]) -> Vec<Text> {
     items.iter().copied().map(Text::from).collect()
 }
 
-/// The child starts as `python3 -I -B -c <question> <root>`, and the question's text keeps its answers
-/// off descriptor 1.
+/// The child starts as `python3 -I -B -c <question> <root>` with the caller's environment as its
+/// whole environment: the variable the case adds reaches it, and no variable of the test process does.
+/// The question's text keeps its answers off descriptor 1.
 #[test]
-fn the_start_passes_isolation_no_bytecode_the_question_and_the_root() {
-    let stand = Stand::new("links-args", ANSWERS, &["{\"n\": 0, \"ok\": null}\n"]);
+fn the_start_passes_isolation_no_bytecode_the_question_the_root_and_the_environment() {
+    let body = format!("export -p > \"$d/env\" || exit 105\n{ANSWERS}");
+    let mut stand = Stand::new("links-args", &body, &[LOADED]);
+    stand
+        .env
+        .push(("KESTRIKE_LINKS_PROBE".into(), "given".into()));
     let (links, ..) = stand.loaded();
     assert_eq!(links.close(), Ok(()));
     let root = stand.scratch.0.join("root");
@@ -111,6 +134,22 @@ fn the_start_passes_isolation_no_bytecode_the_question_and_the_root() {
         )
     );
     assert!(super::question::QUESTION.contains("answers = os.dup(1)\nos.dup2(2, 1)\n"));
+    let exported = stand.read("env");
+    let names: Vec<&str> = exported
+        .lines()
+        .filter_map(|line| line.strip_prefix("export "))
+        .filter_map(|rest| rest.split(['=', ' ']).next())
+        .collect();
+    assert!(names.contains(&"KESTRIKE_LINKS_PROBE"), "{exported}");
+    let shell = [
+        "PATH",
+        "KESTRIKE_LINKS_PROBE",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+    ];
+    assert!(names.iter().all(|name| shell.contains(name)), "{exported}");
 }
 
 /// Each request goes out as one JSON line under its number, and each answer is read to its values, one
@@ -124,7 +163,7 @@ fn each_request_is_answered_with_its_values() {
         "links-values",
         ANSWERS,
         &[
-            "{\"n\": 0, \"ok\": null}\n",
+            LOADED,
             "{\"n\": 1, \"ok\": {\"names\": [\"Init\", \"Next\"], \"next\": \"Init \\\\/ B\"}}\n",
             "{\"n\": 2, \"ok\": [[\"Init\"], [], [\"B\", \"C\"]]}\n",
             "{\"n\": 3, \"ok\": [null, [\"A\", \"B\"], null]}\n",
@@ -182,30 +221,49 @@ fn each_request_is_answered_with_its_values() {
     );
 }
 
-/// A failed step is an answer of its kind, an `Exception`, a `SystemExit` or another type, a failed
-/// step of a file names its half, and the child answers the next request.
+/// A request of a megabyte, more than a pipe holds, reaches a child that reads it whole before it
+/// answers, while the module reads the answers.
+#[test]
+fn a_request_longer_than_a_pipe_reaches_the_child_whole() {
+    let body = "/bin/cat \"$d/0\"\n/usr/bin/head -n 1 > \"$d/request.1\" || exit 106\n/bin/cat \"$d/1\"\nexit 0\n";
+    let stand = Stand::new("links-long", body, &[LOADED, "{\"n\": 1, \"ok\": [[]]}\n"]);
+    let (mut links, ..) = stand.loaded();
+    let long = "y".repeat(1 << 20);
+    assert_eq!(links.identifiers(&[text(&long)]), Ok(Ok(vec![Vec::new()])));
+    assert_eq!(links.close(), Ok(()));
+    assert_eq!(
+        stand.read("request.1"),
+        format!("{{\"n\": 1, \"ask\": \"identifiers\", \"texts\": [\"{long}\"]}}\n")
+    );
+}
+
+/// A failed step is an answer of its kind, an `Exception`, a `SystemExit` or another type; the `cases`
+/// step gives a coverage name that is no text as the `TypeError` it raises; a failed step of a file
+/// names its half; and the child answers the next request.
 #[test]
 fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
     let stand = Stand::new(
         "links-failed",
         ANSWERS,
         &[
-            "{\"n\": 0, \"ok\": null}\n",
-            "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"ValueError\", \"text\": \"no module\"}}\n",
+            LOADED,
+            "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"AttributeError\", \"text\": \"no definitions\"}}\n",
             "{\"n\": 2, \"failed\": {\"kind\": \"exit\", \"class\": \"SystemExit\", \"text\": \"0\"}}\n",
             "{\"n\": 3, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-            "{\"n\": 4, \"step\": \"read\", \"failed\": {\"kind\": \"exception\", \"class\": \"Refusal\", \"text\": \"a.rs:2 opens\"}}\n",
-            "{\"n\": 5, \"step\": \"mask\", \"failed\": {\"kind\": \"type\", \"class\": \"NoneType\"}}\n",
-            "{\"n\": 6, \"ok\": [[\"A\"]]}\n",
+            "{\"n\": 4, \"failed\": {\"kind\": \"exception\", \"class\": \"TypeError\", \"text\": \"a coverage name is a int\"}}\n",
+            "{\"n\": 5, \"step\": \"read\", \"failed\": {\"kind\": \"exception\", \"class\": \"Refusal\", \"text\": \"a.rs:2 opens\"}}\n",
+            "{\"n\": 6, \"step\": \"mask\", \"failed\": {\"kind\": \"type\", \"class\": \"NoneType\"}}\n",
+            "{\"n\": 7, \"ok\": [[\"A\"]]}\n",
         ],
     );
     let (mut links, ..) = stand.loaded();
+    let raised = |class: &str, error: &str| Failed::Exception {
+        class: text(class),
+        text: text(error),
+    };
     assert_eq!(
         links.definitions(&text("x")),
-        Ok(Err(Failed::Exception {
-            class: text("ValueError"),
-            text: text("no module"),
-        }))
+        Ok(Err(raised("AttributeError", "no definitions")))
     );
     assert_eq!(
         links.identifiers(&texts(&["A"])),
@@ -214,31 +272,20 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
             text: text("0"),
         }))
     );
+    let typed = |class: &str| Failed::Type { class: text(class) };
+    assert_eq!(links.definitions(&text("x")), Ok(Err(typed("list"))));
     assert_eq!(
         links.cases(&text("Lifecycle.tla")),
-        Ok(Err(Failed::Type {
-            class: text("list"),
-        }))
+        Ok(Err(raised("TypeError", "a coverage name is a int")))
     );
     let path = stand.scratch.0.join("root/a.rs");
     assert_eq!(
         links.file(&text("a.rs"), &path),
-        Ok(Err((
-            Half::Read,
-            Failed::Exception {
-                class: text("Refusal"),
-                text: text("a.rs:2 opens"),
-            }
-        )))
+        Ok(Err((Half::Read, raised("Refusal", "a.rs:2 opens"))))
     );
     assert_eq!(
         links.file(&text("a.rs"), &path),
-        Ok(Err((
-            Half::Mask,
-            Failed::Type {
-                class: text("NoneType"),
-            }
-        )))
+        Ok(Err((Half::Mask, typed("NoneType"))))
     );
     assert_eq!(
         links.identifiers(&texts(&["A"])),
@@ -248,17 +295,16 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
 }
 
 /// A failed load of the runner or of the judge is the start's answer, after the child's exit; an exit
-/// other than 0 after it is the child's failure, a status that only the module's wait gives.
+/// other than 0 after it is the child's failure, a status that only the module's wait gives, and the
+/// sentence keeps the load's file and error.
 #[test]
 fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
+    let after =
+        "the load of tla/check.py raised: invalid syntax; `python3` exited 3 once its input closed";
     for (file, status, outcome) in [
         ("tla/check.py", 0, None),
         ("scripts/judge-verus.py", 0, None),
-        (
-            "tla/check.py",
-            3,
-            Some("`python3` exited 3 once its input closed"),
-        ),
+        ("tla/check.py", 3, Some(after)),
     ] {
         let answer = format!(
             "{{\"n\": 0, \"failed\": {{\"file\": \"{file}\", \"text\": \"invalid syntax\"}}}}\n"
@@ -281,12 +327,44 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
     }
 }
 
+/// A load's answer of another number or shape is refused, and the module's SIGKILL ends the child,
+/// which reads nothing and would stay for 60 s.
+#[test]
+fn a_refused_load_answer_stops_and_reaps_the_child() {
+    for (answer, sentence) in [
+        (
+            "{\"n\": 1, \"ok\": null}\n",
+            "an answer of `python3` has another number than its request's",
+        ),
+        (
+            "{\"n\": 0, \"ok\": 1}\n",
+            "an answer of `python3` has another shape than its request reads",
+        ),
+        (
+            "{\"n\": 0, \"failed\": {\"file\": \"x.py\", \"text\": \"t\"}}\n",
+            "an answer of `python3` has another shape than its request reads",
+        ),
+    ] {
+        let stand = Stand::new(
+            "links-load-refused",
+            "/bin/cat \"$d/0\"\nexec /bin/sleep 60\n",
+            &[answer],
+        );
+        let asked = Instant::now();
+        assert_eq!(
+            stand.start().map(drop),
+            Err(Failure(text(&format!("{sentence}{KILLED}"))))
+        );
+        assert!(asked.elapsed() < ENDING, "the module ends the child itself");
+    }
+}
+
 /// With no `python3` on the `PATH` the start fails with one sentence and no child.
 #[test]
 fn no_python3_on_the_path_is_a_failed_start() {
     let scratch = Scratch::new("links-none");
     let env = vec![("PATH".into(), scratch.0.clone().into_os_string())];
-    let Err(failure) = start(&scratch.0, &env, Stdio::null()) else {
+    let Err(failure) = start(&scratch.0, &env, null()) else {
         panic!("no child starts");
     };
     assert!(
@@ -296,10 +374,11 @@ fn no_python3_on_the_path_is_a_failed_start() {
     );
 }
 
-/// A child that exits before its first answer is reaped, and the sentence gives its own status, which
-/// only the module's wait reads.
+/// A child that ends with a status of its own gives that status, which only the module's wait reads:
+/// before its first answer, and after it closed its input while a request of a megabyte was being
+/// written to it, whether the write or the read meets its end first.
 #[test]
-fn an_exit_before_the_first_answer_gives_the_status_of_the_child() {
+fn a_child_that_ends_on_its_own_gives_its_status() {
     let stand = Stand::new("links-exit", "exit 4\n", &[]);
     assert_eq!(
         stand.start().map(drop),
@@ -307,29 +386,36 @@ fn an_exit_before_the_first_answer_gives_the_status_of_the_child() {
             "`python3` closed its answers before an answer was whole and exited 4"
         )))
     );
+    let stand = Stand::new(
+        "links-exit-input",
+        "/bin/cat \"$d/0\"\nexec 0<&-\nexit 6\n",
+        &[LOADED],
+    );
+    let (mut links, pid, started) = stand.loaded();
+    let asked = Instant::now();
+    assert_eq!(
+        links.identifiers(&[text(&"x".repeat(1 << 20))]),
+        Err(Failure(text(
+            "`python3` closed its answers before an answer was whole and exited 6"
+        )))
+    );
+    assert!(
+        asked.elapsed() < ENDING,
+        "the child's own exit ends the wait"
+    );
+    assert!(gone(&pid, &started), "the child is reaped");
 }
 
 /// A child that closes its answers between two requests, or ends in the middle of an answer, gives
-/// its own status; each later request repeats the sentence.
+/// its own status; each later request and the close repeat the sentence.
 #[test]
 fn answers_closed_between_requests_or_cut_in_the_middle_give_the_status_of_the_child() {
     let between = "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nexit 5\n";
     let cut = "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nIFS= read -r request\n/bin/cat \"$d/2\"\nexit 0\n";
+    let one = "{\"n\": 1, \"ok\": [[]]}\n";
     let cases: [(&str, &[&str], &str); 2] = [
-        (
-            between,
-            &["{\"n\": 0, \"ok\": null}\n", "{\"n\": 1, \"ok\": [[]]}\n"],
-            "exited 5",
-        ),
-        (
-            cut,
-            &[
-                "{\"n\": 0, \"ok\": null}\n",
-                "{\"n\": 1, \"ok\": [[]]}\n",
-                "{\"n\": 2, \"ok",
-            ],
-            "exited 0",
-        ),
+        (between, &[LOADED, one], "exited 5"),
+        (cut, &[LOADED, one, "{\"n\": 2, \"ok"], "exited 0"),
     ];
     for (body, answers, ending) in cases {
         let stand = Stand::new("links-closed", body, answers);
@@ -346,18 +432,32 @@ fn answers_closed_between_requests_or_cut_in_the_middle_give_the_status_of_the_c
 }
 
 /// An answer that is no JSON, has another shape or another number, or comes twice, ends the child by
-/// the module's SIGKILL, and the sentence says so; the held child was found before.
+/// the module's SIGKILL, well inside [`ENDING`], and the sentence says so; the child, which reads
+/// nothing more and would stay for 60 s, was found while the handle held it.
 #[test]
 fn a_refused_answer_stops_and_reaps_the_child() {
+    let shape = "an answer of `python3` has another shape than its request reads";
     let cases = [
         ("not json\n", "an answer of `python3` is no JSON: "),
         (
-            "{\"n\": 1, \"ok\": 7}\n",
-            "an answer of `python3` has another shape than its request reads",
+            "{\"n\": 1, \"ok\": [], \"ok\": []}\n",
+            "an answer of `python3` is no JSON: ",
+        ),
+        ("{\"n\": 1, \"ok\": 7}\n", shape),
+        ("{\"n\": 1}\n", shape),
+        ("{\"n\": \"1\", \"ok\": []}\n", shape),
+        ("{\"n\": 1, \"ok\": [], \"step\": \"read\"}\n", shape),
+        (
+            "{\"n\": 1, \"ok\": [], \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+            shape,
         ),
         (
-            "{\"n\": 1, \"ok\": [], \"step\": \"read\"}\n",
-            "an answer of `python3` has another shape than its request reads",
+            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\", \"text\": \"\"}}\n",
+            shape,
+        ),
+        (
+            "{\"n\": 1, \"failed\": {\"kind\": \"other\", \"class\": \"X\", \"text\": \"\"}}\n",
+            shape,
         ),
         (
             "{\"n\": 2, \"ok\": []}\n",
@@ -369,13 +469,9 @@ fn a_refused_answer_stops_and_reaps_the_child() {
         ),
     ];
     for (answer, sentence) in cases {
-        let body = format!("{ANSWERS}exec /bin/sleep 60\n");
-        let stand = Stand::new(
-            "links-refused",
-            &body,
-            &["{\"n\": 0, \"ok\": null}\n", answer],
-        );
+        let stand = Stand::new("links-refused", ONE_THEN_STAY, &[LOADED, answer]);
         let (mut links, pid, started) = stand.loaded();
+        let asked = Instant::now();
         let Err(Failure(failure)) = links.identifiers(&[]) else {
             panic!("{answer:?} is refused");
         };
@@ -384,27 +480,58 @@ fn a_refused_answer_stops_and_reaps_the_child() {
             failure.starts_with(sentence) && failure.ends_with(KILLED),
             "{failure}"
         );
+        assert!(asked.elapsed() < ENDING, "the module ends the child itself");
         assert!(gone(&pid, &started), "the child is reaped");
     }
 }
 
-/// A request that the child does not read whole ends the child by the module's SIGKILL: at once where
-/// it answered first, and [`ENDING`] after the failed write where it closed its input and stays.
+/// An answer of `file` whose step is neither half, or that failed without its step, is refused.
+#[test]
+fn a_file_answer_without_its_half_is_refused() {
+    for answer in [
+        "{\"n\": 1, \"step\": \"other\", \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+        "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+    ] {
+        let stand = Stand::new("links-half", ONE_THEN_STAY, &[LOADED, answer]);
+        let (mut links, pid, started) = stand.loaded();
+        let path = stand.scratch.0.join("root/a.rs");
+        assert_eq!(
+            links.file(&text("a.rs"), &path),
+            Err(Failure(text(&format!(
+                "an answer of `python3` has another shape than its request reads{KILLED}"
+            ))))
+        );
+        assert!(gone(&pid, &started), "the child is reaped");
+    }
+}
+
+/// A request the child does not read whole ends the child by the module's SIGKILL: at once where the
+/// child answers after taking one byte of it, and [`ENDING`] after the failed write where the child
+/// closed its input and stays.
 #[test]
 fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
     let closed = "/bin/cat \"$d/0\"\nexec 0<&-\nexec /bin/sleep 60\n";
-    let early = "/bin/cat \"$d/0\" \"$d/1\"\nexec /bin/sleep 60\n";
+    let early = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
     let long = text(&"x".repeat(1 << 20));
-    for (body, sentence) in [
+    for (body, sentence, waits) in [
         (
             closed,
             "a request to `python3` cannot be written: Broken pipe",
+            true,
         ),
-        (early, "`python3` answered before its request was whole"),
+        (
+            early,
+            "`python3` answered before its request was whole",
+            false,
+        ),
     ] {
-        let answers = ["{\"n\": 0, \"ok\": null}\n", "{\"n\": 1, \"ok\": [[]]}\n"];
-        let stand = Stand::new("links-untaken", body, &answers);
+        let stand = Stand::new(
+            "links-untaken",
+            body,
+            &[LOADED, "{\"n\": 1, \"ok\": [[]]}\n"],
+        );
         let (mut links, pid, started) = stand.loaded();
+        let asked = Instant::now();
         let Err(Failure(failure)) = links.identifiers(std::slice::from_ref(&long)) else {
             panic!("the request is not taken");
         };
@@ -413,6 +540,7 @@ fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
             failure.starts_with(sentence) && failure.ends_with(KILLED),
             "{failure}"
         );
+        assert_eq!(asked.elapsed() >= ENDING, waits, "{sentence}");
         assert!(gone(&pid, &started), "the child is reaped");
     }
 }
@@ -422,9 +550,9 @@ fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
 #[test]
 fn a_child_that_closes_its_answers_and_stays_is_stopped_by_the_module() {
     let body = "/bin/cat \"$d/0\"\nIFS= read -r request\nexec 1>&-\nexec /bin/sleep 60\n";
-    let stand = Stand::new("links-stays", body, &["{\"n\": 0, \"ok\": null}\n"]);
+    let stand = Stand::new("links-stays", body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
-    let asked = std::time::Instant::now();
+    let asked = Instant::now();
     assert_eq!(
         links.cases(&text("x")),
         Err(Failure(text(&format!(
@@ -435,13 +563,22 @@ fn a_child_that_closes_its_answers_and_stays_is_stopped_by_the_module() {
     assert!(gone(&pid, &started), "the child is reaped");
 }
 
-/// A handle dropped without its close stops and reaps the child it holds.
+/// A handle dropped without its close stops and reaps the child it holds, which reads nothing and
+/// would stay for 60 s.
 #[test]
 fn a_dropped_handle_stops_and_reaps_its_child() {
-    let body = format!("{ANSWERS}exec /bin/sleep 60\n");
-    let stand = Stand::new("links-drop", &body, &["{\"n\": 0, \"ok\": null}\n"]);
+    let stand = Stand::new(
+        "links-drop",
+        "/bin/cat \"$d/0\"\nexec /bin/sleep 60\n",
+        &[LOADED],
+    );
     let (links, pid, started) = stand.loaded();
     assert!(!gone(&pid, &started), "the held child is found");
+    let dropped = Instant::now();
     drop(links);
+    assert!(
+        dropped.elapsed() < ENDING,
+        "the module ends the child itself"
+    );
     assert!(gone(&pid, &started), "the dropped child is reaped");
 }

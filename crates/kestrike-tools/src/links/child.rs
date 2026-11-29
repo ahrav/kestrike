@@ -1,23 +1,24 @@
 //! The one child of a root and the exchange of requests and answers with it, in turn.
 //!
 //! The module writes a request whole while it reads the child's answer, by one poll of both pipes, so
-//! neither side waits on a write the other cannot take. It reads one answer a request and refuses an
-//! answer that arrives before its request is whole, bytes after an answer's line, and an answer whose
-//! number is another request's. After every way the child fails, the module asks nothing more and
-//! the child is reaped: SIGKILL goes to it only while the module holds it unreaped. The module installs
-//! no signal handler and sets no limit on a call; where a signal ends the calling process, the child
-//! reads the end of its input and its loop ends.
+//! neither side waits on a write the other cannot take. It reads one answer a request and refuses
+//! answer bytes that arrive before its request is whole, bytes after an answer's line, and an answer
+//! whose number is another request's. After every way the child fails, the module asks nothing more
+//! and the child is reaped: SIGKILL goes to it only while the module holds it unreaped. The module
+//! installs no signal handler and sets no limit on a call; where a signal ends the calling process,
+//! the child reads the end of its input and its loop ends.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::answer::{
-    Definitions, Failed, Half, Refused, Reply, Row, Source, members, raised, reply, string, strings,
+    Definitions, Failed, Half, Refused, Reply, Row, Source, fields, list, members, raised, reply,
+    string, strings,
 };
 use super::question::QUESTION;
 use crate::json::{Object, Value};
@@ -33,6 +34,14 @@ pub const ENDING: Duration = Duration::from_secs(5);
 
 /// The bytes a read of the answers takes at most.
 const CHUNK: usize = 1 << 16;
+
+const RUNNER: &str = "tla/check.py";
+const JUDGE: &str = "scripts/judge-verus.py";
+const SHAPE: &str = "an answer of `python3` has another shape than its request reads";
+const NUMBER: &str = "an answer of `python3` has another number than its request's";
+const EARLY: &str = "`python3` answered before its request was whole";
+const PAST: &str = "`python3` wrote more than one answer to a request";
+const CLOSED: &str = "`python3` closed its answers before an answer was whole";
 
 /// The sentence for a way the child itself failed. The handle that returned it asks nothing more and
 /// returns the same sentence for each later request.
@@ -62,28 +71,31 @@ pub struct Links {
     child: Option<Child>,
     input: Option<ChildStdin>,
     answers: Option<ChildStdout>,
-    read: Vec<u8>,
     asked: u64,
     spent: Option<Failure>,
 }
 
 /// How an exchange ended without an answer's line.
 enum Broke {
-    /// A read found the answers closed, at the instant given.
+    /// The answers reached their end; the grace runs from the instant given.
     Closed(Instant),
     /// Any other failure, with its sentence.
     Other(Text),
 }
 
 /// `start` starts `python3 -I -B -c <question> <root>` with `env` as its whole environment, its
-/// standard input and output pipes of the module's and its standard error `errors`, and reads the
-/// load's answer. `root` is the caller's resolved root.
+/// standard input and output pipes of the module's and its standard error the descriptor `errors`,
+/// and reads the load's answer. `root` is the caller's resolved root.
 ///
 /// # Errors
 ///
 /// The child cannot be started, or fails before the load's answer is whole and well formed; after a
-/// failed load, the child exits other than 0.
-pub fn start(root: &Path, env: &[(OsString, OsString)], errors: Stdio) -> Result<Started, Failure> {
+/// failed load, the child exits other than 0, and the sentence names the file and its error too.
+pub fn start(
+    root: &Path,
+    env: &[(OsString, OsString)],
+    errors: OwnedFd,
+) -> Result<Started, Failure> {
     let mut command = Command::new(PYTHON);
     command
         .args(["-I", "-B", "-c", QUESTION])
@@ -100,7 +112,6 @@ pub fn start(root: &Path, env: &[(OsString, OsString)], errors: Stdio) -> Result
         input: child.stdin.take(),
         answers: child.stdout.take(),
         child: Some(child),
-        read: Vec::new(),
         asked: 0,
         spent: None,
     };
@@ -109,31 +120,33 @@ pub fn start(root: &Path, env: &[(OsString, OsString)], errors: Stdio) -> Result
         Reply::Failed(failed, None) => failed,
         Reply::Ok(_) | Reply::Failed(..) => return Err(links.spend(text!(SHAPE))),
     };
-    let file = match (failed.get("file"), failed.get("text"), failed.len()) {
-        (Some(Value::String(file)), Some(Value::String(error)), 2) => [RUNNER, JUDGE]
+    let refused = match fields(&failed, ["file", "text"]) {
+        Some([Value::String(file), Value::String(error)]) => [RUNNER, JUDGE]
             .into_iter()
             .find(|name| file == name)
             .map(|file| (file, error.clone())),
         _ => None,
     };
-    let Some((file, error)) = file else {
+    let Some((file, error)) = refused else {
         return Err(links.spend(text!(SHAPE)));
     };
-    links.close()?;
-    Ok(Started::Refused { file, error })
+    match links.close() {
+        Ok(()) => Ok(Started::Refused { file, error }),
+        Err(Failure(after)) => Err(Failure(text!(
+            "the load of ",
+            file,
+            " raised: ",
+            error,
+            "; ",
+            after
+        ))),
+    }
 }
-
-const RUNNER: &str = "tla/check.py";
-const JUDGE: &str = "scripts/judge-verus.py";
-const SHAPE: &str = "an answer of `python3` has another shape than its request reads";
-const NUMBER: &str = "an answer of `python3` has another number than its request's";
-const EARLY: &str = "`python3` answered before its request was whole";
-const PAST: &str = "`python3` wrote more than one answer to a request";
-const CLOSED: &str = "`python3` closed its answers before an answer was whole";
 
 impl Links {
     /// `definitions` asks the runner's `definitions` for the model `text` and reads the runner's
-    /// `IDENTIFIER` in the same step, which later [`Links::identifiers`] requests use.
+    /// `IDENTIFIER` in the same step; later [`Links::identifiers`] requests use that pattern where the
+    /// step gave a value, and no pattern after a step that failed.
     ///
     /// # Errors
     ///
@@ -153,9 +166,9 @@ impl Links {
         })
     }
 
-    /// `identifiers` gives, for each of `texts` in turn, the names that `findall` of the pattern read by
-    /// the last [`Links::definitions`] that gave a value finds in it; the first call that fails ends the
-    /// request. Before any such read the pattern is `None`, whose `findall` raises `AttributeError`.
+    /// `identifiers` gives, for each of `texts` in turn, the names that `findall` of the pattern of the
+    /// last [`Links::definitions`] finds in it; the first call that fails ends the request. With no
+    /// pattern, the question's `None`, `findall` raises `AttributeError`.
     ///
     /// # Errors
     ///
@@ -166,10 +179,7 @@ impl Links {
     ) -> Result<Result<Vec<Vec<Text>>, Failed>, Failure> {
         let texts = texts.iter().cloned().map(Value::String).collect();
         let reply = self.ask("identifiers", vec![("texts", Value::Array(texts))])?;
-        self.answered(reply, |value| match value {
-            Value::Array(lists) => lists.iter().map(strings).collect(),
-            _ => None,
-        })
+        self.answered(reply, |value| list(value, strings))
     }
 
     /// `cases` iterates the runner's `cases()` once and gives one row for each case, in order: the case's
@@ -181,20 +191,16 @@ impl Links {
     /// The child fails, as [`Failure`] states.
     pub fn cases(&mut self, name: &Text) -> Result<Result<Vec<Row>, Failed>, Failure> {
         let reply = self.ask("cases", vec![("name", Value::String(name.clone()))])?;
-        self.answered(reply, |value| match value {
-            Value::Array(rows) => rows
-                .iter()
-                .map(|row| match row {
-                    Value::Null => Some(None),
-                    row => strings(row).map(Some),
-                })
-                .collect(),
-            _ => None,
+        self.answered(reply, |value| {
+            list(value, |row| match row {
+                Value::Null => Some(None),
+                row => strings(row).map(Some),
+            })
         })
     }
 
     /// `file` asks the judge for `code_text(source_text(resolved), cited)` and then `masked_literals` of
-    /// that text; a failed step names which of the two failed.
+    /// that text; a failed step names which of the two failed. The child opens the bytes of `resolved`.
     ///
     /// # Errors
     ///
@@ -204,28 +210,31 @@ impl Links {
         cited: &Text,
         resolved: &Path,
     ) -> Result<Result<Source, (Half, Failed)>, Failure> {
-        let resolved = Text::from_os(resolved.as_os_str());
         let request = vec![
             ("cited", Value::String(cited.clone())),
-            ("resolved", Value::String(resolved)),
+            (
+                "resolved",
+                Value::String(Text::from_os(resolved.as_os_str())),
+            ),
         ];
-        let (reply, half) = match self.ask("file", request)? {
+        let half = match self.ask("file", request)? {
+            Reply::Ok(value) => {
+                let source = members(&value, ["code", "masked"]).and_then(|[code, masked]| {
+                    Some(Source {
+                        code: string(code)?,
+                        masked: string(masked)?,
+                    })
+                });
+                return source.map(Ok).ok_or_else(|| self.spend(text!(SHAPE)));
+            }
             Reply::Failed(failed, Some(step)) => match step.to_str() {
-                Some("read") => (Reply::Failed(failed, None), Half::Read),
-                Some("mask") => (Reply::Failed(failed, None), Half::Mask),
-                _ => return Err(self.spend(text!(SHAPE))),
+                Some("read") => raised(&failed).map(|failed| (Half::Read, failed)),
+                Some("mask") => raised(&failed).map(|failed| (Half::Mask, failed)),
+                _ => None,
             },
-            Reply::Failed(_, None) => return Err(self.spend(text!(SHAPE))),
-            reply => (reply, Half::Read),
+            Reply::Failed(_, None) => None,
         };
-        let answer = self.answered(reply, |value| {
-            let [code, masked] = members(value, ["code", "masked"])?;
-            Some(Source {
-                code: string(code)?,
-                masked: string(masked)?,
-            })
-        })?;
-        Ok(answer.map_err(|failed| (half, failed)))
+        half.map(Err).ok_or_else(|| self.spend(text!(SHAPE)))
     }
 
     /// `close` closes the child's input and its answers and waits, with no limit, for its exit.
@@ -257,8 +266,8 @@ impl Links {
         }
     }
 
-    /// `ask` sends the request `ask` with `members` under the next number and reads its answer.
-    fn ask(&mut self, ask: &str, members: Vec<(&str, Value)>) -> Result<Reply, Failure> {
+    /// `ask` sends the request `kind` with `fields` under the next number and reads its answer.
+    fn ask(&mut self, kind: &str, fields: Vec<(&str, Value)>) -> Result<Reply, Failure> {
         if let Some(spent) = &self.spent {
             return Err(spent.clone());
         }
@@ -268,8 +277,8 @@ impl Links {
             .expect("a handle asks fewer than 2^64 requests");
         let mut request = Object::new();
         request.insert("n", Value::Integer(self.asked.into()));
-        request.insert("ask", Value::String(Text::from(ask)));
-        for (key, value) in members {
+        request.insert("ask", Value::String(Text::from(kind)));
+        for (key, value) in fields {
             request.insert(key, value);
         }
         let mut line = crate::json::line(&Value::Object(request));
@@ -277,7 +286,8 @@ impl Links {
         self.exchange(line.as_bytes())
     }
 
-    /// `answered` reads `reply` as a value of the shape `value` takes, or as a failed step.
+    /// `answered` reads `reply` as a value of the shape `value` takes, or as a failed step without a
+    /// `step` member.
     fn answered<T>(
         &mut self,
         reply: Reply,
@@ -285,7 +295,7 @@ impl Links {
     ) -> Result<Result<T, Failed>, Failure> {
         let answer = match reply {
             Reply::Ok(read) => value(&read).map(Ok),
-            Reply::Failed(failed, None) => raised(&failed).ok().map(Err),
+            Reply::Failed(failed, None) => raised(&failed).map(Err),
             Reply::Failed(_, Some(_)) => None,
         };
         answer.ok_or_else(|| self.spend(text!(SHAPE)))
@@ -293,9 +303,6 @@ impl Links {
 
     /// `exchange` writes `request` whole and reads the answer to the request numbered `asked`.
     fn exchange(&mut self, request: &[u8]) -> Result<Reply, Failure> {
-        if let Some(spent) = &self.spent {
-            return Err(spent.clone());
-        }
         let line = match self.line(request) {
             Ok(line) => line,
             Err(Broke::Closed(at)) => return Err(self.ended(at)),
@@ -320,35 +327,31 @@ impl Links {
     /// `line` writes `request` in slices of at most [`crate::stream::SLICE`] bytes, each after a poll
     /// finds room for it, while it reads the answers, and returns the first line read without its line
     /// feed once `request` is written whole. After a failed write it writes nothing more and reads on
-    /// until [`ENDING`] after the failure, so a child that is exiting is reported by its answers' end.
+    /// for [`ENDING`], so a child that is exiting is reported by its answers' end, with the grace still
+    /// counted from the failed write.
     fn line(&mut self, mut request: &[u8]) -> Result<Vec<u8>, Broke> {
         let (Some(input), Some(answers)) = (&mut self.input, &mut self.answers) else {
             return Err(Broke::Other(text!("the pipes of `python3` are closed")));
         };
+        let mut read = Vec::new();
         let mut chunk = vec![0; CHUNK];
-        let mut searched = 0;
         let mut broken: Option<(Text, Instant)> = None;
         loop {
-            if let Some(end) = self.read[searched..].iter().position(|&byte| byte == b'\n') {
-                let end = searched + end;
-                if !request.is_empty() {
-                    return Err(Broke::Other(text!(EARLY)));
-                }
-                if end + 1 != self.read.len() {
+            if !request.is_empty() && !read.is_empty() {
+                return Err(Broke::Other(text!(EARLY)));
+            }
+            if let Some(end) = read.iter().position(|&byte| byte == b'\n') {
+                if end + 1 != read.len() {
                     return Err(Broke::Other(text!(PAST)));
                 }
-                let mut line = std::mem::take(&mut self.read);
-                line.truncate(end);
-                return Ok(line);
+                read.truncate(end);
+                return Ok(read);
             }
-            searched = self.read.len();
             let timeout = match &broken {
                 None => -1,
-                Some((reason, at)) => match ENDING.saturating_sub(at.elapsed()) {
-                    Duration::ZERO => return Err(Broke::Other(reason.clone())),
-                    left => {
-                        libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX)
-                    }
+                Some((reason, at)) => match left(*at) {
+                    Some(left) => left,
+                    None => return Err(Broke::Other(reason.clone())),
                 },
             };
             let mut fds = [
@@ -380,8 +383,11 @@ impl Links {
             }
             if fds[0].revents != 0 {
                 match answers.read(&mut chunk) {
-                    Ok(0) => return Err(Broke::Closed(Instant::now())),
-                    Ok(read) => self.read.extend_from_slice(&chunk[..read]),
+                    Ok(0) => {
+                        let at = broken.map_or_else(Instant::now, |(_, at)| at);
+                        return Err(Broke::Closed(at));
+                    }
+                    Ok(count) => read.extend_from_slice(&chunk[..count]),
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => {
                         let reason =
@@ -405,8 +411,8 @@ impl Links {
         }
     }
 
-    /// `ended` closes the child's input once a read found its answers closed at `at`, waits for its exit
-    /// until [`ENDING`] after `at`, and only then sends SIGKILL to a child that still runs.
+    /// `ended` closes the child's input once its answers reached their end, waits for its exit until
+    /// [`ENDING`] after `at`, and only then sends SIGKILL to a child that still runs.
     fn ended(&mut self, at: Instant) -> Failure {
         self.input = None;
         let Some(child) = self.child.as_mut() else {
@@ -424,8 +430,15 @@ impl Links {
                 " s after"
             ),
             Err(error) => {
-                drop(self.child.take());
-                text!(CLOSED, " and its exit cannot be read: ", error.to_string())
+                // A failed `waitpid` with `WNOHANG` means the process is no child of this one any more,
+                // so no signal may go to its id.
+                self.child = None;
+                text!(
+                    CLOSED,
+                    " and its exit cannot be read: ",
+                    error.to_string(),
+                    "; the module did not signal it"
+                )
             }
         };
         self.spend(reason)
@@ -440,7 +453,8 @@ impl Links {
     }
 
     /// `stop` closes both pipes, sends SIGKILL to the child the handle holds unreaped and reaps it, and
-    /// returns what a sentence adds: that the module stopped the child, or the step that failed.
+    /// returns what a sentence adds: that the module stopped the child, or the step that failed. The
+    /// reap waits with no limit, for as long as the kernel takes to end a killed child.
     fn stop(&mut self) -> Text {
         self.input = None;
         self.answers = None;
@@ -448,7 +462,9 @@ impl Links {
             return Text::new();
         };
         if let Err(error) = child.kill() {
-            return text!("; `python3` cannot be stopped: ", error.to_string());
+            let reaped = matches!(child.try_wait(), Ok(Some(_)));
+            let state = if reaped { "; it was reaped" } else { "" };
+            return text!("; `python3` cannot be stopped: ", error.to_string(), state);
         }
         match child.wait() {
             Ok(_) => text!("; the module sent SIGKILL to `python3` and reaped it"),
@@ -464,6 +480,15 @@ impl Drop for Links {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// `left` is the poll timeout in milliseconds until [`ENDING`] after `at`, at least 1, or `None` once
+/// the grace has passed.
+fn left(at: Instant) -> Option<libc::c_int> {
+    let left = ENDING
+        .checked_sub(at.elapsed())
+        .filter(|left| !left.is_zero())?;
+    Some(libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX))
 }
 
 /// `ending` is the words for how the child ended: its exit status or the signal that ended it.
