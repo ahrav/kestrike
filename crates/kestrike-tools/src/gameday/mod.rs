@@ -19,6 +19,7 @@ mod constants;
 mod evidence;
 mod exact;
 mod facts;
+mod judge;
 mod layout;
 mod listing;
 mod order;
@@ -49,6 +50,7 @@ pub use facts::{
     BUDGETS, Budget, Facts, History, Observed, Reach, Reading, RuleResult, Word, bounds,
     found_or_held, in_run, inside, observed, placed, reach, reading, takeover_write,
 };
+pub use judge::{InputRefusal, Unfound, encode, judge, package_digest, parse_input};
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};
 pub use order::{ends_observation, later, ordered};
