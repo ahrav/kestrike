@@ -28,31 +28,43 @@ struct State {
     killed_after: Cell<u64>,
     killed: Cell<bool>,
     lost_at: Cell<Option<u64>>,
+    lost: Cell<bool>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
 }
 
 impl State {
+    fn settle(&self) {
+        if self.lost.get() || self.code.get().is_some() {
+            return;
+        }
+        let now = self.clock.now();
+        let end = self.ends_at.get().filter(|(at, _)| *at <= now);
+        let loss = self.lost_at.get().filter(|at| *at <= now);
+        match (end, loss) {
+            (Some((at, code)), Some(lost)) if at < lost => self.code.set(Some(code)),
+            (_, Some(_)) => self.lost.set(true),
+            (Some((_, code)), None) => self.code.set(Some(code)),
+            (None, None) => {}
+        }
+    }
+
     /// The case's code, once it ended; an end set for a time the clock reached takes effect here.
     fn settled(&self) -> Option<i32> {
-        let now = self.clock.now();
-        if self.code.get().is_none()
-            && let Some((_, code)) = self.ends_at.get().filter(|(at, _)| *at <= now)
-        {
-            self.code.set(Some(code));
-        }
+        self.settle();
         self.code.get()
     }
 
     /// Whether the case is lost: it had not ended when the clock reached the time the test set for
     /// its loss.
     fn lost(&self) -> bool {
-        self.settled().is_none() && self.lost_at.get().is_some_and(|at| at <= self.clock.now())
+        self.settle();
+        self.lost.get()
     }
 
     /// Whether a setter may change the case's end: it has not ended and SIGKILL has not reached it.
     fn open(&self) -> bool {
-        self.settled().is_none() && !self.killed.get()
+        self.settled().is_none() && !self.lost.get() && !self.killed.get()
     }
 
     /// Sets the end to `code` at `at` on the clock, unless an earlier end stands.
@@ -83,6 +95,7 @@ impl Case {
             killed_after: Cell::new(0),
             killed: Cell::new(false),
             lost_at: Cell::new(None),
+            lost: Cell::new(false),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
         });
@@ -117,14 +130,13 @@ impl Case {
             return Ok(Some(code));
         }
         let now = self.state.clock.now();
-        let until_end = self
-            .state
-            .ends_at
-            .get()
-            .map(|(at, _)| Duration::from_nanos(at.saturating_sub(now)));
-        let span = match (until_end, bound) {
-            (Some(end), Some(bound)) => end.min(bound),
-            (Some(end), None) => end,
+        let until = |at: u64| Duration::from_nanos(at.saturating_sub(now));
+        let until_end = self.state.ends_at.get().map(|(at, _)| until(at));
+        let until_loss = self.state.lost_at.get().map(until);
+        let next = [until_end, until_loss].into_iter().flatten().min();
+        let span = match (next, bound) {
+            (Some(next), Some(bound)) => next.min(bound),
+            (Some(next), None) => next,
             (None, Some(bound)) => bound,
             (None, None) => panic!("a wait with no bound needs an end the case will reach"),
         };
@@ -188,7 +200,7 @@ impl Handle {
     ///
     /// The write's error, or `EBADF` for a case never started or one that ended.
     pub(crate) fn output(&self, bytes: &[u8]) -> io::Result<()> {
-        if self.0.settled().is_some() {
+        if self.0.settled().is_some() || self.0.lost() {
             return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
         match self.0.log.borrow_mut().as_mut() {

@@ -97,12 +97,18 @@ impl Starts {
                 .collect(),
         );
         let nul = |word: &OsString| word.as_bytes().contains(&0);
+        let replaced = |at: usize, name: &OsString| {
+            launch.environment[at + 1..]
+                .iter()
+                .any(|(later, _)| later == name)
+        };
         if launch.words.is_empty()
             || launch.words.iter().any(nul)
             || launch
                 .environment
                 .iter()
-                .any(|(name, value)| nul(name) || nul(value))
+                .enumerate()
+                .any(|(at, (name, value))| !replaced(at, name) && (nul(name) || nul(value)))
         {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
@@ -188,6 +194,18 @@ pub(crate) fn unlaunchable(program: &[OsString]) -> Vec<Row> {
             program.to_vec(),
             vec![pair(b"GOOD", b"v\0w")],
             Gives::Kind(io::ErrorKind::InvalidInput),
+        ),
+        (
+            "a NUL in an added value that a later entry of its name replaces",
+            program.to_vec(),
+            vec![pair(b"GOOD", b"v\0w"), pair(b"GOOD", b"v")],
+            Gives::Starts,
+        ),
+        (
+            "an empty added name",
+            program.to_vec(),
+            vec![pair(b"", b"v")],
+            Gives::Starts,
         ),
         (
             "the control",

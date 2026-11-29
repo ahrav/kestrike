@@ -312,12 +312,15 @@ fn a_handle_never_rewrites_an_end_that_came() {
 /// Control: the same setter with no kill sent ends the case its own way.
 #[test]
 fn a_pending_kill_is_kept_through_every_setter() {
-    for setter in ["end", "end_at", "terminate"] {
+    for setter in ["end", "end_at", "terminate", "closing"] {
         for killed in [true, false] {
             let store = crate::fis_support::delivered();
             let clock = Clock::at(100.0);
             let (mut case, handle) = Case::new(clock.clone());
             handle.die_after_sigkill(1.0);
+            if setter == "closing" {
+                handle.close_on_sigterm(0.1, 5);
+            }
             if killed {
                 clock.signal_at(100.5, Signal::Terminate, store);
                 let mut record = Record::new(store);
@@ -327,6 +330,7 @@ fn a_pending_kill_is_kept_through_every_setter() {
             match setter {
                 "end" => handle.end(3),
                 "end_at" => handle.end_at(100.7, 4),
+                "closing" => case.terminate().expect("the signal is sent"),
                 _ => {
                     handle.close_on_sigterm(0.1, 5);
                     case.terminate().expect("the signal is sent");
@@ -884,4 +888,144 @@ fn a_lost_fake_case_fails_its_looks_and_gets_no_signal() {
     case.terminate().expect("no signal is sent");
     assert_eq!(case.kill(&mut record), Err(echild));
     assert!(handle.signals().is_empty(), "no signal was sent");
+}
+
+fn get_experiment(id: &str) -> Vec<OsString> {
+    [
+        "fis",
+        "get-experiment",
+        "--id",
+        id,
+        "--region",
+        "r-1",
+        "--output",
+        "json",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect()
+}
+
+#[test]
+fn a_call_of_another_request_leaves_the_replies_as_they_were() {
+    let get = ["fis", "get-experiment", "--id", "EXP1"];
+    let mut plane = Plane::new(
+        Clock::at(100.0),
+        vec![Reply::to(&get, Some(Value::Bool(true)), Duration::ZERO)],
+    );
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let other = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        plane.call(&mut record, &get_experiment("EXP2"), Duration::from_secs(1))
+    }));
+    assert!(other.is_err(), "the other request stops the case");
+    assert_eq!(plane.calls.left(), 1, "the reply stays queued");
+    let own = plane.call(&mut record, &get_experiment("EXP1"), Duration::from_secs(1));
+    assert_eq!(own, Ok(Some(Value::Bool(true))), "the reply's own request");
+    assert_eq!(plane.calls.left(), 0);
+}
+
+#[test]
+fn a_start_of_another_launch_leaves_the_held_cases_as_they_were() {
+    let clock = Clock::at(100.0);
+    let mut plane = Plane::new(clock.clone(), Vec::new());
+    let (held, handle) = Case::new(clock);
+    plane.hold(held, Started::of(&["lane", "run"], &[], false));
+    let log = File::open("/dev/null").expect("the log opens");
+    let launch = |words| Launch {
+        words,
+        environment: &[],
+        log: &log,
+        reservation: None,
+    };
+    let other: Vec<OsString> = ["lane", "other"].iter().map(OsString::from).collect();
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        plane.start(&launch(&other)).map(|_| ())
+    }));
+    assert!(refused.is_err(), "the other launch stops the case");
+    assert_eq!(plane.starts.left(), 1, "the case stays held");
+    let run: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
+    let mut started = plane.start(&launch(&run)).expect("the held launch starts");
+    handle.end(6);
+    assert_eq!(started.ended().expect("the check runs"), Some(6));
+    assert_eq!(plane.starts.left(), 0);
+}
+
+#[test]
+fn a_loop_of_9_999_zero_sleeps_at_one_time_passes() {
+    let mut clock = Clock::at(100.0);
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for _ in 0..9_999 {
+        clock
+            .sleep(&mut record, Duration::ZERO)
+            .expect("a sleep of zero passes");
+    }
+    assert_eq!(clock.sleeps().len(), 9_999);
+}
+
+#[test]
+fn a_call_past_the_seam_s_bound_stops_the_case_unlogged() {
+    use crate::fis_support::calls::BOUND;
+    let get = ["fis", "get-experiment", "--id", "EXP1"];
+    for (limit, taken) in [(BOUND, true), (BOUND + Duration::from_nanos(1), false)] {
+        let mut plane = Plane::new(
+            Clock::at(100.0),
+            vec![Reply::to(&get, Some(Value::Bool(true)), Duration::ZERO)],
+        );
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plane.call(&mut record, &get_experiment("EXP1"), limit)
+        }));
+        match called {
+            Ok(reply) => {
+                assert!(taken, "{limit:?} is past the bound");
+                assert_eq!(reply, Ok(Some(Value::Bool(true))));
+            }
+            Err(_) => assert!(!taken, "{limit:?} is the bound"),
+        }
+        assert_eq!(plane.calls.log.len(), usize::from(taken), "{limit:?}");
+        assert_eq!(plane.calls.left(), usize::from(!taken), "{limit:?}");
+    }
+}
+
+#[test]
+fn a_lost_fake_case_stays_lost_through_a_later_exit() {
+    let echild = Failure::System(fis_controller::SystemError::of(
+        &io::Error::from_raw_os_error(libc::ECHILD),
+        &[],
+    ));
+    for (exit, lost) in [(103.0, true), (100.5, false)] {
+        let scratch = crate::fis_support::Scratch::new("fakes-lost");
+        let clock = Clock::at(100.0);
+        let (mut case, handle) = Case::new(clock.clone());
+        case.attach(File::create(scratch.path().join("log")).expect("the log opens"));
+        handle.lose_at(101.0);
+        handle.end_at(exit, 0);
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let waited = case.wait(&mut record, Duration::from_secs(5));
+        if lost {
+            assert_eq!(waited, Err(echild.clone()), "the wait ends at the loss");
+            assert_eq!(clock.now(), nanoseconds(101.0));
+        } else {
+            assert_eq!(waited, Ok(Some(0)), "the exit came first");
+            assert_eq!(clock.now(), nanoseconds(100.5));
+        }
+        clock
+            .pass(&mut record, Duration::from_secs(4))
+            .expect("time passes");
+        handle.end(3);
+        handle.end_at(110.0, 4);
+        let looked = case.ended().map_err(|error| error.raw_os_error());
+        let want = if lost { Err(Some(libc::ECHILD)) } else { Ok(Some(0)) };
+        assert_eq!(looked, want, "exit at {exit}: a look past both times");
+        assert_eq!(case.wait(&mut record, Duration::from_secs(5)).is_err(), lost);
+        let written = handle.output(b"late\n").expect_err("the case is gone");
+        assert_eq!(written.raw_os_error(), Some(libc::EBADF), "exit at {exit}");
+        case.terminate().expect("nothing is sent");
+        assert_eq!(case.kill(&mut record).is_err(), lost, "exit at {exit}");
+        assert!(handle.signals().is_empty(), "exit at {exit}: no signal");
+    }
 }
