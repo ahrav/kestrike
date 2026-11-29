@@ -12,7 +12,7 @@ use crate::json::{Integer, Object, Value};
 use crate::python::repr;
 use crate::text::Text;
 
-fn time(row: &Value) -> Decimal {
+pub(super) fn time(row: &Value) -> Decimal {
     number(checked_field(row, "time"))
 }
 

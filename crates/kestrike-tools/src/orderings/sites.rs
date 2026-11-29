@@ -307,6 +307,12 @@ pub fn line_of(text: &str, offset: usize) -> usize {
 
 /// The offset past the bracket that closes the one at `start`, or the end of `text`.
 pub(super) fn call_end(text: &str, start: usize) -> usize {
+    closed_end(text, start).unwrap_or(text.len())
+}
+
+/// The offset past the bracket that closes the one at `start`, `None` where `text` ends with that
+/// bracket open.
+pub(super) fn closed_end(text: &str, start: usize) -> Option<usize> {
     let mut depth = 0_isize;
     for (index, c) in text[start..].char_indices() {
         match c {
@@ -315,10 +321,10 @@ pub(super) fn call_end(text: &str, start: usize) -> usize {
             _ => {}
         }
         if depth == 0 {
-            return start + index + c.len_utf8();
+            return Some(start + index + c.len_utf8());
         }
     }
-    text.len()
+    None
 }
 
 /// The offset of the innermost bracket open at `offset`.

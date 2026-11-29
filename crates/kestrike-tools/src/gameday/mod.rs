@@ -10,6 +10,7 @@ mod catalog;
 mod constants;
 mod evidence;
 mod exact;
+mod facts;
 mod layout;
 mod listing;
 mod order;
@@ -22,6 +23,9 @@ mod schema;
 mod seal;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod version_controls;
+mod version_rules;
 
 pub use crate::decimal::Decimal;
 pub use catalog::gd2_entry;
@@ -30,6 +34,10 @@ pub use evidence::{
     Evidence, admit, collected, layout_of, load_evidence, package_of, read_evidence,
 };
 pub use exact::{exact, shown};
+pub use facts::{
+    BUDGETS, Budget, Facts, History, Observed, Reach, Reading, RuleResult, Word, bounds,
+    found_or_held, in_run, inside, observed, placed, reach, reading, takeover_write,
+};
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};
 pub use order::{ends_observation, later, ordered};
@@ -40,3 +48,6 @@ pub(crate) use read::read_file_with;
 pub use read::{ReadError, read_file};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
+pub use version_rules::{
+    changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
+};
