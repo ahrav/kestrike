@@ -35,10 +35,10 @@ use std::cmp::Ordering;
 use std::ffi::OsString;
 
 use super::aws::words;
-use super::deadline::{call, now};
+use super::deadline::now;
 use super::episode::Episode;
 use super::failure::Failure;
-use super::replies::{object, observed, terminal};
+use super::replies::{ask, object, observed, terminal};
 use super::seam::{Case, Seam};
 use super::seconds::Seconds;
 use super::section::Verdict;
@@ -168,8 +168,6 @@ impl<C: Case> Episode<'_, C> {
         Ok(words(&[&fis, &verb, &flag, &id], self.operator))
     }
 
-    /// One call of `request` within `deadline` by [`call`], none without a call where `request` is
-    /// none; the record is read behind it.
     fn watch_call<S: Seam>(
         &self,
         seam: &mut S,
@@ -177,10 +175,7 @@ impl<C: Case> Episode<'_, C> {
         request: Option<&[OsString]>,
         deadline: Option<f64>,
     ) -> Result<Option<Value>, Failure> {
-        let reply = match request {
-            Some(request) => call(seam, &self.deadlines, record, request, deadline)?,
-            None => None,
-        };
+        let reply = ask(seam, &self.deadlines, record, request, deadline)?;
         record.read()?;
         Ok(reply)
     }
