@@ -1,0 +1,273 @@
+//! Runs one child under a time limit, with an optional input on its standard input and both output
+//! streams captured whole.
+
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::process::{
+    Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
+};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::environ::Environ;
+use crate::hit_gate::Refusal;
+use crate::text::text;
+
+#[derive(Debug)]
+pub(crate) enum Ended {
+    /// The child exited and both of its output streams reached their end within the limit.
+    Exited(Output),
+    Unstarted(io::Error),
+    Passed(#[cfg_attr(not(test), expect(dead_code))] ExitStatus),
+}
+
+/// Linux's `PIPE_BUF`: a pipe whose poll reports room takes a write of this size whole.
+const SLICE: usize = libc::PIPE_BUF;
+
+const CHUNK: usize = 32 * 1024;
+
+const FIRST_PAUSE: Duration = Duration::from_micros(500);
+const LAST_PAUSE: Duration = Duration::from_millis(50);
+
+/// `output_within` starts `program` with `args` in `directory`, given only the variables of `environ`, the
+/// last of a repeated name. With `input` the child's standard input is a pipe that takes those bytes and
+/// then closes; with `None`, the null device. Both output streams are pipes read to their end.
+///
+/// The limit counts on [`Instant`] from the instant the spawn returns and covers the write of the input,
+/// the end of both streams and the child's exit, so a descendant that holds a stream open holds the call
+/// until the limit. At the limit the call closes its pipes, sends SIGKILL to the child alone and waits for
+/// it with no bound. A write that fails because the child closed its input or exited ends the input, and
+/// the call goes on reading.
+///
+/// Signaling the child by its process id requires the call to be the child's one waiter, with SIGCHLD at
+/// its default disposition or a handler and `SA_NOCLDWAIT` clear.
+///
+/// # Errors
+///
+/// A [`Refusal::fault`] for a failed poll, read or write of a pipe, output that cannot be held in memory,
+/// a failed kill, or a failed wait. The call returns immediately after a failed kill or wait. For other
+/// faults, the call attempts SIGKILL and waits to reap the child.
+pub(crate) fn output_within<S: AsRef<OsStr>>(
+    program: &OsStr,
+    args: &[S],
+    directory: &Path,
+    environ: &Environ,
+    input: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Ended, Refusal> {
+    within(
+        program,
+        args,
+        directory,
+        environ,
+        input,
+        limit,
+        Instant::now,
+    )
+}
+
+/// `within` is [`output_within`] on the clock `now`, read first after the spawn returns.
+pub(super) fn within<S: AsRef<OsStr>>(
+    program: &OsStr,
+    args: &[S],
+    directory: &Path,
+    environ: &Environ,
+    input: Option<&[u8]>,
+    limit: Duration,
+    mut now: impl FnMut() -> Instant,
+) -> Result<Ended, Refusal> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(directory)
+        .env_clear()
+        .envs(environ.iter().map(|(name, value)| (name, value)))
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Ok(Ended::Unstarted(error)),
+    };
+    let deadline = now().checked_add(limit);
+    let pipes = Pipes::of(&mut child, input.unwrap_or_default());
+    let (stdout, stderr) = match pipes.drain(program, deadline, &mut now) {
+        Drained::Ended(stdout, stderr) => (stdout, stderr),
+        Drained::Passed => return stopped(&mut child, program).map(Ended::Passed),
+        Drained::Failed(fault) => return stopped(&mut child, program).and(Err(fault)),
+    };
+    let mut pause = FIRST_PAUSE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(Ended::Exited(Output {
+                    status,
+                    stdout,
+                    stderr,
+                }));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(unwaited(program, &error)),
+        }
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
+        if left == Some(Duration::ZERO) {
+            return stopped(&mut child, program).map(Ended::Passed);
+        }
+        thread::sleep(left.map_or(pause, |left| pause.min(left)));
+        pause = (pause * 2).min(LAST_PAUSE);
+    }
+}
+
+/// `stopped` requests SIGKILL for `child`. On success it waits without a timeout; a failed kill returns
+/// before the wait, which could otherwise last as long as the child runs.
+fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
+    child
+        .kill()
+        .map_err(|error| fault(program, "it cannot be killed at its limit", &error))?;
+    child.wait().map_err(|error| unwaited(program, &error))
+}
+
+fn unwaited(program: &OsStr, error: &io::Error) -> Refusal {
+    fault(program, "it cannot be waited for", error)
+}
+
+fn fault(program: &OsStr, what: &str, error: &io::Error) -> Refusal {
+    Refusal::fault(text!("`", program, "`: ", what, ": ", error.to_string()))
+}
+
+enum Drained {
+    Ended(Vec<u8>, Vec<u8>),
+    Passed,
+    Failed(Refusal),
+}
+
+struct Pipes<'a> {
+    stdin: Option<ChildStdin>,
+    input: &'a [u8],
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+impl<'a> Pipes<'a> {
+    fn of(child: &mut Child, input: &'a [u8]) -> Self {
+        Self {
+            stdin: child.stdin.take().filter(|_| !input.is_empty()),
+            input,
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+            out: Vec::new(),
+            err: Vec::new(),
+        }
+    }
+
+    /// `drain` takes `self` by value, so each pipe still open closes when it returns.
+    fn drain(
+        mut self,
+        program: &OsStr,
+        deadline: Option<Instant>,
+        now: &mut impl FnMut() -> Instant,
+    ) -> Drained {
+        while self.stdin.is_some() || self.stdout.is_some() || self.stderr.is_some() {
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
+            if left == Some(Duration::ZERO) {
+                return Drained::Passed;
+            }
+            let mut polled = [
+                watched(self.stdin.as_ref().map(AsRawFd::as_raw_fd), libc::POLLOUT),
+                watched(self.stdout.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+                watched(self.stderr.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+            ];
+            let timeout = left.map_or(-1, milliseconds);
+            // SAFETY: `polled` is an initialized array of three `pollfd` that outlives the call, and the
+            // count passed is its length.
+            let ready = unsafe { libc::poll(polled.as_mut_ptr(), 3, timeout) };
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Drained::Failed(fault(program, "its pipes cannot be polled", &error));
+            }
+            let step = self
+                .write(polled[0].revents)
+                .map_err(|error| fault(program, "its input cannot be written", &error))
+                .and_then(|()| read(&mut self.stdout, &mut self.out, polled[1].revents, program))
+                .and_then(|()| read(&mut self.stderr, &mut self.err, polled[2].revents, program));
+            if let Err(fault) = step {
+                return Drained::Failed(fault);
+            }
+        }
+        Drained::Ended(self.out, self.err)
+    }
+
+    fn write(&mut self, revents: libc::c_short) -> io::Result<()> {
+        let Some(stdin) = self.stdin.as_mut().filter(|_| revents != 0) else {
+            return Ok(());
+        };
+        let slice = &self.input[..self.input.len().min(SLICE)];
+        match stdin.write(slice) {
+            Ok(written) => self.input = &self.input[written..],
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => self.input = &[],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+        if self.input.is_empty() {
+            self.stdin = None;
+        }
+        Ok(())
+    }
+}
+
+fn read(
+    stream: &mut Option<impl Read>,
+    into: &mut Vec<u8>,
+    revents: libc::c_short,
+    program: &OsStr,
+) -> Result<(), Refusal> {
+    let Some(reader) = stream.as_mut().filter(|_| revents != 0) else {
+        return Ok(());
+    };
+    let mut chunk = [0; CHUNK];
+    match reader.read(&mut chunk) {
+        Ok(0) => *stream = None,
+        Ok(count) => {
+            into.try_reserve(count).map_err(|error| {
+                Refusal::fault(text!(
+                    "`",
+                    program,
+                    "`: its output cannot be held: ",
+                    error.to_string()
+                ))
+            })?;
+            into.extend_from_slice(&chunk[..count]);
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+        Err(error) => return Err(fault(program, "its output cannot be read", &error)),
+    }
+    Ok(())
+}
+
+/// A descriptor of `-1` makes `poll` pass the entry over, which stands for a pipe already closed.
+fn watched(descriptor: Option<i32>, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd {
+        fd: descriptor.unwrap_or(-1),
+        events,
+        revents: 0,
+    }
+}
+
+fn milliseconds(left: Duration) -> libc::c_int {
+    libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
+}
+
+#[cfg(test)]
+#[path = "child_tests.rs"]
+mod tests;
