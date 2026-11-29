@@ -47,21 +47,18 @@ fn panicked(payload: Box<dyn Any + Send>) -> Text {
 }
 
 /// When `step` panics, `caught` ends the hold on `record` before it reads the panic's payload.
-fn caught<T>(record: &mut Record<'_>, step: impl FnOnce(&mut Record<'_>) -> T) -> Result<T, Text> {
+fn caught<T>(record: &mut Record<'_>, step: impl FnOnce(&mut Record<'_>) -> T) -> Result<T, Fault> {
     match catch_unwind(AssertUnwindSafe(|| step(record))) {
         Ok(result) => Ok(result),
         Err(payload) => {
             record.end_hold();
-            Err(panicked(payload))
+            Err(Fault::Panicked(panicked(payload)))
         }
     }
 }
 
-fn halted<E: Into<Halt>>(caught: Result<Result<(), E>, Text>) -> Result<(), Halt> {
-    match caught {
-        Ok(result) => result.map_err(Into::into),
-        Err(classed) => Err(Halt::Fault(Fault::Panicked(classed))),
-    }
+fn halted<E: Into<Halt>>(caught: Result<Result<(), E>, Fault>) -> Result<(), Halt> {
+    caught.map_err(Halt::Fault)?.map_err(Into::into)
 }
 
 fn take(record: &mut Record<'_>) -> Option<Signal> {
@@ -112,11 +109,21 @@ impl<C: Case> Closing<'_, '_, C> {
             Err(Halt::Bound(_)) => {}
             Err(Halt::Interrupted(signal)) => self.interruption(signal, ""),
             Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
-            Err(Halt::Fault(fault)) => section.fail(
-                Verdict::Inconclusive,
-                text!("the controller failed: ", fault.classed()),
-                Some(Status::ControllerLost),
-            ),
+            Err(Halt::Fault(fault)) => {
+                section.fail(
+                    Verdict::Inconclusive,
+                    text!("the controller failed: ", fault.classed()),
+                    Some(Status::ControllerLost),
+                );
+                let episode = &mut *self.episode;
+                if matches!(fault, Fault::Panicked(_))
+                    && episode.case_log.is_some()
+                    && episode.case.is_none()
+                {
+                    let reason = "the case's start panicked; it may still hold the devices";
+                    episode.insert("custody_unknown", Value::String(Text::from(reason)));
+                }
+            }
         }
         Ok(false)
     }
@@ -148,14 +155,13 @@ impl<C: Case> Closing<'_, '_, C> {
         record: &mut Record<'_>,
     ) {
         self.late(record);
+        debug_assert!(!record.is_armed());
         let interrupted = self.interrupted;
         let episode = &mut *self.episode;
-        let cleaned = match caught(record, |record| {
+        let cleaned = caught(record, |record| {
             episode.cleanup(seam, files, record, interrupted)
-        }) {
-            Ok(result) => result.map_err(Fault::Failed),
-            Err(message) => Err(Fault::Panicked(message)),
-        };
+        })
+        .and_then(|result| result.map_err(Fault::Failed));
         self.late(record);
         if let Err(fault) = cleaned {
             self.escaped(&fault);
@@ -166,7 +172,7 @@ impl<C: Case> Closing<'_, '_, C> {
         let episode = &mut *self.episode;
         let progress = episode.progress();
         unconfirmed(&mut episode.section, &progress, fault.classed());
-        if matches!(fault, Fault::Panicked(_)) {
+        if matches!(fault, Fault::Panicked(_)) && progress.lost_creation.is_some() {
             episode.insert("fault_end_unconfirmed", Value::Bool(true));
         }
         let running = episode.case.as_mut().is_some_and(running);
@@ -332,8 +338,8 @@ impl<C: Case> Closing<'_, '_, C> {
 }
 
 fn running<C: Case>(case: &mut C) -> bool {
-    match catch_unwind(AssertUnwindSafe(|| case.ended())) {
-        Ok(looked) => !matches!(looked, Ok(Some(_))),
+    match catch_unwind(AssertUnwindSafe(|| !matches!(case.ended(), Ok(Some(_))))) {
+        Ok(running) => running,
         Err(payload) => {
             panicked(payload);
             true
