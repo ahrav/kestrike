@@ -382,6 +382,8 @@ fn an_ignore_added_to_a_path_ending_in_a_carriage_return_runs_no_check() {
 
 /// A Rust file that holds a byte outside UTF-8 is read with the byte replaced, so an ignore attribute it
 /// gains selects the selection checks.
+/// In the `ignore` reason, 0xFF and 0xFE both decode to U+FFFD, so the commit that swaps one for the
+/// other leaves the span unchanged and selects nothing.
 #[test]
 fn an_ignore_added_to_a_file_outside_utf8_runs_selection_checks() {
     if child().is_some() {
@@ -395,14 +397,15 @@ fn an_ignore_added_to_a_file_outside_utf8_runs_selection_checks() {
         repository.commit(&[])
     };
     let before = write(b"// \xff\nfn t() {}\n");
-    let after = write(b"// \xff\n#[ignore]\nfn t() {}\n");
+    let after = write(b"// \xff\n#[ignore = \"\xff\"]\nfn t() {}\n");
+    let swapped = write(b"// \xff\n#[ignore = \"\xfe\"]\nfn t() {}\n");
     assert_plan(
         &repository,
         &id(
             module_path!(),
             "an_ignore_added_to_a_file_outside_utf8_runs_selection_checks",
         ),
-        &[(&before, &base), (&after, &before)],
+        &[(&before, &base), (&after, &before), (&swapped, &after)],
         &[(&after, &SELECTION)],
     );
 }

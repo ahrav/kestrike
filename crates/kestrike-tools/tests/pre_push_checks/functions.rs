@@ -120,23 +120,48 @@ fn literal_strings(path: &str, name: &str) -> Vec<String> {
 
 /// `literals` is [`literal_strings`] over `text`, the file `path` holds.
 fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
-    let starts: Vec<&str> = text
-        .split('\n')
-        .filter(|line| {
-            line.strip_prefix(name)
-                .map(str::trim_start)
-                .is_some_and(|rest| rest.starts_with('=') && !rest.starts_with("=="))
-        })
-        .collect();
-    assert_eq!(starts.len(), 1, "{path} assigns {name} once");
-    let at = text
-        .find(starts[0])
-        .expect("the assignment stands in the text");
-    let value = &text[at..][text[at..].find('=').expect("an assignment holds `=`") + 1..];
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let assigns = |rest: &str| {
+        let rest = rest.trim_start();
+        (rest.starts_with('=') && !rest.starts_with("=="))
+            || [
+                ":=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=", ">>=", "<<=",
+            ]
+            .iter()
+            .any(|operator| rest.starts_with(operator))
+    };
+    let mut values = Vec::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        let mut from = 0;
+        while let Some(found) = line[from..].find(name) {
+            let (start, end) = (from + found, from + found + name.len());
+            from = end;
+            let (before, rest) = (&line[..start], &line[end..]);
+            if before.ends_with(word) || rest.starts_with(word) {
+                continue;
+            }
+            let leads = before.trim_start().is_empty();
+            let top = leads && before.is_empty();
+            let plain = rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("==");
+            if top && plain {
+                values.push(at + line.len() - rest.trim_start().len() + 1);
+            } else {
+                assert!(
+                    !leads && !assigns(rest) && !before.trim_end().ends_with("del"),
+                    "{path} writes {name} outside its one top-level assignment: {line:?}"
+                );
+            }
+        }
+        at += line.len() + 1;
+    }
+    assert_eq!(values.len(), 1, "{path} assigns {name} once");
+    let value = &text[values[0]..];
     let mut depth = 0_i32;
-    let mut strings = Vec::new();
-    let mut chars = value.chars();
+    let mut strings: Vec<String> = Vec::new();
+    let mut chars = value.chars().peekable();
     let mut opened = false;
+    let mut adjacent = false;
     while let Some(c) = chars.next() {
         if opened && depth == 0 {
             match c {
@@ -158,34 +183,65 @@ fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
             '"' => {
                 let literal: String = chars.by_ref().take_while(|&c| c != '"').collect();
                 assert!(!literal.contains('\\'), "{literal} holds no escape");
-                strings.push(literal);
+                assert!(
+                    chars.peek() != Some(&'"'),
+                    "{path}: {name} holds a quote directly behind the literal {literal:?}"
+                );
+                match strings.last_mut() {
+                    Some(last) if adjacent => last.push_str(&literal),
+                    _ => strings.push(literal),
+                }
+                adjacent = true;
+                continue;
             }
             ',' | ':' => {}
-            c if c.is_whitespace() => {}
+            c if c.is_whitespace() => continue,
             c => panic!("{path}: {name} holds {c:?}, which the read does not take"),
         }
+        adjacent = false;
     }
     strings
 }
 
-/// The table read takes the two forms of the tables it reads and fails on a member that is no
-/// double-quoted string and on a second statement after the table's closing line.
 #[test]
 fn the_table_read_fails_on_a_member_it_does_not_read() {
     let read =
         |text: &str| std::panic::catch_unwind(|| literals("t.py", text, "T")).map_err(|_| ());
+    let strings =
+        |members: &[&str]| Ok(members.iter().map(|member| (*member).to_owned()).collect());
     assert_eq!(
         read("T = (\"a\", \"b\",\n     \"c\")  # note\nU = 1\n"),
-        Ok(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()])
+        strings(&["a", "b", "c"])
     );
     assert_eq!(
         read("T = {\"k\": (\"p\", \"N\"),\n     \"j\": (\"q\", \"M\")}\n"),
-        Ok(["k", "p", "N", "j", "q", "M"].map(str::to_owned).to_vec())
+        strings(&["k", "p", "N", "j", "q", "M"])
+    );
+    assert_eq!(
+        read("T = (\"a\" \"b\",\n     \"c\"\n     \"d\", \"e\")\n"),
+        strings(&["ab", "cd", "e"])
+    );
+    assert_eq!(
+        read(
+            "XT = (\"a\",\n      \"other\")\nT = (\"a\",\n     \"own\")\nif T == XT or T_X:\n    pass\n"
+        ),
+        strings(&["a", "own"])
     );
     for refused in [
         "T = (\"a\", 'b')\n",
         "T = (\"a\", NAME)\n",
         "T = (\"a\",); T = ()\n",
+        "T = (\"a\",)\nT += (\"b\",)\n",
+        "T = [\"a\"]\nT.append(\"b\")\n",
+        "T = [\"a\"]\nT[0] = \"b\"\n",
+        "T = (\"a\",)\nif U:\n    T = (\"b\",)\n",
+        "T = (\"a\",)\nU = T = (\"b\",)\n",
+        "T = (\"a\",)\nU = (T := (\"b\",))\n",
+        "T = (\"a\",)\ndel T\n",
+        "T = (\"a\",)\nT = (\"b\",)\n",
+        "T: tuple = (\"a\",)\n",
+        "T = (\"\"\"a\"\"\",)\n",
+        "T = (\"a\"\"b\",)\n",
     ] {
         assert_eq!(read(refused), Err(()), "{refused}");
     }

@@ -1,6 +1,6 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::process::{Command, Stdio};
 
-use crate::git::push_environ;
 use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
@@ -490,13 +490,48 @@ fn the_attributes_before_one_fn_share_its_search() {
     assert!(found[3..].iter().all(|span| span.ends_with("fn b")));
 }
 
-/// A plan's environment is the push's, and its `Debug` leaves the environment out.
+const PLAN_ROLE: &str = "KESTRIKE_HOOK_PLAN_ROLE";
+
 #[test]
 fn a_plan_reads_git_in_the_push_environment_and_debug_leaves_it_out() {
-    let plan = Plan::new(OsStr::new(""), || Ok(())).expect("an empty destination reads no remote");
-    assert_eq!(plan.environ(), &push_environ());
-    let path = std::env::var("PATH").unwrap_or_default();
-    let shown = format!("{plan:?}");
-    assert!(path.is_empty() || !shown.contains(&path), "{shown}");
-    assert!(!shown.contains("GIT_NO_REPLACE_OBJECTS"), "{shown}");
+    const MARK: &str = "a-value-the-plan-holds";
+    if std::env::var_os(PLAN_ROLE).is_some() {
+        let plan =
+            Plan::new(OsStr::new(""), || Ok(())).expect("an empty destination reads no remote");
+        let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        assert_eq!(
+            plan.environ(),
+            &vec![
+                pair("A", MARK),
+                pair(PLAN_ROLE, "1"),
+                pair("GIT_NO_REPLACE_OBJECTS", "1"),
+            ]
+        );
+        let shown = format!("{plan:?}");
+        assert!(!shown.contains(MARK), "{shown}");
+        assert!(!shown.contains("GIT_NO_REPLACE_OBJECTS"), "{shown}");
+        return;
+    }
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("the module lies under the crate");
+    let name =
+        format!("{module}::a_plan_reads_git_in_the_push_environment_and_debug_leaves_it_out");
+    let output = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env_clear()
+        .env("A", MARK)
+        .env("GIT_GLOB_PATHSPECS", "1")
+        .env(PLAN_ROLE, "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the role starts");
+    let shown = format!(
+        "{}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    assert!(shown.contains("1 passed"), "{shown}");
 }

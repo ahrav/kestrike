@@ -84,6 +84,8 @@ impl Repository {
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", temp.join("global").into_os_string()),
             ("GIT_CEILING_DIRECTORIES", temp.clone().into_os_string()),
+            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
+            ("XDG_CONFIG_HOME", temp.join("config").into_os_string()),
             ("GIT_AUTHOR_NAME", OsString::from("t")),
             ("GIT_AUTHOR_EMAIL", OsString::from("t@example.com")),
             ("GIT_COMMITTER_NAME", OsString::from("t")),
