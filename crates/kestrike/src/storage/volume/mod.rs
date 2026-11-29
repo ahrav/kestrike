@@ -66,6 +66,8 @@ mod coverage_tests;
 mod cpus;
 #[cfg(test)]
 mod cursor_tests;
+#[cfg(test)]
+mod expired_report_tests;
 mod fence;
 #[cfg(test)]
 mod fenced_invalidation_tests;
@@ -90,7 +92,11 @@ mod lifecycle_tests;
 mod lost_volume_tests;
 #[cfg(test)]
 mod lost_waiting_read_tests;
+#[cfg(test)]
+mod maintain_below_live_tests;
 mod metadata;
+#[cfg(test)]
+mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
@@ -136,7 +142,11 @@ mod suffix_retry_tests;
 mod suffix_rewrite_tests;
 mod tick;
 #[cfg(test)]
+mod tick_room_tests;
+#[cfg(test)]
 mod tick_tests;
+#[cfg(test)]
+mod unit_command_failure_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
