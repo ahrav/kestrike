@@ -32,7 +32,7 @@ const PAGE: usize = super::publish_tests::PAGE;
 /// the hash, the prepaid chain bound of two visits and `14 (1 + D) + 2`
 /// comparisons, the matching candidate's identity and fingerprint checks, the
 /// acquisition's bundle and the two reservation attempts.
-const HIT: usize = GUARD_STEPS + HASH_CHARGE + (2 + 30) + 2 + ACQUISITION + 2;
+pub(super) const HIT: usize = GUARD_STEPS + HASH_CHARGE + (2 + 30) + 2 + ACQUISITION + 2;
 
 pub(super) fn ready() -> Storage<TestPlatform> {
     ready_wide(BATCH_MAX)

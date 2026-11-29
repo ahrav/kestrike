@@ -2184,6 +2184,173 @@ mod tests {
         assert!(storage.outstanding().is_clear());
     }
 
+    /// A ledger reading: the raw and slot partitions.
+    type Partition = (RawPartition, SlotPartition);
+
+    /// Where a slot's return obligation stands: the slot's state and incarnation, its flags, the pending-mark
+    /// count, whether its parked bit is set, the ledger's partition and what blocks a drain.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Standing {
+        slot: Option<(SlotState, u32)>,
+        flags: u64,
+        pending_marks: usize,
+        parked_bit: bool,
+        partition: Partition,
+        outstanding: Outstanding,
+    }
+
+    fn standing(storage: &Storage<TestPlatform>, slot: usize) -> Standing {
+        let live = storage.live_pool().unwrap();
+        Standing {
+            slot: storage.slot_state(SlotIndex(slot)),
+            flags: live.flags(slot),
+            pending_marks: live.telemetry().pending_marks.load(Ordering::Acquire),
+            parked_bit: live.parked_slots()[slot / 64].load(Ordering::Acquire) & (1 << (slot % 64))
+                != 0,
+            partition: partition(storage),
+            outstanding: storage.outstanding(),
+        }
+    }
+
+    /// What one return and the funded service call after it showed.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Observed {
+        /// What `return_allocation` answered.
+        outcome: Result<ReturnOutcome, ReturnError>,
+        /// The steps left in the return's budget and what it counted.
+        budget: (usize, WorkCounters),
+        /// Where the obligation stood after the return.
+        after_return: Standing,
+        /// `serviced`, `partial` and `held` of the funded service call.
+        service: (usize, usize, usize),
+        /// Where the obligation stood after the service call.
+        after_service: Standing,
+    }
+
+    /// The fixed part of a one-owner history: what the tests expect is built from it.
+    struct History {
+        /// The slot the reservation took, and its incarnation.
+        slot: (usize, u32),
+        /// One try plus the slot's return work: the steps `return_allocation` preflights.
+        needed: usize,
+        /// The ledger's partition before the reservation and while the slot is filling.
+        empty: Partition,
+        charged: Partition,
+        observed: Observed,
+    }
+
+    /// On a storage of its own, reserves one `medium` extent and no other, releases the owner and returns its
+    /// transfer with a budget of the steps the return needs less `short`, then runs a funded service call.
+    /// The return needs one try plus the slot's return work, read from `Pool::held_work` for the slot's
+    /// locator. The storage is dropped before the history is returned, so each test asserts afterwards.
+    fn history(short: usize) -> History {
+        let storage = storage(SLOTS);
+        let empty = partition(&storage);
+        let owner = medium(&storage);
+        let id = owner.id();
+        let slot = id.slot_index();
+        let charged = partition(&storage);
+        assert_ne!(charged, empty, "premise: the reservation charged an extent");
+        let live = storage.live_pool().unwrap();
+        let needed = 1 + live.held_work(live.records()[slot].locator());
+        assert_eq!(
+            standing(&storage, slot),
+            Standing {
+                slot: Some((SlotState::Filling, id.incarnation())),
+                flags: 0,
+                pending_marks: 0,
+                parked_bit: false,
+                partition: charged,
+                outstanding: Outstanding {
+                    live: 1,
+                    ..Outstanding::default()
+                },
+            },
+            "premise: the slot is filling with nothing parked"
+        );
+
+        let mut allowance = WorkBudget::new(needed - short);
+        let outcome = storage.return_allocation(owner.release(), &mut allowance);
+
+        let after_return = standing(&storage, slot);
+        let pass = storage.service(&mut maintenance()).unwrap();
+        let observed = Observed {
+            outcome,
+            budget: (allowance.remaining(), allowance.counters()),
+            after_return,
+            service: (pass.serviced, pass.partial, pass.held),
+            after_service: standing(&storage, slot),
+        };
+        drop(storage);
+        History {
+            slot: (slot, id.incarnation()),
+            needed,
+            empty,
+            charged,
+            observed,
+        }
+    }
+
+    /// A free slot at `incarnation` with nothing parked and nothing outstanding.
+    fn returned(incarnation: u32, empty: Partition) -> Standing {
+        Standing {
+            slot: Some((SlotState::Free, incarnation)),
+            flags: 0,
+            pending_marks: 0,
+            parked_bit: false,
+            partition: empty,
+            outstanding: Outstanding::default(),
+        }
+    }
+
+    /// The only owner's return with the return work funded and the try not, one step short, answers
+    /// `PendingBudget` and debits nothing. The slot is still filling at its incarnation with its extent
+    /// charged; the word carries `ABANDONED` and no other flag, one pending mark stands, the slot's parked bit
+    /// is set and `outstanding()` counts one pending obligation and no live slot. A funded service call then
+    /// returns the slot: it is free, the ledger's partition is the one read before the reservation, the flag,
+    /// the mark and the bit are gone and nothing is outstanding.
+    #[test]
+    fn a_return_one_step_short_parks_until_a_funded_service_returns_the_slot() {
+        let history = history(1);
+        let (_, incarnation) = history.slot;
+        assert_eq!(
+            history.observed,
+            Observed {
+                outcome: Ok(ReturnOutcome::PendingBudget),
+                budget: (history.needed - 1, WorkCounters::default()),
+                after_return: Standing {
+                    slot: Some((SlotState::Filling, incarnation)),
+                    flags: ABANDONED,
+                    pending_marks: 1,
+                    parked_bit: true,
+                    partition: history.charged,
+                    outstanding: Outstanding {
+                        pending: 1,
+                        ..Outstanding::default()
+                    },
+                },
+                service: (1, 0, 0),
+                after_service: returned(incarnation, history.empty),
+            }
+        );
+    }
+
+    /// The same steps with the one missing step added: the return answers `Returned` and debits the try, the
+    /// slot is free with nothing parked and nothing outstanding, and a service call finds nothing to return.
+    #[test]
+    fn a_return_funded_to_the_step_returns_at_once() {
+        let history = history(0);
+        let free = returned(history.slot.1, history.empty);
+        assert_eq!(history.observed.outcome, Ok(ReturnOutcome::Returned));
+        assert_eq!(
+            history.observed.budget.1.coordination_attempts, 1,
+            "the funded return debits its try"
+        );
+        assert_eq!(history.observed.after_return, free);
+        assert_eq!(history.observed.service, (0, 0, 0));
+        assert_eq!(history.observed.after_service, free);
+    }
+
     /// The pool report counts the runs a full run index left out: four
     /// slots index one run, the reserve's unit at the volume's end, so the
     /// two returned runs separated from it are dropped, and they stay free.
@@ -2521,6 +2688,7 @@ mod tests {
         let slot = resident.id().slot_index();
         assert_eq!(slot, stale.slot_index());
         let before = live.word(slot);
+        let ledger = storage.pool_report().unwrap().ledger;
         assert_eq!(
             storage.return_allocation(
                 ReturnTransfer::new(&storage, stale),
@@ -2530,6 +2698,29 @@ mod tests {
         );
         assert_eq!(live.word(slot), before);
         assert_eq!(live.telemetry().pending_marks.load(Ordering::Acquire), 0);
+        // The stale park set no parked bit, and after a certification pass a
+        // funded service call finds nothing: the second owner keeps its
+        // identity, its resident slot and its charge.
+        assert!(
+            live.parked_slots()
+                .iter()
+                .chain(live.parked_summary())
+                .all(|word| word.load(Ordering::Acquire) == 0)
+        );
+        assert_eq!(storage.pool_report().unwrap().ledger, ledger);
+        let _ = storage.certify(&mut WorkBudget::new(64)).unwrap();
+        let pass = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+        assert_eq!(
+            (pass.serviced, pass.partial, pass.held, pass.skipped),
+            (0, 0, 0, 0)
+        );
+        assert!(storage.identity_is_current(resident.id()));
+        assert_eq!(
+            storage.slot_state(SlotIndex(slot)),
+            Some((SlotState::Resident, resident.id().incarnation()))
+        );
+        assert_eq!(live.word(slot), before);
+        assert_eq!(storage.pool_report().unwrap().ledger, ledger);
 
         // The resident's drop misses the held gate and parks its retirement.
         let access = live.lock().unwrap();

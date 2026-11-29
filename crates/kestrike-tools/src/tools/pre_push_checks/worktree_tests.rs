@@ -369,13 +369,13 @@ fn letters_pass_over_each_byte_at_or_above_222_and_draw_across_reads() {
 }
 
 #[test]
-fn off_linux_the_host_stop_row_alone_is_skipped_with_its_line() {
+fn off_linux_the_host_stop_row_and_the_replay_row_are_skipped_each_with_its_line() {
     for row in ORDER {
         assert_eq!(unrunnable(row.check, true), None, "{:?}", row.check);
         let skipped = unrunnable(row.check, false);
         assert_eq!(
             skipped.is_some(),
-            row.check == Check::HostStop,
+            matches!(row.check, Check::HostStop | Check::Replay),
             "{:?}",
             row.check
         );
@@ -383,6 +383,11 @@ fn off_linux_the_host_stop_row_alone_is_skipped_with_its_line() {
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
     assert!(line.contains("the workspace job runs them"), "{line}");
+    let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the chaos receipt replay runs on Linux alone, so this host does not run it"
+    );
 }
 
 /// The texts of the two files in the initial user namespace, in one that maps the pushing user alone,

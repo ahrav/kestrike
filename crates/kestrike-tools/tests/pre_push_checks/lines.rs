@@ -644,7 +644,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     assert!(
         lookups
             .iter()
-            .any(|line| line.contains("scripts/chaos-receipt-replay.py")),
+            .any(|line| line.contains("chaos/ledger.json")),
         "{traced}"
     );
     assert!(

@@ -622,10 +622,7 @@ pub(crate) fn case_contract<C: fis_controller::Case>(
     );
     assert_eq!(case.ended().expect("the check runs"), Some(-9));
     closing.terminate().expect("the signal is sent");
-    assert_eq!(
-        closing.wait(&mut record, Duration::from_secs(5)),
-        Ok(Some(7))
-    );
+    assert_eq!(closing.wait(&mut record, Duration::MAX), Ok(Some(7)));
     end(ended);
     assert_eq!(ended.wait(&mut record, Duration::from_secs(5)), Ok(Some(3)));
     assert_eq!(
@@ -864,6 +861,27 @@ fn a_lost_fake_case_fails_its_looks_and_gets_no_signal() {
     assert!(handle.signals().is_empty(), "no signal was sent");
 }
 
+#[test]
+fn a_fake_wait_s_last_turn_stands_at_its_bound() {
+    for ends in [false, true] {
+        let clock = Clock::at(100.0);
+        clock.step(Duration::from_millis(1));
+        let (mut case, handle) = Case::new(clock.clone());
+        let reads = clock.clone();
+        handle.beside(move |case, _| {
+            let now = reads.monotonic_ns().expect("the clock reads");
+            if ends && now >= nanoseconds(101.0) {
+                case.end(6);
+            }
+            None
+        });
+        let delivered = Delivered::new();
+        let waited = case.wait(&mut Record::new(&delivered), Duration::from_secs(1));
+        assert_eq!(waited, Ok(ends.then_some(6)), "{ends}");
+        assert_eq!(clock.now(), nanoseconds(101.0), "{ends}");
+    }
+}
+
 fn panicked(caught: std::thread::Result<()>) -> String {
     let payload = caught.expect_err("the fake stops the case");
     match payload.downcast::<String>() {
@@ -1029,6 +1047,139 @@ fn a_reply_that_takes_its_whole_limit_is_cut_with_no_teardown() {
             "{takes}: the signal falls inside the teardown alone"
         );
     }
+}
+
+#[test]
+fn a_bounded_fake_wait_s_hook_turns_leave_the_clock_at_the_wait_s_end() {
+    let echild = Failure::System(fis_controller::SystemError::of(
+        &io::Error::from_raw_os_error(libc::ECHILD),
+        &[],
+    ));
+    let rows = [
+        (0, "exit", 300_000, Ok(None)),
+        (0, "loss", 300_000, Ok(None)),
+        (400_000, "exit", 700_000, Ok(None)),
+        (400_000, "loss", 700_000, Ok(None)),
+        (400_000, "exit", 400_000, Ok(Some(5))),
+        (400_000, "loss", 400_000, Err(echild)),
+    ];
+    for (bound, event, after, waited) in rows {
+        let clock = Clock::at(100.0);
+        clock.step(Duration::from_millis(1));
+        let (mut case, handle) = Case::new(clock.clone());
+        let at = 100.0 + after as f64 / 1e9;
+        if event == "exit" {
+            handle.end_at(at, 5);
+        } else {
+            handle.lose_at(at);
+        }
+        let reads = clock.clone();
+        let turns = std::rc::Rc::new(std::cell::Cell::new(0));
+        let turned = std::rc::Rc::clone(&turns);
+        handle.beside(move |_, _| {
+            reads.monotonic_ns().expect("the clock reads");
+            turned.set(turned.get() + 1);
+            None
+        });
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let row = format!("a bound of {bound} ns, the {event} {after} ns in");
+        assert_eq!(
+            case.wait(&mut record, Duration::from_nanos(bound)),
+            waited,
+            "{row}"
+        );
+        assert_eq!(clock.now(), nanoseconds(100.0) + bound, "{row}");
+        assert!(turns.get() > 0, "{row}: the hook ran");
+    }
+
+    let clock = Clock::at(100.0);
+    clock.step(Duration::from_millis(1));
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.end_at(100.0007, 5);
+    let reads = clock.clone();
+    handle.beside(move |_, _| {
+        reads.monotonic_ns().expect("the clock reads");
+        None
+    });
+    assert_eq!(
+        case.ended().expect("the look runs"),
+        Some(5),
+        "a look's hook turn moves the clock by its whole step"
+    );
+    assert_eq!(clock.now(), nanoseconds(100.001));
+}
+
+#[test]
+fn a_fake_case_s_loss_holds_against_a_later_end_and_an_earlier_end_holds_against_a_loss() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock.clone());
+    let scratch = crate::fis_support::Scratch::new("fakes-lost-write");
+    let log = scratch.path().join("log");
+    case.attach(File::create(&log).expect("the log opens"));
+    handle.end_at(103.0, 4);
+    handle.lose_at(101.0);
+    handle
+        .output(b"live\n")
+        .expect("a case that runs writes to its log");
+    let lost = case.wait(&mut record, Duration::from_secs(5));
+    assert!(matches!(lost, Err(Failure::System(_))), "{lost:?}");
+    assert_eq!(
+        clock.now(),
+        nanoseconds(101.0),
+        "the wait stops at the loss"
+    );
+    clock.advance(Duration::from_secs(5));
+    handle.end(3);
+    let error = case
+        .ended()
+        .expect_err("the loss stands past the scheduled end");
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+    let refused = handle
+        .output(b"late\n")
+        .expect_err("a lost case writes nothing");
+    assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
+    assert_eq!(
+        fs::read(&log).expect("the log reads"),
+        b"live\n",
+        "the log holds the live write alone"
+    );
+
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.lose_at(101.0);
+    handle.end_at(103.0, 4);
+    clock.advance(Duration::from_secs(5));
+    let error = case
+        .ended()
+        .expect_err("a first look behind the loss and the exit finds the loss");
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+    assert_eq!(clock.now(), nanoseconds(105.0));
+
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.end_at(101.0, 4);
+    handle.lose_at(102.0);
+    clock.advance(Duration::from_millis(1500));
+    assert_eq!(case.ended().expect("the end came first"), Some(4));
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(case.wait(&mut record, Duration::from_secs(1)), Ok(Some(4)));
+
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.lose_at(101.0);
+    let moved = clock.clone();
+    handle.beside(move |case, _| {
+        moved.advance(Duration::from_secs(2));
+        case.end(0);
+        None
+    });
+    let error = case
+        .ended()
+        .expect_err("the hook's end comes behind the loss");
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
 }
 
 #[test]

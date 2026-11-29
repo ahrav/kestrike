@@ -19,12 +19,16 @@ use std::time::{Duration, Instant};
 use kestrike_tools::host_stop::{Disk, Files, Links};
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::restart::{expect_child, own_proc, started_again, without_token};
+
 /// The variable that names the window a re-started test executable runs.
 const ROLE: &str = "HOST_STOP_WINDOW";
 /// The variable that names the directory a re-started test executable works in.
 const PLACE: &str = "HOST_STOP_PLACE";
 /// The longest wait for a file another process writes.
 const MARKER_LIMIT: Duration = Duration::from_secs(30);
+const CLAIMED: &str = "the window claimed its start: ";
+const PASSED: &str = "the window passed: ";
 
 /// A directory the test process created with mode 0700, removed on drop.
 struct Scratch(PathBuf);
@@ -68,7 +72,10 @@ fn listing(directory: &Path) -> Vec<String> {
 }
 
 /// `gone` holds once no process `pid` is left, a zombie included, since a zombie keeps `/proc/<pid>`.
+/// It panics unless `/proc/self` reads as this process's id, as a `/proc` of this process's own
+/// namespace does.
 fn gone(pid: u32) -> bool {
+    own_proc();
     match fs::symlink_metadata(Path::new("/proc").join(pid.to_string())) {
         Ok(_) => false,
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
@@ -291,6 +298,7 @@ fn start_window_with(
     prefix: &str,
     signals: &[&str],
 ) -> Command {
+    expect_child(place);
     let mut command = Command::new("/usr/bin/env");
     command.arg("--default-signal=INT,TERM,HUP").args(signals);
     if !prefix.is_empty() {
@@ -318,4 +326,62 @@ fn passed(window: &str, output: &Output) {
     );
     assert!(output.status.success(), "{shown}");
     assert!(stdout.contains("1 passed"), "{shown}");
+    assert!(stdout.contains(&format!("{CLAIMED}{window}\n")), "{shown}");
+    println!("{PASSED}{window}");
+}
+
+fn window() -> Option<(String, PathBuf)> {
+    let place = started_again(PLACE)?;
+    let window = std::env::var(ROLE).expect("a window is given its name");
+    println!("{CLAIMED}{window}");
+    Some((window, place))
+}
+
+const PARENTS: [(&str, usize); 9] = [
+    (
+        "host_stop::evidence::a_second_holder_is_refused_and_the_lock_frees_on_drop",
+        1,
+    ),
+    (
+        "host_stop::launch::an_empty_path_entry_names_the_working_directory",
+        1,
+    ),
+    (
+        "host_stop::launch::output_refuses_an_ignored_sigchld_before_it_starts_the_command",
+        1,
+    ),
+    (
+        "host_stop::launch::a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts",
+        2,
+    ),
+    (
+        "host_stop::marks::a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands",
+        marks::KILLS,
+    ),
+    (
+        "host_stop::marks::a_mark_has_mode_0644_under_an_umask_of_0",
+        2,
+    ),
+    (
+        "host_stop::signals::a_real_sigterm_reaches_the_record_and_an_ignored_hangup_stays_ignored",
+        1,
+    ),
+    (
+        "host_stop::signals::each_handled_signal_reaches_the_record_and_a_blocked_one_waits_for_it",
+        1,
+    ),
+    (
+        "host_stop::signals::an_ignored_sigchld_refuses_the_call_before_any_child_starts",
+        1,
+    ),
+];
+
+#[test]
+fn both_variables_over_an_empty_directory_still_start_each_window() {
+    for (case, windows) in PARENTS {
+        let ran = without_token(case, &[ROLE, PLACE]);
+        let stdout = ran.passed();
+        assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
+        assert!(!stdout.contains(CLAIMED), "{}", ran.shown);
+    }
 }

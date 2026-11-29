@@ -1,0 +1,398 @@
+//! The extent claim of `Storage::reserve_layout` (`storage/reserve.rs`) hints the key's
+//! chain summary and both bucket lines beside the window's five, under the pool gate.
+//!
+//! A hint has no effect a program can observe, so each test counts the calls of `prefetch::hint`
+//! (`WRITE_HINTS`) and `prefetch::hint_read` (`READ_HINTS`) on its own thread. The storage is the indexed
+//! one of `publish_tests`: 16 slots, so the pool holds a placement window (`free::WINDOW`, four slots),
+//! and one shard of 8 keys. The key is 32 bytes of 0x5A and the layout 4 metadata bytes and 20 body bytes.
+//! A count cannot tell which lines were hinted, so the keyed claim is also judged by address:
+//! `prefetch::HINT_LOG` records each hint's address and kind while a test keeps a log there.
+//!
+//! - `a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines`: `reserve_layout` with
+//!   the key's fingerprint issues exactly eight write hints. The parts are measured first, as premises:
+//!   `Pool::prefetch_claim` alone issues five (the window's two record lines and its free-slot, tail and
+//!   policy-link lines) and `Storage::prefetch_bucket` alone issues three (the chain summary line and
+//!   the two bucket lines). The addresses `reserve_layout` hints for a store are then exactly the eight
+//!   distinct addresses the two parts hint.
+//! - `the_same_claim_without_a_key_hints_one_line`: the sibling. The same storage and layout with no
+//!   fingerprint: `reserve_layout` itself issues no write hint, and `Storage::reserve`, the reservation with
+//!   no key, issues exactly one write hint, the record line its completion writes, which it asks for
+//!   after `reserve_layout` returned. That hint's address is the one `Pool::prefetch_record` hints for
+//!   the slot the reservation took.
+//! - `route_prefetching_returns_the_route_and_debits_the_charge_of_route`: for four fixed keys,
+//!   `KeyHasher::route_prefetching` with the index's prefetch, for a writer and for a reader, returns
+//!   the route `KeyHasher::route` returns and leaves an equal budget: one `HASH_CHARGE` of hash steps
+//!   and nothing else. The three hints of each are, by address and kind, the chain summary and both
+//!   lines of the bucket the returned route selects, worked out from the route's position and bucket and
+//!   the index's run table. With a budget of zero both refuse `BudgetExhausted` and hint nothing.
+//!
+//! Each test reads what it judges into plain values inside a function that ends the reservation and
+//! the storage, and asserts afterwards, premises first.
+
+use std::cell::Cell;
+use std::sync::atomic::AtomicU64;
+
+use super::budget::{WorkBudget, WorkCounters};
+use super::free::window_of;
+use super::layout::AllocationLayout;
+use super::prefetch::{HINT_LOG, READ_HINTS, WRITE_HINTS};
+use super::publish_tests::{budget, index_config, storage as indexed};
+use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, Prefetch, RouteError};
+
+/// Slots of the pool: four placement windows.
+const SLOTS: usize = 16;
+/// The one shard's key limit.
+const LIMITS: [usize; 1] = [8];
+const KEY: Key = [0x5A; 32];
+const METADATA: usize = 4;
+const BODY: usize = 20;
+
+/// Hints the window's claim and bind store through: two record lines, the free-slot word, the tail
+/// and the policy link.
+const CLAIM_HINTS: usize = 5;
+/// Hints of the key's bucket: the chain summary line and the two bucket lines.
+const BUCKET_HINTS: usize = 3;
+
+/// Hint calls on this thread: stores, then loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hints {
+    write: usize,
+    read: usize,
+}
+
+impl Hints {
+    fn now() -> Self {
+        Self {
+            write: WRITE_HINTS.with(Cell::get),
+            read: READ_HINTS.with(Cell::get),
+        }
+    }
+
+    /// The hint calls `run` makes.
+    fn during<T>(run: impl FnOnce() -> T) -> (T, Self) {
+        let before = Self::now();
+        let out = run();
+        let after = Self::now();
+        (
+            out,
+            Self {
+                write: after.write - before.write,
+                read: after.read - before.read,
+            },
+        )
+    }
+}
+
+/// One hint: its address and whether it asked for a store.
+type Hinted = (usize, bool);
+
+/// The hints `run` issues on this thread, in call order.
+fn logged<T>(run: impl FnOnce() -> T) -> (T, Vec<Hinted>) {
+    HINT_LOG.with(|log| log.replace(Some(Vec::new())));
+    let out = run();
+    (out, HINT_LOG.with(|log| log.take()).unwrap_or_default())
+}
+
+/// The addresses of `hints` that asked for a store, in ascending order.
+fn stores(hints: &[Hinted]) -> Vec<usize> {
+    let mut stores: Vec<_> = hints
+        .iter()
+        .filter_map(|&(address, for_store)| for_store.then_some(address))
+        .collect();
+    stores.sort_unstable();
+    stores
+}
+
+/// What one claim on a fresh storage showed.
+#[derive(Debug)]
+struct Claimed {
+    /// Whether the pool holds a placement window for the key.
+    window: bool,
+    /// The hints of `Pool::prefetch_claim` alone and of `Storage::prefetch_bucket` alone.
+    parts: (Hints, Hints),
+    /// The hints across `reserve_layout`.
+    claim: Hints,
+    /// Each hint, in call order: of `Pool::prefetch_claim` alone, of `Storage::prefetch_bucket` alone and
+    /// across `reserve_layout`.
+    logs: [Vec<Hinted>; 3],
+    reserved: bool,
+    cancelled: bool,
+}
+
+/// One `reserve_layout` on a fresh indexed storage, with the key's fingerprint when `keyed`.
+fn claim(keyed: bool) -> Claimed {
+    let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
+    let (live, root) = storage.live().expect("premise: the storage is live");
+    let layout = AllocationLayout::new(
+        Some(METADATA),
+        Some(BODY),
+        root.metadata_cap,
+        root.body_cap,
+        &storage.record,
+    )
+    .expect("premise: the layout fits the root caps");
+    let fingerprint = storage
+        .route(&KEY)
+        .expect("premise: the index routes the key")
+        .fingerprint();
+    let window = window_of(fingerprint, live.descriptor().slot_count).is_some();
+    let (((), of_claim), claim_log) = logged(|| Hints::during(|| live.prefetch_claim(fingerprint)));
+    let (((), of_bucket), bucket_log) =
+        logged(|| Hints::during(|| storage.prefetch_bucket(fingerprint, true)));
+    let mut funds = budget();
+    let ((allocation, hinted), layout_log) = logged(|| {
+        Hints::during(|| {
+            storage.reserve_layout(live, layout, keyed.then_some(fingerprint), &mut funds)
+        })
+    });
+    let reserved = allocation.is_ok();
+    let cancelled = allocation.is_ok_and(|allocation| allocation.cancel() == Ok(()));
+    Claimed {
+        window,
+        parts: (of_claim, of_bucket),
+        claim: hinted,
+        logs: [claim_log, bucket_log, layout_log],
+        reserved,
+        cancelled,
+    }
+}
+
+fn premises(claimed: &Claimed) {
+    assert!(
+        claimed.window,
+        "premise: a pool of {SLOTS} slots holds a placement window"
+    );
+    assert!(claimed.reserved, "premise: the reservation succeeds");
+    assert!(claimed.cancelled, "premise: the reservation cancels");
+    assert_eq!(
+        claimed.parts.0,
+        Hints {
+            write: CLAIM_HINTS,
+            read: 0
+        },
+        "premise: the window's claim hints are five write hints"
+    );
+    assert_eq!(
+        claimed.parts.1,
+        Hints {
+            write: BUCKET_HINTS,
+            read: 0
+        },
+        "premise: the bucket's hints for a writer are three write hints"
+    );
+}
+
+#[test]
+fn a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines() {
+    let claimed = claim(true);
+    premises(&claimed);
+    // the extent claim hints the key's chain summary and both bucket lines beside the
+    // window's five.
+    assert_eq!(
+        claimed.claim.write,
+        CLAIM_HINTS + BUCKET_HINTS,
+        "a keyed claim into a placement window issues five claim and bind hints and three bucket hints"
+    );
+    // By address: the claim's store hints are the lines its two parts hint, each once, so a hint that is
+    // repeated or aimed at another line fails here although the count is eight.
+    let [of_claim, of_bucket, of_layout] = &claimed.logs;
+    let parts = stores(&[of_claim.as_slice(), of_bucket.as_slice()].concat());
+    let mut distinct = parts.clone();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        CLAIM_HINTS + BUCKET_HINTS,
+        "premise: the window's five hints and the bucket's three name eight addresses: {parts:x?}"
+    );
+    assert_eq!(
+        stores(of_layout),
+        parts,
+        "a keyed claim hints for a store exactly the window's five lines and the bucket's three"
+    );
+}
+
+#[test]
+fn the_same_claim_without_a_key_hints_one_line() {
+    let claimed = claim(false);
+    premises(&claimed);
+    // Write hints alone: the claim's own search asks for lines to load, which these tests do not count.
+    assert_eq!(
+        claimed.claim.write, 0,
+        "a claim without a key hints no window line and no bucket line for a store"
+    );
+    // `Storage::reserve`, the public reservation, has no key; its one hint is the record line the
+    // completion writes.
+    let (reserved, cancelled, hinted, of_reserve, record_lines) = {
+        let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
+        let (live, _) = storage.live().expect("premise: the storage is live");
+        let mut funds = budget();
+        let ((allocation, hinted), of_reserve) =
+            logged(|| Hints::during(|| storage.reserve(Some(METADATA), Some(BODY), &mut funds)));
+        // What `Pool::prefetch_record` hints for the slot the reservation took and for a slot whose
+        // record lies on another line.
+        let record_lines = allocation.as_ref().ok().map(|allocation| {
+            let slot = allocation.id().slot().0;
+            [slot, (slot + 2) % SLOTS].map(|slot| logged(|| live.prefetch_record(slot)).1)
+        });
+        let reserved = allocation.is_ok();
+        let cancelled = allocation.is_ok_and(|allocation| allocation.cancel() == Ok(()));
+        (reserved, cancelled, hinted, of_reserve, record_lines)
+    };
+    assert!(reserved, "premise: the unkeyed reservation succeeds");
+    assert!(cancelled, "premise: the unkeyed reservation cancels");
+    assert_eq!(hinted.write, 1, "an unkeyed reservation hints one line");
+    let [own, other] = record_lines.expect("premise: the unkeyed reservation succeeds");
+    assert!(
+        stores(&own).len() == 1 && stores(&other).len() == 1 && stores(&own) != stores(&other),
+        "premise: a slot's record line is one store hint, at another address for a slot of another \
+         line: {own:x?}, {other:x?}"
+    );
+    assert_eq!(
+        stores(&of_reserve),
+        stores(&own),
+        "the unkeyed reservation's one hint is the record line of the slot it took"
+    );
+}
+
+/// The three addresses a search of `route`'s base bucket begins with: the bucket's chain summary and both
+/// lines of the bucket, in the run `route`'s position selects among `prefetch`'s runs.
+fn bucket_lines(route: &KeyRoute, prefetch: &Prefetch<'_>) -> [usize; 3] {
+    let run = &prefetch.runs[route.position()];
+    let base = prefetch.base.addr();
+    let summary = base + run.summaries + route.bucket() * size_of::<AtomicU64>();
+    let first = base + run.offset + route.bucket() * size_of::<Bucket>();
+    [summary, first, first + size_of::<Bucket>() / 2]
+}
+
+/// What routing one key showed: the plain route with its budget and hints, the same for the
+/// prefetching route of a writer and of a reader, and the storage's uncharged route.
+#[derive(Debug)]
+struct Routed {
+    plain: (Result<KeyRoute, RouteError>, WorkBudget, Hints),
+    writer: (Result<KeyRoute, RouteError>, WorkBudget, Hints),
+    reader: (Result<KeyRoute, RouteError>, WorkBudget, Hints),
+    unpaid: Option<KeyRoute>,
+    /// For the writer, then the reader: the hints its prefetching route logged, in ascending order, beside
+    /// the three lines of the bucket the returned route selects, each in the kind that caller asks for;
+    /// `None` beside a refused route.
+    lines: [(Vec<Hinted>, Option<Vec<Hinted>>); 2],
+}
+
+/// Routes `key` three ways on a fresh indexed storage, each from a budget of `steps`.
+fn routed(key: &Key, steps: usize) -> Routed {
+    let storage = indexed(SLOTS, &index_config(&LIMITS, (1, 1), 1));
+    let index = storage.index().expect("premise: the storage has an index");
+    let mut funds = WorkBudget::new(steps);
+    let (route, hints) = Hints::during(|| index.hasher.route(key, &index.geometry, &mut funds));
+    let plain = (route, funds, hints);
+    let prefetching = |prefetch: Prefetch<'_>| {
+        let mut funds = WorkBudget::new(steps);
+        let ((route, hints), mut log) = logged(|| {
+            Hints::during(|| {
+                index
+                    .hasher
+                    .route_prefetching(key, &index.geometry, &mut funds, prefetch)
+            })
+        });
+        log.sort_unstable();
+        let wanted = route.as_ref().ok().map(|route| {
+            let mut lines = bucket_lines(route, &prefetch).map(|line| (line, prefetch.for_write));
+            lines.sort_unstable();
+            lines.to_vec()
+        });
+        ((route, funds, hints), (log, wanted))
+    };
+    let (writer, of_writer) = prefetching(index.prefetch(true));
+    let (reader, of_reader) = prefetching(index.prefetch(false));
+    Routed {
+        plain,
+        writer,
+        reader,
+        unpaid: storage.route(key),
+        lines: [of_writer, of_reader],
+    }
+}
+
+#[test]
+fn route_prefetching_returns_the_route_and_debits_the_charge_of_route() {
+    const STEPS: usize = 8;
+    let mut counting = [0; 32];
+    for (at, byte) in counting.iter_mut().enumerate() {
+        *byte = at as u8;
+    }
+    let none = Hints { write: 0, read: 0 };
+    let charged = WorkCounters {
+        hashes: HASH_CHARGE,
+        ..WorkCounters::default()
+    };
+    for key in [KEY, [0; 32], [0xFF; 32], counting] {
+        let funded = routed(&key, STEPS);
+        assert!(
+            funded.plain.0.is_ok() && funded.plain.0.ok() == funded.unpaid,
+            "premise: `route` returns the key's route: {funded:?}"
+        );
+        assert_eq!(
+            (funded.plain.1.remaining(), funded.plain.1.counters()),
+            (STEPS - HASH_CHARGE, charged),
+            "premise: `route` debits one hash charge"
+        );
+        assert_eq!(funded.plain.2, none, "premise: `route` hints nothing");
+        for (prefetching, hints) in [
+            (
+                &funded.writer,
+                Hints {
+                    write: BUCKET_HINTS,
+                    read: 0,
+                },
+            ),
+            (
+                &funded.reader,
+                Hints {
+                    write: 0,
+                    read: BUCKET_HINTS,
+                },
+            ),
+        ] {
+            assert_eq!(
+                prefetching.0, funded.plain.0,
+                "`route_prefetching` returns the route `route` returns"
+            );
+            assert_eq!(
+                prefetching.1, funded.plain.1,
+                "`route_prefetching` debits the charge `route` debits"
+            );
+            assert_eq!(
+                (prefetching.1.remaining(), prefetching.1.counters()),
+                (STEPS - HASH_CHARGE, charged),
+                "`route_prefetching` debits one hash charge and nothing else"
+            );
+            assert_eq!(
+                prefetching.2, hints,
+                "`route_prefetching` hints the bucket's three lines, for a store or for a load"
+            );
+        }
+        // By address: the three hints are the chain summary and both lines of the bucket the returned
+        // route selects, in the kind asked for, so three hints aimed elsewhere fail here.
+        for (hinted, wanted) in &funded.lines {
+            let wanted = wanted
+                .as_ref()
+                .expect("premise: the funded route is derived");
+            assert!(
+                wanted[0].0 < wanted[1].0 && wanted[1].0 < wanted[2].0,
+                "premise: the bucket's three lines are three addresses: {wanted:x?}"
+            );
+            assert_eq!(
+                hinted, wanted,
+                "`route_prefetching` hints the chain summary and both lines of its route's bucket"
+            );
+        }
+        let broke = routed(&key, 0);
+        for refused in [&broke.plain, &broke.writer, &broke.reader] {
+            assert_eq!(
+                (refused.0, refused.1, refused.2),
+                (Err(RouteError::BudgetExhausted), WorkBudget::new(0), none),
+                "without the charge neither form routes, debits or hints"
+            );
+        }
+    }
+}

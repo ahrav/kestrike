@@ -1,0 +1,455 @@
+//! The header is verified before any chunk, chunks verify in order, and a buffer hands off its
+//! verified chunks only once all of them verified or the first failing chunk ended the
+//! operation. Header bytes are never exposed, and a failed or quiesced read command's buffer
+//! returns uninspected.
+//!
+//! Every test reads one record through `Volume::read_raw` over the simulated device and holds
+//! the events `poll_storage` returned, in arrival order, against the payload the fixture wrote.
+//!
+//! - The four `a_damaged_chunk_*` tests change one payload byte of chunk k on the device. The
+//!   read must end `Done { ChunkMismatch { index: k } }` as its last event, and its `Chunk`
+//!   events must tile exactly the payload of chunks 0..k, each carrying its range's bytes of
+//!   the written payload. k is the first chunk of the second command (that command hands off
+//!   nothing), the second chunk of the second command, the second chunk of the first command,
+//!   and chunk 0 (no `Chunk` at all).
+//!
+//! - The control reads the same records undamaged: the events carry exactly the payload, so no
+//!   header byte and no byte of a damaged chunk is among them.
+//!
+//! - A command that ends failed or short, as the first command or as the second, and a command
+//!   the device stop quiesces, deliver the read's `Done` with no `Chunk` of that command.
+//!
+//! A read returns what its events carried after the volume, the arena and the storage are
+//! dropped; a read that panics inside the cache leaves its fixtures undropped and is reported
+//! as a value.
+
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::super::device::sim::{Fault, QuiesceMode};
+use super::super::device::{DeviceStatus, QuiesceProgress, Quiesced, Released};
+use super::super::restart_sessions;
+use super::super::volume_fixture::step;
+use super::volume_tests::{
+    BUFFER, CHUNK, SESSION, TICK, arena, attach, last_submitted, place, record, storage, submits,
+};
+use super::{ReadEvent, ReadStatus};
+
+/// What the scene does to the read.
+#[derive(Clone, Copy, Debug)]
+enum Scene {
+    /// The record is on the device as written.
+    Intact,
+    /// One payload byte of this chunk is changed on the device.
+    Damaged(u32),
+    /// The read's command of this index (0 is the first) ends with this fault.
+    Faulted(usize, Fault),
+}
+
+/// One event of the read, in arrival order.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    /// A `Chunk`: its payload range and its bytes.
+    Chunk(Range<u64>, Vec<u8>),
+    /// A `Done` and its status.
+    Done(ReadStatus),
+}
+
+/// What one read through the volume carried.
+struct Read {
+    /// The record's payload as the fixture wrote it, before any damage.
+    payload: Vec<u8>,
+    /// The record's header length in bytes.
+    header: u64,
+    /// The read's events in arrival order.
+    events: Vec<Seen>,
+    /// The commands the read submitted.
+    commands: usize,
+}
+
+/// One past the last payload byte of the chunks before chunk `index`, from the record format: the header
+/// lies in window 0, so chunk 0 holds the payload bytes of window 0 behind the header and chunk `i` holds
+/// the payload bytes of window `i`.
+fn chunks_before(header: u64, index: u32) -> u64 {
+    if index == 0 {
+        0
+    } else {
+        u64::from(index) * u64::from(CHUNK) - header
+    }
+}
+
+/// Places a record of `body` whole chunks of body, changed or faulted as `scene` says, reads it to its
+/// `Done` granting one further command after each `Chunk`, steps twice more to see what follows the `Done`,
+/// and returns the events with every fixture dropped. `Err` names a premise that failed to form or a panic
+/// of the read.
+fn read(body: u32, scene: Scene) -> Result<Read, String> {
+    // The record is sealed under `SESSION`, the session of the first fixture authority a thread draws, so
+    // each read restarts the thread's session sequence before it attaches its volume.
+    let _sessions = restart_sessions();
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let mut placed = record(0, 0, body * CHUNK, SESSION, 0x0997 + u64::from(body));
+    let (payload, layout) = (placed.payload.clone(), placed.layout);
+    let (c, header) = (u64::from(CHUNK), layout.header_bytes() as u64);
+    let premise = if BUFFER != 2 * CHUNK || header >= c {
+        Err("premise: a command holds two windows and the header lies in window 0".to_string())
+    } else {
+        Ok(())
+    };
+    if let Scene::Damaged(index) = scene {
+        // Chunk 0 begins behind the header; every later chunk begins at its window's first byte.
+        let at = if index == 0 {
+            header + 5
+        } else {
+            u64::from(index) * c + 5
+        };
+        if index >= layout.chunk_count() || at >= header + layout.payload_len() {
+            return Err(format!(
+                "premise: chunk {index} has no payload byte at record byte {at}"
+            ));
+        }
+        placed.bytes[at as usize] ^= 0x40;
+    }
+    place(&storage, &control, &placed);
+    let before = submits(&control);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let op = volume
+            .read_raw(&placed.read, u64::MAX)
+            .map_err(|refusal| format!("premise: the read was refused admission: {refusal:?}"))?;
+        let mut events = Vec::new();
+        let mut faulted = false;
+        let fault = |faulted: &mut bool| {
+            if let Scene::Faulted(command, fault) = scene
+                && !*faulted
+                && submits(&control) - before == command + 1
+            {
+                control.fault(last_submitted(&control), fault);
+                *faulted = true;
+            }
+        };
+        fault(&mut faulted);
+        let mut out = Vec::with_capacity(8);
+        let mut after_done = 0;
+        for _ in 0..64 {
+            step(&mut volume, &control, &mut out);
+            for event in out.drain(..) {
+                match event {
+                    ReadEvent::Chunk { range, chunk, .. } => {
+                        events.push(Seen::Chunk(range, chunk.bytes().to_vec()));
+                        // Each later command needs its own grant; a refused grant is the read's own end.
+                        let _ = volume.grant_read(op);
+                        fault(&mut faulted);
+                    }
+                    ReadEvent::Done { status, .. } => events.push(Seen::Done(status)),
+                }
+            }
+            fault(&mut faulted);
+            if events.iter().any(|event| matches!(event, Seen::Done(_)))
+                && control.outstanding() == 0
+            {
+                after_done += 1;
+                if after_done > 2 {
+                    break;
+                }
+            }
+        }
+        if matches!(scene, Scene::Faulted(..)) && !faulted {
+            return Err(
+                "premise: the read never submitted the command the scene faults".to_string(),
+            );
+        }
+        Ok::<_, String>(Read {
+            payload,
+            header,
+            events,
+            commands: submits(&control) - before,
+        })
+    }));
+    let seen = match outcome {
+        Ok(seen) => premise.and(seen),
+        Err(panic) => {
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+                .unwrap_or_default();
+            // The read unwound through the volume: its fixtures hold a command and a buffer mid-read, and
+            // their destructors would object while this verdict is still undecided.
+            std::mem::forget(volume);
+            std::mem::forget(arena);
+            std::mem::forget(storage);
+            return Err(format!("the read panicked inside the cache: {text}"));
+        }
+    };
+    drop(volume);
+    drop(arena);
+    drop(storage);
+    seen
+}
+
+/// The read's events are `Chunk`s that tile exactly payload bytes `0..end` in order, each carrying its
+/// range's bytes of the written payload, and then one `Done { status }` with nothing after it.
+fn hands_off_exactly_then_done(seen: &Read, end: u64, status: ReadStatus, case: &str) {
+    let done = seen
+        .events
+        .iter()
+        .position(|event| matches!(event, Seen::Done(_)));
+    assert_eq!(
+        done.map(|at| &seen.events[at]),
+        Some(&Seen::Done(status)),
+        "{case}: the read ends with this status"
+    );
+    assert_eq!(
+        done,
+        Some(seen.events.len() - 1),
+        "{case}: no event follows the read's Done: {:?}",
+        seen.events
+            .iter()
+            .skip(done.map_or(0, |at| at + 1))
+            .collect::<Vec<_>>()
+    );
+    let mut next = 0;
+    for event in &seen.events {
+        let Seen::Chunk(range, bytes) = event else {
+            continue;
+        };
+        assert_eq!(
+            range.start, next,
+            "{case}: the chunks arrive in payload order"
+        );
+        assert_eq!(
+            bytes.len() as u64,
+            range.end - range.start,
+            "{case}: a chunk carries as many bytes as its range names"
+        );
+        assert!(
+            range.end <= end,
+            "{case}: no byte at or past payload byte {end} is handed off, got {range:?}"
+        );
+        assert!(
+            bytes[..] == seen.payload[range.start as usize..range.end as usize],
+            "{case}: the bytes handed off as {range:?} are that range of the written payload"
+        );
+        next = range.end;
+    }
+    assert_eq!(
+        next, end,
+        "{case}: every payload byte before {end} is handed off"
+    );
+}
+
+/// Reads a record of `body` body chunks whose chunk `damaged` is changed on the device. The damaged chunk
+/// lies in the read's command `damaged / 2`, so the read submits that many commands and one more; it ends
+/// `ChunkMismatch` at that chunk with exactly the chunks before it handed off.
+fn damaged_read_hands_off_only_the_chunks_before(body: u32, damaged: u32, case: &str) {
+    let seen = match read(body, Scene::Damaged(damaged)) {
+        Ok(seen) => seen,
+        Err(text) => panic!("{case}: {text}"),
+    };
+    assert_eq!(
+        seen.commands,
+        damaged as usize / 2 + 1,
+        "premise, {case}: commands hold two chunks each and the read stops at the damaged chunk's command"
+    );
+    hands_off_exactly_then_done(
+        &seen,
+        chunks_before(seen.header, damaged),
+        ReadStatus::ChunkMismatch { index: damaged },
+        case,
+    );
+}
+
+/// The second command holds chunks 2 and 3. With chunk 2 damaged that command hands off nothing: the read
+/// carries chunks 0 and 1, which the first command handed off, and ends `ChunkMismatch { index: 2 }`.
+#[test]
+fn a_damaged_chunk_first_in_its_command_hands_off_nothing_of_that_command() {
+    damaged_read_hands_off_only_the_chunks_before(5, 2, "chunk 2, the first of the second command");
+}
+
+/// With chunk 3 damaged the second command hands off chunk 2 alone and the read ends
+/// `ChunkMismatch { index: 3 }`.
+#[test]
+fn a_damaged_chunk_later_in_its_command_hands_off_only_the_chunks_before_it() {
+    damaged_read_hands_off_only_the_chunks_before(
+        5,
+        3,
+        "chunk 3, the second of the second command",
+    );
+}
+
+/// The first command holds chunks 0 and 1. With chunk 1 damaged the read carries chunk 0 alone.
+#[test]
+fn a_damaged_chunk_second_in_the_first_command_hands_off_chunk_zero_alone() {
+    damaged_read_hands_off_only_the_chunks_before(5, 1, "chunk 1, the second of the first command");
+}
+
+/// With chunk 0 damaged the header still verifies and the read ends `ChunkMismatch { index: 0 }` with no
+/// `Chunk` at all.
+#[test]
+fn a_damaged_chunk_zero_hands_off_no_chunk() {
+    damaged_read_hands_off_only_the_chunks_before(5, 0, "chunk 0");
+    damaged_read_hands_off_only_the_chunks_before(
+        1,
+        0,
+        "chunk 0 of a record of one window of body",
+    );
+}
+
+/// The control: undamaged records arrive as exactly their payload, in order, and end `Complete`. No header
+/// byte is among the bytes handed off.
+#[test]
+fn an_undamaged_record_arrives_as_exactly_its_payload() {
+    for body in [1, 5] {
+        let case = format!("an undamaged record of {body} body chunks");
+        let seen = match read(body, Scene::Intact) {
+            Ok(seen) => seen,
+            Err(text) => panic!("{case}: {text}"),
+        };
+        assert_eq!(
+            seen.payload.len() as u64,
+            u64::from(body) * u64::from(CHUNK),
+            "premise, {case}: the payload is the body"
+        );
+        hands_off_exactly_then_done(
+            &seen,
+            seen.payload.len() as u64,
+            ReadStatus::Complete,
+            &case,
+        );
+    }
+}
+
+/// A first command that ends short or failed delivers the read's `Done` with no `Chunk`, although the
+/// device holds the whole intact record.
+#[test]
+fn a_failed_or_short_first_command_delivers_done_with_no_chunk() {
+    for (fault, status) in [
+        (Fault::Short { units: 1 }, ReadStatus::Short),
+        (
+            Fault::PartialReadFailure { sectors: 9 },
+            ReadStatus::DeviceError,
+        ),
+        (
+            Fault::Status(DeviceStatus::Kernel(-5)),
+            ReadStatus::DeviceError,
+        ),
+    ] {
+        let case = format!("the first command ends {fault:?}");
+        let seen = match read(5, Scene::Faulted(0, fault)) {
+            Ok(seen) => seen,
+            Err(text) => panic!("{case}: {text}"),
+        };
+        assert_eq!(
+            seen.commands, 1,
+            "premise, {case}: the read submitted one command"
+        );
+        hands_off_exactly_then_done(&seen, 0, status, &case);
+    }
+}
+
+/// A second command that ends short or failed hands off nothing: the read carries chunks 0 and 1, which
+/// the first command handed off, and then its `Done`. The partial read moves 24 sectors before it fails,
+/// which leaves chunk 2 whole in the failed command's buffer.
+#[test]
+fn a_failed_or_short_later_command_hands_off_nothing_of_its_buffer() {
+    for (fault, status) in [
+        (Fault::Short { units: 1 }, ReadStatus::Short),
+        (
+            Fault::PartialReadFailure { sectors: 24 },
+            ReadStatus::DeviceError,
+        ),
+        (
+            Fault::Status(DeviceStatus::Kernel(-5)),
+            ReadStatus::DeviceError,
+        ),
+    ] {
+        let case = format!("the second command ends {fault:?}");
+        let seen = match read(5, Scene::Faulted(1, fault)) {
+            Ok(seen) => seen,
+            Err(text) => panic!("{case}: {text}"),
+        };
+        assert_eq!(
+            seen.commands, 2,
+            "premise, {case}: the read submitted two commands"
+        );
+        hands_off_exactly_then_done(&seen, chunks_before(seen.header, 2), status, &case);
+    }
+}
+
+/// A read whose command the device holds when a proven stop quiesces the volume delivers
+/// `Done { Quiesced }` once and no `Chunk`, whether the device never ran the command or moved its bytes
+/// into the buffer and posted no completion.
+#[test]
+fn a_quiesced_command_delivers_done_with_no_chunk() {
+    for executed in [false, true] {
+        quiesced_read_delivers_done_with_no_chunk(executed);
+    }
+}
+
+/// Reads a record, keeps the read's command at the device, quiesces the volume by a reset and requires one
+/// `Done { Quiesced }` and no `Chunk`. With `executed` the device moves the command's bytes first, so the
+/// buffer holds the intact record when the stop is proven; without it the device holds the command unrun.
+fn quiesced_read_delivers_done_with_no_chunk(executed: bool) {
+    let _sessions = restart_sessions();
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let placed = record(0, 0, 5 * CHUNK, SESSION, 0x0997);
+    place(&storage, &control, &placed);
+    let op = volume
+        .read_raw(&placed.read, u64::MAX)
+        .expect("premise: the read is admitted");
+    let command = last_submitted(&control);
+    if executed {
+        control.execute(command);
+    } else {
+        control.hold(command);
+    }
+    assert_eq!(
+        control.executed_unposted(),
+        usize::from(executed),
+        "premise, executed {executed}: the command's bytes moved only when the device ran it"
+    );
+    control.set_quiesce(QuiesceMode::Reset);
+    let mut progress = volume.close();
+    let mut out = Vec::with_capacity(4);
+    let mut events = Vec::new();
+    for _ in 0..4 {
+        volume.poll_storage(0, &mut out);
+        events.extend(out.drain(..).map(|event| match event {
+            ReadEvent::Chunk { range, chunk, .. } => Seen::Chunk(range, chunk.bytes().to_vec()),
+            ReadEvent::Done {
+                op: ended, status, ..
+            } => {
+                assert_eq!(ended, op, "the Done names the read");
+                Seen::Done(status)
+            }
+        }));
+        progress = volume.close();
+    }
+    drop(out);
+    let released = volume.release().map_err(|_| ());
+    let returned = arena.release().map_err(|_| ());
+    drop(storage);
+    assert_eq!(
+        progress,
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        "premise, executed {executed}: the stop is proven"
+    );
+    assert_eq!(
+        events,
+        [Seen::Done(ReadStatus::Quiesced)],
+        "executed {executed}: the quiesced read delivers its Done once and no Chunk"
+    );
+    assert_eq!(
+        released,
+        Ok(Quiesced::DeviceStopped),
+        "executed {executed}: the volume releases after the stop"
+    );
+    assert_eq!(
+        returned,
+        Ok(Released::Complete),
+        "executed {executed}: the quiesced command's buffer returned to the arena"
+    );
+}

@@ -383,9 +383,10 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
 }
 
 /// The host stop controller's row runs its Rust cases by a `cargo test` filter, built into the launcher's
-/// target directory. A change at or under a directory of its Rust modules, its tool root or its cases
-/// runs them at any tip; each file the cases read from the tree runs them at a tip that holds them; the
-/// Python files the cases do not read, the game-day judge among them, and unrelated paths never do.
+/// target directory. A change at or under a directory of its Rust modules, its tool root, its cases or
+/// the helper they start a test executable through runs them at any tip; each file the cases read from
+/// the tree runs them at a tip that holds them; the Python files the cases do not read, the game-day
+/// judge among them, and unrelated paths never do.
 #[test]
 fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert_eq!(
@@ -426,6 +427,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/tests/host_stop_checks/run.rs",
         "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
         "crates/kestrike-tools/tests/host_stop_support/mod.rs",
+        "crates/kestrike-tools/tests/restart/mod.rs",
+        "crates/kestrike-tools/tests/restart/run.rs",
     ];
     let inputs = [
         "scripts/host-stop-fixtures/operator.json",
