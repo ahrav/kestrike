@@ -74,22 +74,18 @@ pub struct Position {
 }
 
 /// `schedule` returns a cell's run order under `seed`, the null blocks first, or `None` if the key holds
-/// a lone surrogate. The key is `seed` and the cell's three parts joined by `/`; one generator keyed with
-/// it shuffles both groups in turn, so the blocks draw from the state the null blocks left.
+/// a lone surrogate. The key is `seed` and the cell's three parts joined by `/`, byte for byte, so the
+/// caller supplies each part as the exact text the key holds. One generator keyed with it shuffles both
+/// groups in turn, so the blocks draw from the state the null blocks left.
 pub fn schedule(seed: &Text, cell: [&Text; 3], counts: Counts) -> Option<Vec<Position>> {
-    let mut key = seed.clone();
-    for part in cell {
-        key.push_str("/");
-        key.push_text(part);
-    }
+    let [workload, phase, share] = cell;
+    let key = Text::join("/", [seed, workload, phase, share]);
     let mut generator = Generator::keyed(key.to_str()?);
     let mut patterns: Vec<[u8; 4]> = Vec::new();
     for count in [counts.null_blocks, counts.blocks] {
-        let mut group: Vec<[u8; 4]> = (0..count)
-            .map(|n| if n % 2 == 0 { *b"ABBA" } else { *b"BAAB" })
-            .collect();
-        generator.shuffle(&mut group);
-        patterns.extend(group);
+        let start = patterns.len();
+        patterns.extend((0..count).map(|n| if n % 2 == 0 { *b"ABBA" } else { *b"BAAB" }));
+        generator.shuffle(&mut patterns[start..]);
     }
     let mut order = Vec::new();
     for (block, pattern) in (0_u64..).zip(patterns) {

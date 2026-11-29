@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use super::{Counts, Position, campaign_id, campaign_seed, draw, schedule};
+use crate::hit_gate::MAX_RUNS;
 use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED};
 use crate::json::{self, Value};
 use crate::text::Text;
@@ -63,7 +64,16 @@ fn recorded_counts(value: &Value) -> Counts {
     let [null_blocks, blocks, repeats] = found[..] else {
         panic!("three counts, not {found:?}");
     };
+    let slots = 4 * (u128::from(null_blocks) + u128::from(blocks));
+    assert!(
+        slots * u128::from(repeats.max(1)) <= u128::from(MAX_RUNS),
+        "recorded counts within MAX_RUNS, not {found:?}"
+    );
     counts(null_blocks, blocks, repeats)
+}
+
+fn total(counts: Counts) -> u64 {
+    u64::from(counts.null_blocks) + u64::from(counts.blocks)
 }
 
 fn order(seed: &str, cell: [&str; 3], counts: Counts) -> Vec<Position> {
@@ -93,7 +103,11 @@ fn rows(value: &Value) -> Vec<Position> {
                 block: number(block),
                 slot: u8::try_from(number(slot)).expect("a slot below 4"),
                 repeat: u32::try_from(number(repeat)).expect("a u32 repeat"),
-                arm: text(arm).chars().next().expect("one letter"),
+                arm: match text(arm) {
+                    "A" => 'A',
+                    "B" => 'B',
+                    other => panic!("an arm A or B, not {other:?}"),
+                },
                 null: *null,
             },
             other => panic!("a row of five, not {other:?}"),
@@ -125,13 +139,19 @@ fn the_schedule_is_seeded_null_blocks_first_and_balanced_abba_and_baab() {
     let eight = member(member(&RECORDED, "campaign"), "seed_eight");
     assert_eq!(patterns(&idle(8, protocol), 8), texts(eight));
     let seeded = items(member(&RECORDED, "seeded"));
-    let mut inputs = Vec::new();
-    for case in seeded {
-        let seed = number(member(case, "seed"));
-        let protocol = recorded_counts(member(case, "counts"));
-        inputs.push((seed, protocol));
+    let expected: Vec<(u64, Counts)> = (0..20)
+        .flat_map(|seed| [(2, 2), (3, 5), (4, 7)].map(|(n, b)| (seed, counts(n, b, 1))))
+        .collect();
+    assert_eq!(
+        seeded.len(),
+        expected.len(),
+        "the 60 seeded schedules of the gate's case"
+    );
+    for (case, &(seed, protocol)) in seeded.iter().zip(&expected) {
+        assert_eq!(number(member(case, "seed")), seed);
+        assert_eq!(recorded_counts(member(case, "counts")), protocol);
         let order = idle(seed, protocol);
-        let found = patterns(&order, u64::from(protocol.null_blocks + protocol.blocks));
+        let found = patterns(&order, total(protocol));
         assert!(
             found.iter().all(|p| p == "ABBA" || p == "BAAB"),
             "{found:?}"
@@ -143,13 +163,6 @@ fn the_schedule_is_seeded_null_blocks_first_and_balanced_abba_and_baab() {
         }
         assert_eq!(found, texts(member(case, "patterns")), "{seed}");
     }
-    let expected: Vec<(u64, Counts)> = (0..20)
-        .flat_map(|seed| [(2, 2), (3, 5), (4, 7)].map(|(n, b)| (seed, counts(n, b, 1))))
-        .collect();
-    assert_eq!(
-        inputs, expected,
-        "the 60 seeded schedules of the gate's case"
-    );
 }
 
 #[test]
@@ -237,24 +250,16 @@ fn each_recorded_order_equals_the_scripts_rows() {
     let Value::Object(orders) = member(&RECORDED, "orders") else {
         panic!("the orders are an object");
     };
-    assert_eq!(orders.len(), 10);
+    assert_eq!(orders.len(), 12);
     for (name, case) in orders.iter() {
         let protocol = recorded_counts(member(case, "counts"));
         let cell: [&str; 3] = texts(member(case, "cell")).try_into().expect("three parts");
         let seed = text(member(case, "seed"));
         let key = text(member(case, "key"));
-        assert_eq!(
-            key.len() as u64,
-            number(member(case, "key_bytes")),
-            "{name}"
-        );
-        assert_eq!(
-            text(member(case, "key")),
-            format!("{seed}/{}", cell.join("/"))
-        );
+        assert_eq!(key, format!("{seed}/{}", cell.join("/")), "{name}");
         let found = order(seed, cell, protocol);
         assert_eq!(found, rows(member(case, "rows")), "{name}");
-        let shown = patterns(&found, u64::from(protocol.null_blocks + protocol.blocks));
+        let shown = patterns(&found, total(protocol));
         let expected = texts(member(case, "patterns"));
         assert_eq!(shown, expected, "{name}");
     }
@@ -263,7 +268,7 @@ fn each_recorded_order_equals_the_scripts_rows() {
 #[test]
 fn a_draw_skips_weights_of_zero_sums_past_64_bits_and_gives_none_for_no_weight() {
     let draws = member(&RECORDED, "draws");
-    for name in ["zeros", "above_u64"] {
+    for name in ["zeros", "above_u64", "three", "two_to_64"] {
         let case = member(draws, name);
         let weights = numbers(member(case, "weights"));
         let seed = number(member(case, "seed"));
