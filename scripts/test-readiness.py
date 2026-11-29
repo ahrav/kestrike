@@ -19,6 +19,7 @@ register, the verdict, the gates a lift contradicts and the class cells, each gr
 the committed null ages. The adapter cases run the real owning-judge adapters over files in a temp directory, with a
 stub hardware lane where the lane must refuse or credit. One command case runs the script as a process."""
 
+import atexit
 import copy
 import ctypes
 import functools
@@ -5856,11 +5857,29 @@ GD2_ITEMS = ("host-loss-multi-shard-staging", "host-loss-multi-shard-staging-saf
 HOLDING = {"re-enrollment-drain": 100, "origin-load": 2}
 
 
+LAUNCHER = rd.GAMEDAY_COMMAND
+
+
+@functools.cache
+def built_judge():
+    """A GAMEDAY_COMMAND that starts one binary of the tool, which the launcher builds once for this test process
+    with `--fresh-build` from the checkout's sources: it drops the rerun's two words and starts that binary with the
+    top level and the rerun's other arguments. The cases that grade records start it; the cases that patch LAUNCHER
+    back run the launcher's own build for each rerun."""
+    os.makedirs(ROOT / "target", exist_ok=True)
+    directory = tempfile.mkdtemp(prefix="readiness-tool-", dir=ROOT / "target")
+    atexit.register(shutil.rmtree, directory, True)
+    subprocess.run((*LAUNCHER, "--fresh-build", directory, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL,
+                   capture_output=True, check=True)
+    binary, = Path(directory).glob("*/debug/kestrike-tools")
+    return ("sh", "-c", 'binary=$0 top=$1; shift 3; exec "$binary" "$top" "$@"', str(binary), str(ROOT))
+
+
 def launcher_image():
     """The SHA-256 of the binary a shared start of `scripts/tool.sh` builds and starts:
     `target/tools/<host>/debug/kestrike-tools`, with the host that `rustup show` names as its default. A rerun builds
     the same sources in a directory of its own, and that build gives the same image."""
-    subprocess.run((*rd.GAMEDAY_COMMAND, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
+    subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
                    check=True)
     shown = subprocess.run(("rustup", "show"), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     host, = (line.removeprefix("Default host: ") for line in shown.stdout.splitlines()
@@ -5942,7 +5961,7 @@ def planted_evidence(root, *plants):
 @functools.cache
 def held_record(holding):
     """The record the game-day judge's rerun gives the held fixture under `passing()`'s catalog, with HOLDING's budgets
-    where `holding`. Each rerun builds the tool, so the class reruns the fixture once for each catalog."""
+    where `holding`. One rerun for each catalog serves every case of the class."""
     ctx = passing()[1]
     if holding:
         Admission.holding(ctx)
@@ -5963,6 +5982,10 @@ class Admission(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="readiness-admission-")
         self.root = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
+        built = mock.patch.object(rd, "GAMEDAY_COMMAND", built_judge())
+        built.start()
+        self.addCleanup(built.stop)
+        self.launcher = mock.patch.object(rd, "GAMEDAY_COMMAND", LAUNCHER)
 
     @staticmethod
     def holding(ctx):
@@ -5996,7 +6019,8 @@ class Admission(unittest.TestCase):
         return {i["grade"] for i in items.values()}
 
     def test_the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun(self):
-        items, shown = self.admitted(HELD_EVIDENCE)
+        items, shown = self.admitted(HELD_EVIDENCE, around=self.launcher)
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
         self.assertEqual(self.grades(items), {"VERIFIED"}, items)
         self.assertEqual({i["reason"] for i in items.values()}, {"GD-2 reads HELD"})
         self.assertEqual(shown["rerun"], {"seal_sha256": sha((HELD_EVIDENCE / "injection/collected.json").read_bytes()),
@@ -6299,9 +6323,53 @@ class Admission(unittest.TestCase):
         image = "12" * 32
         for code, printed in ((126, None), (2, image)):
             startup.write_text(f"printf 'sha256 {image}\\n'\nexit {code}\n")
-            with self.subTest(code=code), mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}):
+            with self.subTest(code=code), mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}), self.launcher:
                 again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
             self.assertEqual(again["image_sha256"], printed, again)
+
+    def test_a_rerun_starts_the_binary_of_its_own_build_and_not_the_one_under_target_tools(self):
+        """A copy of the launcher in a scratch tree, with stand-ins for rustup, Cargo and rustc. The stand-in Cargo
+        leaves a binary that stands in its target directory, as Cargo leaves one whose sources carry older times. The
+        shared start runs the binary planted under `target/tools`; the rerun runs the binary of its own build."""
+        top, tools = self.root / "top", self.root / "toolchain"
+        for directory in (top / "scripts", top / ".github/workflows", tools, self.root / "bin"):
+            directory.mkdir(parents=True)
+        shutil.copy(ROOT / "scripts/tool.sh", top / "scripts/tool.sh")
+        (top / ".github/workflows/agent-checks.yml").write_text('env:\n  STABLE: "1.0.0"\n')
+
+        def judge(path, image, verdict):
+            record = json.dumps({"run_status": "COMPLETED", "verdict": verdict, "seal": {"sha256": "a seal"}})
+            path.write_text("#!/bin/sh\nfor arg do\n  case $arg in --record=*) record=${arg#--record=} ;; esac\ndone\n"
+                            f"printf 'sha256 {image}\\n'\necho '{record}' > \"$record\"\n")
+            path.chmod(0o755)
+
+        planted = top / "target/tools/stand-in/debug/kestrike-tools"
+        planted.parent.mkdir(parents=True)
+        judge(planted, "aa" * 32, "the binary under target/tools")
+        judge(self.root / "built", "bb" * 32, "the binary this rerun built")
+        stand_ins = {
+            self.root / "bin/rustup": "case $1 in\n  show) echo 'Default host: stand-in' ;;\n"
+                                      "  toolchain) echo '1.0.0-stand-in' ;;\n"
+                                      f"  which) echo '{tools}/cargo' ;;\nesac\n",
+            tools / "rustc": "exit 0\n",
+            tools / "cargo": "for arg do target=$arg; done\nbinary=$target/stand-in/debug/kestrike-tools\n"
+                             "test -e \"$binary\" && exit 0\n"
+                             f"mkdir -p \"${{binary%/*}}\" && cp '{self.root}/built' \"$binary\"\n"}
+        for path, text in stand_ins.items():
+            path.write_text("#!/bin/sh\n" + text)
+            path.chmod(0o755)
+        launcher = ("bash", str(top / "scripts/tool.sh"))
+        written, stood = self.root / "shared-record.json", planted.read_bytes()
+        with mock.patch.dict(os.environ, {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}), \
+                mock.patch.object(rd, "GAMEDAY_COMMAND", launcher):
+            shared = subprocess.run((*launcher, rd.GAMEDAY_TOOL, f"--record={written}"), stdin=subprocess.DEVNULL,
+                                    capture_output=True, check=False)
+            again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+        self.assertEqual((shared.returncode, shared.stdout, shared.stderr), (0, b"sha256 " + b"aa" * 32 + b"\n", b""))
+        self.assertEqual(json.loads(written.read_text())["verdict"], "the binary under target/tools")
+        self.assertEqual((again["image_sha256"], again["record"]["verdict"]),
+                         ("bb" * 32, "the binary this rerun built"))
+        self.assertEqual(planted.read_bytes(), stood)
 
     def test_a_umask_that_denies_the_owner_leaves_no_scratch_directory(self):
         if os.geteuid() == 0:
@@ -6347,7 +6415,7 @@ class Admission(unittest.TestCase):
         directory = Path(tempfile.mkdtemp(prefix="catalog-", dir=self.root))
         (directory / "catalog.json").write_text(catalog_text)
         record = directory / "record.json"
-        done = subprocess.run((*rd.GAMEDAY_COMMAND, rd.GAMEDAY_TOOL, "--evidence", str(HELD_EVIDENCE), "--record",
+        done = subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--evidence", str(HELD_EVIDENCE), "--record",
                                str(record), "--catalog", str(directory / "catalog.json")), stdin=subprocess.DEVNULL,
                               capture_output=True, check=False)
         return (done.returncode, done.stderr.decode(),
@@ -6397,6 +6465,9 @@ class GamedayRecords(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="readiness-records-")
         self.root = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
+        built = mock.patch.object(rd, "GAMEDAY_COMMAND", built_judge())
+        built.start()
+        self.addCleanup(built.stop)
         self.catalog = copy.deepcopy(LIVE["gamedays"])
         for budget in HOLDING:
             self.catalog["budgets"][budget]["value"] = None
