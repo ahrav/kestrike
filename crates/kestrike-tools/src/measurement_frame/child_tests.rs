@@ -429,7 +429,7 @@ fn a_child_that_exits_while_its_descendant_holds_one_stream_is_reaped_at_the_lim
         script(
             &program,
             &format!(
-                "#!/bin/sh\necho $$ > '{}'\n(exec {other}>/dev/null; trap '' PIPE; {}; echo late{to}; echo $? > '{}'; echo lived > '{}') &\nexit 0\n",
+                "#!/bin/sh\necho $$ > '{}'\n(exec {other}>/dev/null; trap '' PIPE; {}; r=written; n=0; while [ $n -lt 100 ]; do if ! echo late{to}; then r=failed; break; fi; n=$((n+1)); /usr/bin/sleep 0.1; done; echo $r > '{}'; echo lived > '{}') &\nexit 0\n",
                 recorded.display(),
                 released(&release),
                 status.display(),
@@ -456,7 +456,11 @@ fn a_child_that_exits_while_its_descendant_holds_one_stream_is_reaped_at_the_lim
         fs::write(&release, b"").expect("the release is written");
         awaited(&marker);
         let written = fs::read_to_string(&status).expect("the descendant records its write");
-        assert_ne!(written.trim(), "0", "the call's end of the pipe is closed");
+        assert_eq!(
+            written.trim(),
+            "failed",
+            "the call's end of the pipe is closed"
+        );
 
         let early = scratch.0.join(format!("early{other}"));
         script(
