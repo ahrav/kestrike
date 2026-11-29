@@ -1,11 +1,8 @@
-//! Cleanup treats the run as cut if the run deadline exists, the clock reading exceeds it, and
-//! `interrupted` is false. Cleanup clears the run deadline before reconciliation if the run is cut
-//! or interrupted. Otherwise, cleanup preserves the run deadline through reconciliation. After
-//! reconciliation, cleanup clears the run deadline before case finalization and template deletion.
+use std::collections::{HashMap, HashSet};
 
 use super::aws::words;
 use super::deadline::now;
-use super::deletion::{identity, member};
+use super::deletion::{identity, listable, member};
 use super::episode::Episode;
 use super::failure::Failure;
 use super::replies::{ask, observed, terminal};
@@ -23,10 +20,10 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
+    /// `cleanup` returns [`Failure::Refused`] before checking the run deadline if `self.ran` is
+    /// false, `record` is armed, or `self.cleaned` is true.
     /// If the run deadline exists and the clock read fails, `cleanup` returns the system error
-    /// before reconciliation. If reconciliation returns [`Failure::Interrupted`], `cleanup`
-    /// propagates the error immediately. `cleanup` propagates the errors of [`Episode::finish`]
-    /// and of [`Episode::delete_template`].
+    /// before reconciliation.
     pub fn cleanup<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -34,25 +31,31 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         interrupted: bool,
     ) -> Result<(), Failure> {
+        if !self.ran {
+            return Err(Failure::Refused(Text::from("the episode has not run")));
+        }
+        if record.is_armed() {
+            return Err(Failure::Refused(Text::from(
+                "cleanup takes a disarmed signal record",
+            )));
+        }
         if self.cleaned {
             return Err(Failure::Refused(Text::from(
                 "the episode has been cleaned up once",
             )));
         }
         self.cleaned = true;
-        let cut = match self.deadlines.run() {
+        let past = match self.deadlines.run() {
             Some(deadline) => now(seam.clocks())? > deadline,
             None => false,
         };
-        let interrupted = interrupted || record.pending().is_some();
-        let cut = cut && !interrupted;
-        if cut || interrupted {
+        let signalled = interrupted || record.pending().is_some();
+        if past || signalled {
             self.deadlines.set_run(None);
         }
-        match self.reconcile(seam, record, cut) {
-            Ok(()) => {}
-            Err(error @ Failure::Interrupted(_)) => return Err(error),
-            Err(error) => self.unreconciled(record, &error)?,
+        let cut = past && !signalled;
+        if let Err(error) = self.reconcile(seam, record, cut) {
+            self.unreconciled(record, &error)?;
         }
         self.deadlines.set_run(None);
         if self.case.is_some() && !self.section.contains("case_exit") {
@@ -155,6 +158,11 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         experiments: &[Value],
     ) -> Result<(), Failure> {
+        if !listable(experiments) {
+            return Err(Failure::Unreadable(Text::from(
+                "an experiment of the template's listing has a shape the listing refuses",
+            )));
+        }
         let ids: Vec<Text> = experiments
             .iter()
             .map(|found| identity(found).clone())
@@ -170,11 +178,11 @@ impl<C: Case> Episode<'_, C> {
             self.insert("experiment_id", Value::String(own.clone()));
         }
         let mut live: Vec<Text> = Vec::new();
-        let mut ended: Vec<(Text, Value)> = Vec::new();
+        let mut ended: HashMap<Text, Value> = HashMap::new();
         for (found, id) in experiments.iter().zip(&ids) {
             match member(found, "state", "status") {
                 Some(Value::String(state)) if terminal(state) => {
-                    ended.push((id.clone(), Value::String(state.clone())));
+                    ended.insert(id.clone(), Value::String(state.clone()));
                 }
                 _ => live.push(id.clone()),
             }
@@ -184,10 +192,7 @@ impl<C: Case> Episode<'_, C> {
         if let Some(own) = &own
             && self.section.get("status") != lost
         {
-            let state = ended
-                .iter()
-                .find(|(id, _)| id == own)
-                .map(|(_, state)| state);
+            let state = ended.get(own);
             self.section.set_status(match state {
                 Some(Value::String(state)) if *state == "completed" => Status::Completed,
                 Some(Value::String(state)) if *state == "failed" => Status::FailedToInject,
@@ -199,13 +204,13 @@ impl<C: Case> Episode<'_, C> {
         if !live.is_empty() {
             self.stop_requested = true;
         }
-        let mut accepted: Vec<Text> = Vec::new();
+        let mut accepted: HashSet<Text> = HashSet::new();
         for one in &live {
             if self
                 .by_id_call(seam, record, "stop-experiment", one, deadline)?
                 .is_some_and(|reply| truthy(&reply))
             {
-                accepted.push(one.clone());
+                accepted.insert(one.clone());
             }
         }
         if !live.is_empty() {
@@ -228,7 +233,7 @@ impl<C: Case> Episode<'_, C> {
         if !live.is_empty() {
             while now(seam.clocks())? < deadline && ended.len() < experiments.len() {
                 for one in &live {
-                    if ended.iter().any(|(id, _)| id == one) {
+                    if ended.contains_key(one) {
                         continue;
                     }
                     let got = self.by_id_call(seam, record, "get-experiment", one, deadline)?;
@@ -238,13 +243,13 @@ impl<C: Case> Episode<'_, C> {
                     };
                     match state {
                         Some(state) if terminal(&state) => {
-                            ended.push((one.clone(), Value::String(state)));
+                            ended.insert(one.clone(), Value::String(state));
                         }
                         Some(state) if state != "stopping" && !accepted.contains(one) => {
                             let reply =
                                 self.by_id_call(seam, record, "stop-experiment", one, deadline)?;
                             if reply.is_some_and(|reply| truthy(&reply)) {
-                                accepted.push(one.clone());
+                                accepted.insert(one.clone());
                             }
                         }
                         _ => {}
@@ -263,7 +268,7 @@ impl<C: Case> Episode<'_, C> {
         }
         let unconfirmed: Vec<Value> = ids
             .iter()
-            .filter(|id| !ended.iter().any(|(one, _)| one == *id))
+            .filter(|id| !ended.contains_key(*id))
             .map(|id| Value::String(id.clone()))
             .collect();
         if !unconfirmed.is_empty() {
@@ -315,13 +320,18 @@ fn mine(found: &Value, token: Option<&Value>) -> bool {
 }
 
 fn merge(mut answered: Vec<Value>, listed: &[Value]) -> Vec<Value> {
+    let mut slots: HashMap<Text, usize> = answered
+        .iter()
+        .enumerate()
+        .map(|(slot, held)| (identity(held).clone(), slot))
+        .collect();
     for found in listed {
-        match answered
-            .iter_mut()
-            .find(|held| identity(held) == identity(found))
-        {
-            Some(held) => *held = found.clone(),
-            None => answered.push(found.clone()),
+        match slots.get(identity(found)) {
+            Some(&slot) => answered[slot] = found.clone(),
+            None => {
+                slots.insert(identity(found).clone(), answered.len());
+                answered.push(found.clone());
+            }
         }
     }
     answered

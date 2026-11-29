@@ -370,7 +370,9 @@ pub(crate) struct Fis {
     pub(crate) service: Option<Service>,
 }
 
-pub(crate) type Service = Box<dyn FnMut(&[OsString], Duration) -> Option<Option<Value>>>;
+pub(crate) type Service = Box<
+    dyn FnMut(&mut Record<'_>, &[OsString], Duration) -> Result<Option<Option<Value>>, Interrupted>,
+>;
 
 impl Fis {
     pub(crate) fn new(plan: Plan, lane: Lane) -> Self {
@@ -707,7 +709,7 @@ impl Seam for Stage<'_> {
         let posted = fis.lane.posted("timeout");
         fis.lane.tick(&mut self.plane.clock, fis.started);
         if let Some(service) = fis.service.as_mut()
-            && let Some(answer) = service(words, limit)
+            && let Some(answer) = service(record, words, limit)?
         {
             record.read()?;
             return Ok(answer.filter(|reply| *reply != Value::Null));
