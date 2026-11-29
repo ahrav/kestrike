@@ -126,23 +126,23 @@ mod tests {
     /// any requested length, so 32 of the 65,536 words succeed.
     #[test]
     fn every_nvme_status_word_classifies_by_its_code_and_type_alone() {
-        let mut successes = 0;
-        for raw in 0..=u16::MAX {
-            let (sc, sct) = ((raw >> 1) & 255, (raw >> 9) & 7);
-            let expected = if sc == 0 && sct == 0 {
-                successes += 1;
-                Classification::Success
-            } else {
-                Classification::Failed
-            };
-            assert_eq!(
-                DeviceStatus::Nvme(raw).classify(LEN),
-                expected,
-                "{raw:#06x}"
-            );
-            assert_eq!(DeviceStatus::Nvme(raw).classify(0), expected, "{raw:#06x}");
+        for requested in [LEN, 0, 4096, u32::MAX] {
+            let mut successes = 0;
+            for raw in 0..=u16::MAX {
+                let (sc, sct) = ((raw >> 1) & 255, (raw >> 9) & 7);
+                let expected = if sc == 0 && sct == 0 {
+                    Classification::Success
+                } else {
+                    Classification::Failed
+                };
+                let classified = DeviceStatus::Nvme(raw).classify(requested);
+                assert_eq!(classified, expected, "{raw:#06x} at requested {requested}");
+                if classified == Classification::Success {
+                    successes += 1;
+                }
+            }
+            assert_eq!(successes, 32, "requested {requested}");
         }
-        assert_eq!(successes, 32);
     }
 
     #[test]

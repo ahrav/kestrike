@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{
-    Clock, FIRST_PAUSE, LIMIT, LONGEST_PAUSE, Monotonic, Unheld, attempt, exposed, open, waited,
+    Clock, FIRST_PAUSE, Held, LIMIT, LONGEST_PAUSE, Monotonic, Unheld, attempt, exposed, open,
+    waited,
 };
 use crate::paths::tests::Scratch;
 
@@ -37,6 +38,12 @@ impl Clock for Stepped<'_> {
         self.now += span;
     }
 }
+
+const OPEN: &str = "is open to its group or to other users; clear those bits of its mode, which keeps \
+                    the file that a waiting push has open";
+const OWNED: &str = "is owned by another user; remove it with no push of this checkout running, nor \
+                     of another checkout that builds into its directory, and with no process of an \
+                     earlier push holding it, and the next push makes it";
 
 fn holder(path: &Path) -> File {
     let file = open(path).expect("the lock file opens");
@@ -73,8 +80,13 @@ fn a_lock_that_stays_held_is_refused_once_the_limit_has_passed_since_the_first_a
     let waiter = open(&path).expect("the lock file opens again");
     let limit = Duration::from_millis(1_000);
     let notes = Cell::new(0);
+    let reads = Cell::new(0);
     let mut clock = Stepped::new(|_| {});
-    let refused = waited(&waiter, &path, limit, &mut clock, running, || {
+    let counted = || {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    let refused = waited(&waiter, &path, limit, &mut clock, counted, || {
         notes.set(notes.get() + 1);
         Ok(())
     });
@@ -86,6 +98,11 @@ fn a_lock_that_stays_held_is_refused_once_the_limit_has_passed_since_the_first_a
         )))
     );
     assert_eq!(notes.get(), 1);
+    assert_eq!(
+        reads.get(),
+        clock.pauses.len() + 2,
+        "one attempt before each pause and one behind the limit, with the note's read"
+    );
     assert_eq!(clock.pauses.iter().sum::<Duration>(), limit);
     assert_eq!(clock.pauses[0], FIRST_PAUSE);
     assert_eq!(clock.pauses[1], FIRST_PAUSE * 2);
@@ -200,8 +217,8 @@ fn the_open_uses_a_regular_file_as_it_stands_and_refuses_a_link_and_any_other_en
         assert_eq!(
             open(&path).err(),
             Some(Unheld::Refused(format!(
-                "the lock {} is open to its group or to other users; remove it once no push holds \
-                 it, and the next push makes it",
+                "the lock {} is open to its group or to other users; clear those bits of its \
+                 mode, which keeps the file that a waiting push has open",
                 path.display()
             ))),
             "{mode:o}"
@@ -322,29 +339,243 @@ fn a_standing_lock_is_used_only_as_the_user_s_own_private_file() {
     for (owner, mode, user, state) in [
         (1000, 0o100_600, 1000, None),
         (1000, 0o100_400, 1000, None),
-        (
-            1000,
-            0o100_644,
-            1000,
-            Some("is open to its group or to other users"),
-        ),
-        (
-            1000,
-            0o100_660,
-            1000,
-            Some("is open to its group or to other users"),
-        ),
-        (
-            1000,
-            0o100_602,
-            1000,
-            Some("is open to its group or to other users"),
-        ),
-        (1001, 0o100_600, 1000, Some("is owned by another user")),
-        (0, 0o100_600, 1000, Some("is owned by another user")),
+        (1000, 0o100_644, 1000, Some(OPEN)),
+        (1000, 0o100_660, 1000, Some(OPEN)),
+        (1000, 0o100_602, 1000, Some(OPEN)),
+        (1001, 0o100_600, 1000, Some(OWNED)),
+        (0, 0o100_600, 1000, Some(OWNED)),
         (0, 0o100_600, 0, None),
-        (1001, 0o100_666, 1000, Some("is owned by another user")),
+        (1001, 0o100_666, 1000, Some(OWNED)),
     ] {
         assert_eq!(exposed(owner, mode, user), state, "{owner} {mode:o} {user}");
     }
+}
+
+struct Moved<'a>(&'a Cell<Duration>);
+
+impl Clock for Moved<'_> {
+    fn elapsed(&self) -> Duration {
+        self.0.get()
+    }
+
+    fn pause(&mut self, span: Duration) {
+        self.0.set(self.0.get() + span);
+    }
+}
+
+#[test]
+fn a_lock_that_comes_free_while_the_note_outlasts_the_limit_is_taken() {
+    let scratch = Scratch::new("lock-late-note");
+    let path = scratch.0.join("lock");
+    let limit = Duration::from_secs(600);
+    for freed_meanwhile in [true, false] {
+        let held = RefCell::new(Some(holder(&path)));
+        let waiter = open(&path).expect("the lock file opens again");
+        let now = Cell::new(Duration::ZERO);
+        let mut clock = Moved(&now);
+        let taken = waited(&waiter, &path, limit, &mut clock, running, || {
+            now.set(limit + Duration::from_secs(1));
+            if freed_meanwhile {
+                unlock(
+                    &held
+                        .borrow_mut()
+                        .take()
+                        .expect("the holder is released once"),
+                );
+            }
+            Ok(())
+        });
+        if freed_meanwhile {
+            assert_eq!(taken, Ok(()));
+            unlock(&waiter);
+        } else {
+            assert_eq!(
+                taken,
+                Err(Unheld::Refused(format!(
+                    "another push held the lock {} for 600 seconds",
+                    path.display()
+                )))
+            );
+        }
+        assert_eq!(
+            now.get(),
+            limit + Duration::from_secs(1),
+            "no pause follows the limit"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_once_the_lock_is_taken_ends_the_wait_as_cancelled() {
+    let scratch = Scratch::new("lock-cancel-behind");
+    let path = scratch.0.join("lock");
+    let waiter = open(&path).expect("the lock file opens");
+    let probe = open(&path).expect("the lock file opens again");
+    let reads = Cell::new(0);
+    let mut clock = Stepped::new(|_| {});
+    let cancelled = waited(
+        &waiter,
+        &path,
+        Duration::from_secs(600),
+        &mut clock,
+        || {
+            reads.set(reads.get() + 1);
+            match attempt(&probe) {
+                Ok(true) => {
+                    unlock(&probe);
+                    Ok(())
+                }
+                _ => Err(143),
+            }
+        },
+        running,
+    );
+    assert_eq!(cancelled, Err(Unheld::Cancelled(143)));
+    assert_eq!(reads.get(), 1);
+    assert!(clock.pauses.is_empty());
+}
+
+fn sleeper() -> std::process::Command {
+    let mut command = std::process::Command::new("sleep");
+    command
+        .arg("600")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+#[test]
+fn a_child_started_through_the_lock_holds_it_beside_the_tool_and_any_other_child_does_not() {
+    let scratch = Scratch::new("lock-inherit");
+    let path = scratch.0.join("lock");
+    let probe = open(&path).expect("the lock file opens");
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut plain = sleeper().spawn().expect("the child starts");
+    drop(held);
+    let free = freed(&probe);
+    plain.kill().expect("the child is killed");
+    plain.wait().expect("the child is reaped");
+    assert!(free, "a child of the command's own spawn holds no lock");
+    unlock(&probe);
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut child = held.spawn(sleeper()).expect("the child starts");
+    drop(held);
+    let taken = attempt(&probe).ok();
+    child.kill().expect("the child is killed");
+    child.wait().expect("the child is reaped");
+    assert_eq!(taken, Some(false), "the child holds the lock");
+    assert!(freed(&probe), "the lock is free once the child has ended");
+    unlock(&probe);
+}
+
+#[test]
+fn a_child_that_has_ended_and_waits_for_its_reap_holds_the_lock_no_longer() {
+    let scratch = Scratch::new("lock-unreaped");
+    let path = scratch.0.join("lock");
+    let probe = open(&path).expect("the lock file opens");
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut child = held.spawn(sleeper()).expect("the child starts");
+    drop(held);
+    let taken = attempt(&probe).ok();
+    child.kill().expect("the child is killed");
+    let free = freed(&probe);
+    child.wait().expect("the child is reaped");
+    assert_eq!(taken, Some(false), "the running child holds the lock");
+    assert!(
+        free,
+        "the lock is free once the child has ended, ahead of its reap and with no unlock"
+    );
+    unlock(&probe);
+}
+
+#[test]
+fn a_release_frees_the_lock_that_a_running_child_still_holds() {
+    let scratch = Scratch::new("lock-release-held");
+    let path = scratch.0.join("lock");
+    let probe = open(&path).expect("the lock file opens");
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut child = held.spawn(sleeper()).expect("the child starts");
+    let released = held.release();
+    let free = freed(&probe);
+    child.kill().expect("the child is killed");
+    child.wait().expect("the child is reaped");
+    assert!(released.is_ok(), "{released:?}");
+    assert!(
+        free,
+        "the unlock frees the lock beside the child's descriptor"
+    );
+}
+
+#[test]
+fn one_attempt_follows_the_limit_where_a_pause_reaches_it() {
+    let scratch = Scratch::new("lock-one-attempt");
+    let path = scratch.0.join("lock");
+    let held = RefCell::new(Some(holder(&path)));
+    let waiter = open(&path).expect("the lock file opens again");
+    let limit = FIRST_PAUSE * 3;
+    let reads = Cell::new(0);
+    let mut clock = Stepped::new(|_| {});
+    let refused = waited(
+        &waiter,
+        &path,
+        limit,
+        &mut clock,
+        || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 4 {
+                unlock(
+                    &held
+                        .borrow_mut()
+                        .take()
+                        .expect("the holder is released once"),
+                );
+            }
+            Ok(())
+        },
+        running,
+    );
+    assert!(matches!(refused, Err(Unheld::Refused(_))), "{refused:?}");
+    assert_eq!(clock.pauses, [FIRST_PAUSE, FIRST_PAUSE * 2]);
+    assert_eq!(
+        reads.get(),
+        4,
+        "a read behind each of three attempts and one behind the note"
+    );
+    assert_eq!(
+        attempt(&waiter).ok(),
+        Some(true),
+        "the lock came free behind the last attempt"
+    );
+    unlock(&waiter);
+}
+
+#[test]
+fn a_held_lock_names_its_own_file_and_no_other() {
+    let scratch = Scratch::new("lock-names");
+    let path = scratch.0.join("lock");
+    let held = Held {
+        file: holder(&path),
+    };
+    assert!(held.names(&path));
+    let moved = scratch.0.join("moved");
+    fs::rename(&path, &moved).expect("the file is renamed");
+    assert!(!held.names(&path), "an absent name is not the held file");
+    assert!(held.names(&moved));
+    fs::write(&path, "").expect("another file is made");
+    assert!(!held.names(&path), "another file is not the held file");
+    fs::remove_file(&path).expect("the file is removed");
+    symlink(&moved, &path).expect("the link is made");
+    assert!(
+        !held.names(&path),
+        "a link to the held file is not the held file"
+    );
 }

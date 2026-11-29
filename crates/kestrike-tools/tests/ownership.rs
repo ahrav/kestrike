@@ -413,7 +413,10 @@ fn open_regular_checks_the_opened_entry_and_reads_through_it() {
         file.read_to_string(&mut read).expect("the file reads");
         assert_eq!(read, "bytes", "{name}");
     }
+    #[cfg(target_os = "linux")]
     let mut others = vec!["dir", "fifo", "closed"];
+    #[cfg(not(target_os = "linux"))]
+    let others = vec!["dir", "fifo", "closed"];
     #[cfg(target_os = "linux")]
     let _socket = {
         let directory = fs::File::open(root).expect("the directory opens");

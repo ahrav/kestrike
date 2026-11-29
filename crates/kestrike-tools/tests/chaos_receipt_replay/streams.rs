@@ -1,0 +1,324 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use super::{COPY, Run, Tree, defaulted, finished, waited};
+
+fn refused_runs(tree: &Tree, count: usize) {
+    named_runs(tree, count, 3);
+}
+
+fn refusals(count: usize) -> String {
+    named_refusals(count, 3)
+}
+
+fn named_runs(tree: &Tree, count: usize, digits: usize) {
+    for at in 0..count {
+        tree.write(
+            &format!("chaos/runs/r{at:0digits$}/run.json"),
+            "{\"system_build\": \"x\"}\n",
+        );
+    }
+}
+
+fn named_refusals(count: usize, digits: usize) -> String {
+    (0..count)
+        .map(|at| {
+            format!(
+                "chaos-receipt-replay: chaos/runs/r{at:0digits$}/run.json has system_build 'x', not \
+                 64 lowercase hexadecimal digits\n"
+            )
+        })
+        .collect()
+}
+
+fn page() -> usize {
+    // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
+    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size")
+}
+
+fn pipe_of(wanted: usize) -> (OwnedFd, OwnedFd, usize) {
+    pipe_with(wanted, 0)
+}
+
+fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
+    let mut fds = [0; 2];
+    // SAFETY: `pipe2` writes two new descriptors into the two slots of `fds`.
+    assert_eq!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | flags) },
+        0
+    );
+    // SAFETY: `pipe2` gives the caller exclusive ownership of both descriptors, which `from_raw_fd`
+    // transfers to the two `OwnedFd` values.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let wanted = libc::c_int::try_from(wanted).expect("the size fits an int");
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer, and with
+    // `F_GETPIPE_SZ` the descriptor alone.
+    let capacity = unsafe {
+        libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, wanted);
+        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ)
+    };
+    let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
+    (read, write, capacity)
+}
+
+fn fill(write: &OwnedFd, count: usize) {
+    File::from(write.try_clone().expect("the write end is duplicated"))
+        .write_all(&vec![b'.'; count])
+        .expect("the pipe takes the filler");
+}
+
+fn queued(read: &OwnedFd) -> usize {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes the count of queued bytes into `count`, a live integer.
+    assert_eq!(
+        unsafe { libc::ioctl(read.as_raw_fd(), libc::FIONREAD, &mut count) },
+        0
+    );
+    usize::try_from(count).expect("a count of bytes")
+}
+
+fn catches(pid: u32, signal: libc::c_int) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            let mask = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigCgt:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
+}
+
+#[test]
+fn a_sigterm_while_an_output_stream_is_full_exits_143() {
+    for stream in ["stdout", "stderr"] {
+        let tree = Tree::new(COPY);
+        let mut command = tree.command();
+        defaulted(&mut command, &[libc::SIGTERM]);
+        let (read, write, capacity) = pipe_of(page());
+        fill(&write, capacity);
+        if stream == "stdout" {
+            refused_runs(&tree, 1);
+            command.stdout(Stdio::from(write));
+        } else {
+            command
+                .env("TMPDIR", tree.tmp.join("missing"))
+                .stderr(Stdio::from(write));
+        }
+        let mut child = command.spawn().expect("the tool starts");
+        drop(command);
+        assert!(
+            waited(|| catches(child.id(), libc::SIGTERM)),
+            "{stream}: the tool installs its handlers"
+        );
+        if stream == "stdout" {
+            assert!(
+                waited(|| tree.marked(".where").exists() && tree.left().is_empty()),
+                "the replay ends ahead of the tool's lines"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            child.try_wait().expect("the tool is polled").is_none(),
+            "{stream}: the tool waits on its full pipe"
+        );
+        assert_eq!(
+            queued(&read),
+            capacity,
+            "{stream}: the full pipe takes no byte"
+        );
+        let tool = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes two integers; `child` is held unreaped until `finished` waits for it, so
+        // `tool` names the tool.
+        assert_eq!(
+            unsafe { libc::kill(tool, libc::SIGTERM) },
+            0,
+            "the signal is sent"
+        );
+        let run = finished(child);
+        assert_eq!(run.code, Some(143), "{stream}: {run:?}");
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+        drop(read);
+    }
+}
+
+fn read_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, String) {
+    let mut command = tree.command();
+    command.stdout(Stdio::from(write));
+    let child = command.spawn().expect("the tool starts");
+    drop(command);
+    let run = finished(child);
+    let mut bytes = String::new();
+    File::from(read)
+        .read_to_string(&mut bytes)
+        .expect("the pipe reads");
+    (run, bytes)
+}
+
+#[test]
+fn a_refusal_behind_queued_bytes_fits_a_pipe_of_one_page_whose_reader_waits_for_the_exit() {
+    let tree = Tree::new(COPY);
+    refused_runs(&tree, 1);
+    let (read, write, capacity) = pipe_of(page());
+    assert_eq!(capacity, page(), "the pipe holds one page");
+    fill(&write, 100);
+    let (run, bytes) = read_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(refusals(1).len(), 105);
+    assert_eq!(bytes, format!("{}{}", ".".repeat(100), refusals(1)));
+}
+
+#[test]
+fn refusals_behind_queued_bytes_fill_a_pipe_of_two_pages_whose_reader_waits_for_the_exit() {
+    let tree = Tree::new(COPY);
+    let page = page();
+    let (read, write, capacity) = pipe_of(2 * page);
+    assert_eq!(capacity, 2 * page, "the pipe holds two pages");
+    let line = 102 + 6;
+    let count = (2 * page - 100) / line;
+    let bytes = count * line;
+    assert!(
+        bytes > 2 * page - 512 && bytes % page <= page - 100,
+        "{bytes} bytes fill both pages behind 100 queued bytes, and slices of 512 bytes stop short"
+    );
+    named_runs(&tree, count, 6);
+    fill(&write, 100);
+    let (run, read) = read_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(named_refusals(count, 6).len(), bytes);
+    assert_eq!(
+        read,
+        format!("{}{}", ".".repeat(100), named_refusals(count, 6))
+    );
+}
+
+#[test]
+fn refusals_near_a_pipe_s_capacity_fit_it_where_the_reader_waits_for_the_exit() {
+    let tree = Tree::new(COPY);
+    let (read, write, capacity) = pipe_of(65_536);
+    let count = (capacity / 105).min(999);
+    assert!(count > 0, "the pipe holds a line: {capacity}");
+    refused_runs(&tree, count);
+    let (run, bytes) = read_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(refusals(count).len(), count * 105);
+    assert_eq!(bytes, refusals(count));
+}
+
+fn packets_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, Vec<Vec<u8>>) {
+    let mut command = tree.command();
+    command.stdout(Stdio::from(write));
+    let child = command.spawn().expect("the tool starts");
+    drop(command);
+    let run = finished(child);
+    let mut reader = File::from(read);
+    let mut buffer = vec![0; 4 * page()];
+    let mut packets = Vec::new();
+    loop {
+        let count = reader.read(&mut buffer).expect("the pipe reads");
+        if count == 0 {
+            break;
+        }
+        packets.push(buffer[..count].to_vec());
+    }
+    (run, packets)
+}
+
+#[test]
+fn a_packet_mode_pipe_takes_the_tool_s_text_in_packets_of_a_page_where_the_reader_waits() {
+    let tree = Tree::new(COPY);
+    let page = page();
+    let (read, write, capacity) = pipe_with(4 * page, libc::O_DIRECT);
+    assert_eq!(capacity, 4 * page, "the pipe holds four packets");
+    let line = 102 + 6;
+    let count = (3 * page + page / 2) / line;
+    let bytes = count * line;
+    named_runs(&tree, count, 6);
+    let (run, packets) = packets_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(
+        packets.iter().map(Vec::len).collect::<Vec<_>>(),
+        [page, page, page, bytes - 3 * page],
+        "the kernel cuts one write into packets of a page"
+    );
+    assert_eq!(packets.concat(), named_refusals(count, 6).into_bytes());
+}
+
+#[test]
+fn a_pipe_set_to_packet_mode_behind_queued_bytes_takes_a_refusal_into_its_one_page() {
+    let tree = Tree::new(COPY);
+    refused_runs(&tree, 1);
+    let (read, write, capacity) = pipe_of(page());
+    assert_eq!(capacity, page(), "the pipe holds one page");
+    fill(&write, 100);
+    // SAFETY: `fcntl` with `F_GETFL` takes the pipe's descriptor alone, and with `F_SETFL` the
+    // descriptor and an integer.
+    let set = unsafe {
+        let flags = libc::fcntl(write.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(write.as_raw_fd(), libc::F_SETFL, flags | libc::O_DIRECT)
+    };
+    assert_eq!(set, 0, "the write end is set to packet mode");
+    let (run, packets) = packets_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(
+        packets.concat(),
+        format!("{}{}", ".".repeat(100), refusals(1)).into_bytes()
+    );
+}
+
+fn limited(command: &mut Command, bytes: libc::rlim_t) {
+    defaulted(command, &[libc::SIGXFSZ]);
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit` with a limit
+    // on the closure's stack.
+    unsafe {
+        command.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: bytes,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() {
+    let tree = Tree::new(COPY);
+    tree.write("chaos/large", &"x".repeat(8192));
+    let mut command = tree.command();
+    limited(&mut command, 4096);
+    let run = finished(command.spawn().expect("the tool starts"));
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert!(
+        run.stdout.starts_with(
+            "chaos-receipt-replay: cannot read chaos/project.yaml, chaos/ledger.json or chaos/: "
+        ) && run.stdout.ends_with(": File too large (os error 27)\n")
+            && run.stdout.lines().count() == 1,
+        "{}",
+        run.stdout
+    );
+    for limit in [None, Some(4096)] {
+        let tree = Tree::new(COPY);
+        refused_runs(&tree, 100);
+        let out = tree.marked(".out");
+        let mut command = tree.command();
+        command.stdout(File::create(&out).expect("the output file is made"));
+        if let Some(bytes) = limit {
+            limited(&mut command, bytes);
+        }
+        let run = finished(command.spawn().expect("the tool starts"));
+        assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{limit:?}");
+        let written = fs::metadata(&out).expect("the output file stands").len();
+        match limit {
+            Some(bytes) => assert_eq!(written, bytes, "the file stops at the limit"),
+            None => assert!(written > 4096, "the refusals pass one page: {written}"),
+        }
+    }
+}

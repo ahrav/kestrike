@@ -47,13 +47,17 @@ fn text(value: impl Into<Text>) -> Value {
     Value::String(value.into())
 }
 
-fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
+pub(super) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| fault(format!("{path}.{key} is missing")))
 }
 
-fn section<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Object, Refusal> {
+pub(super) fn section<'a>(
+    object: &'a Object,
+    key: &str,
+    path: &str,
+) -> Result<&'a Object, Refusal> {
     match member(object, key, path)? {
         Value::Object(section) => Ok(section),
         other => Err(fault(format!(

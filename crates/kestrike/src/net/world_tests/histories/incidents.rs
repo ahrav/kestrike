@@ -513,7 +513,7 @@ const I3_COMPLETE_WITNESSES: &[&str] = &[
     "unrelated work progressed",
 ];
 
-fn prepare_len(world: &mut Mixed<'_, '_, '_>, body: usize) -> u64 {
+pub(super) fn prepare_len(world: &mut Mixed<'_, '_, '_>, body: usize) -> u64 {
     let id = world.history.put.expect("a PUT");
     match world.scene.clients[0].prepare(id, 0, body as u32, super::super::TTL_MS) {
         Ok(()) => mark(world, "upload prepared"),
@@ -526,11 +526,17 @@ pub(super) fn long_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 pub(super) fn long_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    begin_fragmented(world, long_b(), now)
+}
+
+/// Begins the upload of `object`, which its supply step sends fragment by
+/// fragment.
+pub(super) fn begin_fragmented(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>, now: u64) -> u64 {
     world.history.fragment = 0;
-    world.history.allowed = vec![version_a(), long_b()];
+    world.history.allowed = vec![version_a(), object.clone()];
     world.history.deadline = now + super::super::WAIT_US + RETENTION_US;
     world.history.wake = Some(world.history.deadline + 1);
-    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+    put_begin_with(world, CacheVersion(0), object, LABEL_B, now)
 }
 
 /// Microseconds the owner keeps a finished upload's result past the later
@@ -611,15 +617,134 @@ pub(super) fn judge_resolved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Uplo
     )
 }
 
-pub(super) fn long_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+const UNTIL_RESULT_UNDELAYED: &str = "no RESULT delay armed";
+const UNTIL_RESULT_FIRST: &str = "the upload published on its first RESULT";
+
+/// The history without the delay: the link carries every PUT RESULT in its
+/// turn.
+fn until_result_no_delay(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    mark(world, UNTIL_RESULT_UNDELAYED)
+}
+
+/// Begins the upload, notes the RESULT frames the client's uploads have
+/// accepted so far and wakes the run once the owner's retention of the
+/// upload's result has passed.
+fn until_result_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let begun = put_begin(world, now);
+    if begun == STAY {
+        return STAY;
+    }
+    world.history.results_received = world.scene.clients[0].put_results();
+    world.history.deadline = now + super::super::WAIT_US + RETENTION_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    begun
+}
+
+/// The premise: the upload ended `Unknown` and no RESULT has been accepted
+/// since it began.
+fn until_result_unknown(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let formed = went_unknown(world, now) && !result_received(world);
+    premised(
+        world,
+        formed,
+        "the upload went unknown before its RESULT arrived",
+    )
+}
+
+/// The upload left `Unknown`, a RESULT was accepted since the upload began,
+/// or the owner's retention of the result has passed.
+fn until_result_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    !went_unknown(world, now) || result_received(world) || past_retention(world, now)
+}
+
+/// Judges the upload that went `Unknown` at the first of the three ends
+/// [`until_result_settled`] names.
+fn until_result_resolved(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let errors = put_errors_sent(world);
+    until_result_judge(world, outcome, errors)
+}
+
+/// A control: the judgment is handed `Published` once the upload went
+/// `Unknown`, before a RESULT is accepted.
+fn until_result_resolved_early(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let errors = put_errors_sent(world);
+    until_result_judge(world, Some(UploadOutcome::Published), errors)
+}
+
+/// A control: the judgment is handed `Failed` once the upload went
+/// `Unknown`, before the owner sent a RESULT the client accepted or a PUT
+/// ERROR.
+fn until_result_resolved_failed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let errors = put_errors_sent(world);
+    let planted = Some(UploadOutcome::Failed(Status::DeviceError));
+    until_result_judge(world, planted, errors)
+}
+
+/// The judgment of an upload that went `Unknown`, given its `outcome` and
+/// the PUT ERRORs the owner sent the client, `errors`. A RESULT alone
+/// publishes, so `Published` with no RESULT accepted since the upload
+/// began is the rule. A RESULT or a PUT ERROR settles the upload, so any
+/// other decided outcome than `Unknown` is the rule when no RESULT was
+/// accepted and the owner sent no PUT ERROR. The witness is that a RESULT
+/// was accepted and the upload is `Published`.
+fn until_result_judge(
+    world: &mut Mixed<'_, '_, '_>,
+    outcome: Option<UploadOutcome>,
+    errors: usize,
+) -> u64 {
+    let received = result_received(world);
+    let answered = match outcome {
+        None | Some(UploadOutcome::Unknown) => true,
+        Some(UploadOutcome::Published) => received,
+        Some(UploadOutcome::Failed(_) | UploadOutcome::NotStarted) => received || errors > 0,
+    };
+    if !answered {
+        return fail(
+            world,
+            Obligation::History,
+            "an upload resolved its unknown outcome before its RESULT was received",
+        );
+    }
+    let formed = received && outcome == Some(UploadOutcome::Published);
+    let witness = "a later matching RESULT resolved the unknown outcome";
+    if premised(world, formed, witness) == 0 {
+        return 0;
+    }
+    let id = world.history.put.expect("a PUT");
+    let _ = world.scene.clients[0].retire(id);
+    mark(world, "upload published")
+}
+
+/// The undelayed history's end: the upload is `Published` and its client
+/// accepted exactly one RESULT.
+fn until_result_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let accepted = world.scene.clients[0].put_results() - world.history.results_received;
+    let outcome = world.collect_put(id);
+    let formed = accepted == 1 && outcome == Some(UploadOutcome::Published);
+    if premised(world, formed, UNTIL_RESULT_FIRST) == 0 {
+        return 0;
+    }
+    let _ = world.scene.clients[0].retire(id);
+    mark(world, "upload published")
+}
+
+pub(super) fn long_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let object = long_b();
-    let count = (object.len() as u32).div_ceil(FRAGMENT_LEN);
-    while world.history.fragment < count {
+    supply_below(world, &object, (object.len() as u32).div_ceil(FRAGMENT_LEN))
+}
+
+/// Supplies the fragments of `object` below `end` the client has yet to
+/// take, in order, and stays at the first one it refuses.
+pub(super) fn supply_below(world: &mut Mixed<'_, '_, '_>, object: &[u8], end: u32) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    while world.history.fragment < end {
         let at = (world.history.fragment * FRAGMENT_LEN) as usize;
-        let end = object.len().min(at + FRAGMENT_LEN as usize);
+        let stop = object.len().min(at + FRAGMENT_LEN as usize);
         if world.scene.clients[0]
-            .supply(id, world.history.fragment, &object[at..end])
+            .supply(id, world.history.fragment, &object[at..stop])
             .is_err()
         {
             return STAY;
@@ -643,7 +768,7 @@ fn drop_middle_fragment(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, "a fragment drop armed")
 }
 
-fn duplicate_fragments(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn duplicate_fragments(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let data = Selector::All(vec![
         Selector::Kind(Kind::PutData),
         Selector::Toward(OWNER_SIDE),
@@ -802,7 +927,7 @@ fn result_as_failed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_result(world, Some(UploadOutcome::Failed(Status::DeviceError)))
 }
 
-fn receipt_base(world: &Mixed<'_, '_, '_>) -> u32 {
+pub(super) fn receipt_base(world: &Mixed<'_, '_, '_>) -> u32 {
     world
         .history
         .put
@@ -820,23 +945,30 @@ fn credit_bounded(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// One PUT ACK the owner sent toward the client, beside the PUT DATA the
 /// link had carried toward the owner before it.
-struct Acked {
+pub(super) struct Acked {
     /// The cumulative receipt base the ACK carried.
-    base: u32,
+    pub(super) base: u32,
     /// The cumulative grant the ACK carried.
-    grant: u32,
+    pub(super) grant: u32,
     /// The contiguous PUT DATA fragment prefix carried before the ACK, which
     /// bounds a correct owner's receipt base.
-    prefix: u32,
-    copies: u32,
+    pub(super) prefix: u32,
+    pub(super) copies: u32,
+    /// The upload's fragment count.
+    pub(super) count: u32,
 }
 
-/// The upload's ACKs in link order.
+/// The ACKs of the upload of `LONG_B` in link order.
 fn acks(world: &Mixed<'_, '_, '_>) -> Vec<Acked> {
+    acks_of(world, fragments())
+}
+
+/// The ACKs of an upload of `count` fragments in link order.
+pub(super) fn acks_of(world: &Mixed<'_, '_, '_>, count: u32) -> Vec<Acked> {
     let net = world.scene.nets[0].borrow();
     let mut captures: Vec<_> = net.rules().captures().to_vec();
     captures.sort_by_key(|capture| capture.ordinal);
-    let mut carried = vec![false; fragments() as usize];
+    let mut carried = vec![false; count as usize];
     let mut copies = 0;
     let mut acks = Vec::new();
     for capture in &captures {
@@ -857,8 +989,9 @@ fn acks(world: &Mixed<'_, '_, '_>) -> Vec<Acked> {
                 acks.push(Acked {
                     base: capture.index.unwrap_or(0),
                     grant: capture.grant.unwrap_or(0),
-                    prefix: prefix.map_or(fragments(), |at| at as u32),
+                    prefix: prefix.map_or(count, |at| at as u32),
                     copies,
+                    count,
                 });
             }
             _ => {}
@@ -870,7 +1003,28 @@ fn acks(world: &Mixed<'_, '_, '_>) -> Vec<Acked> {
 /// A control: the receipt an owner that credits every carried copy as a
 /// new fragment would acknowledge.
 fn credit_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    judge_credit(world, |ack| ack.copies.min(fragments()))
+    judge_credit(world, copies_counted)
+}
+
+/// The receipt of such an owner at `ack`: every copy the link had carried
+/// before it, up to the fragment count.
+fn copies_counted(ack: &Acked) -> u32 {
+    ack.copies.min(ack.count)
+}
+
+/// Some ACK carries credit no carried fragment gave it: a receipt, as
+/// `receipt` reads it, above the contiguous prefix the link had carried
+/// before the ACK, or a grant above that prefix plus the owner's window,
+/// capped at the fragment count. While the object has no more fragments
+/// than the owner's window, as `LONG_B` has, that cap is the fragment count
+/// at every prefix, and the frame parser refuses a PUT ACK whose grant is
+/// above its count: only the receipt can break the bound. An upload of more
+/// fragments than the window, as in `histories/window_grants.rs`, can break
+/// it with a grant.
+pub(super) fn credit_exceeded(acks: &[Acked], receipt: fn(&Acked) -> u32) -> bool {
+    let window = super::super::OWNER.caps.window;
+    acks.iter()
+        .any(|ack| receipt(ack) > ack.prefix || ack.grant > (ack.prefix + window).min(ack.count))
 }
 
 /// Counting copies as fragments raises the base above the prefix only at an
@@ -879,11 +1033,7 @@ fn credit_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// the fragments the link carried, and within the object.
 fn judge_credit(world: &mut Mixed<'_, '_, '_>, receipt: fn(&Acked) -> u32) -> u64 {
     let acks = acks(world);
-    let window = super::super::OWNER.caps.window;
-    if acks
-        .iter()
-        .any(|ack| receipt(ack) > ack.prefix || ack.grant > (ack.prefix + window).min(fragments()))
-    {
+    if credit_exceeded(&acks, receipt) {
         return fail(
             world,
             Obligation::Resources,
@@ -892,7 +1042,7 @@ fn judge_credit(world: &mut Mixed<'_, '_, '_>, receipt: fn(&Acked) -> u32) -> u6
     }
     let exposed = acks
         .iter()
-        .any(|ack| ack.prefix < fragments() && ack.copies > ack.prefix);
+        .any(|ack| ack.prefix < ack.count && ack.copies > ack.prefix);
     let duplicated = world.scene.nets[0]
         .borrow()
         .rules()
@@ -946,6 +1096,172 @@ const I3_PUT_DUPLICATE_CREDIT: [Step; 16] = replaced(
     I3_PUT_DUPLICATE,
     "credit",
     step("credit-counted", always, credit_counted),
+);
+
+pub(super) const RESENT: &str =
+    "a second send of a carried fragment reached the owner before the middle one";
+
+/// Drops the first three sends of the middle fragment and duplicates every
+/// PUT DATA toward the owner. The three are the first send, the resend the
+/// receipt mask asks for and the resend of the client's retry. That retry
+/// also resends the last fragment, which the owner already holds.
+pub(super) fn duplicate_past_retry(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let data = Selector::All(vec![
+        Selector::Kind(Kind::PutData),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(
+        world,
+        vec![
+            lost_middle().window(0, 3),
+            Rule::new(data, Effect::Duplicate),
+        ],
+    );
+    mark(world, "a fragment drop armed");
+    mark(world, "every fragment duplicated")
+}
+
+/// The link carried two sends of one fragment to the owner before it
+/// carried the middle one: a fragment the owner held reached it again
+/// while its receipt had a hole. A dropped PUT DATA counts as nothing
+/// carried.
+fn resent_before_middle(world: &Mixed<'_, '_, '_>, count: u32) -> bool {
+    let net = world.scene.nets[0].borrow();
+    let mut captures: Vec<_> = net.rules().captures().to_vec();
+    captures.sort_by_key(|capture| capture.ordinal);
+    let mut sends = vec![0u32; count as usize];
+    let mut resent = false;
+    for capture in &captures {
+        if capture.kind != Some(Kind::PutData)
+            || capture.toward != OWNER_SIDE
+            || capture.decision.drop.is_some()
+        {
+            continue;
+        }
+        let middle_missing = sends[1] == 0;
+        if let Some(seen) = capture
+            .index
+            .and_then(|index| sends.get_mut(index as usize))
+        {
+            *seen += 1;
+            resent |= middle_missing && *seen > 1;
+        }
+    }
+    resent
+}
+
+/// A PUT ACK on the link exceeds the credit bound with its receipt base
+/// as the receipt.
+fn credit_created(world: &Mixed<'_, '_, '_>) -> bool {
+    credit_exceeded(&acks(world), |ack| ack.base)
+}
+
+/// Such an ACK is on the link, or the client holds the receipt of every
+/// fragment or decided the upload.
+fn credit_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    credit_created(world) || long_acked(world, now) || put_decided(world, now)
+}
+
+/// Marks the second send of a held fragment when the link's captures show
+/// it.
+pub(super) fn mark_resent(world: &mut Mixed<'_, '_, '_>, count: u32) {
+    if resent_before_middle(world, count) {
+        mark(world, RESENT);
+    }
+}
+
+/// Marks the second send of a held fragment, then judges every PUT ACK so
+/// far.
+fn resent_credit(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    mark_resent(world, fragments());
+    credit_bounded(world, now)
+}
+
+/// A control: the credit step judges the receipt of an owner that credits
+/// every carried copy as a new fragment.
+fn resent_counted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    mark_resent(world, fragments());
+    credit_counted(world, now)
+}
+
+fn published_within_credit(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let created = credit_created(world);
+    judge_published(world, created)
+}
+
+/// A control: the result step judges the receipt of an owner that credits
+/// every carried copy as a new fragment, after the credit step passed.
+fn published_within_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let created = credit_exceeded(&acks(world), copies_counted);
+    judge_published(world, created)
+}
+
+/// Fails an upload whose ACKs up to the client's decision `created`
+/// credit, then marks a published upload of `LONG_B`.
+fn judge_published(world: &mut Mixed<'_, '_, '_>, created: bool) -> u64 {
+    if created {
+        return fail(
+            world,
+            Obligation::Resources,
+            "a duplicate fragment created credit",
+        );
+    }
+    mark_published(world, long_b())
+}
+
+/// Marks a published upload of `object`. An upload that ended otherwise
+/// leaves the witness unmarked, so the run ends unsuccessful.
+pub(super) fn mark_published(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        return 1;
+    }
+    world.history.allowed = vec![object];
+    mark(world, "upload published")
+}
+
+/// I3 for a held fragment sent again. `i3-put-duplicate` loses the middle
+/// fragment once, so the mask's resend fills the hole and every copy of a
+/// held fragment the owner sees is the link's. Here the middle fragment
+/// stays lost past the client's retry, which resends the last fragment
+/// under a new send while the receipt still has its hole. The rule is the
+/// one `i3-put-duplicate` judges, "a duplicate fragment created credit":
+/// the credit step runs as soon as an ACK that breaks it is on the link,
+/// and otherwise once the client holds the receipt of every fragment or
+/// decided the upload, and the result step judges the ACKs again.
+const I3_PUT_DUPLICATE_RESENT: [Step; 7] = [
+    step("arm-duplicate", always, duplicate_past_retry),
+    step("put-begin", active_put, long_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, long_supply),
+    step("credit", credit_due, resent_credit),
+    step("put-result", put_decided, published_within_credit),
+    JUDGE,
+];
+
+/// The same steps with the middle fragment lost once, the fault of
+/// `i3-put-duplicate`: the mask's resend fills the hole, so no retry
+/// resends a held fragment.
+const I3_PUT_DUPLICATE_FILLED: [Step; 7] = replaced(
+    I3_PUT_DUPLICATE_RESENT,
+    "arm-duplicate",
+    step("arm-duplicate", always, duplicate_fragments),
+);
+
+/// A control: `i3-put-duplicate-resent` whose credit step judges copies
+/// counted as fragments.
+const I3_PUT_DUPLICATE_RESENT_CREDIT: [Step; 7] = replaced(
+    I3_PUT_DUPLICATE_RESENT,
+    "credit",
+    step("credit-counted", credit_due, resent_counted),
+);
+
+/// A control: `i3-put-duplicate-resent` whose result step judges copies
+/// counted as fragments.
+const I3_PUT_DUPLICATE_RESENT_RESULT: [Step; 7] = replaced(
+    I3_PUT_DUPLICATE_RESENT,
+    "put-result",
+    step("put-result-counted", put_decided, published_within_counted),
 );
 
 const I3_PUT_RETRY: [Step; 16] = replaced(
@@ -1032,6 +1348,67 @@ const I3_PUT_LATE_UNRESOLVED: [Step; 16] = replaced(
     step("left-unknown", resolved_or_late, left_unknown),
 );
 
+/// An upload that ended `Unknown` stays `Unknown` until a reply of the
+/// owner's settles it, and is `Published` only once a PUT RESULT reaches
+/// the client. The link delays every PUT RESULT toward the client
+/// by the request's wait, so the one-fragment upload ends `Unknown` when
+/// its resends run out, with no RESULT accepted. The history then waits
+/// for the first of three ends: the upload's outcome is no longer
+/// `Unknown`, a RESULT is accepted, or the owner's retention of the result
+/// has passed. `i3-put-late` waits for the RESULT or the retention alone;
+/// this history also stops at the outcome's change, so an outcome of
+/// `Published` with no RESULT accepted, or any other decided outcome with
+/// no RESULT accepted and no PUT ERROR sent, is read when it appears.
+/// `i3-put-first-result` arms no delay: the upload ends `Published` with
+/// exactly one RESULT accepted.
+///
+/// The property is the one the `net::upload` module documentation states:
+/// PUT RESULT is the only reply that publishes, and a PUT RESULT or PUT
+/// ERROR in the same session still settles an upload its deadline or
+/// resends ended `Unknown`. The history judges it through the rule "an
+/// upload resolved its unknown outcome before its RESULT was received",
+/// which `i3-put-late` also raises.
+const I3_PUT_UNTIL_RESULT: [Step; 8] = [
+    step("arm-delay", always, delay_results),
+    step("put-begin", active_put, until_result_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("receipt", receipt_acked, mark_receipt),
+    step("unknown", put_decided, until_result_unknown),
+    step("resolved", until_result_settled, until_result_resolved),
+    JUDGE,
+];
+
+/// The control judges as soon as the upload went unknown, before the
+/// delayed RESULT falls due.
+const I3_PUT_UNTIL_RESULT_EARLY: [Step; 8] = replaced(
+    I3_PUT_UNTIL_RESULT,
+    "resolved",
+    step("resolved-early", went_unknown, until_result_resolved_early),
+);
+
+/// The control hands the judgment `Failed` as soon as the upload went
+/// unknown, with no reply of the owner's that settles it.
+const I3_PUT_UNTIL_RESULT_FAILED: [Step; 8] = replaced(
+    I3_PUT_UNTIL_RESULT,
+    "resolved",
+    step(
+        "resolved-failed",
+        went_unknown,
+        until_result_resolved_failed,
+    ),
+);
+
+const I3_PUT_FIRST_RESULT: [Step; 7] = [
+    step("no-delay", always, until_result_no_delay),
+    step("put-begin", active_put, until_result_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("receipt", receipt_acked, mark_receipt),
+    step("published", put_decided, until_result_first),
+    JUDGE,
+];
+
 const I3_PUT_RECEIPT: [Step; 13] = replaced(
     I3_PUT_BEYOND,
     "put-result",
@@ -1064,6 +1441,21 @@ const I3_DUPLICATE_WITNESSES: &[&str] = &[
     "the GET agreed with the upload's outcome",
 ];
 
+pub(super) const I3_RESENT_WITNESSES: &[&str] = &[
+    "a fragment drop armed",
+    "every fragment duplicated",
+    RESENT,
+    "duplicates granted no extra credit",
+    "upload published",
+];
+
+pub(super) const I3_FILLED_WITNESSES: &[&str] = &[
+    "a fragment drop armed",
+    "every fragment duplicated",
+    "duplicates granted no extra credit",
+    "upload published",
+];
+
 const I3_RETRY_WITNESSES: &[&str] = &[
     "a RESULT drop armed",
     "upload receipt acknowledged",
@@ -1084,6 +1476,21 @@ const I3_LATE_WITNESSES: &[&str] = &[
     "qualified exact read",
     "unrelated work progressed",
     "the GET agreed with the upload's outcome",
+];
+
+const I3_UNTIL_RESULT_WITNESSES: &[&str] = &[
+    "a RESULT delay armed",
+    "upload receipt acknowledged",
+    "the upload went unknown before its RESULT arrived",
+    "a later matching RESULT resolved the unknown outcome",
+    "upload published",
+];
+
+const I3_FIRST_RESULT_WITNESSES: &[&str] = &[
+    UNTIL_RESULT_UNDELAYED,
+    "upload receipt acknowledged",
+    UNTIL_RESULT_FIRST,
+    "upload published",
 ];
 
 const I3_BEYOND_WITNESSES: &[&str] = &[
@@ -1446,6 +1853,140 @@ const I2_DRAINED_FIRST_WITNESSES: &[&str] = &[
     IDLE_AT_REPLACEMENT,
     FOUND_DRAINED,
 ];
+
+const DISPLACED_SENT: &str = "the displaced client sent a frame";
+const DISPLACED_SILENT: &str = "the displaced client stayed silent";
+const REFUSALS_LEVEL: &str = "a silent displaced client drew no refusal";
+
+/// World time within which a datagram falls due at its receiver: two turns
+/// of the links' clock, the largest delay a link of the world draws when
+/// it draws faults.
+const DUE_US: u64 = 2 * super::super::LINK_TURN_US;
+
+/// Records the owner's session refusals and the time, and asks the world
+/// to reach the time at which a datagram sent now has fallen due at the
+/// owner.
+fn note_send(world: &mut Mixed<'_, '_, '_>, now: u64) {
+    world.history.noted_drops = session_refusals(world);
+    world.history.since = now;
+    world.history.wake = Some(now + DUE_US + 1);
+}
+
+/// The displaced boot, which the world no longer polls, cancels its old
+/// GET and polls once: the poll sends the GET's CANCEL under the displaced
+/// session. A poll that sent no datagram ends the run unsuccessful.
+fn displaced_sends(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    note_send(world, now);
+    let old = world.history.ids[0];
+    let client = world.scene.spare.as_mut().expect("the displaced client");
+    client.cancel(old);
+    let report = client.poll(now);
+    premised(world, report.sent > 0, DISPLACED_SENT)
+}
+
+/// The displaced boot sends nothing.
+fn displaced_silent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    note_send(world, now);
+    mark(world, DISPLACED_SILENT)
+}
+
+/// World time is more than two link turns past the recorded send.
+fn fell_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.since + DUE_US
+}
+
+/// With the displaced boot silent the owner's session refusals did not
+/// move, so the rise `old-refused` judges is the displaced boot's frame.
+/// A count that moved ends the run unsuccessful.
+fn refusals_level(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let level = session_refusals(world) == world.history.noted_drops;
+    premised(world, level, REFUSALS_LEVEL)
+}
+
+/// I2 for a displaced boot's frame, judged once it fell due at the owner.
+/// The property is the clause "a displaced session's frames are refused
+/// while its held work drains" of the obligation record
+/// `incident-histories-hold-their-witnesses-and-replay` in
+/// `verification/obligations.json`. The judgment fails through the rule
+/// "the owner accepted the displaced session's frames", which `i2-get`
+/// judges once the refusals rise.
+///
+/// The world moves its link clocks only when it advances world time, and
+/// it advances world time only when no event is runnable; the owner is
+/// runnable while a due datagram waits for it. World time more than two
+/// link turns past the send therefore means the owner took the displaced
+/// boot's CANCEL, whether it refused the frame or admitted it. `old-refused`
+/// runs at that time and does not wait for the refusals to rise, so an
+/// owner that admits the frame fails through the rule and the run does
+/// not end inconclusive.
+const I2_GET_DUE: [Step; 16] = [
+    step("arm", always, arm),
+    step("old-get", active_put, fresh_get),
+    step("old-read-held", old_held, note_epoch),
+    step("displace", always, displace),
+    step("displaced", displaced, mark_displaced),
+    step("release-old-read", always, release_reads),
+    step("old-drained", old_drained, mark_old_drained),
+    step("fill-successor", always, fill_c),
+    step("publish-successor", fill_written, publish_fill),
+    step("new-get", active_put, new_get),
+    step("old-frames", always, displaced_sends),
+    step("old-refused", fell_due, old_refused),
+    step("new-read", new_decided, new_exact),
+    step("unrelated-get", active_get, unrelated_get),
+    step("unrelated-read", old_decided, unrelated_read),
+    JUDGE,
+];
+
+/// The same steps with the displaced boot silent: it cancels nothing and
+/// is not polled, and after the same wait the owner's session refusals
+/// stand where they stood.
+const I2_GET_SILENT: [Step; 16] = replaced(
+    replaced(
+        I2_GET_DUE,
+        "old-frames",
+        step("old-silent", always, displaced_silent),
+    ),
+    "old-refused",
+    step("old-level", fell_due, refusals_level),
+);
+
+/// The steps of `I2_GET_DUE` with the refusal count judged as it stood
+/// when the displaced boot sent. The judging step keeps the readiness of
+/// `old-refused`, so it runs once the frame fell due at the owner and not
+/// when the refusals rise: a count that did not move by then fails
+/// through the rule.
+const I2_GET_DUE_ACCEPTED: [Step; 16] = replaced(
+    I2_GET_DUE,
+    "old-refused",
+    step("old-accepted", fell_due, old_accepted),
+);
+
+const I2_DUE_WITNESSES: &[&str] = &[
+    "old read held",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    "old work drained",
+    "the replacement took a new session identity",
+    DISPLACED_SENT,
+    "the displaced session's frames were refused",
+    "the replacement read the visible version exactly",
+    "unrelated work progressed",
+];
+
+const I2_SILENT_WITNESSES: &[&str] = &[
+    "old read held",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    "old work drained",
+    "the replacement took a new session identity",
+    DISPLACED_SILENT,
+    REFUSALS_LEVEL,
+    "the replacement read the visible version exactly",
+    "unrelated work progressed",
+];
+
+const I2_DUE: &[Obligation] = &[Obligation::Contain, Obligation::Bytes, Obligation::Progress];
 
 fn note_put_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.history.old_epoch = world.scene.clients[0].session_epoch();
@@ -2218,11 +2759,11 @@ const I4_REQUEST_WITNESSES: &[&str] = &[
     "qualified exact read",
 ];
 
-fn many_fragments() -> Vec<u8> {
+pub(super) fn many_fragments() -> Vec<u8> {
     payload(MANY_FRAGMENTS_LEN, 5)
 }
 
-const MANY_FRAGMENTS_LEN: usize = 6 * FRAGMENT_LEN as usize - 100;
+pub(super) const MANY_FRAGMENTS_LEN: usize = 6 * FRAGMENT_LEN as usize - 100;
 
 /// The source bytes the uploading client holds at once while it uploads
 /// `many_fragments()`: every one of its source slots full.
@@ -2266,7 +2807,7 @@ fn many_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     }
 }
 
-fn many_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn many_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     prepare_len(world, MANY_FRAGMENTS_LEN)
 }
 
@@ -4166,7 +4707,7 @@ fn i10_judge(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u
 
 /// The owner closes without unwinding.
 fn i10_close(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let unwound = i10_closed(world, now);
+    let unwound = i10_closed(world, now).is_none();
     i10_judge_close(world, unwound)
 }
 
@@ -4176,14 +4717,14 @@ fn i10_close_unwound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     i10_judge_close(world, true)
 }
 
-/// Closes the owner under `catch_unwind` and reports whether the close
-/// unwound.
-fn i10_closed(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
+/// Closes the owner under `catch_unwind`. Returns the close's progress, or
+/// `None` when the close unwound.
+fn i10_closed(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<crate::storage::QuiesceProgress> {
     let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = world.scene.owner.close(now);
+        world.scene.owner.close(now)
     }));
     world.closed = true;
-    closed.is_err()
+    closed.ok()
 }
 
 fn i10_judge_close(world: &mut Mixed<'_, '_, '_>, unwound: bool) -> u64 {
@@ -4195,6 +4736,63 @@ fn i10_judge_close(world: &mut Mixed<'_, '_, '_>, unwound: bool) -> u64 {
         );
     }
     mark(world, "the owner closed")
+}
+
+/// Sets the device to prove its stop, where it drops every command and
+/// reports `Stopped`, then closes the owner through [`i10_closed`].
+fn i10_closed_on_a_proven_stop(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+) -> Option<crate::storage::QuiesceProgress> {
+    world.scene.control.set_quiesce(QuiesceMode::Reset);
+    i10_closed(world, now)
+}
+
+/// The owner's close returns on a device that proves its stop after the
+/// upload's write submit unwound. A close that returns forms its witnesses
+/// only when its progress shows the proven stop, so the stopped drain ran
+/// inside the close; any other progress leaves the history unsuccessful.
+fn i10_close_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    use crate::storage::{QuiesceProgress, Quiesced};
+    match i10_closed_on_a_proven_stop(world, now) {
+        None => i10_judge_close(world, true),
+        Some(
+            QuiesceProgress::Delivering { .. } | QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        ) => {
+            mark(world, "the device proved its stop to the owner's close");
+            i10_judge_close(world, false)
+        }
+        Some(_) => {
+            world.first.record(Failure::Unsuccessful(
+                "the device proved its stop to the owner's close",
+            ));
+            0
+        }
+    }
+}
+
+/// The premise of the close after a write that submitted: the close's
+/// progress shows every command returned.
+const I10_ALL_RETURNED: &str = "the close found every command returned";
+
+/// The same close on the same device mode after a write that submitted.
+/// That write returned before the close, so the close finds every command
+/// returned and does not ask the device for its stop. A close that returns
+/// forms its witnesses only on that progress; any other progress leaves the
+/// history unsuccessful.
+fn i10_close_proven_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    use crate::storage::{QuiesceProgress, Quiesced};
+    match i10_closed_on_a_proven_stop(world, now) {
+        None => i10_judge_close(world, true),
+        Some(QuiesceProgress::Quiesced(Quiesced::AllReturned)) => {
+            mark(world, I10_ALL_RETURNED);
+            i10_judge_close(world, false)
+        }
+        Some(_) => {
+            world.first.record(Failure::Unsuccessful(I10_ALL_RETURNED));
+            0
+        }
+    }
 }
 
 const I10_UNWOUND: [Step; 6] = [
@@ -4251,6 +4849,43 @@ const I10_CLOSE_UNWOUND: [Step; 6] = replaced(
     "close",
     step("close-unwound", always, i10_close_unwound),
 );
+
+/// I10 on a device that proves its stop: the close after the unwound write
+/// submit meets `QuiesceMode::Reset`, so the stopped drain runs inside the
+/// close. `I10_UNWOUND` closes under the device's default quiesce mode,
+/// where the close's quiesce reports the stop pending and drains no
+/// record. `i10-proven-stop-close-submitted` runs the same turns with no
+/// unwind armed, and the same close: its write returned, so its close
+/// finds every command returned and the device is not asked for its stop.
+const I10_CLOSE_PROVEN: [Step; 6] = replaced(
+    I10_UNWOUND,
+    "close",
+    step("close-proven-stop", always, i10_close_proven),
+);
+
+const I10_SUBMITTED_CLOSE_PROVEN: [Step; 6] = replaced(
+    I10_SUBMITTED,
+    "close",
+    step("close-proven-stop", always, i10_close_proven_submitted),
+);
+
+const I10_CLOSE_PROVEN_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn unwound in the upload's write submit",
+    "the owner's next turn returned",
+    "the upload whose write unwound ended unpublished",
+    "the device proved its stop to the owner's close",
+    "the owner closed",
+];
+
+const I10_SUBMITTED_CLOSE_PROVEN_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn submitted the upload's write",
+    "the owner's next turn returned",
+    "upload published",
+    I10_ALL_RETURNED,
+    "the owner closed",
+];
 
 const I10_UNWOUND_WITNESSES: &[&str] = &[
     "upload prepared",
@@ -4895,7 +5530,7 @@ fn i10_collect_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// Closes the owner under `catch_unwind`; a close that unwinds leaves its
 /// witness unformed.
 fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if i10_closed(world, now) {
+    if i10_closed(world, now).is_none() {
         world
             .first
             .record(Failure::Unsuccessful("the owner closed"));
@@ -5007,7 +5642,9 @@ const I3_DUPLICATE: &[Obligation] = &[
     Obligation::Resources,
     Obligation::Progress,
 ];
+pub(super) const I3_CREDIT: &[Obligation] = &[Obligation::Resources];
 const I3_RESULT: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const I3_UNTIL_RESULT: &[Obligation] = &[Obligation::History];
 const I4_SHARE: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
 const I4_GET_SPACE_OBLIGATIONS: &[Obligation] = &[Obligation::History, Obligation::Progress];
 const I2_PUT_OBLIGATIONS: &[Obligation] = &[
@@ -5472,8 +6109,9 @@ fn i15_authorized(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     i15_serial(world).is_some()
 }
 
-/// PUT ERRORs the owner has sent the uploading client.
-fn i15_errors(world: &Mixed<'_, '_, '_>) -> usize {
+/// PUT ERRORs the owner has sent the uploading client since the link's
+/// rule chain was set.
+fn put_errors_sent(world: &Mixed<'_, '_, '_>) -> usize {
     world.scene.nets[0]
         .borrow()
         .rules()
@@ -5490,7 +6128,7 @@ fn i15_errors(world: &Mixed<'_, '_, '_>) -> usize {
 fn i15_count_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
     let active = world.scene.owner.peer_census(I15_UPLOADER).active;
     world.history.cancelled = Some((I15_UPLOADER, active));
-    world.history.results = i15_errors(world);
+    world.history.results = put_errors_sent(world);
     world.history.since = now;
     if active == 0 {
         world.first.record(Failure::Unsuccessful(I15_LIVE));
@@ -5555,7 +6193,7 @@ fn i15_inject_own_key(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// The owner sent the client a PUT ERROR after the injection, or the
 /// wait for one passed [`CANCEL_BOUND_US`].
 fn i15_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
-    i15_errors(world) > world.history.results || now > world.history.since + CANCEL_BOUND_US
+    put_errors_sent(world) > world.history.results || now > world.history.since + CANCEL_BOUND_US
 }
 
 /// Judges the peer's active requests once the owner answered. The premise
@@ -5564,8 +6202,8 @@ fn i15_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// since the upload's own frames since then are none and the PUT ERROR
 /// the owner sends at the upload's deadline falls after the bound.
 fn i15_answer_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let answered =
-        i15_errors(world) > world.history.results && now <= world.history.since + CANCEL_BOUND_US;
+    let answered = put_errors_sent(world) > world.history.results
+        && now <= world.history.since + CANCEL_BOUND_US;
     if premised(world, answered, I15_ANSWERED) == 0 {
         return 0;
     }
@@ -5796,7 +6434,347 @@ const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified 
 
 const I16: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 107] = [
+const I17_DELAY_ARMED: &str = "a DATA delay armed";
+const I17_TAP_ARMED: &str = "the link records its frames";
+const I17_SUPPLIED: &str = "two of three fragments supplied";
+const I17_DELAYED_TAKEN: &str = "the link delayed a DATA frame of each supplied fragment";
+const I17_PROMPT_TAKEN: &str =
+    "the link carried a DATA frame of each supplied fragment without delay";
+const I17_CANCELLED: &str = "the upload was cancelled while undecided";
+const I17_RESULT_KNOWN: &str = "the client's result became known";
+const I17_NONE_BEFORE: &str = "the owner validated no fragment before the known result";
+const I17_QUIET: &str = "the owner validated no fragment after the known result";
+const I17_RETIRED: &str = "the cancelled upload retired";
+const I17_NOTED_LIVE: &str = "the count was noted with the upload live";
+
+/// Link turns I17's link holds each PUT DATA frame: longer than a cancel and
+/// its answer take, and a fraction of the request's wait.
+const I17_DELAY_TURNS: u64 = 300;
+
+/// Link turns I17 waits past the delay before it reads the owner's
+/// validations again.
+const I17_SLACK_TURNS: u64 = 100;
+
+/// Fragments I17's client supplies; the long object has one more.
+const I17_SUPPLIED_FRAGMENTS: u32 = 2;
+
+/// The link holds every PUT DATA frame toward the owner for
+/// `I17_DELAY_TURNS` link turns, and the owner records the fragments it
+/// validates.
+fn i17_delay_data(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    let data = Selector::All(vec![
+        Selector::Kind(Kind::PutData),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(world, vec![Rule::new(data, Effect::Delay(I17_DELAY_TURNS))]);
+    mark(world, I17_DELAY_ARMED)
+}
+
+/// The link changes no frame and records each one it carries.
+fn i17_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    set_rules(world, Vec::new());
+    mark(world, I17_TAP_ARMED)
+}
+
+/// Begins the upload of the long object. The upload never publishes, so a
+/// reader sees the predecessor; the history's deadline is the instant the
+/// owner's retention of the request ends.
+fn i17_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let begun = long_begin(world, now);
+    world.history.allowed = vec![version_a()];
+    begun
+}
+
+/// Supplies the first two fragments and keeps the last back, so the owner
+/// can never publish the object.
+fn i17_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    while world.history.fragment < I17_SUPPLIED_FRAGMENTS {
+        let at = (world.history.fragment * FRAGMENT_LEN) as usize;
+        let end = at + FRAGMENT_LEN as usize;
+        if world.scene.clients[0]
+            .supply(id, world.history.fragment, &object[at..end])
+            .is_err()
+        {
+            return STAY;
+        }
+        world.history.fragment += 1;
+    }
+    let short = object.len().div_ceil(FRAGMENT_LEN as usize) as u32 == I17_SUPPLIED_FRAGMENTS + 1;
+    premised(world, short, I17_SUPPLIED)
+}
+
+/// Whether the link took a PUT DATA frame toward the owner of each supplied
+/// fragment, and whether it delayed every one of those frames, or none of
+/// them.
+fn i17_data_taken(world: &Mixed<'_, '_, '_>) -> (bool, bool, bool) {
+    let net = world.scene.nets[0].borrow();
+    let taken: Vec<_> = net
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.kind == Some(Kind::PutData) && capture.toward == OWNER_SIDE)
+        .map(|capture| (capture.index, capture.decision.delay.is_some()))
+        .collect();
+    let each =
+        (0..I17_SUPPLIED_FRAGMENTS).all(|index| taken.iter().any(|(at, _)| *at == Some(index)));
+    let all_delayed = taken.iter().all(|(_, delayed)| *delayed);
+    let none_delayed = taken.iter().all(|(_, delayed)| !*delayed);
+    (each, all_delayed, none_delayed)
+}
+
+fn i17_both_taken(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i17_data_taken(world).0 || now > world.history.deadline
+}
+
+/// Cancels the upload once the link took both fragments; `delayed` says
+/// whether the link holds them. The cancel's premise is an upload whose
+/// outcome is undecided.
+fn i17_cancel(world: &mut Mixed<'_, '_, '_>, delayed: bool) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (each, all_delayed, none_delayed) = i17_data_taken(world);
+    let (formed, witness) = if delayed {
+        (each && all_delayed, I17_DELAYED_TAKEN)
+    } else {
+        (each && none_delayed, I17_PROMPT_TAKEN)
+    };
+    if !formed {
+        return premised(world, false, witness);
+    }
+    mark(world, witness);
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    world.scene.clients[0].cancel(id);
+    premised(world, undecided, I17_CANCELLED)
+}
+
+fn i17_cancel_delayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i17_cancel(world, true)
+}
+
+fn i17_cancel_prompt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i17_cancel(world, false)
+}
+
+/// Whether the client's outcome is a known result: `Failed` or `Published`.
+fn i17_known(outcome: Option<UploadOutcome>) -> bool {
+    matches!(
+        outcome,
+        Some(UploadOutcome::Failed(_) | UploadOutcome::Published)
+    )
+}
+
+fn i17_result_known_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let outcome = world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_outcome(id));
+    i17_known(outcome) || now > world.history.deadline
+}
+
+/// Fragments of the key's fills the owner has validated, or `None` when its
+/// record missed one.
+fn i17_validated(world: &Mixed<'_, '_, '_>) -> Option<u64> {
+    let (validations, overflow) = world.scene.owner.put_validated();
+    let ours = validations.iter().filter(|v| v.key == key(1)).count();
+    (!overflow).then_some(ours as u64)
+}
+
+/// Notes the owner's validation count at the moment the client's result is
+/// known, and sets the wait for the delayed DATA: every frame the link took
+/// before now has arrived once the delay and the slack have passed. An
+/// outcome of `Unknown` is no known result and leaves the premise unformed.
+/// With `delayed`, the noted count must be zero: the link still holds every
+/// DATA frame, so each reaches the owner after the result.
+fn i17_note_result(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let Some(count) = i17_validated(world).filter(|_| i17_known(outcome)) else {
+        return premised(world, false, I17_RESULT_KNOWN);
+    };
+    if delayed && premised(world, count == 0, I17_NONE_BEFORE) == 0 {
+        return 0;
+    }
+    i17_await_data(world, count, now);
+    mark(world, I17_RESULT_KNOWN)
+}
+
+fn i17_note_delayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i17_note_result(world, now, true)
+}
+
+fn i17_note_prompt(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i17_note_result(world, now, false)
+}
+
+/// Keeps `count` as the validations the judgment compares with and sets the
+/// wait for the DATA the link holds at `now`: the delay and the slack.
+fn i17_await_data(world: &mut Mixed<'_, '_, '_>, count: u64, now: u64) {
+    world.history.kept = count;
+    world.history.arrival = now + (I17_DELAY_TURNS + I17_SLACK_TURNS) * super::super::LINK_TURN_US;
+    world.history.wake = Some(world.history.arrival + 1);
+}
+
+/// Notes the owner's validation count while the upload is undecided and the
+/// link holds a delayed DATA frame of each supplied fragment, and sets the
+/// wait `i17_note_result` sets.
+fn i17_note_live(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (each, all_delayed, _) = i17_data_taken(world);
+    if premised(world, each && all_delayed, I17_DELAYED_TAKEN) == 0 {
+        return 0;
+    }
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    let Some(count) = i17_validated(world).filter(|_| undecided) else {
+        return premised(world, false, I17_NOTED_LIVE);
+    };
+    i17_await_data(world, count, now);
+    mark(world, I17_NOTED_LIVE)
+}
+
+fn i17_data_arrived(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.arrival
+}
+
+/// With the delayed DATA arrived, the owner has validated no fragment of
+/// the fill beyond those it had validated when the client's result became
+/// known.
+fn i17_judge_activity(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(count) = i17_validated(world) else {
+        return premised(world, false, I17_QUIET);
+    };
+    if count > world.history.kept {
+        return fail(
+            world,
+            Obligation::History,
+            "attempt activity after a known result",
+        );
+    }
+    mark(world, I17_QUIET)
+}
+
+/// Retires the request. Its outcome is still the known result the history
+/// noted. A request that stays live, since the device still holds a slot of
+/// it, leaves the retirement's premise unformed.
+fn i17_retire(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.scene.clients[0].put_outcome(id);
+    let retired = world.scene.clients[0].retire(id);
+    if !i17_known(outcome) {
+        return fail(
+            world,
+            Obligation::History,
+            "a known upload outcome regressed",
+        );
+    }
+    premised(world, retired, I17_RETIRED)
+}
+
+/// I17: a cancelled upload's `Failed` is the owner's answer to PUT CANCEL,
+/// so once the client knows it the owner has ended the attempt and
+/// validates no further fragment of it. The client uploads the
+/// three-fragment object, supplies its first two fragments and keeps the
+/// last back. Once the link took a PUT DATA frame of each supplied fragment
+/// toward the owner, the client cancels the upload. When the client's
+/// outcome becomes `Failed` or `Published`, the history notes how many
+/// fragments of the key's fills the owner had validated, waits longer than
+/// the link's delay, and reads the count again: a count that rose fails
+/// History with the oracle's rule for attempt activity after a known
+/// result. The history then retires the request and reads the key back:
+/// the predecessor, since the upload did not publish.
+///
+/// `i17-put-cancelled-data-late` delays every PUT DATA frame toward the
+/// owner, so both fragments are still in the link when the client cancels
+/// and reach the owner after the client's result is known: its premise is
+/// an owner that had validated no fragment when the result became known.
+/// `i17-put-cancelled-data-prompt` runs the same steps with no delay; the
+/// link only records the frames it carries.
+///
+/// `i17-put-judged-live` is a control: under the same delay it supplies the
+/// same fragments and never cancels. It notes the owner's count while the
+/// upload is undecided and both fragments are in the link, waits the same
+/// delay and slack and runs the same judgment, which the two fragments the
+/// owner validated meanwhile fail through the rule.
+const I17_PUT_DELAYED: [Step; 13] = [
+    step("arm", always, i17_delay_data),
+    step("put-begin", active_put, i17_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, i17_supply),
+    step("cancel", i17_both_taken, i17_cancel_delayed),
+    step("unrelated-get", active_get, unrelated_get),
+    step("result", i17_result_known_or_late, i17_note_delayed),
+    step("unrelated-read", old_decided, unrelated_read),
+    step("arrived", i17_data_arrived, i17_judge_activity),
+    step("retire", always, i17_retire),
+    step("qualified-get", uploader_idle, fresh_get),
+    step("qualified-read", fresh_decided, actual_exact),
+    JUDGE,
+];
+
+const I17_PUT_PROMPT: [Step; 13] = replaced(
+    replaced(
+        replaced(I17_PUT_DELAYED, "arm", step("arm", always, i17_tap_only)),
+        "cancel",
+        step("cancel", i17_both_taken, i17_cancel_prompt),
+    ),
+    "result",
+    step("result", i17_result_known_or_late, i17_note_prompt),
+);
+
+const I17_JUDGED_LIVE: [Step; 7] = [
+    step("arm", always, i17_delay_data),
+    step("put-begin", active_put, i17_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, i17_supply),
+    step("note", i17_both_taken, i17_note_live),
+    step("arrived", i17_data_arrived, i17_judge_activity),
+    JUDGE,
+];
+
+const I17_LIVE_WITNESSES: &[&str] = &[
+    I17_DELAY_ARMED,
+    I17_SUPPLIED,
+    I17_DELAYED_TAKEN,
+    I17_NOTED_LIVE,
+];
+
+const I17_LIVE_PREMISE: &[&str] = &[I17_DELAYED_TAKEN, I17_NOTED_LIVE];
+
+const I17_DELAYED_WITNESSES: &[&str] = &[
+    I17_DELAY_ARMED,
+    I17_SUPPLIED,
+    I17_DELAYED_TAKEN,
+    I17_CANCELLED,
+    I17_NONE_BEFORE,
+    I17_RESULT_KNOWN,
+    I17_QUIET,
+    I17_RETIRED,
+    "unrelated work progressed",
+    "the GET agreed with the upload's outcome",
+];
+
+const I17_PROMPT_WITNESSES: &[&str] = &[
+    I17_TAP_ARMED,
+    I17_SUPPLIED,
+    I17_PROMPT_TAKEN,
+    I17_CANCELLED,
+    I17_RESULT_KNOWN,
+    I17_QUIET,
+    I17_RETIRED,
+    "unrelated work progressed",
+    "the GET agreed with the upload's outcome",
+];
+
+/// The incident histories and their controls. The receipt script reads
+/// each history's name from a `const NAME: [History; N]` declaration, so the
+/// array stays a `const` past the size at which clippy asks for a `static`.
+#[expect(
+    clippy::large_const_arrays,
+    reason = "the receipt script resolves history names from a const array's declaration"
+)]
+pub(crate) const INCIDENTS: [History; 117] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -6057,6 +7035,36 @@ pub(crate) const INCIDENTS: [History; 107] = [
         I2_DRAINED_FIRST_WITNESSES,
         &[],
         Expect::Pass,
+    ),
+    history(
+        "i2-get-frame-due",
+        &I2_GET_DUE,
+        I2_DUE_WITNESSES,
+        I2_DUE,
+        Expect::Pass,
+    ),
+    history(
+        "i2-get-silent",
+        &I2_GET_SILENT,
+        I2_SILENT_WITNESSES,
+        I2_DUE,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "i2-get-due-accept-old",
+            &I2_GET_DUE_ACCEPTED,
+            I2_DUE_WITNESSES,
+            I2_DUE,
+            Expect::Violation(
+                Obligation::Contain,
+                "the owner accepted the displaced session's frames",
+            ),
+        ),
+        &[
+            "a replacement boot displaced the old session",
+            DISPLACED_SENT,
+        ],
     ),
     uploading(
         history(
@@ -6410,6 +7418,26 @@ pub(crate) const INCIDENTS: [History; 107] = [
     ),
     uploading(
         history(
+            "i3-put-unknown-until-result",
+            &I3_PUT_UNTIL_RESULT,
+            I3_UNTIL_RESULT_WITNESSES,
+            I3_UNTIL_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i3-put-first-result",
+            &I3_PUT_FIRST_RESULT,
+            I3_FIRST_RESULT_WITNESSES,
+            I3_UNTIL_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
             "i4-get-read-pool",
             &I4_GET_READ_POOL,
             I4_READ_POOL_WITNESSES,
@@ -6474,6 +7502,44 @@ pub(crate) const INCIDENTS: [History; 107] = [
                 &I3_PUT_LATE_EARLY,
                 I3_LATE_WITNESSES,
                 I3_RESULT,
+                Expect::Violation(
+                    Obligation::History,
+                    "an upload resolved its unknown outcome before its RESULT was received",
+                ),
+            ),
+            1,
+        ),
+        &[
+            "a RESULT delay armed",
+            "the upload went unknown before its RESULT arrived",
+        ],
+    ),
+    control(
+        uploading(
+            history(
+                "i3-put-unknown-until-result-early",
+                &I3_PUT_UNTIL_RESULT_EARLY,
+                I3_UNTIL_RESULT_WITNESSES,
+                I3_UNTIL_RESULT,
+                Expect::Violation(
+                    Obligation::History,
+                    "an upload resolved its unknown outcome before its RESULT was received",
+                ),
+            ),
+            1,
+        ),
+        &[
+            "a RESULT delay armed",
+            "the upload went unknown before its RESULT arrived",
+        ],
+    ),
+    control(
+        uploading(
+            history(
+                "i3-put-unknown-until-result-failed",
+                &I3_PUT_UNTIL_RESULT_FAILED,
+                I3_UNTIL_RESULT_WITNESSES,
+                I3_UNTIL_RESULT,
                 Expect::Violation(
                     Obligation::History,
                     "an upload resolved its unknown outcome before its RESULT was received",
@@ -7194,6 +8260,133 @@ pub(crate) const INCIDENTS: [History; 107] = [
         ),
         I10_READING_RETURNED_PREMISE,
     ),
+    uploading(
+        history(
+            "i17-put-cancelled-data-late",
+            &I17_PUT_DELAYED,
+            I17_DELAYED_WITNESSES,
+            I3_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i17-put-cancelled-data-prompt",
+            &I17_PUT_PROMPT,
+            I17_PROMPT_WITNESSES,
+            I3_RESULT,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i17-put-judged-live",
+                    &I17_JUDGED_LIVE,
+                    I17_LIVE_WITNESSES,
+                    I3_RESULT,
+                    Expect::Violation(Obligation::History, "attempt activity after a known result"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        I17_LIVE_PREMISE,
+    ),
+];
+
+/// The histories of a held fragment sent again while the receipt has a
+/// hole, their sibling and the controls of their credit and result steps.
+/// They stand in an array of their own beside `INCIDENTS`, so that
+/// neither array passes the size clippy admits for a `const` array.
+pub(crate) const RESENT_FRAGMENTS: [History; 4] = [
+    getting(
+        uploading(
+            history(
+                "i3-put-duplicate-resent",
+                &I3_PUT_DUPLICATE_RESENT,
+                I3_RESENT_WITNESSES,
+                I3_CREDIT,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-duplicate-resent-credit",
+                    &I3_PUT_DUPLICATE_RESENT_CREDIT,
+                    I3_RESENT_WITNESSES,
+                    I3_CREDIT,
+                    Expect::Violation(Obligation::Resources, "a duplicate fragment created credit"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &["every fragment duplicated", RESENT],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-duplicate-resent-result",
+                    &I3_PUT_DUPLICATE_RESENT_RESULT,
+                    I3_RESENT_WITNESSES,
+                    I3_CREDIT,
+                    Expect::Violation(Obligation::Resources, "a duplicate fragment created credit"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &["every fragment duplicated", RESENT],
+    ),
+    getting(
+        uploading(
+            history(
+                "i3-put-duplicate-filled",
+                &I3_PUT_DUPLICATE_FILLED,
+                I3_FILLED_WITNESSES,
+                I3_CREDIT,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        [0, 0],
+    ),
+];
+
+/// The I10 histories whose close meets a device set to prove its stop.
+/// They stand apart from `INCIDENTS`, whose const array is at the size
+/// clippy's `large_const_arrays` admits.
+pub(crate) const PROVEN_STOP_CLOSES: [History; 2] = [
+    uploading(
+        history(
+            "i10-proven-stop-close-unwound",
+            &I10_CLOSE_PROVEN,
+            I10_CLOSE_PROVEN_WITNESSES,
+            I10,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i10-proven-stop-close-submitted",
+            &I10_SUBMITTED_CLOSE_PROVEN,
+            I10_SUBMITTED_CLOSE_PROVEN_WITNESSES,
+            I10,
+            Expect::Pass,
+        ),
+        1,
+    ),
 ];
 
 #[cfg(test)]
@@ -7206,7 +8399,7 @@ mod tests {
     use super::super::super::bundle::{Site, admit, failure_code, traced};
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
-    use super::INCIDENTS;
+    use super::{INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS};
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
 
@@ -7428,6 +8621,78 @@ mod tests {
         }
     }
 
+    /// An upload that went `Unknown` behind a delayed RESULT stays `Unknown`
+    /// until that RESULT is accepted, under each sampled root, and an
+    /// upload with no delay publishes on its first RESULT. The judgment
+    /// handed `Published` before a RESULT is accepted, and the judgment
+    /// handed `Failed` before any settling reply, each end in the violation
+    /// under each of those roots and replay to an equal digest.
+    #[test]
+    fn an_unknown_upload_stays_unknown_until_its_result_is_accepted() {
+        for name in ["i3-put-unknown-until-result", "i3-put-first-result"] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(
+            Obligation::History,
+            "an upload resolved its unknown outcome before its RESULT was received",
+        );
+        for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+            violates_at("i3-put-unknown-until-result-early", root, &rule);
+            violates_at("i3-put-unknown-until-result-failed", root, &rule);
+        }
+    }
+
+    fn failed_after_an_error(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let planted = Some(super::UploadOutcome::Failed(super::Status::DeviceError));
+        super::until_result_judge(world, planted, 1)
+    }
+
+    fn published_after_an_error(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        super::until_result_judge(world, Some(super::UploadOutcome::Published), 1)
+    }
+
+    const FAILED_AFTER_AN_ERROR: [super::Step; 8] = super::replaced(
+        super::I3_PUT_UNTIL_RESULT,
+        "resolved",
+        super::step(
+            "resolved-after-error",
+            super::went_unknown,
+            failed_after_an_error,
+        ),
+    );
+
+    const PUBLISHED_AFTER_AN_ERROR: [super::Step; 8] = super::replaced(
+        super::I3_PUT_UNTIL_RESULT,
+        "resolved",
+        super::step(
+            "resolved-after-error",
+            super::went_unknown,
+            published_after_an_error,
+        ),
+    );
+
+    /// A PUT ERROR settles an `Unknown` upload `Failed` with no RESULT, so
+    /// the judgment handed `Failed` and one PUT ERROR the owner sent raises
+    /// no violation: the run ends unsuccessful under the judgment's
+    /// witness. Only a RESULT publishes, so the judgment handed `Published`
+    /// and one PUT ERROR still fails through the rule.
+    #[test]
+    fn a_sent_put_error_excuses_a_failed_end_and_no_published_one() {
+        let control = "i3-put-unknown-until-result-failed";
+        assert_eq!(
+            first_failure_under(control, &FAILED_AFTER_AN_ERROR),
+            Some(Failure::Unsuccessful(
+                "a later matching RESULT resolved the unknown outcome"
+            ))
+        );
+        assert_eq!(
+            first_failure_under(control, &PUBLISHED_AFTER_AN_ERROR),
+            declared(control)
+        );
+    }
+
     /// The owner turn after a turn that unwound in an upload's write submit
     /// returns, under each sampled root, and so does the turn after a write
     /// that submitted.
@@ -7537,6 +8802,22 @@ mod tests {
         }
     }
 
+    /// The owner's close returns on a device set to prove its stop, under
+    /// each sampled root: after an upload's write submit unwound, where the
+    /// device proves its stop to the close, and after a write that
+    /// submitted, where the close finds every command returned.
+    #[test]
+    fn a_close_on_a_proven_stop_returns_after_an_unwound_upload_write() {
+        for name in [
+            "i10-proven-stop-close-submitted",
+            "i10-proven-stop-close-unwound",
+        ] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
+    }
+
     /// A GET refused on a wire slot a cancelled GET still binds is never
     /// admitted, under each sampled root: with the one ERROR lost and the
     /// slot then freed, the owner drops the client's retransmissions and
@@ -7577,6 +8858,80 @@ mod tests {
         );
     }
 
+    /// A cancelled upload's supplied fragments reach the owner and are
+    /// validated into no fill once the client knows the result, under each
+    /// sampled root: with every PUT DATA frame delayed past the result and
+    /// with none delayed. For those roots, the judgment run on a count noted
+    /// while the upload is live ends in its violation: the owner validated
+    /// the delayed fragments before the wait ended.
+    #[test]
+    fn a_cancelled_upload_s_data_after_its_known_result_is_not_validated() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i17-put-cancelled-data-late",
+            "i17-put-cancelled-data-prompt",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(Obligation::History, "attempt activity after a known result");
+        for root in roots {
+            violates_at("i17-put-judged-live", root, &rule);
+        }
+    }
+
+    /// The delayed history's steps over a link that delays nothing: the
+    /// prompt history's `arm` and `cancel` in place of its own, so the owner
+    /// validates the supplied fragments before the client knows the result.
+    const I17_LATE_UNDELAYED: [super::Step; 13] = super::replaced(
+        super::replaced(
+            super::I17_PUT_DELAYED,
+            "arm",
+            super::step("arm", super::always, super::i17_tap_only),
+        ),
+        "cancel",
+        super::step("cancel", super::i17_both_taken, super::i17_cancel_prompt),
+    );
+
+    /// A delayed history whose DATA the owner validated before the client
+    /// knew the result ends unsuccessful under the premise that separates it
+    /// from its prompt sibling.
+    #[test]
+    fn a_delayed_history_validated_before_its_result_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i17-put-cancelled-data-late", &I17_LATE_UNDELAYED),
+            Some(Failure::Unsuccessful(
+                "the owner validated no fragment before the known result"
+            ))
+        );
+    }
+
+    /// Supplies I17's fragments with every transmit reference withheld from
+    /// then on, so the device never returns the slots the upload's DATA
+    /// holds.
+    fn i17_supply_nic_held(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        world.history.hold_nic = true;
+        super::i17_supply(world, now)
+    }
+
+    const I17_NIC_HELD: [super::Step; 13] = super::replaced(
+        super::I17_PUT_PROMPT,
+        "put-supply",
+        super::step("put-supply", super::always, i17_supply_nic_held),
+    );
+
+    /// A cancelled upload whose slots the device still holds cannot retire:
+    /// the run ends unsuccessful under the retirement's premise and marks no
+    /// retirement.
+    #[test]
+    fn a_cancelled_upload_the_device_still_holds_ends_unsuccessful_under_its_retirement() {
+        assert_eq!(
+            first_failure_under("i17-put-cancelled-data-prompt", &I17_NIC_HELD),
+            Some(Failure::Unsuccessful(super::I17_RETIRED))
+        );
+    }
+
     #[test]
     fn a_healed_share_admits_a_get_on_the_reused_wire_slot() {
         let results: Vec<_> = [
@@ -7608,9 +8963,23 @@ mod tests {
         );
     }
 
+    /// The incident histories of `INCIDENTS`, of `RESENT_FRAGMENTS` and of
+    /// `PROVEN_STOP_CLOSES`.
+    fn incidents() -> impl Iterator<Item = &'static super::History> {
+        INCIDENTS
+            .iter()
+            .chain(RESENT_FRAGMENTS.iter())
+            .chain(PROVEN_STOP_CLOSES.iter())
+    }
+
+    /// The passing histories of the three arrays.
+    fn passing() -> impl Iterator<Item = &'static super::History> {
+        incidents().filter(|i| i.expect == Expect::Pass)
+    }
+
     #[test]
     fn every_passing_incident_passes_and_replays_equal() {
-        for incident in INCIDENTS.iter().filter(|i| i.expect == Expect::Pass) {
+        for incident in passing() {
             let (outcome, violation, bytes) = ran(incident.name);
             assert_eq!(outcome, Outcome::Pass, "{}: {violation:?}", incident.name);
             assert_eq!(
@@ -7624,7 +8993,7 @@ mod tests {
 
     #[test]
     fn every_passing_incident_activates_the_obligations_it_declares() {
-        for incident in INCIDENTS.iter().filter(|i| i.expect == Expect::Pass) {
+        for incident in passing() {
             let activated = super::super::activated(incident.witnesses);
             for obligation in incident.obligations {
                 let activated = activated.contains(obligation);
@@ -7637,6 +9006,22 @@ mod tests {
         }
     }
 
+    /// Under each sampled root a retry's second send of a held fragment,
+    /// carried while the middle fragment is still lost, raises no ACK's
+    /// receipt base past the fragments the link carried, and the same
+    /// upload with the hole filled by the mask's resend passes as well.
+    /// The histories show nothing for the grant: for this three-fragment
+    /// object its bound is the fragment count, which every PUT ACK that
+    /// parses keeps.
+    #[test]
+    fn a_held_fragment_sent_again_before_a_lost_one_creates_no_credit() {
+        for name in ["i3-put-duplicate-resent", "i3-put-duplicate-filled"] {
+            for root in [1, 250, 500] {
+                passes_at(name, root);
+            }
+        }
+    }
+
     /// Under each sampled root a displaced session's GET keeps its slot
     /// through the polls in which the owner cancels its held read, and a
     /// replacement that finds the read released finds the device idle and
@@ -7644,6 +9029,18 @@ mod tests {
     #[test]
     fn a_displaced_get_keeps_its_slot_through_the_polls_that_cancel_its_held_read() {
         for name in ["i2-get-settled", "i2-get-drained-first"] {
+            for root in [1, 2, 3] {
+                passes_at(name, root);
+            }
+        }
+    }
+
+    /// Under each sampled root the owner has refused a displaced boot's
+    /// frame by the time it fell due, and a displaced boot that stays
+    /// silent draws no refusal over the same wait.
+    #[test]
+    fn a_displaced_boots_frame_is_refused_once_due_and_a_silent_boot_draws_no_refusal() {
+        for name in ["i2-get-frame-due", "i2-get-silent"] {
             for root in [1, 2, 3] {
                 passes_at(name, root);
             }
@@ -7695,6 +9092,11 @@ mod tests {
                 "the owner accepted the displaced session's frames",
             ),
             (
+                "i2-get-due-accept-old",
+                Contain,
+                "the owner accepted the displaced session's frames",
+            ),
+            (
                 "i2-get-freed",
                 Custody,
                 "a displaced session freed its draining slot while its read was held",
@@ -7726,6 +9128,16 @@ mod tests {
             ),
             (
                 "i3-put-duplicate-credit",
+                Resources,
+                "a duplicate fragment created credit",
+            ),
+            (
+                "i3-put-duplicate-resent-credit",
+                Resources,
+                "a duplicate fragment created credit",
+            ),
+            (
+                "i3-put-duplicate-resent-result",
                 Resources,
                 "a duplicate fragment created credit",
             ),
@@ -7806,6 +9218,16 @@ mod tests {
             ),
             (
                 "i3-put-late-early",
+                History,
+                "an upload resolved its unknown outcome before its RESULT was received",
+            ),
+            (
+                "i3-put-unknown-until-result-early",
+                History,
+                "an upload resolved its unknown outcome before its RESULT was received",
+            ),
+            (
+                "i3-put-unknown-until-result-failed",
                 History,
                 "an upload resolved its unknown outcome before its RESULT was received",
             ),
@@ -7939,9 +9361,14 @@ mod tests {
                 History,
                 "a publication acknowledged without a clock sample",
             ),
+            (
+                "i17-put-judged-live",
+                History,
+                "attempt activity after a known result",
+            ),
         ];
         for (name, obligation, rule) in killed {
-            let declared = INCIDENTS.iter().find(|i| i.name == name).expect(name);
+            let declared = incidents().find(|i| i.name == name).expect(name);
             assert_eq!(
                 declared.expect,
                 Expect::Violation(obligation, rule),
@@ -7960,10 +9387,7 @@ mod tests {
         }
         let (outcome, violation, _) = ran("i5-get-masking");
         assert_eq!((outcome, violation), (Outcome::Unsuccessful, None));
-        let controls = INCIDENTS
-            .iter()
-            .filter(|i| i.expect != Expect::Pass)
-            .count();
+        let controls = incidents().filter(|i| i.expect != Expect::Pass).count();
         assert_eq!(controls, killed.len() + 1);
     }
 

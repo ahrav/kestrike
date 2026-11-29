@@ -115,7 +115,7 @@ fn resident(storage: &Storage<TestPlatform>, object: &Key) -> (u32, u64) {
     )
 }
 
-fn slot((index, incarnation): (u32, u64)) -> Instance {
+pub(super) fn slot((index, incarnation): (u32, u64)) -> Instance {
     (ResourceKind::Slot, index, incarnation)
 }
 

@@ -10,12 +10,13 @@ use super::device::sim::{Event, Fault, QuiesceMode, SimControl, Unwind};
 use super::device::{
     CommandToken, IO_UNIT, Operation, PoolKind, QuiesceProgress, RefusalReason, SubmitRefusal,
 };
-use super::finalize::Finalization;
+use super::finalize::{Blockers, Finalization, FinalizeError};
 use super::lease::ExtentLease;
 use super::ledger::EngineBudget;
 use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
+use super::owner_fixture::write_tokens;
 use super::publish_tests::{
     RETRIES, TRIES, budget, candidates, install_seam, key, one_chain, one_fingerprint, report,
 };
@@ -67,6 +68,20 @@ pub(super) fn last_read(control: &SimControl) -> CommandToken {
             _ => None,
         })
         .unwrap()
+}
+
+/// The last write the device accepted.
+fn last_write(control: &SimControl) -> CommandToken {
+    *write_tokens(control).last().unwrap()
+}
+
+/// Keeps `token`'s command from ever completing: the device drops it, or holds it.
+fn withhold(control: &SimControl, token: CommandToken, dropped: bool) {
+    if dropped {
+        control.fault(token, Fault::DropCommand);
+    } else {
+        control.hold(token);
+    }
 }
 
 /// Grace certification and service, enough to release a retired anchor and return its extent.
@@ -457,112 +472,219 @@ fn every_refused_key_read_releases(entry: Entry) {
     unchanged(&dev);
 }
 
-/// R18, `s4n-integrity-failure-typed`, `s4n-chunk-exposure-prefix` (lease
-/// path): a resident record whose third chunk is corrupted on the device
-/// hands off the first two chunks, then ends `ChunkMismatch`; a corrupted
-/// header ends `HeaderMismatch` with nothing exposed. Neither changes the
-/// shard report or the slot's state, and a following invalidation by key
-/// removes the object.
+/// On the lease path a resident record whose third chunk is corrupted on
+/// the device hands off the first two chunks, then ends `ChunkMismatch`; a
+/// corrupted header ends `HeaderMismatch` with nothing exposed, on a record
+/// that is otherwise intact and on one whose third chunk is corrupted too.
+/// The record as written reads `Complete` with every byte, so the failures
+/// are the corruption's. Each is the first read of a freshly published
+/// object. No read changes the shard report, the slot's state or its
+/// rights, a fresh lookup after it still leases the object, and a following
+/// invalidation by key removes it.
 #[test]
 fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_index_state() {
-    let storage = wide(2, 8);
-    let buffers = arena();
-    let mut dev = Device::new(&storage, &buffers);
-    let payload = bytes(3 * 8192 + 100, 7);
-    let k = key(1);
-    let lease = published(&storage, &mut dev, &k, 0, &payload);
-    let slot = lease.id().slot_index();
-    let locator = storage.live_pool().unwrap().records()[slot].locator();
-    let layout = storage.record.layout(0, payload.len() as u32);
-    let mut record = extent(&storage, &dev.control, locator);
-    let third = layout.chunk(2).unwrap();
-    record[layout.header_bytes() + third.start as usize + 5] ^= 0x10;
-    place(&storage, &dev.control, locator, &record);
-    let shard = report(&storage, 0);
-    let state = storage.slot_state(SlotIndex(slot));
-    let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-    let delivered = drive(&mut dev.volume, &dev.control, op);
-    assert_eq!(delivered.status, ReadStatus::ChunkMismatch { index: 2 });
-    assert_eq!(delivered.bytes, payload[..third.start as usize]);
-    assert_eq!(refs(&storage, slot), 2, "the failed read's right ended");
-    assert_eq!(report(&storage, 0), shard);
-    assert_eq!(storage.slot_state(SlotIndex(slot)), state);
+    /// What a run does to the record on the device before the object's first read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Damage {
+        None,
+        Header,
+        ThirdChunk,
+    }
+    for damage in [Damage::None, Damage::Header, Damage::ThirdChunk] {
+        let storage = wide(2, 8);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let payload = bytes(3 * 8192 + 100, 7);
+        let k = key(1);
+        let lease = published(&storage, &mut dev, &k, 0, &payload);
+        let slot = lease.id().slot_index();
+        let locator = storage.live_pool().unwrap().records()[slot].locator();
+        let layout = storage.record.layout(0, payload.len() as u32);
+        let written = extent(&storage, &dev.control, locator);
+        let third = layout.chunk(2).unwrap();
+        assert!(
+            layout.chunk(3).is_some() && layout.chunk(4).is_none(),
+            "the record has four chunks"
+        );
+        assert_eq!(
+            layout.header_bytes() + third.start as usize,
+            2 * 8192,
+            "the header and the payload before the third chunk fill two chunks"
+        );
+        let mut record = written.clone();
+        match damage {
+            Damage::None => {}
+            Damage::Header => record[20] ^= 0x01,
+            Damage::ThirdChunk => record[layout.header_bytes() + third.start as usize + 5] ^= 0x10,
+        }
+        place(&storage, &dev.control, locator, &record);
+        assert_eq!(
+            extent(&storage, &dev.control, locator) != written,
+            damage != Damage::None,
+            "the device holds the record as {damage:?} left it"
+        );
+        let shard = report(&storage, 0);
+        let state = storage.slot_state(SlotIndex(slot));
+        let rights = refs(&storage, slot);
+        let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let delivered = drive(&mut dev.volume, &dev.control, op);
+        match damage {
+            Damage::None => {
+                assert_eq!(delivered.status, ReadStatus::Complete);
+                assert_eq!(delivered.bytes, payload);
+            }
+            Damage::Header => {
+                assert!(
+                    matches!(
+                        delivered.status,
+                        ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
+                    ),
+                    "{:?}",
+                    delivered.status
+                );
+                assert!(delivered.bytes.is_empty());
+            }
+            Damage::ThirdChunk => {
+                assert_eq!(delivered.status, ReadStatus::ChunkMismatch { index: 2 });
+                assert_eq!(delivered.bytes, payload[..third.start as usize]);
+            }
+        }
+        assert_eq!(
+            (refs(&storage, slot), rights),
+            (2, 2),
+            "the read's right ended at {damage:?}"
+        );
+        assert_eq!(report(&storage, 0), shard, "{damage:?}");
+        assert_eq!(storage.slot_state(SlotIndex(slot)), state, "{damage:?}");
 
-    record[20] ^= 0x01;
-    place(&storage, &dev.control, locator, &record);
-    let mut reader = storage.register().unwrap();
-    let hit = lookup(&mut reader, &k, RETRIES).unwrap();
-    let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
-    let delivered = drive(&mut dev.volume, &dev.control, op);
-    assert!(
-        matches!(
-            delivered.status,
-            ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
-        ),
-        "{:?}",
-        delivered.status
-    );
-    assert!(delivered.bytes.is_empty());
-    assert_eq!(refs(&storage, slot), 3, "the failed read's right ended");
-    assert_eq!(report(&storage, 0), shard);
-    assert_eq!(storage.slot_state(SlotIndex(slot)), state);
-    drop((hit, lease));
+        if damage == Damage::ThirdChunk {
+            record[20] ^= 0x01;
+            place(&storage, &dev.control, locator, &record);
+        }
+        let mut reader = storage.register().unwrap();
+        let hit = lookup(&mut reader, &k, RETRIES).unwrap();
+        assert_eq!(
+            hit.id().slot_index(),
+            slot,
+            "the key still maps to the object at {damage:?}"
+        );
+        if damage == Damage::ThirdChunk {
+            // The header bit flipped on the record whose third chunk is corrupt, read through
+            // the lookup's lease.
+            let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
+            let delivered = drive(&mut dev.volume, &dev.control, op);
+            assert!(
+                matches!(
+                    delivered.status,
+                    ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
+                ),
+                "{:?}",
+                delivered.status
+            );
+            assert!(delivered.bytes.is_empty());
+            assert_eq!(refs(&storage, slot), 3, "the failed read's right ended");
+            assert_eq!(report(&storage, 0), shard);
+            assert_eq!(storage.slot_state(SlotIndex(slot)), state);
+        }
+        drop(hit);
+        assert_eq!(
+            refs(&storage, slot),
+            rights,
+            "the lookup's right ended at {damage:?}"
+        );
+        drop(lease);
 
-    let removed = invalidate(&storage, &k).unwrap();
-    assert_eq!(removed.removed.map(|(id, _)| id.slot_index()), Some(slot));
-    assert_eq!(
-        lookup(&mut reader, &k, RETRIES).err(),
-        Some(LookupError::Missing)
-    );
-    settle(&mut dev.volume, &dev.control);
+        let removed = invalidate(&storage, &k).unwrap();
+        assert_eq!(removed.removed.map(|(id, _)| id.slot_index()), Some(slot));
+        assert_eq!(
+            lookup(&mut reader, &k, RETRIES).err(),
+            Some(LookupError::Missing)
+        );
+        settle(&mut dev.volume, &dev.control);
+    }
 }
 
 /// Releasing a quiesced volume ends every right its operations held: with a
-/// lease's read and a fill's write both outstanding at the proven stop, the
-/// release applies their terminals and frees the read, so the counts fall
-/// to the storage's own holders, and after the object's invalidation, grace
-/// and service the storage finalizes drained.
+/// lease's read and a fill's write both outstanding at the proven stop, held
+/// at the device or dropped by it, the release applies their terminals and
+/// frees the read, so the counts fall to the storage's own holders. After the
+/// object's invalidation, grace and service the arena releases and the
+/// storage finalizes drained once.
 #[test]
 fn a_released_volume_leaves_no_right_and_the_storage_finalizes_drained() {
-    let mut storage = wide(2, 8);
-    let buffers = arena();
-    {
-        let mut dev = Device::new(&storage, &buffers);
-        let k = key(1);
-        let lease = published(&storage, &mut dev, &k, 0, &bytes(100, 1));
-        let slot = lease.id().slot_index();
-        let _op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-        dev.control.hold(last_read(&dev.control));
-        let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
-        assert_eq!(
-            fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
-            Ok(100)
+    for (dropped, aborts) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut storage = wide(2, 8);
+        let buffers = arena();
+        {
+            let mut dev = Device::new(&storage, &buffers);
+            let k = key(1);
+            let lease = published(&storage, &mut dev, &k, 0, &bytes(100, 1));
+            let slot = lease.id().slot_index();
+            let _op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+            withhold(&dev.control, last_read(&dev.control), dropped);
+            let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
+            assert_eq!(
+                fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
+                Ok(100)
+            );
+            let written = fill.id().slot_index();
+            withhold(&dev.control, last_write(&dev.control), dropped);
+            dev.control.tick(8);
+            assert!(
+                matches!(
+                    dev.volume.close(),
+                    QuiesceProgress::Draining { outstanding: 2 }
+                ),
+                "dropped {dropped}, aborts {aborts}"
+            );
+            assert_eq!(
+                (refs(&storage, slot), refs(&storage, written)),
+                (3, 1),
+                "dropped {dropped}, aborts {aborts}"
+            );
+            dev.control.set_quiesce(QuiesceMode::Reset);
+            let Device { volume, .. } = dev;
+            assert!(
+                volume.release().is_ok(),
+                "dropped {dropped}, aborts {aborts}: a reset proves the stop"
+            );
+            assert_eq!(
+                (refs(&storage, slot), refs(&storage, written)),
+                (2, 0),
+                "dropped {dropped}, aborts {aborts}"
+            );
+            // The fill ends by its drop or by its abort.
+            drop(lease);
+            if aborts {
+                fill.abort();
+            } else {
+                drop(fill);
+            }
+            invalidate(&storage, &k).unwrap();
+            // The released volume persists no retirement, so the closed storage returns the held slot under the close waiver.
+            storage.close();
+            drain(&storage);
+            service(&storage);
+            assert_eq!(
+                (refs(&storage, slot), refs(&storage, written)),
+                (0, 0),
+                "dropped {dropped}, aborts {aborts}: no holder is left"
+            );
+        }
+        assert!(
+            buffers.release().is_ok(),
+            "dropped {dropped}, aborts {aborts}: the arena releases"
         );
-        let written = fill.id().slot_index();
-        let write = dev
-            .control
-            .events()
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                Event::Submitted(token, Operation::Write) => Some(*token),
-                _ => None,
-            })
-            .unwrap();
-        dev.control.hold(write);
-        assert_eq!((refs(&storage, slot), refs(&storage, written)), (3, 1));
-        dev.control.set_quiesce(QuiesceMode::Reset);
-        let Device { volume, .. } = dev;
-        assert!(volume.release().is_ok(), "a reset proves the stop");
-        assert_eq!((refs(&storage, slot), refs(&storage, written)), (2, 0));
-        drop((fill, lease));
-        invalidate(&storage, &k).unwrap();
-        // The released volume persists no retirement, so the closed storage returns the held slot under the close waiver.
-        storage.close();
-        drain(&storage);
-        service(&storage);
+        assert_eq!(
+            [(); 3].map(|()| finalize(&mut storage)),
+            [
+                Ok(Finalization::Drained),
+                Err(FinalizeError::Drained),
+                Err(FinalizeError::Drained),
+            ],
+            "dropped {dropped}, aborts {aborts}: a drained storage refuses the next finalization"
+        );
     }
-    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
 }
 
 /// A cancelled read keeps the right it took over from its lease until its
@@ -901,8 +1023,8 @@ fn seeded_misses_take_no_lease_and_submit_no_read() {
     settle(&mut dev.volume, &dev.control);
 }
 
-/// Ticks until the device holds no command, returning every `Done` delivered.
-fn settle_dones(dev: &mut Device<'_, '_>, now: u64) -> Vec<(ReadOp, ReadStatus)> {
+/// Sixteen rounds of a device tick and a volume tick at `now`, returning every `Done` delivered.
+pub(super) fn settle_dones(dev: &mut Device<'_, '_>, now: u64) -> Vec<(ReadOp, ReadStatus)> {
     let mut out = Vec::with_capacity(8);
     let mut ended = Vec::new();
     for _ in 0..16 {
@@ -1070,89 +1192,96 @@ fn a_refused_receive_names_lost_only_when_the_volume_is_lost() {
 }
 
 /// `s4n-early-drop-frees-nothing`, R17: a volume dropped before its quiesce
-/// is proven, with a read and a write whose commands the device dropped,
-/// frees nothing. The arena refuses release and hands itself back still
-/// mapped, naming both held buffers; both operations' rights stay counted
-/// after the lease, the fill and the object end; and finalization reports
-/// both slots as pending obligations and never drains, however often it runs.
+/// is proven, with a read and a write whose commands the device dropped or
+/// still holds, frees nothing. The arena refuses release, twice with the
+/// same counts, and hands itself back still mapped, naming both held
+/// buffers; both operations' rights stay counted after the lease, the fill
+/// and the object end; and finalization reports both slots as pending
+/// obligations and never drains, however often it runs.
 #[test]
 fn a_volume_dropped_before_quiescence_frees_nothing() {
-    let mut storage = wide(2, 8);
-    let buffers = arena();
-    let (read_slot, write_slot) = {
-        let mut dev = Device::new(&storage, &buffers);
-        let k = key(1);
-        let lease = published(&storage, &mut dev, &k, 0, &bytes(100, 1));
-        let read_slot = lease.id().slot_index();
-        dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-        dev.control
-            .fault(last_read(&dev.control), Fault::DropCommand);
-        let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
-        assert_eq!(
-            fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
-            Ok(100)
-        );
-        let write_slot = fill.id().slot_index();
-        let write = dev
-            .control
-            .events()
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                Event::Submitted(token, Operation::Write) => Some(*token),
-                _ => None,
-            })
-            .unwrap();
-        dev.control.fault(write, Fault::DropCommand);
-        dev.control.tick(8);
-        assert!(matches!(
-            dev.volume.close(),
-            QuiesceProgress::Draining { outstanding: 2 }
-        ));
-        drop(dev);
+    for (dropped, closes) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut storage = wide(2, 8);
+        let buffers = arena();
+        let (read_slot, write_slot) = {
+            let mut dev = Device::new(&storage, &buffers);
+            let k = key(1);
+            let lease = published(&storage, &mut dev, &k, 0, &bytes(100, 1));
+            let read_slot = lease.id().slot_index();
+            dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+            withhold(&dev.control, last_read(&dev.control), dropped);
+            let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
+            assert_eq!(
+                fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
+                Ok(100)
+            );
+            let write_slot = fill.id().slot_index();
+            withhold(&dev.control, last_write(&dev.control), dropped);
+            dev.control.tick(8);
+            assert!(
+                matches!(
+                    dev.volume.close(),
+                    QuiesceProgress::Draining { outstanding: 2 }
+                ),
+                "dropped {dropped}, closes {closes}"
+            );
+            drop(dev);
+            assert_eq!(
+                (refs(&storage, read_slot), refs(&storage, write_slot)),
+                (3, 1),
+                "dropped {dropped}, closes {closes}"
+            );
+            drop(lease);
+            fill.abort();
+            invalidate(&storage, &k).unwrap();
+            // The outcome is the same whether or not the storage closed before grace and service.
+            if closes {
+                storage.close();
+            }
+            drain(&storage);
+            service(&storage);
+            (read_slot, write_slot)
+        };
         assert_eq!(
             (refs(&storage, read_slot), refs(&storage, write_slot)),
-            (3, 1)
+            (1, 1),
+            "dropped {dropped}, closes {closes}: each operation's right stays counted"
         );
-        drop(lease);
-        fill.abort();
-        invalidate(&storage, &k).unwrap();
-        drain(&storage);
-        service(&storage);
-        (read_slot, write_slot)
-    };
-    assert_eq!(
-        (refs(&storage, read_slot), refs(&storage, write_slot)),
-        (1, 1),
-        "each operation's right stays counted"
-    );
-    let blocked = buffers.release().unwrap_err();
-    assert_eq!(
-        blocked.held,
-        [
-            (PoolKind::ReadResponse, 1),
-            (PoolKind::ReceiveWrite, 1),
-            (PoolKind::Maintenance, 0),
-            (PoolKind::PacketReceive, 0),
-            (PoolKind::PacketHeader, 0),
-            (PoolKind::Reservation, 0)
-        ]
-    );
-    let arena = blocked.arena;
-    assert!(arena.backing().extent() > 0, "the arena stays mapped");
-    assert_eq!(arena.report(PoolKind::ReadResponse).storage, 1);
-    assert_eq!(arena.report(PoolKind::ReceiveWrite).storage, 1);
-    for _ in 0..3 {
-        match finalize(&mut storage) {
-            Ok(Finalization::Blocked(blockers)) => {
-                // Both slots are retired or abandoned with a right still counted, so each is an undischarged obligation.
-                assert_eq!(
-                    (blockers.held_slots, blockers.pending),
-                    (0, 2),
-                    "{blockers:?}"
-                );
-            }
-            other => panic!("finalization must stay blocked: {other:?}"),
+        let blocked = buffers.release().unwrap_err();
+        let held = blocked.held;
+        assert_eq!(
+            held,
+            [
+                (PoolKind::ReadResponse, 1),
+                (PoolKind::ReceiveWrite, 1),
+                (PoolKind::Maintenance, 0),
+                (PoolKind::PacketReceive, 0),
+                (PoolKind::PacketHeader, 0),
+                (PoolKind::Reservation, 0)
+            ],
+            "dropped {dropped}, closes {closes}"
+        );
+        let arena = blocked.arena;
+        assert!(
+            arena.backing().extent() > 0,
+            "dropped {dropped}, closes {closes}: the arena stays mapped"
+        );
+        assert_eq!(arena.report(PoolKind::ReadResponse).storage, 1);
+        assert_eq!(arena.report(PoolKind::ReceiveWrite).storage, 1);
+        assert!(
+            arena.release().is_err_and(|again| again.held == held),
+            "dropped {dropped}, closes {closes}: a second release is refused with the same counts"
+        );
+        for _ in 0..3 {
+            // Both slots are retired or abandoned with a right still counted, so each is an undischarged obligation, and nothing else blocks.
+            assert_eq!(
+                finalize(&mut storage),
+                Ok(Finalization::Blocked(Blockers {
+                    pending: 2,
+                    ..Blockers::default()
+                })),
+                "dropped {dropped}, closes {closes}: finalization stays blocked on the two slots"
+            );
         }
     }
 }

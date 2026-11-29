@@ -34,14 +34,16 @@ pub struct Row {
     pub argv: &'static [&'static str],
     pub held: Option<&'static str>,
     pub tools_target: bool,
+    pub image: bool,
 }
 
 /// The directory under the checkout's top level that `scripts/tool.sh` builds into, which a row with
 /// `tools_target` names to Cargo as `CARGO_TARGET_DIR`, so its build outlasts the tip's worktree.
 pub const TOOLS_TARGET: &str = "target/tools";
 
+pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
+
 const CONTRACT: &str = "chaos/ledger.json";
-const REPLAY: &str = "scripts/chaos-receipt-replay.py";
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "scripts/test-gameday-judge.py";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
@@ -54,30 +56,35 @@ pub const ORDER: [Row; 10] = [
         argv: &["python3", "scripts/test-select-tests.py"],
         held: None,
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::Admit,
         argv: &["python3", "scripts/verify-receipts.py", "admit"],
         held: None,
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::Reconcile,
         argv: &["python3", "scripts/judge-verus.py", "reconcile"],
         held: None,
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::Links,
         argv: &["python3", "scripts/model-links.py", "check"],
         held: Some("scripts/model-links.py"),
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::LinksSelfTest,
         argv: &["python3", "scripts/test-model-links.py"],
         held: None,
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::Contract,
@@ -97,24 +104,28 @@ pub const ORDER: [Row; 10] = [
         ],
         held: Some(CONTRACT),
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::Replay,
-        argv: &["python3", "-I", REPLAY],
-        held: Some(REPLAY),
+        argv: &["bash", "scripts/tool.sh", "chaos-receipt-replay"],
+        held: Some(CONTRACT),
         tools_target: false,
+        image: true,
     },
     Row {
         check: Check::Judges,
         argv: &["python3", "-I", JUDGES],
         held: Some(JUDGES),
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::Gameday,
         argv: &["python3", "-I", GAMEDAY],
         held: Some(GAMEDAY),
         tools_target: false,
+        image: false,
     },
     Row {
         check: Check::HostStop,
@@ -133,6 +144,7 @@ pub const ORDER: [Row; 10] = [
         ],
         held: Some(HOST_STOP),
         tools_target: true,
+        image: false,
     },
 ];
 
@@ -329,8 +341,9 @@ impl Default for Held {
 /// `sources` are the paths the Verus inventory names and `links` the paths whose change needs the links
 /// check; `None` stands for a file whose bytes Git printed but the selector cannot decode or iterate, and
 /// then any change runs that check, which reports the defect. `ignore_changed` says an ignore attribute of a Rust test, or the name of the fn it
-/// marks, changed. A change to the replay itself runs it at any tip, so a push that removes it fails on the
-/// missing file; the game-day judge and its self-test run their self-test at any tip for the same reason. A
+/// marks, changed. The replay runs on a chaos change at a tip that holds `chaos/ledger.json`. A change to
+/// the game-day judge or its self-test runs the self-test at any tip, so a push that removes the self-test
+/// fails on the missing file. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 pub fn checks_for<S: AsRef<str>>(
@@ -367,7 +380,7 @@ pub fn checks_for<S: AsRef<str>>(
     if chaos {
         checks.push(Check::Contract);
     }
-    if held.replay && chaos || any(&|path| path == REPLAY) {
+    if held.replay && chaos {
         checks.push(Check::Replay);
     }
     if any(&|path| at_or_under(&JUDGES_DIRS, path) || JUDGES_FILES.contains(&path))
