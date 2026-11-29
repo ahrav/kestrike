@@ -863,7 +863,12 @@ fn written(value: &Value, layout: Layout) -> String {
 ///
 /// `indented_by` refuses a non-finite float.
 pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
-    let two = indented(value)?;
+    Ok(reindented(&indented(value)?, width))
+}
+
+/// The input uses two spaces per nesting level. JSON strings escape line breaks, so leading spaces on
+/// each line belong to the indentation.
+fn reindented(two: &str, width: u8) -> String {
     let mut out = String::with_capacity(two.len());
     for (at, line) in two.split('\n').enumerate() {
         if at > 0 {
@@ -874,14 +879,14 @@ pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
         out.push_str(&" ".repeat(depth * usize::from(width)));
         out.push_str(body);
     }
-    Ok(out)
+    out
 }
 
 /// `indented_unescaped` uses the layout of Python's
 /// `json.dumps(value, indent=width, sort_keys=True, ensure_ascii=False)`: the layout of [`indented_by`]
 /// with every code point from U+0020 up written as itself, `"` and `\` aside, and non-finite floats as
-/// `NaN`, `Infinity` and `-Infinity`. A line break, a tab, a backspace and a form feed take their short
-/// escapes and every other code point below U+0020 takes a `\uXXXX` escape, as in every layout.
+/// `NaN`, `Infinity` and `-Infinity`. A line feed, a carriage return, a tab, a backspace and a form feed
+/// take their short escapes. Every other code point below U+0020 takes a `\uXXXX` escape.
 ///
 /// # Errors
 ///
@@ -890,18 +895,7 @@ pub fn indented_unescaped(value: &Value, width: u8) -> Result<String, Surrogate>
     if let Some(code) = surrogate(value) {
         return Err(Surrogate(code));
     }
-    let two = written(value, Layout::SORTED_UNESCAPED);
-    let mut out = String::with_capacity(two.len());
-    for (at, line) in two.split('\n').enumerate() {
-        if at > 0 {
-            out.push('\n');
-        }
-        let body = line.trim_start_matches(' ');
-        let depth = (line.len() - body.len()) / 2;
-        out.push_str(&" ".repeat(depth * usize::from(width)));
-        out.push_str(body);
-    }
-    Ok(out)
+    Ok(reindented(&written(value, Layout::SORTED_UNESCAPED), width))
 }
 
 /// The first surrogate of a key or a string of `value`, in document order.

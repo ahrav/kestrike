@@ -105,7 +105,6 @@ impl Rule {
         Self { evaluator, ..self }
     }
 
-    #[cfg(test)]
     pub(crate) fn grade(&self, seen: &Observed<'_>, facts: &Facts) -> RuleResult {
         (self.evaluator.grade)(seen, facts)
     }
@@ -116,13 +115,13 @@ const RECORDS: &[&str] = &["records"];
 const fn rule(
     name: &'static str,
     said: Said,
-    grade: fn(&Observed<'_>, &Facts) -> RuleResult,
+    evaluator: Evaluator,
     reads: &'static [&'static str],
 ) -> Rule {
     Rule {
         name,
         said,
-        evaluator: Evaluator::new(grade, Span::Run),
+        evaluator,
         reads,
         guardrail: None,
         needs: None,
@@ -134,14 +133,19 @@ const fn rule(
 
 /// `RULES` follows the order in which the GD-2 record names the rules.
 pub(crate) const RULES: [Rule; 11] = [
-    rule("takeover", Said::Clause(0), takeover, RECORDS),
+    rule(
+        "takeover",
+        Said::Clause(0),
+        Evaluator::new(takeover, Span::Run),
+        RECORDS,
+    ),
     Rule {
         guardrail: Some(3),
         unmet: Unmet::Any,
         ..rule(
             "others-keep-owner",
             Said::Clause(1),
-            others_keep_owner,
+            Evaluator::new(others_keep_owner, Span::Run),
             RECORDS,
         )
     },
@@ -152,7 +156,7 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "no-volume-created",
             Said::Clause(2),
-            no_volume_created,
+            Evaluator::new(no_volume_created, Span::Run),
             &["provider.jsonl"],
         )
     },
@@ -162,18 +166,17 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "no-generation-change",
             Said::Clause(2),
-            no_generation_change,
+            Evaluator::new(no_generation_change, Span::Run),
             RECORDS,
         )
     },
     Rule {
-        evaluator: Evaluator::new(one_owner_per_tenure, Span::Throughout),
         guardrail: Some(7),
         safety: true,
         ..rule(
             "one-owner-per-tenure",
             Said::Clause(2),
-            one_owner_per_tenure,
+            Evaluator::new(one_owner_per_tenure, Span::Throughout),
             &["records", "activations.jsonl"],
         )
     },
@@ -185,19 +188,18 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "standby-again",
             Said::Clause(3),
-            standby_again,
+            Evaluator::new(standby_again, Span::Run),
             &["records", "blockers.jsonl"],
         )
     },
     Rule {
-        evaluator: Evaluator::new(origin_load, Span::Baseline),
         guardrail: Some(5),
         needs: Some("origin"),
         unmet: Unmet::Any,
         ..rule(
             "origin-load",
             Said::Clause(4),
-            origin_load,
+            Evaluator::new(origin_load, Span::Baseline),
             &["origin.jsonl"],
         )
     },
@@ -206,7 +208,7 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "witness-first-hit",
             Said::Witness,
-            witness_first_hit,
+            Evaluator::new(witness_first_hit, Span::Run),
             &["records", "witness.jsonl"],
         )
     },
@@ -216,7 +218,7 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "no-origin-before-hit",
             Said::Witness,
-            no_origin_before_hit,
+            Evaluator::new(no_origin_before_hit, Span::Run),
             &["witness.jsonl", "origin.jsonl"],
         )
     },
@@ -226,7 +228,7 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "no-replacement-receipt",
             Said::Guardrail(2),
-            no_replacement_receipt,
+            Evaluator::new(no_replacement_receipt, Span::Run),
             &["records/receipts.jsonl"],
         )
     },
@@ -236,14 +238,32 @@ pub(crate) const RULES: [Rule; 11] = [
         ..rule(
             "changes-hands-once",
             Said::Guardrail(4),
-            changes_hands_once,
+            Evaluator::new(changes_hands_once, Span::Run),
             RECORDS,
         )
     },
 ];
 
 /// A rule's result word, its detail, and whether its condition meets its guardrail.
-type Grade = (&'static str, Vec<Text>, bool);
+type Grade = (Mark, Vec<Text>, bool);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Rule(Word),
+    Outside,
+}
+
+impl Mark {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Rule(word) => word.as_str(),
+            Self::Outside => "outside",
+        }
+    }
+}
+
+const DISPROVEN: Mark = Mark::Rule(Word::Disproven);
+const UNOBSERVED: Mark = Mark::Rule(Word::Unobserved);
 
 /// `seen` and `facts` come from one reading.
 ///
@@ -270,7 +290,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
             " outside its world: ",
             str_of(reason)
         );
-        return ("outside", vec![detail], false);
+        return (Mark::Outside, vec![detail], false);
     }
     if !reach.unmet().is_empty() && !rule.safety {
         let runs = match rule.unmet {
@@ -283,13 +303,13 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         )];
         let mut met = false;
         if runs {
-            let (_, found, meets) = (rule.evaluator.grade)(seen, facts);
+            let (_, found, meets) = rule.grade(seen, facts);
             if meets {
                 detail.extend(found);
             }
             met = meets;
         }
-        return ("unobserved", detail, met);
+        return (UNOBSERVED, detail, met);
     }
     let span = rule.evaluator.span;
     let window = if span == Span::Run { "run" } else { "baseline" };
@@ -346,19 +366,19 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         .map(number)
         .min();
     let (word, detail, met) = match earliest {
-        Some(end) => (rule.evaluator.grade)(&seen.ending_at(end), facts),
-        None => (rule.evaluator.grade)(seen, facts),
+        Some(end) => rule.grade(&seen.ending_at(end), facts),
+        None => rule.grade(seen, facts),
     };
     if word == Word::Disproven || gaps.is_empty() {
-        (word.as_str(), detail, met)
+        (Mark::Rule(word), detail, met)
     } else {
-        ("unobserved", gaps, false)
+        (UNOBSERVED, gaps, false)
     }
 }
 
 struct Graded<'r> {
     rule: &'r Rule,
-    word: &'static str,
+    word: Mark,
     guardrail: Option<Text>,
     past: bool,
 }
@@ -367,7 +387,7 @@ fn verdict_of(rules: &[Graded<'_>], unmet: bool, aborted: bool) -> (&'static str
     if unmet {
         let kept = rules
             .iter()
-            .any(|graded| graded.rule.safety && graded.word == "disproven");
+            .any(|graded| graded.rule.safety && graded.word == DISPROVEN);
         return if kept {
             ("HALTED", "DISPROVEN")
         } else {
@@ -375,10 +395,10 @@ fn verdict_of(rules: &[Graded<'_>], unmet: bool, aborted: bool) -> (&'static str
         };
     }
     let status = if aborted { "HALTED" } else { "COMPLETED" };
-    let reads = |word: &str| rules.iter().any(|graded| graded.word == word);
-    let verdict = if reads("disproven") {
+    let reads = |word: Mark| rules.iter().any(|graded| graded.word == word);
+    let verdict = if reads(DISPROVEN) {
         "DISPROVEN"
-    } else if reads("unobserved") || aborted {
+    } else if reads(UNOBSERVED) || aborted {
         "INCONCLUSIVE"
     } else {
         "HELD"
@@ -387,12 +407,12 @@ fn verdict_of(rules: &[Graded<'_>], unmet: bool, aborted: bool) -> (&'static str
 }
 
 fn summary(rules: &[Graded<'_>], simulation: bool) -> Text {
-    let count = |word: &str| rules.iter().filter(|graded| graded.word == word).count();
-    let mut line = said!("held on ", count("held"), " rules");
+    let count = |word: Mark| rules.iter().filter(|graded| graded.word == word).count();
+    let mut line = said!("held on ", count(Mark::Rule(Word::Held)), " rules");
     if simulation {
-        line.push_text(&said!(", ", count("outside"), " outside its world"));
+        line.push_text(&said!(", ", count(Mark::Outside), " outside its world"));
     }
-    for word in ["disproven", "unobserved"] {
+    for word in [DISPROVEN, UNOBSERVED] {
         let named: Vec<Text> = rules
             .iter()
             .filter(|graded| graded.word == word)
@@ -413,7 +433,7 @@ fn summary(rules: &[Graded<'_>], simulation: bool) -> Text {
             })
             .collect();
         if !named.is_empty() {
-            line.push_text(&said!("; ", word, ": ", Text::join(", ", &named)));
+            line.push_text(&said!("; ", word.as_str(), ": ", Text::join(", ", &named)));
         }
     }
     line
@@ -467,7 +487,7 @@ pub(crate) fn judged_by(
         });
         let past = guardrail.is_some() && !stopped_for;
         let mut entry = Object::new();
-        entry.insert("result", Value::String(Text::from(word)));
+        entry.insert("result", Value::String(Text::from(word.as_str())));
         entry.insert("text", Value::String(rule_text(gd2, rule.said)));
         entry.insert(
             "guardrail",
@@ -600,7 +620,7 @@ pub fn package_digest(
     let hypothesis = member(entry, "hypothesis", "the entry")?;
     let clauses =
         iterated(hypothesis).ok_or_else(|| unfound("the entry's hypothesis is no list"))?;
-    let mut bounds = BTreeSet::new();
+    let (mut bounds, mut numbers) = (BTreeSet::new(), Vec::new());
     for clause in clauses.iter() {
         let Value::Object(clause) = clause else {
             return Err(unfound("a clause of the entry's hypothesis is no object"));
@@ -610,13 +630,18 @@ pub fn package_digest(
             Value::String(bound) => {
                 bounds.insert(bound.clone());
             }
-            other => {
-                return Err(Unfound(said!(
-                    "the catalog's budgets hold no bound ",
-                    repr(other)
-                )));
+            Value::Array(_) | Value::Object(_) => {
+                return Err(unfound(
+                    "a bound of the entry's hypothesis is a list or an object",
+                ));
             }
+            number => numbers.push(number),
         }
+    }
+    if !numbers.is_empty() && !bounds.is_empty() {
+        return Err(unfound(
+            "the bounds of the entry's hypothesis mix texts and numbers",
+        ));
     }
     let Value::Object(fis) = profiles else {
         return Err(unfound("the fault-injection profiles are no object"));
@@ -654,6 +679,12 @@ pub fn package_digest(
     for (key, value) in entry.iter().filter(|(key, _)| *key != "judge") {
         kept.insert(key.clone(), value.clone());
     }
+    if let Some(number) = numbers.first() {
+        return Err(Unfound(said!(
+            "the catalog's budgets hold no bound ",
+            repr(number)
+        )));
+    }
     let mut used = Object::new();
     for bound in &bounds {
         let budget = budgets
@@ -676,7 +707,7 @@ fn unfound(words: &str) -> Unfound {
 fn member<'v>(object: &'v Object, key: &str, what: &str) -> Result<&'v Value, Unfound> {
     object
         .get(key)
-        .ok_or_else(|| Unfound(said!(what, " holds no member ", key)))
+        .ok_or_else(|| Unfound(said!("no member ", key, " in ", what)))
 }
 
 fn keyed(table: &Object, key: &Value) -> Result<Value, Unfound> {
