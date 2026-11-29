@@ -65,6 +65,16 @@ fn told(
     for (key, new) in sets {
         scene.profile_set(key, new);
     }
+    told_on(scene, plan, lane, close, answers)
+}
+
+fn told_on(
+    mut scene: Scene,
+    plan: Plan,
+    lane: LanePlan,
+    close: impl FnOnce(&mut Closing),
+    answers: Vec<Judged>,
+) -> Told {
     let mut closing = Closing::of(&lane);
     close(&mut closing);
     let mut fis = scene.fis(plan, lane);
@@ -684,6 +694,9 @@ fn an_over_nested_lane_receipt_is_unreadable_and_cleanup_deletes_the_template() 
 
 const KILLED: &str = "the lane was killed; its case may still hold the devices";
 
+const KILLED_BY_SIGNAL: &str =
+    "the lane's supervisor died by signal 9; its case group may still hold the devices";
+
 fn close_seconds(scene: &Scene) -> f64 {
     let name = scene.name.to_str().expect("UTF-8");
     let profile = member(&scene.profiles, &["profiles", name]);
@@ -810,6 +823,29 @@ fn no_digest_stands_without_the_judge_s_empty_list_and_a_rejected_receipt_gets_n
         ),
     ];
     for (answer, reason) in rows {
+        let sets = [("duration_seconds", "10")];
+        let stopped = told(
+            "end-rejected-stop",
+            STOPPING,
+            &sets,
+            Plan::default(),
+            stopping(),
+            |_| {},
+            vec![answer.clone()],
+        );
+        assert!(stopped.ended.get("stop_under_fault").is_some());
+        assert!(
+            stopped
+                .ended
+                .get("first_timeout")
+                .is_some_and(|first| *first != Value::Null)
+        );
+        assert!(
+            !stopped.ended.proof(),
+            "a rejected receipt records no release proof"
+        );
+        assert_eq!(stopped.ended.failure(), reason);
+        stopped.uncredited(1);
         let lane = LanePlan::default();
         let told = told(
             "end-rejected",
@@ -850,19 +886,16 @@ fn a_run_that_names_no_profiles_digest_records_null() {
     let mut scene = Scene::new("end-no-profiles-digest", LATENCY);
     scene.profiles_sha256 = None;
     let lane = LanePlan::default();
-    let closing = Closing::of(&lane);
-    let mut fis = scene.fis(Plan::default(), lane);
-    scene.plane.judges.reasons(&[]);
-    let ended = scene.complete(&mut fis, closing);
+    let ended = told_on(scene, Plan::default(), lane, |_| {}, credit()).ended;
     assert_eq!(ended.verdict(), "HELD");
     assert_eq!(ended.get("fis_profiles_sha256"), Some(&Value::Null));
     assert_eq!(ended.digests(), DIGESTS);
 }
 
-#[test]
-fn each_uncredited_end_records_the_proof_where_a_restored_event_stands() {
-    type Change = fn(&mut Closing);
-    let ends: [(&str, Change, &str, &str); 5] = [
+type Change = fn(&mut Closing);
+
+fn uncredited_ends() -> [(&'static str, Change, &'static str, &'static str); 5] {
+    [
         (
             "custody",
             |closing| closing.exit = 4,
@@ -891,8 +924,12 @@ fn each_uncredited_end_records_the_proof_where_a_restored_event_stands() {
             "INCONCLUSIVE",
             "its test passing",
         ),
-    ];
-    for (name, change, verdict, reason) in ends {
+    ]
+}
+
+#[test]
+fn each_uncredited_end_records_the_proof_where_a_restored_event_stands() {
+    for (name, change, verdict, reason) in uncredited_ends() {
         for restored in [true, false] {
             let lane = if restored {
                 LanePlan::default()
@@ -1072,27 +1109,41 @@ fn an_abandoned_case_that_has_ended_gets_no_wait_and_one_that_runs_gets_each_wai
 
 #[test]
 fn a_mark_that_cannot_be_removed_fails_the_case_s_end() {
-    for planted in [true, false] {
-        let (mut scene, mut fis) = quick("end-mark-stays");
-        let handle = scene.case();
-        let started = scene.mark("started");
-        let how = How::Finish { abandon: false };
-        let ended = scene.end(&mut fis, None, how, None, || {
-            handle.end(0);
-            if planted {
-                fs::create_dir(&started).expect("a directory stands at the mark's name");
+    let rows = [
+        ("started", None, 0),
+        ("abandoned", None, 0),
+        ("abandoned", Some(KILLED_BY_SIGNAL), -9),
+    ];
+    for (mark, custody, code) in rows {
+        for planted in [true, false] {
+            let (mut scene, mut fis) = quick("end-mark-stays");
+            let handle = scene.case();
+            let path = scene.mark(mark);
+            let how = How::Finish { abandon: false };
+            let ended = scene.end(&mut fis, None, how, None, || {
+                handle.end(code);
+                if planted {
+                    fs::create_dir(&path).expect("a directory stands at the mark's name");
+                }
+            });
+            let row = format!("{mark} {code} {planted}");
+            assert_eq!(ended.exit(), Some(whole(code.into())), "{row}");
+            assert_eq!(
+                ended.get("custody_unknown"),
+                custody.map(string).as_ref(),
+                "{row}"
+            );
+            if planted && custody.is_none() {
+                let Err(Failure::System(error)) = &ended.result else {
+                    panic!("the removal fails: {row}: {:?}", ended.result);
+                };
+                assert_eq!(error.errno(), Some(libc::EISDIR), "{row}");
+                assert!(ended.get("lane_receipt").is_none(), "{row}");
+            } else {
+                assert_eq!(ended.result, Ok(()), "{row}");
+                assert_eq!(ended.get("lane_receipt"), Some(&Value::Null), "{row}");
+                assert_eq!(path.is_dir(), planted, "{row}");
             }
-        });
-        assert_eq!(ended.exit(), Some(whole(0)));
-        if planted {
-            let Err(Failure::System(error)) = &ended.result else {
-                panic!("the removal fails: {:?}", ended.result);
-            };
-            assert_eq!(error.errno(), Some(libc::EISDIR));
-            assert!(ended.get("lane_receipt").is_none());
-        } else {
-            assert_eq!(ended.result, Ok(()));
-            assert_eq!(ended.get("lane_receipt"), Some(&Value::Null));
         }
     }
 }
@@ -1141,6 +1192,14 @@ fn a_credited_receipt_without_its_manifest_digest_records_no_digest_and_no_proof
         if whole {
             assert_eq!(ended.result, Ok(()));
             assert_eq!(ended.digests(), DIGESTS);
+            let named = ended
+                .get("hardware_manifest")
+                .expect("the manifest is named");
+            assert_eq!(
+                member(named, &["sha256"]),
+                &string("ab"),
+                "the receipt's digest"
+            );
             assert!(ended.proof());
         } else {
             let reason = Text::from("the credited lane receipt holds no manifest_sha256");
@@ -1187,6 +1246,9 @@ fn a_signal_in_the_wait_for_the_case_ends_the_end_and_a_later_end_takes_the_case
         let at = clock.now() as f64 / 1e9 + 1.0;
         clock.signal_at(at, Signal::Terminate, store);
     });
+    let between = ended.between.as_ref().expect("the first end returned");
+    assert!(!between.abandoned_mark && between.signals.is_empty());
+    assert_eq!(between.took, Duration::from_secs(1));
     assert_eq!(ended.result, Ok(()));
     assert_eq!(ended.took, Duration::from_secs_f64(1.0 + 1.0 + close));
     assert_eq!(ended.exit(), Some(whole(-9)));
@@ -1286,8 +1348,13 @@ fn a_restored_event_ahead_of_the_fault_end_mark_is_no_proof() {
 }
 
 #[test]
-fn a_case_whose_seconds_are_nan_is_waited_for_with_no_bound() {
-    for (seconds, signals) in [("NaN", vec![]), ("3", vec!["SIGTERM"])] {
+fn a_case_whose_seconds_are_nan_or_null_is_waited_for_with_no_bound() {
+    let rows = [
+        ("NaN", Duration::MAX, vec![]),
+        ("null", Duration::MAX, vec![]),
+        ("3", Duration::from_secs(3), vec!["SIGTERM"]),
+    ];
+    for (seconds, bound, signals) in rows {
         let (mut scene, mut fis) = quick("end-nan-seconds");
         scene.profile_set("case_seconds", seconds);
         let handle = scene.case();
@@ -1304,10 +1371,192 @@ fn a_case_whose_seconds_are_nan_is_waited_for_with_no_bound() {
             handle.end_at(clock.now() as f64 / 1e9 + 5.0, 0);
         });
         assert_eq!(ended.result, Ok(()), "{seconds}");
+        assert_eq!(handle.waits()[0], Some(bound), "{seconds}");
         assert_eq!(ended.exit(), Some(whole(0)), "{seconds}");
         assert_eq!(ended.signals, signals, "{seconds}");
         assert!(ended.took >= Duration::from_secs(5), "{seconds}");
         assert_eq!(marked.get(), !signals.is_empty(), "{seconds}");
+    }
+
+    let (mut scene, mut fis) = quick("end-nan-seconds-signal");
+    scene.profile_set("case_seconds", "NaN");
+    let handle = scene.case();
+    let clock = scene.plane.clock.clone();
+    let store = delivered();
+    let how = How::Finish { abandon: false };
+    let ended = scene.end(&mut fis, None, how, Some(store), || {
+        clock.signal_at(clock.now() as f64 / 1e9 + 7.0, Signal::Terminate, store);
+    });
+    let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+    assert_eq!(ended.result, Err(raised));
+    assert_eq!(ended.took, Duration::from_secs(7));
+    assert_eq!(handle.waits(), [Some(Duration::MAX)]);
+    assert_eq!(ended.exit(), None);
+    assert!(handle.signals().is_empty() && !ended.abandoned_mark);
+}
+
+fn nan_graces(scene: &mut Scene) {
+    let text = fs::read_to_string(hardware_manifest()).expect("the hardware manifest reads");
+    let mut made = String::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("\"grace\": ") {
+        let (head, tail) = rest.split_at(at + "\"grace\": ".len());
+        made.push_str(head);
+        made.push_str("NaN");
+        let number = tail
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(tail.len());
+        assert!(number > 0, "a grace is a number");
+        rest = &tail[number..];
+    }
+    made.push_str(rest);
+    assert_ne!(made, text, "the manifest holds graces");
+    let path = scene.path("manifest-nan-graces.json");
+    fs::write(&path, made).expect("the manifest is written");
+    scene.manifest = path;
+}
+
+#[test]
+fn a_lane_close_of_nan_seconds_waits_for_the_case_with_no_bound() {
+    for abandon in [true, false] {
+        let (mut scene, mut fis) = quick(&format!("end-nan-close-{abandon}"));
+        nan_graces(&mut scene);
+        let handle = scene.case();
+        handle.close_on_sigterm(30.0, 5);
+        let how = How::Finish { abandon };
+        let ended = scene.end(&mut fis, None, how, None, || {});
+        assert_eq!(ended.result, Ok(()), "{abandon}: {:?}", ended.section);
+        assert_eq!(
+            handle.waits().last(),
+            Some(&Some(Duration::MAX)),
+            "{abandon}"
+        );
+        assert_eq!(ended.signals, ["SIGTERM"], "{abandon}");
+        assert_eq!(ended.exit(), Some(whole(5)), "{abandon}");
+        assert_eq!(ended.get("custody_unknown"), None, "{abandon}");
+        assert!(!ended.abandoned_mark, "{abandon}");
+        let seconds = if abandon {
+            1.0 + 30.0
+        } else {
+            3.0 + 1.0 + 30.0
+        };
+        assert_eq!(ended.took, Duration::from_secs_f64(seconds), "{abandon}");
+    }
+}
+
+#[test]
+fn a_case_already_ended_is_refused_by_complete_before_any_call() {
+    let mut scene = Scene::new("end-late-complete", LATENCY);
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.reasons(&[]);
+    let started = scene.mark("started");
+    let ended = scene.end(&mut fis, Some(closing), How::Late, None, || {});
+    let between = ended.between.as_ref().expect("the finish returned");
+    assert_eq!(
+        ended.result,
+        Err(Failure::Refused(Text::from(
+            "the episode's case has already been ended"
+        )))
+    );
+    assert_eq!(fis.log.len(), between.calls, "complete makes no call");
+    assert_eq!(ended.section, between.section, "complete changes no member");
+    assert!(!started.exists(), "complete writes no start mark");
+    assert!(
+        !scene
+            .events()
+            .iter()
+            .any(|event| matches!(event, Value::Object(fields)
+                if fields.get("name") == Some(&string("fault-start")))),
+        "complete appends no fault-start event"
+    );
+}
+
+#[test]
+fn a_case_the_kernel_reaped_ends_the_end_with_echild_and_no_exit() {
+    type Row = (
+        &'static str,
+        bool,
+        Option<f64>,
+        bool,
+        &'static [&'static str],
+    );
+    let rows: [Row; 5] = [
+        ("before-look", true, Some(0.0), false, &[]),
+        ("case-wait", false, Some(1.0), false, &[]),
+        ("effect-wait", false, Some(3.5), true, &[]),
+        ("close-wait", false, Some(4.5), true, &["SIGTERM"]),
+        ("kept", false, None, true, &["SIGTERM", "SIGKILL"]),
+    ];
+    for (name, abandon, lost, marked, signals) in rows {
+        let (mut scene, mut fis) = quick(&format!("end-lost-{name}"));
+        let handle = scene.case();
+        let clock = scene.plane.clock.clone();
+        let started = scene.mark("started");
+        let how = How::Finish { abandon };
+        let ended = scene.end(&mut fis, None, how, None, || {
+            fs::write(&started, "1").expect("the start mark is written");
+            if let Some(after) = lost {
+                handle.lose_at(clock.now() as f64 / 1e9 + after);
+            }
+        });
+        assert_eq!(ended.abandoned_mark, marked, "{name}");
+        assert_eq!(ended.signals, signals, "{name}");
+        if lost.is_none() {
+            assert_eq!(ended.result, Ok(()), "{name}");
+            assert_eq!(ended.exit(), Some(whole(-9)), "{name}");
+            continue;
+        }
+        let Err(Failure::System(error)) = &ended.result else {
+            panic!("{name}: the lost case's look fails: {:?}", ended.result);
+        };
+        assert_eq!(error.errno(), Some(libc::ECHILD), "{name}");
+        assert_eq!(ended.exit(), None, "{name}");
+        assert!(ended.get("custody_unknown").is_none(), "{name}");
+        assert!(ended.get("lane_receipt").is_none(), "{name}");
+        assert!(
+            ended.judged.is_empty() && ended.digests().is_empty(),
+            "{name}"
+        );
+        assert!(ended.started_mark, "{name}: the start mark stays");
+    }
+}
+
+#[test]
+fn a_signal_at_the_restored_event_s_read_ends_the_end_with_the_digests_and_no_proof() {
+    for signalled in [true, false] {
+        let mut scene = Scene::new("end-witness-signal", LATENCY);
+        let lane = LanePlan::default();
+        let closing = Closing::of(&lane);
+        let mut fis = scene.fis(Plan::default(), lane);
+        let store = delivered();
+        if signalled {
+            scene.plane.judges.later(scene.plane.clock.clone(), store);
+        } else {
+            scene.plane.judges.reasons(&[]);
+        }
+        let ended = scene.end(&mut fis, Some(closing), How::Complete, Some(store), || {});
+        assert!(
+            ended
+                .get("first_timeout")
+                .is_some_and(|first| *first != Value::Null)
+        );
+        assert!(ended.get("stop_under_fault").is_none());
+        assert_eq!(ended.digests(), DIGESTS, "{signalled}");
+        assert_eq!(
+            ended.get("first_failure"),
+            Some(&Value::Null),
+            "{signalled}"
+        );
+        if signalled {
+            let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+            assert_eq!(ended.result, Err(raised));
+            assert!(!ended.proof());
+        } else {
+            assert_eq!(ended.result, Ok(()));
+            assert!(ended.proof());
+        }
     }
 }
 
@@ -1318,14 +1567,8 @@ fn a_case_that_ends_past_the_run_s_deadline_within_its_seconds_is_judged_with_th
     scene.profile_set("ready_seconds", "1");
     scene.profile_set("case_seconds", "58");
     let lane = LanePlan::default();
-    let closing = Closing {
-        seconds: 15.0,
-        ..Closing::of(&lane)
-    };
-    let mut fis = scene.fis(Plan::default(), lane);
-    scene.plane.judges.reasons(&[]);
-    let ended = scene.complete(&mut fis, closing);
-    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    let close = |closing: &mut Closing| closing.seconds = 15.0;
+    let Told { ended, scene, fis } = told_on(scene, Plan::default(), lane, close, credit());
     let deadline = ended.deadline.expect("the run holds its deadline");
     assert!(
         ended.at as f64 / 1e9 > deadline + 5.0,
@@ -1507,26 +1750,7 @@ fn custody_comes_before_a_failed_test_and_a_death_by_a_signal_moves_an_earlier_f
 
 #[test]
 fn a_signal_stored_as_the_case_exits_ends_each_uncredited_end_with_no_verdict() {
-    type Change = fn(&mut Closing);
-    let ends: [(&str, Change, &str); 5] = [
-        ("custody", |closing| closing.exit = 4, "custody held"),
-        ("unread", |closing| closing.no_receipt = true, "no readable"),
-        ("failed", failed_case, "its test failed"),
-        (
-            "died",
-            |closing| {
-                closing.credited = "false";
-                closing.aborted = true;
-            },
-            "died by signal 6",
-        ),
-        (
-            "passing",
-            |closing| closing.credited = "false",
-            "its test passing",
-        ),
-    ];
-    for (name, change, reason) in ends {
+    for (name, change, _, reason) in uncredited_ends() {
         for signalled in [true, false] {
             let mut scene = Scene::new(&format!("end-signal-{name}"), LATENCY);
             let lane = LanePlan::default();
@@ -1586,11 +1810,13 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
         close > 1.0,
         "the rows place a signal inside the close: {close}"
     );
-    let rows: [(&str, f64, f64, &[&str], f64); 3] = [
+    type Signals = &'static [&'static str];
+    let rows: [(&str, f64, f64, Signals, Signals, f64); 3] = [
         (
             "effect",
             3.5,
             0.0,
+            &[],
             &["SIGTERM", "SIGKILL"],
             3.5 + 1.0 + close,
         ),
@@ -1598,6 +1824,7 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
             "close",
             4.5,
             0.0,
+            &["SIGTERM"],
             &["SIGTERM", "SIGTERM", "SIGKILL"],
             4.5 + 1.0 + close,
         ),
@@ -1605,11 +1832,12 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
             "kill",
             4.0 + close + 1.0,
             2.5,
+            &["SIGTERM", "SIGKILL"],
             &["SIGTERM", "SIGKILL", "SIGTERM"],
             4.0 + close + 2.5,
         ),
     ];
-    for (name, at, dies, signals, took) in rows {
+    for (name, at, dies, first, signals, took) in rows {
         let (mut scene, mut fis) = quick(&format!("end-signal-in-{name}"));
         let handle = scene.case();
         handle.die_after_sigkill(dies);
@@ -1618,6 +1846,10 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
         let ended = scene.end(&mut fis, None, How::Twice, Some(store), || {
             clock.signal_at(clock.now() as f64 / 1e9 + at, Signal::Terminate, store);
         });
+        let between = ended.between.as_ref().expect("the first end returned");
+        assert!(between.abandoned_mark, "{name}");
+        assert_eq!(between.signals, first, "{name}");
+        assert_eq!(between.took, Duration::from_secs_f64(at), "{name}");
         assert_eq!(ended.result, Ok(()), "{name}");
         assert_eq!(ended.signals, signals, "{name}");
         assert_eq!(ended.took, Duration::from_secs_f64(took), "{name}");
@@ -1643,11 +1875,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
     scene.manifest = link.clone();
     let lane = LanePlan::default();
-    let closing = Closing::of(&lane);
-    let mut fis = scene.fis(Plan::default(), lane);
-    scene.plane.judges.reasons(&[]);
-    let ended = scene.complete(&mut fis, closing);
-    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    let ended = told_on(scene, Plan::default(), lane, |_| {}, credit()).ended;
     assert_eq!(ended.judged[0].hardware_manifest, link);
     let resolved = hardware_manifest().canonicalize().expect("it resolves");
     assert_ne!(resolved, link);
@@ -1659,6 +1887,28 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     };
     let path = resolved.display().to_string();
     assert_eq!(member(named, &["path"]), &string(&path));
+
+    let mut scene = Scene::new("end-manifest-link-unjudged", LATENCY);
+    let link = scene.path("manifest-link.json");
+    std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
+    scene.manifest = link.clone();
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene
+        .plane
+        .judges
+        .answer(Judged::Unjudged(Text::from("boom")));
+    let ended = scene.complete(&mut fis, closing);
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    assert_eq!(ended.judged[0].hardware_manifest, link);
+    let reason = format!(
+        "the hardware judge rejects the case's lane receipt: the case's lane receipt cannot be \
+         judged against the hardware manifest {}: boom",
+        link.display()
+    );
+    assert_eq!(ended.failure(), reason);
+    assert!(ended.digests().is_empty() && !ended.proof());
 }
 
 #[test]

@@ -135,6 +135,7 @@ pub(crate) struct LanePlan {
     pub(crate) linger_seconds: f64,
     /// Each observation's `monotonic_ns`, in place of the clock's reading, by name.
     pub(crate) readings: Vec<(&'static str, u64)>,
+    /// When `restored_under_fault` is true, the lane may append `restored` before the fault-end mark.
     pub(crate) restored_under_fault: bool,
     /// `raw_readings` maps observation names to JSON values for `monotonic_ns`.
     pub(crate) raw_readings: Vec<(&'static str, Value)>,

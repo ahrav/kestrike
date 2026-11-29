@@ -9,6 +9,8 @@ use kestrike_tools::fis_controller::{Judged, Judgment};
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{Text, Value};
 
+use super::clock::Clock;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Asked {
     pub(crate) top: PathBuf,
@@ -24,6 +26,7 @@ pub(crate) struct Answer {
     pub(crate) signal: Option<&'static Delivered>,
     pub(crate) reads: bool,
     pub(crate) rewrite: Option<(PathBuf, Vec<u8>)>,
+    pub(crate) later: Option<(Clock, &'static Delivered)>,
 }
 
 #[derive(Default)]
@@ -44,6 +47,7 @@ impl Judges {
             signal: None,
             reads: false,
             rewrite: None,
+            later: None,
         });
     }
 
@@ -53,6 +57,7 @@ impl Judges {
             signal: Some(delivered),
             reads,
             rewrite: None,
+            later: None,
         });
     }
 
@@ -62,6 +67,17 @@ impl Judges {
             signal: None,
             reads: false,
             rewrite: Some((path, bytes)),
+            later: None,
+        });
+    }
+
+    pub(crate) fn later(&mut self, clock: Clock, delivered: &'static Delivered) {
+        self.answers.push_back(Answer {
+            judged: Judged::Reasons(Vec::new()),
+            signal: None,
+            reads: false,
+            rewrite: None,
+            later: Some((clock, delivered)),
         });
     }
 
@@ -89,6 +105,14 @@ impl Judges {
             .expect("the case scripted an answer for each judgment");
         if let Some((path, bytes)) = answer.rewrite {
             std::fs::write(path, bytes).expect("the receipt is replaced");
+        }
+        if let Some((clock, delivered)) = answer.later {
+            clock.step(Duration::from_millis(1));
+            clock.signal_at(
+                clock.now() as f64 / 1e9 + 0.0005,
+                Signal::Terminate,
+                delivered,
+            );
         }
         if let Some(delivered) = answer.signal {
             delivered.deliver(Signal::Terminate);
