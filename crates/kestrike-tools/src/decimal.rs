@@ -1,12 +1,13 @@
 //! Exact decimal numbers: a sign, decimal digits and a power of ten, with the sum, the difference, the
-//! order and the whole-quotient test of Python's fractions.
+//! product, the order, the floor quotient and the whole-quotient test of Python's fractions.
 //!
 //! A [`Decimal`] holds its digits with no leading or trailing zero, and zero as no digits and no sign, so
 //! two decimals of one value are equal and [`Ord`] orders them by value. Its constructors take a JSON
 //! integer or a finite float's shortest form, so the exponent of a decimal they build lies from -324, the
 //! exponent of the shortest form of the least positive double, to
 //! [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS); sums and differences are exact, with their digit
-//! lists as long as the difference of the operands' exponents asks.
+//! lists as long as the difference of the operands' exponents asks. A product's digit list is as long as
+//! its operands' together, and a floor quotient's as long as the aligned dividend's.
 
 use std::cmp::Ordering;
 use std::ops::{Add, Sub};
@@ -42,8 +43,7 @@ impl Decimal {
 
     /// `normal` strips leading and trailing zeros from `digits`, moving the trailing ones into the exponent.
     fn normal(negative: bool, mut digits: Vec<u8>, exponent: i64) -> Self {
-        let lead = digits.iter().take_while(|&&digit| digit == 0).count();
-        digits.drain(..lead);
+        stripped(&mut digits);
         let trail = digits.iter().rev().take_while(|&&digit| digit == 0).count();
         digits.truncate(digits.len() - trail);
         if digits.is_empty() {
@@ -180,6 +180,84 @@ impl Decimal {
             ..self.clone()
         }
     }
+
+    /// `product` is the exact product `self * other`: the digits' product at the sum of the exponents,
+    /// with a digit list as long as the operands' together.
+    ///
+    /// # Panics
+    ///
+    /// When the sum of the operands' exponents, or the exponent of the normalized product, does not fit
+    /// an `i64`. A decimal a constructor builds has an exponent from -324 to
+    /// [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS), so a product of a few of them fits.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn product(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        // Least significant digit first. Each step's sum is at most 9 + 9 * 9 + 9, and row `i` leaves its
+        // last carry, at most 9, in cell `i + other.digits.len()`, which no earlier row has written.
+        let mut out = vec![0_u8; self.digits.len() + other.digits.len()];
+        for (i, &left) in self.digits.iter().rev().enumerate() {
+            let mut carry = 0;
+            for (j, &right) in other.digits.iter().rev().enumerate() {
+                let sum = out[i + j] + left * right + carry;
+                out[i + j] = sum % 10;
+                carry = sum / 10;
+            }
+            out[i + other.digits.len()] = carry;
+        }
+        out.reverse();
+        let exponent = self
+            .exponent
+            .checked_add(other.exponent)
+            .expect("a product's exponent fits an i64");
+        Self::normal(self.negative != other.negative, out, exponent)
+    }
+
+    /// `floor_quotient` is the whole number `self / divisor` rounded toward minus infinity, at any size:
+    /// Python's `//` over two fractions. A negative quotient with a remainder rounds away from zero.
+    ///
+    /// # Panics
+    ///
+    /// When `divisor` is zero.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn floor_quotient(&self, divisor: &Self) -> Self {
+        assert!(
+            !divisor.is_zero(),
+            "a floor quotient needs a nonzero divisor"
+        );
+        if self.is_zero() {
+            return Self::zero();
+        }
+        let low = self.exponent.min(divisor.exponent);
+        let dividend = shifted(&self.digits, self.exponent - low);
+        let by = shifted(&divisor.digits, divisor.exponent - low);
+        let (mut quotient, mut remainder) = (Vec::with_capacity(dividend.len()), Vec::new());
+        for &next in &dividend {
+            remainder.push(next);
+            stripped(&mut remainder);
+            let mut digit = 0;
+            while compare_whole(&remainder, &by) != Ordering::Less {
+                remainder = sub_whole(&remainder, &by);
+                stripped(&mut remainder);
+                digit += 1;
+            }
+            quotient.push(digit);
+        }
+        let negative = self.negative != divisor.negative;
+        let magnitude = Self::normal(negative, quotient, 0);
+        if negative && !remainder.is_empty() {
+            &magnitude - &Self::normal(false, vec![1], 0)
+        } else {
+            magnitude
+        }
+    }
+}
+
+/// `digits` with its leading zeros removed, so zero is the empty list.
+fn stripped(digits: &mut Vec<u8>) {
+    let lead = digits.iter().take_while(|&&digit| digit == 0).count();
+    digits.drain(..lead);
 }
 
 /// The exponent of a literal's digits, saturated at [`SATURATED`] in either direction.
@@ -384,3 +462,7 @@ pub(crate) fn nearest_double(token: &str) -> f64 {
 pub(crate) fn spells_shortest(token: &str, value: f64) -> bool {
     Decimal::literal(token).is_some_and(|exact| Decimal::from_float(value) == Some(exact))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "decimal_tests.rs"]
+mod tests;
