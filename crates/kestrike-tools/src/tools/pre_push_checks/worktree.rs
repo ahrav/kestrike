@@ -762,7 +762,7 @@ fn kernel(open: impl Fn(&str) -> Option<File>) -> impl Fn(&str, u64) -> Option<(
 fn pinned(root: &Path) -> Option<File> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let top = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
@@ -773,12 +773,29 @@ fn pinned(root: &Path) -> Option<File> {
 }
 
 #[cfg(target_os = "linux")]
-fn open_at(dir: &File, name: &str, flags: libc::c_int) -> Option<File> {
+fn unmounted(root: &Path) -> bool {
+    pinned(root).is_none() && fs::symlink_metadata(root).is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unmounted(_: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn open_at(dir: &File, name: &str, last: bool) -> Option<File> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let name = std::ffi::CString::new(name).ok()?;
+    let kind = if last {
+        libc::O_NONBLOCK | libc::O_NOCTTY
+    } else {
+        libc::O_PATH | libc::O_DIRECTORY
+    };
+    let flags = kind | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `name` is NUL-terminated and outlives the call, and `dir` is open for its borrow.
-    let opened = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC) };
+    // Both flag sets open existing entries, so `openat` takes only `dirfd`, `path`, and `flags`.
+    let opened = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
     // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
     (opened >= 0).then(|| unsafe { File::from_raw_fd(opened) })
 }
@@ -819,16 +836,8 @@ fn below(top: &File, name: &str, own: Option<&str>) -> Option<File> {
         } else {
             part
         };
-        let flags = if parts.peek().is_some() {
-            libc::O_PATH | libc::O_DIRECTORY
-        } else {
-            libc::O_NONBLOCK | libc::O_NOCTTY
-        };
-        at = Some(open_at(
-            at.as_ref().unwrap_or(top),
-            part,
-            flags | libc::O_NOFOLLOW,
-        )?);
+        let dir = at.as_ref().unwrap_or(top);
+        at = Some(open_at(dir, part, parts.peek().is_none())?);
     }
     at
 }
@@ -1098,6 +1107,8 @@ pub(super) enum Unusable {
         parent: PathBuf,
         overflow: Option<u32>,
     },
+    /// `root` identifies the expected procfs mount point for user ID and mount mapping lookups.
+    Unmounted { parent: PathBuf, root: PathBuf },
     /// `at` identifies where directory lookup for `parent` failed; `gap` gives the reason.
     Missing {
         parent: PathBuf,
@@ -1273,6 +1284,17 @@ impl Unusable {
                 };
                 Ok((format!("pre-push: {named}; {advice}"), 2))
             }
+            Self::Unmounted { parent, root } => {
+                let (parent, root) = (shown(parent), shown(root));
+                Ok((
+                    format!(
+                        "pre-push: the scratch directory {parent} is refused: {root} stands and \
+                         is no root directory of a procfs, so the tool cannot read how user ids \
+                         and mounts are mapped here; mount procfs at {root}"
+                    ),
+                    2,
+                ))
+            }
             Self::Indistinct { parent, overflow } => {
                 let cause = match overflow {
                     Some(id) => format!(
@@ -1345,7 +1367,22 @@ fn parent() -> Result<PathBuf, Unusable> {
 
 /// `checked` reads the mapping from procfs and judges every directory on the path, `/` included.
 pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
-    checked_with(kernel(under(Path::new(PROC))), None, chosen)
+    checked_under(Path::new(PROC), None, chosen)
+}
+
+pub(super) fn checked_under(
+    root: &Path,
+    trusted: Option<&Path>,
+    chosen: &OsStr,
+) -> Result<PathBuf, Unusable> {
+    if unmounted(root) {
+        let parent = std::path::absolute(chosen);
+        cancel::check().map_err(Unusable::Cancelled)?;
+        let parent = parent.map_err(|error| Unusable::Fault(error.to_string()))?;
+        let root = root.to_path_buf();
+        return Err(Unusable::Unmounted { parent, root });
+    }
+    checked_with(kernel(under(root)), trusted, chosen)
 }
 
 pub(super) fn checked_with(

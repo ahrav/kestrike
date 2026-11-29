@@ -1357,7 +1357,22 @@ fn a_root_is_pinned_only_as_the_root_directory_of_a_procfs_and_not_through_a_lin
     let mounted = on_procfs("/proc/version").is_some();
     assert_eq!(super::pinned("/proc".as_ref()).is_some(), mounted);
     if mounted {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
         let top = super::pinned("/proc".as_ref()).expect("the root is pinned");
+        let status = |file: &std::fs::File| {
+            // SAFETY: `F_GETFL` reads the status flags of a descriptor that is open for the borrow.
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) }
+        };
+        let path = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open("/proc")
+            .expect("the directory opens");
+        assert_eq!(status(&path) & libc::O_PATH, libc::O_PATH);
+        assert!(status(&top) >= 0, "{}", status(&top));
+        assert_eq!(status(&top) & libc::O_PATH, 0);
         let own = super::link_at(&top, "self").expect("the link reads");
         let named = std::fs::read_link("/proc/self").expect("the link reads");
         assert_eq!(named.to_str(), Some(own.as_str()));
@@ -2097,6 +2112,20 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             )
         );
     }
+    let unmounted = Unusable::Unmounted {
+        parent: "/tmp/build/tmp".into(),
+        root: "/proc".into(),
+    };
+    assert_eq!(
+        line(unmounted),
+        (
+            "pre-push: the scratch directory /tmp/build/tmp is refused: /proc stands and is no \
+             root directory of a procfs, so the tool cannot read how user ids and mounts are \
+             mapped here; mount procfs at /proc"
+                .to_owned(),
+            2
+        )
+    );
     for (at, gap, found) in [
         ("/tmp/build", Gap::Absent, "/tmp/build does not exist"),
         (

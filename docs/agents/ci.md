@@ -1642,8 +1642,11 @@ cannot be read, owners are compared by their reported ids, 0 included. Where a r
 id there is no exception either: a directory that reads as that id is
 refused. The tool takes its three files from procfs alone. It opens `/proc`
 itself without following a link and requires procfs's root directory there,
-by the filesystem's type and the inode number 1; a `/proc` that is a link, a
-plain directory or another filesystem reads as no file. It opens each name
+by the filesystem's type and the inode number 1. On Linux, where an entry
+stands at `/proc` and is no such directory (a link, a plain directory,
+another filesystem, or one whose query fails), the tool refuses the scratch
+directory with exit 2 and a sentence that says to mount procfs at `/proc`;
+where nothing stands at `/proc`, the three files read as absent. It opens each name
 below that directory without following a link, and the process's own
 directory by the id that the link `self` holds there. A file on a
 filesystem that does not report itself as procfs is not read, and another

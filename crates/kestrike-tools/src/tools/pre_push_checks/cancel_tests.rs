@@ -869,3 +869,43 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
         "{text}"
     );
 }
+
+#[test]
+fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
+    use std::os::unix::fs::symlink;
+
+    use super::super::worktree::{Unusable, checked_under, checked_with};
+    let _serial = serial();
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let scratch = crate::paths::tests::Scratch::new("scratch-unmounted");
+    let private = scratch.0.join("private");
+    let (link, plain, absent) = (
+        scratch.0.join("link"),
+        scratch.0.join("plain"),
+        scratch.0.join("absent"),
+    );
+    for directory in [&private, &plain] {
+        std::fs::create_dir(directory).expect("the directory is made");
+    }
+    symlink("/proc", &link).expect("the link is made");
+    let check = |root: &std::path::Path| checked_under(root, Some(&scratch.0), private.as_os_str());
+    for root in [link.as_path(), plain.as_path(), "/proc/sys".as_ref()] {
+        if std::fs::symlink_metadata(root).is_err() {
+            continue;
+        }
+        let refused = Unusable::Unmounted {
+            parent: private.clone(),
+            root: root.to_path_buf(),
+        };
+        assert_eq!(check(root), Err(refused), "{}", root.display());
+    }
+    let unread = checked_with(|_, _| None, Some(&scratch.0), private.as_os_str());
+    assert_eq!(check(&absent), unread);
+    assert!(!matches!(unread, Err(Unusable::Unmounted { .. })));
+    RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+    let recorded = check(&link);
+    RECORD.store(0, Ordering::SeqCst);
+    assert_eq!(recorded, Err(Unusable::Cancelled(143)));
+}
