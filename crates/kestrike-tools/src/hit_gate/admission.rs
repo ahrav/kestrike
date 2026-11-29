@@ -8,7 +8,7 @@ use crate::text::{Text, text};
 pub type Lane<'l> =
     dyn Fn(&Value, &Text, &Value, &[Value], &Text, &Text) -> Result<Vec<Text>, Text> + 'l;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Admitted {
     samples: Vec<Sample>,
     source: u64,
@@ -23,6 +23,17 @@ pub struct Admitted {
 impl Admitted {
     pub fn samples(&self) -> &[Sample] {
         &self.samples
+    }
+
+    pub fn into_samples(self) -> Vec<Sample> {
+        self.samples
+    }
+
+    pub fn role(&self, key: &Value) -> Option<&Value> {
+        self.identity
+            .iter()
+            .find(|(role, _)| python::same(role, key))
+            .map(|(_, entry)| entry)
     }
 
     pub fn source(&self) -> u64 {
@@ -255,7 +266,11 @@ pub fn admit(
         member(document, "profiles", "the manifest")?,
         "the manifest's profiles",
     )?;
-    let (Value::String(name), Some(profile)) = (name, profile_of(profiles, name)) else {
+    let profile = match name {
+        Value::String(name) => profiles.get_text(name).map(|profile| (name, profile)),
+        _ => None,
+    };
+    let Some((name, profile)) = profile else {
         return Err(fault(
             "the manifest's profiles hold no profile of qualification.profile".to_owned(),
         ));
@@ -283,12 +298,15 @@ pub fn admit(
         )));
     }
     let client = Value::String(client_role(q)?);
-    let Some(section) = roles.iter().find(|role| python::same(&role.key, &client)) else {
+    let Some(client_at) = roles
+        .iter()
+        .position(|role| python::same(&role.key, &client))
+    else {
         return Err(fault(
             "the receipts hold no section of the client's role".to_owned(),
         ));
     };
-    let section = section.section;
+    let section = roles[client_at].section;
     let bound = bound_samples(section, run, q, seed)?;
     if !python::equal(
         got(section, "build_environment"),
@@ -304,9 +322,9 @@ pub fn admit(
     for role in &roles {
         places.push(placed(id, role)?);
     }
-    checked_routes(id, &roles, &places, &client)?;
+    checked_routes(id, &roles, &places, client_at)?;
+    let (slots, source) = (bound.slots(), bound.source());
     let (header, samples, file, lines) = bound.into_parts();
-    let count = |key: &str| super::binding::whole(got(&header, key)).unwrap_or(0);
     let mut identity = vec![(
         Value::String(Text::from("toolchain")),
         got(section, "toolchain").clone(),
@@ -326,9 +344,9 @@ pub fn admit(
         }
     }
     Ok(Admitted {
-        source: count("source"),
+        source,
         previous: got(&header, "previous").clone(),
-        plan: (count("slots"), count("source")),
+        plan: (slots, source),
         samples,
         file,
         lines,
@@ -337,18 +355,11 @@ pub fn admit(
     })
 }
 
-fn profile_of<'a>(profiles: &'a Object, name: &Value) -> Option<&'a Value> {
-    match name {
-        Value::String(name) => profiles.get_text(name),
-        _ => None,
-    }
-}
-
 fn checked_routes(
     id: &Text,
     roles: &[Role<'_>],
     places: &[Placed],
-    client: &Value,
+    client_at: usize,
 ) -> Result<(), Refusal> {
     let role_named = |at: usize, rest: &str| {
         Refusal::refused(text!(
@@ -359,9 +370,7 @@ fn checked_routes(
             rest
         ))
     };
-    let others: Vec<usize> = (0..roles.len())
-        .filter(|&at| !python::same(&roles[at].key, client))
-        .collect();
+    let others: Vec<usize> = (0..roles.len()).filter(|&at| at != client_at).collect();
     for &at in &others {
         let volumes = &places[at].volumes;
         if volumes.is_empty() || !volumes.iter().all(python::truthy) {
@@ -387,10 +396,7 @@ fn checked_routes(
             )));
         }
     }
-    let Some(own) = (0..roles.len()).find(|&at| python::same(&roles[at].key, client)) else {
-        return Ok(());
-    };
-    let own = &places[own];
+    let own = &places[client_at];
     for &at in &others {
         let address = &places[at].address;
         let wanted = Value::String(address.clone());

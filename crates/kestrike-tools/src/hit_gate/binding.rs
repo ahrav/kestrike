@@ -4,7 +4,7 @@ use std::path::Path;
 use super::statistics::{fault, room, shown};
 use super::{
     ADMITTED, ATTEMPTED, DIGEST, END, Form, HEADER_KEYS, INTENDED, RECORD, Refusal, SAMPLES,
-    SOURCE, STRATUM, Sample, Stratum, draw, integer, parse, read_file,
+    SOURCE, STRATUM, Sample, Stratum, draw, parse, read_file,
 };
 use crate::json::{Integer, Object, Value};
 use crate::python;
@@ -19,12 +19,14 @@ const COUNTED: [&str; 6] = [
     "started_unix_ms",
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Bound {
     header: Object,
     samples: Vec<Sample>,
     digest: Text,
     lines: String,
+    slots: u64,
+    source: u64,
 }
 
 impl Bound {
@@ -42,6 +44,14 @@ impl Bound {
 
     pub fn lines(&self) -> &str {
         &self.lines
+    }
+
+    pub fn slots(&self) -> u64 {
+        self.slots
+    }
+
+    pub fn source(&self) -> u64 {
+        self.source
     }
 
     pub(super) fn into_parts(self) -> (Object, Vec<Sample>, Text, String) {
@@ -150,15 +160,18 @@ pub fn bound_samples(
             " requests"
         )));
     }
-    let (head, body) = match data.iter().position(|&byte| byte == b'\n') {
-        Some(at) => (&data[..at], &data[at + 1..]),
-        None => (&data[..], &data[data.len()..]),
-    };
+    let end = data
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .expect("the count check holds the bytes to end in a line feed");
+    let (head, body) = (&data[..end], &data[end + 1..]);
     let header = parse(head, &Text::from("the samples header"))?;
     let spec = workload(q, run)?;
     let (header, plan) = checked_header(header, run, spec, q, &requests, seed)?;
     let samples = checked_samples(body, feeds - 1, &plan, seed)?;
     Ok(Bound {
+        slots: plan.slots,
+        source: plan.source,
         header,
         samples,
         digest,
@@ -254,6 +267,8 @@ fn workload<'a>(q: &'a Object, run: &Object) -> Result<&'a Value, Refusal> {
 
 struct Plan<'a> {
     rate: u64,
+    slots: u64,
+    source: u64,
     records: &'a Value,
     weights: &'a Value,
 }
@@ -266,6 +281,10 @@ fn sorted_keys() -> String {
             .map(|key| Value::String(Text::from(*key)))
             .collect(),
     ))
+}
+
+fn malformed() -> Refusal {
+    Refusal::refused(Text::from("a samples header field is malformed"))
 }
 
 fn checked_header<'a>(
@@ -293,15 +312,22 @@ fn checked_header<'a>(
         }
     };
     let previous = got(&header, "previous");
-    if !COUNTED
-        .iter()
-        .all(|key| integer(got(&header, key), None, None))
-        || !(python::equal(previous, &Value::String(Text::from("none")))
-            || DIGEST.fullmatch(&python::str_of(previous)))
+    let counts = COUNTED.map(|key| whole(got(&header, key)));
+    let [
+        Some(rate),
+        Some(_),
+        Some(_),
+        Some(slots),
+        Some(source),
+        Some(_),
+    ] = counts
+    else {
+        return Err(malformed());
+    };
+    if !(python::equal(previous, &Value::String(Text::from("none")))
+        || DIGEST.fullmatch(&python::str_of(previous)))
     {
-        return Err(Refusal::refused(Text::from(
-            "a samples header field is malformed",
-        )));
+        return Err(malformed());
     }
     let name = member(run, "workload", "run")?;
     let spec = object(spec, "the run's workload")?;
@@ -321,17 +347,18 @@ fn checked_header<'a>(
     if !["rate", "requests", "seed"]
         .iter()
         .zip(declared)
-        .all(|(key, value)| *got(&header, key) == Value::Integer(value))
+        .all(|(key, value)| python::equal(got(&header, key), &Value::Integer(value)))
     {
         return Err(Refusal::refused(Text::from(
             "the samples ran another rate, request count or seed than the protocol declares",
         )));
     }
-    let rate = whole(got(&header, "rate")).unwrap_or(0);
     Ok((
         header,
         Plan {
             rate,
+            slots,
+            source,
             records,
             weights,
         },
@@ -404,14 +431,8 @@ fn checked_samples(
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let lines = || {
-        let mut lines = body.split(|&byte| byte == b'\n');
-        let last = lines.next_back();
-        debug_assert_eq!(
-            last,
-            Some(&[][..]),
-            "the body ends in a line feed or is empty"
-        );
-        lines
+        body.split_inclusive(|&byte| byte == b'\n')
+            .map(|line| &line[..line.len() - 1])
     };
     for line in lines() {
         parse(line, &what)?;

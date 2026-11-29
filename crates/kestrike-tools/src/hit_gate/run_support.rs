@@ -8,6 +8,8 @@ use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
 
+pub(crate) use super::statistics::tests::member as at;
+
 pub(crate) const ADDRESS: [(&str, &str); 2] = [("owner", "10.0.1.5"), ("client", "10.0.1.7")];
 
 pub(crate) fn address(role: &str) -> &'static str {
@@ -26,21 +28,12 @@ pub(crate) fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
-pub(crate) fn number(value: u64) -> Value {
+pub(crate) fn integer_value(value: u64) -> Value {
     Value::Integer(Integer::from(value))
 }
 
 pub(crate) fn parsed(text: &str) -> Value {
     json::parse(text).unwrap_or_else(|error| panic!("{text}: {error:?}"))
-}
-
-pub(crate) fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
-    match value {
-        Value::Object(object) => object
-            .get(key)
-            .unwrap_or_else(|| panic!("the object holds {key}")),
-        other => panic!("{key} is read from an object, not {other:?}"),
-    }
 }
 
 pub(crate) fn at_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
@@ -97,12 +90,12 @@ pub(crate) fn body(weights: &[u64], latency: u64, shift: u64) -> String {
     lines
 }
 
-pub(crate) struct Run {
+pub(crate) struct Arranged {
     pub(crate) scratch: Scratch,
     pub(crate) document: Value,
 }
 
-impl Run {
+impl Arranged {
     pub(crate) fn new() -> Self {
         Self {
             scratch: Scratch::new("hit-gate-run"),
@@ -134,13 +127,13 @@ impl Run {
         head.insert("workload", text(CELL.0));
         head.insert("records", at(spec, "records").clone());
         head.insert("weights", at(spec, "weights").clone());
-        head.insert("rate", number(RATE));
-        head.insert("requests", number(REQUESTS));
-        head.insert("seed", number(SEED));
+        head.insert("rate", integer_value(RATE));
+        head.insert("requests", integer_value(REQUESTS));
+        head.insert("seed", integer_value(SEED));
         head.insert("previous", previous);
-        head.insert("slots", number(2));
-        head.insert("source", number(0));
-        head.insert("started_unix_ms", number(0));
+        head.insert("slots", integer_value(2));
+        head.insert("source", integer_value(0));
+        head.insert("started_unix_ms", integer_value(0));
         for (key, value) in header {
             head.insert(*key, value.clone());
         }
@@ -241,10 +234,10 @@ impl Run {
         let mut run = Object::new();
         run.insert("workload", text(CELL.0));
         run.insert("phase", text(CELL.1));
-        run.insert("permille", number(CELL.2));
-        run.insert("block", number(0));
-        run.insert("slot", number(0));
-        run.insert("repeat", number(0));
+        run.insert("permille", integer_value(CELL.2));
+        run.insert("block", integer_value(0));
+        run.insert("slot", integer_value(0));
+        run.insert("repeat", integer_value(0));
         run.insert("receipts", Value::Array(receipts));
         run
     }
@@ -256,8 +249,8 @@ impl Run {
         fs::write(&path, json::line(&receipt)).expect("the receipt is written");
     }
 
-    pub(crate) fn bind(&self, samples: &str, count: u64) -> (Object, Object) {
-        let run = self.write_run(EPISODE, MAIN, samples, count, 1);
+    pub(crate) fn bind(&self, samples: &str, count: u64, observed: usize) -> (Object, Object) {
+        let run = self.write_run(EPISODE, MAIN, samples, count, observed);
         let path = self.receipt_path(EPISODE, "client");
         let receipt = parsed(&fs::read_to_string(path).expect("the receipt reads"));
         (as_object(at(&receipt, "hardware")).clone(), run)
