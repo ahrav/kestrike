@@ -68,8 +68,9 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// `new` requires `intended <= attempted <= admitted <= end` and returns `None` on an ordering
-    /// violation.
+    /// `new` takes the fields in the order of a samples file's columns. It requires
+    /// `intended <= attempted <= admitted <= end` and returns `None` on an ordering violation.
+    #[must_use]
     pub fn new(
         intended: u64,
         attempted: u64,
@@ -88,6 +89,22 @@ impl Sample {
             stratum,
             source,
         })
+    }
+
+    pub fn intended(&self) -> u64 {
+        self.intended
+    }
+
+    pub fn attempted(&self) -> u64 {
+        self.attempted
+    }
+
+    pub fn admitted(&self) -> u64 {
+        self.admitted
+    }
+
+    pub fn end(&self) -> u64 {
+        self.end
     }
 
     pub fn record(&self) -> u64 {
@@ -124,7 +141,8 @@ pub fn microseconds(value: &Value) -> Option<Decimal> {
 /// `quantile` selects the nearest rank for `q` from sorted `values`: the index `ceil(q * len) - 1`,
 /// floored at 0, by integer arithmetic. It returns `None` when the index is out of bounds or the
 /// denominator is zero.
-pub fn quantile<T: Copy>(values: &[T], q: (u64, u64)) -> Option<T> {
+pub fn quantile<T: Copy + Ord>(values: &[T], q: (u64, u64)) -> Option<T> {
+    debug_assert!(values.is_sorted(), "quantile takes sorted values");
     let (numerator, denominator) = q;
     if denominator == 0 {
         return None;
@@ -136,6 +154,7 @@ pub fn quantile<T: Copy>(values: &[T], q: (u64, u64)) -> Option<T> {
         .copied()
 }
 
+/// `latency_us` measures the delay from the intended send to the end, the latency the gate pools.
 pub fn latency_us(sample: &Sample) -> u64 {
     sample.end - sample.intended
 }
@@ -202,31 +221,36 @@ fn strata(samples: &[&Sample]) -> Value {
     Value::Object(counts)
 }
 
-fn size(records: &[Value], sample: &Sample) -> Result<Text, Refusal> {
-    let record = usize::try_from(sample.record)
-        .ok()
-        .and_then(|at| records.get(at));
-    match record {
+/// `size` is the text of the size of record `record`, the first member of its list.
+fn size(records: &[Value], record: u64) -> Result<Text, Refusal> {
+    let entry = usize::try_from(record).ok().and_then(|at| records.get(at));
+    match entry {
         Some(Value::Array(fields)) if !fields.is_empty() => Ok(python::str_of(&fields[0])),
         Some(other) => Err(fault(format!(
-            "the workload's record {} is no list that starts with its size: {}",
-            sample.record,
+            "the workload's record {record} is no list that starts with its size: {}",
             python::repr(other)
         ))),
         None => Err(fault(format!(
-            "a sample's record {} lies past the workload's {} records",
-            sample.record,
+            "a sample's record {record} lies past the workload's {} records",
             records.len()
         ))),
     }
 }
 
-/// `arm_stats` pools one arm's figures over `runs` and returns them with the arm's sorted hit latencies
-/// in microseconds. Routed samples give the counts, strata, lag and wait figures, and hit quantiles.
-/// For other samples, `arm_stats` reports counts by stratum and p99 hit latency. Hits also pool by
-/// record size text, sorted by that text. A figure over no sample is `None`. `arm_stats` treats an
-/// out-of-bounds `record` index or a non-list record as a fault.
-pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
+/// One arm's pooled figures, its sorted hit latencies and the count of its routed samples.
+pub(crate) struct Pooled {
+    pub(crate) stats: Object,
+    pub(crate) hits: Vec<u64>,
+    pub(crate) samples: u64,
+}
+
+fn sorted(mut values: Vec<u64>) -> Vec<u64> {
+    values.sort_unstable();
+    values
+}
+
+/// `pool` computes what [`arm_stats`] returns, with the count of the routed samples beside it.
+pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> {
     let serving: Vec<&Sample> = runs.iter().flat_map(|run| routed(run)).collect();
     let residual: Vec<&Sample> = runs
         .iter()
@@ -241,10 +265,6 @@ pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>),
         .copied()
         .filter(|sample| sample.stratum == Stratum::Hit)
         .collect();
-    let sorted = |mut values: Vec<u64>| {
-        values.sort_unstable();
-        values
-    };
     let hits = sorted(served.iter().map(|sample| latency_us(sample)).collect());
     let residual_hits = sorted(hit_latencies(residual.iter().copied()));
     let lags = sorted(serving.iter().map(|sample| lag_us(sample)).collect());
@@ -263,12 +283,19 @@ pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>),
     for (name, q) in QUANTILES {
         stats.insert(name, written(quantile(&hits, q)));
     }
-    let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
+    let mut by_record: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for sample in &served {
-        sizes
-            .entry(size(records, sample)?)
+        by_record
+            .entry(sample.record)
             .or_default()
             .push(latency_us(sample));
+    }
+    let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
+    for (record, values) in by_record {
+        sizes
+            .entry(size(records, record)?)
+            .or_default()
+            .extend(values);
     }
     let mut by_size = Object::new();
     for (size, values) in sizes {
@@ -280,7 +307,21 @@ pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>),
         by_size.insert(size, Value::Object(figures));
     }
     stats.insert("sizes", Value::Object(by_size));
-    Ok((stats, hits))
+    let samples = u64::try_from(serving.len()).expect("a count fits a u64");
+    Ok(Pooled {
+        stats,
+        hits,
+        samples,
+    })
+}
+
+/// `arm_stats` pools one arm's figures over `runs` and returns them with the arm's sorted hit latencies
+/// in microseconds. Routed samples give the counts, strata, lag and wait figures, and hit quantiles.
+/// For other samples, `arm_stats` reports counts by stratum and p99 hit latency. Hits also pool by
+/// record size text, sorted by that text. A figure over no sample is `None`. `arm_stats` treats an
+/// out-of-bounds `record` index or a non-list record as a fault.
+pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
+    pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
 }
 
 #[cfg(test)]

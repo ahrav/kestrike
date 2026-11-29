@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::super::statistics::tests::{
-    HIT, Shape, TEMPLATES, campaign_runs, case, samples, shaped, spread,
+    HIT, Shape, TEMPLATES, campaign_runs, case, run, samples, shaped, spread,
 };
 use super::{compare, judge_cell, pacing, worst};
 use crate::hit_gate::test_support::filled;
@@ -288,13 +288,15 @@ fn a_difference_at_exactly_the_tolerance_passes() {
 
 /// With an A/A band of 40 us and a p99 tolerance of 200 us, a contrast of 160 us passes at exactly
 /// d + band = tolerance, 170 us passes the tolerance alone but not with the band, 230 us exceeds the
-/// tolerance but not by the band, and 250 us fails.
+/// tolerance but not by the band, 240 us exceeds it by exactly the band, which is not over it, and 250 us
+/// fails.
 #[test]
 fn a_nonzero_band_decides_each_side_of_the_tolerance() {
     for (shift, expected) in [
         (160, "pass"),
         (170, "inconclusive"),
         (230, "inconclusive"),
+        (240, "inconclusive"),
         (250, "fail"),
     ] {
         let mut runs = campaign_runs(200, 200 + shift, 25_000, TEMPLATES);
@@ -371,6 +373,8 @@ fn every_candidate_block_must_agree() {
     );
 }
 
+/// Block 3 goes missing. The misses of `runs[13]`, an `A` run, also take arm A past `max_non_hits`, so
+/// the verdict stands on that rule too; the missing block shows in `missing_blocks`.
 #[test]
 fn a_block_position_short_of_position_hits_makes_the_comparison_inconclusive() {
     let missed = Shape {
@@ -418,6 +422,19 @@ fn residual_owner_hits_leave_the_block_contrasts_unchanged() {
         [0.0, 0.0]
     );
     assert_eq!((hits(&result, "B"), verdict(&result)), (100_000, "pass"));
+    let mut runs = equal_runs();
+    for run in candidate(&mut runs, Arm::B) {
+        run.samples.extend(samples(5_000, 9_000));
+    }
+    let result = agreed(
+        "residual_owner_hits_leave_the_block_contrasts_unchanged/routed",
+        judge(&runs),
+    );
+    assert_eq!(
+        floats(member(comparison(&result, "p99"), "candidate")),
+        [8.795, 8.795],
+        "the same hits of the routed source move every contrast"
+    );
 }
 
 #[test]
@@ -466,6 +483,39 @@ fn a_generator_limited_run_is_inconclusive_whatever_its_latencies_show() {
             "generator-limited: a request's first attempt lags its intended send by more than 50 us \
              in ['r21']"
         ]
+    );
+    let mut runs = equal_runs();
+    runs[9].samples = shaped(25_000, spread(200), Shape { lag: 50, ..HIT });
+    let result = agreed(
+        "a_generator_limited_run_is_inconclusive_whatever_its_latencies_show/at the bound",
+        judge_in(&q, "request-weighted", &runs),
+    );
+    assert_eq!(
+        (reasons(&result), verdict(&result)),
+        (Vec::<&str>::new(), "pass"),
+        "a lag of exactly max_lag_us is no limit"
+    );
+    let mut runs = equal_runs();
+    runs[9].samples.extend(shaped(
+        1,
+        spread(2_000),
+        Shape {
+            lag: 1_500,
+            source: 1,
+            ..HIT
+        },
+    ));
+    let result = agreed(
+        "a_generator_limited_run_is_inconclusive_whatever_its_latencies_show/a residual sample",
+        judge(&runs),
+    );
+    assert_eq!(
+        reasons(&result),
+        [
+            "generator-limited: a request's first attempt lags its intended send by more than 1000 \
+             us in ['r21']"
+        ],
+        "the limit reads every sample of a run, the residual ones too"
     );
     let mut runs = equal_runs();
     let mut pause = samples(25_000, 200);
@@ -524,6 +574,18 @@ fn a_candidate_that_backs_up_the_client_slots_fails_on_its_latencies() {
         float(member(member(member(&result, "arms"), "B"), "wait_max")),
         2.0
     );
+    let mut runs = equal_runs();
+    for run in candidate(&mut runs, Arm::B) {
+        run.samples = shaped(25_000, spread(3_500), Shape { lag: 2_000, ..HIT });
+    }
+    let result = agreed(
+        "a_candidate_that_backs_up_the_client_slots_fails_on_its_latencies/lagged",
+        judge(&runs),
+    );
+    assert!(
+        reasons(&result)[0].starts_with("generator-limited"),
+        "the same 2,000 us as a lag limits the generator"
+    );
 }
 
 /// `base` with each of `extras` appended to the samples of one candidate-block run of `arm`, in run
@@ -573,6 +635,12 @@ fn routed_non_hits_past_the_bound_fail_the_candidate_whatever_its_hit_latencies_
             Arm::B,
             vec![shaped(101, spread(150), tagged(Stratum::Miss, 1))],
             "pass",
+        ),
+        (
+            "101 misses of the routed source",
+            Arm::B,
+            vec![shaped(101, spread(150), tagged(Stratum::Miss, 0))],
+            "fail",
         ),
     ];
     let base = equal_runs();
@@ -1047,5 +1115,206 @@ fn an_empty_ladder_gives_no_selection() {
     assert_eq!(
         raises("Pacing/an_empty_ladder_gives_no_selection"),
         "IndexError"
+    );
+}
+
+/// A candidate block 4 of three or of five positions is missing, while blocks 2 and 3 keep the
+/// candidate contrasts at `blocks`.
+#[test]
+fn a_block_with_other_than_four_positions_alone_is_missing() {
+    for (name, pattern) in [("three", "ABB"), ("five", "ABBAA")] {
+        let mut runs = equal_runs();
+        for (slot, letter) in (0_u64..).zip(pattern.chars()) {
+            let arm = if letter == 'A' { Arm::A } else { Arm::B };
+            runs.push(run(4, slot, arm, samples(25_000, 200), false));
+        }
+        let result = agreed(
+            &format!("a_block_with_other_than_four_positions_alone_is_missing/{name}"),
+            judge(&runs),
+        );
+        assert_eq!(
+            reasons(&result),
+            missing_reasons("0.0", "[0.0, 0.0]", "[4]"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_position_short_of_position_hits_alone_leaves_its_block_missing() {
+    let mut runs = equal_runs();
+    for (slot, arm) in (0_u64..).zip([Arm::A, Arm::B, Arm::B, Arm::A]) {
+        let n = if slot == 1 { 999 } else { 25_000 };
+        runs.push(run(4, slot, arm, samples(n, 200), false));
+    }
+    let result = agreed(
+        "a_position_short_of_position_hits_alone_leaves_its_block_missing",
+        judge(&runs),
+    );
+    assert_eq!(
+        reasons(&result),
+        missing_reasons("0.0", "[0.0, 0.0]", "[4]")
+    );
+}
+
+/// Null block 0's `B` runs 50 us late give a band of exactly the p90 tolerance, which does not exceed
+/// it, so each comparison passes.
+#[test]
+fn a_band_at_exactly_the_tolerance_passes() {
+    let mut runs = equal_runs();
+    runs[1].samples = samples(25_000, 250);
+    runs[2].samples = samples(25_000, 250);
+    let result = agreed("a_band_at_exactly_the_tolerance_passes", judge(&runs));
+    assert_eq!(float(member(comparison(&result, "p90"), "band")), 0.05);
+    assert_eq!(verdict(&result), "pass");
+}
+
+/// Two comparisons that exact decimals decide and doubles would not: a contrast of 100 us and a band of
+/// 200 us against a p99 tolerance of 0.3 ms, where `0.1 + 0.2 <= 0.3` is false in doubles, and a
+/// contrast of 1,001 us against a p90 tolerance of 1.001 ms, whose double times 1,000 is below 1,001.
+#[test]
+fn the_comparison_is_exact_where_doubles_would_round() {
+    let mut q = qualification();
+    let tolerances = object_mut(
+        protocol(&mut q)
+            .get_mut("tolerance_ms")
+            .expect("tolerances"),
+    );
+    tolerances.insert("p99", Value::Float(0.3));
+    let mut runs = campaign_runs(200, 300, 25_000, TEMPLATES);
+    runs[1].samples = samples(25_000, 400);
+    runs[2].samples = samples(25_000, 400);
+    let result = agreed(
+        "the_comparison_is_exact_where_doubles_would_round/band and contrast",
+        judge_in(&q, "request-weighted", &runs),
+    );
+    let p99 = comparison(&result, "p99");
+    assert_eq!(
+        (
+            float(member(p99, "band")),
+            floats(member(p99, "candidate")),
+            text(member(p99, "verdict"))
+        ),
+        (0.2, vec![0.1, 0.1], "pass")
+    );
+    let mut q = qualification();
+    let tolerances = object_mut(
+        protocol(&mut q)
+            .get_mut("tolerance_ms")
+            .expect("tolerances"),
+    );
+    tolerances.insert("p90", Value::Float(1.001));
+    let result = agreed(
+        "the_comparison_is_exact_where_doubles_would_round/tolerance",
+        judge_in(
+            &q,
+            "request-weighted",
+            &campaign_runs(200, 1_201, 25_000, TEMPLATES),
+        ),
+    );
+    let p90 = comparison(&result, "p90");
+    assert_eq!(floats(member(p90, "candidate")), [1.001, 1.001]);
+    assert_eq!(text(member(p90, "verdict")), "pass");
+}
+
+/// A p90 ceiling of 2.007 ms, whose double times 1,000 is above 2,007, binds a p90 of exactly 2,007 us.
+#[test]
+fn a_ceiling_is_compared_exactly_where_doubles_would_round() {
+    let mut q = qualification();
+    let spec = member_mut(member_mut(&mut q, "workloads"), "request-weighted");
+    object_mut(spec).insert("p90_ms", Value::Float(2.007));
+    let mut runs = campaign_runs(0, 0, 25_000, TEMPLATES);
+    for run in &mut runs {
+        run.samples = shaped(25_000, |i| if i % 100 >= 89 { 2_007 } else { 100 }, HIT);
+    }
+    let result = agreed(
+        "a_ceiling_is_compared_exactly_where_doubles_would_round",
+        judge_in(&q, "request-weighted", &runs),
+    );
+    assert_eq!(
+        reasons(&result),
+        ["candidate p90 2.007 ms is not below the absolute 2.007 ms"]
+    );
+    assert_eq!(verdict(&result), "fail");
+}
+
+/// A candidate arm short of `min_hits` whose latencies sit past both ceilings gives no ceiling reason,
+/// so the cell is inconclusive on the shortfall.
+#[test]
+fn a_short_candidate_arm_leaves_its_ceilings_unjudged() {
+    let mut runs = campaign_runs(200, 3_500, 25_000, TEMPLATES);
+    for run in candidate(&mut runs, Arm::B) {
+        run.samples.truncate(24_999);
+    }
+    let result = agreed(
+        "a_short_candidate_arm_leaves_its_ceilings_unjudged",
+        judge(&runs),
+    );
+    assert!(
+        !reasons(&result)
+            .iter()
+            .any(|reason| reason.starts_with("candidate")),
+        "{:?}",
+        reasons(&result)
+    );
+    assert_eq!(verdict(&result), "inconclusive");
+}
+
+#[test]
+fn a_faster_candidate_passes() {
+    let result = agreed(
+        "a_faster_candidate_passes",
+        judge(&campaign_runs(600, 200, 25_000, TEMPLATES)),
+    );
+    assert_eq!(
+        floats(member(comparison(&result, "p90"), "candidate")),
+        [-0.4, -0.4]
+    );
+    assert_eq!(verdict(&result), "pass");
+}
+
+#[test]
+fn missing_blocks_list_the_candidate_blocks_first() {
+    let mut runs = equal_runs();
+    runs.remove(15);
+    runs.remove(3);
+    let result = agreed(
+        "missing_blocks_list_the_candidate_blocks_first",
+        judge(&runs),
+    );
+    assert_eq!(
+        *member(comparison(&result, "p99"), "missing_blocks"),
+        Value::Array(vec![integer(3), integer(0)])
+    );
+}
+
+/// Both arms past `max_non_hits`, both candidate ceilings breached and both comparisons failing give
+/// the reasons in the order of the rules: excess `A`, excess `B`, ceiling p90, ceiling p99, then each
+/// comparison.
+#[test]
+fn the_reasons_keep_the_order_of_the_rules() {
+    let mut runs = campaign_runs(200, 3_500, 25_000, TEMPLATES);
+    let refused = Shape {
+        stratum: Stratum::Refused,
+        ..HIT
+    };
+    for run in runs.iter_mut().filter(|run| !run.null) {
+        run.samples.extend(shaped(101, spread(150), refused));
+    }
+    let result = agreed("the_reasons_keep_the_order_of_the_rules", judge(&runs));
+    let words: Vec<String> = reasons(&result)
+        .iter()
+        .map(|reason| reason.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "arm A",
+            "arm B",
+            "candidate p90",
+            "candidate p99",
+            "p90 regresses",
+            "p99 regresses"
+        ]
     );
 }

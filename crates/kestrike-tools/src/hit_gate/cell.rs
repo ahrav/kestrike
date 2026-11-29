@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::statistics::{
-    Arm, Run, arm_stats, fault, hit_latencies, lag_us, ms, quantile, rank, routed,
+    Arm, Run, fault, hit_latencies, lag_us, microseconds, ms, pool, quantile, rank, routed,
 };
 use super::{GATED, Refusal};
 use crate::decimal::{Decimal, nearest_double};
@@ -79,10 +79,10 @@ fn count(object: &Object, key: &str, path: &str) -> Result<u64, Refusal> {
     })
 }
 
-/// `declared` reads `path.key` as the exact decimal of a finite JSON number.
-fn declared(object: &Object, key: &str, path: &str) -> Result<Decimal, Refusal> {
+/// `declared_us` reads the declared millisecond number `path.key` as its exact microseconds.
+fn declared_us(object: &Object, key: &str, path: &str) -> Result<Decimal, Refusal> {
     let value = member(object, key, path)?;
-    exact(value).ok_or_else(|| {
+    microseconds(value).ok_or_else(|| {
         fault(format!(
             "{path}.{key} is no finite number: {}",
             python::repr(value)
@@ -90,18 +90,39 @@ fn declared(object: &Object, key: &str, path: &str) -> Result<Decimal, Refusal> 
     })
 }
 
-/// `double` is the double nearest `value`, and a fault where that rounding overflows.
-fn double(value: &Decimal, key: &str, path: &str) -> Result<f64, Refusal> {
-    let nearest = value.nearest();
-    if nearest.is_finite() {
-        Ok(nearest)
-    } else {
-        Err(fault(format!("{path}.{key} has no double")))
+/// `written_ms` is the declared millisecond number `path.key` as the double nearest its exact decimal,
+/// and a fault where that rounding overflows.
+fn written_ms(object: &Object, key: &str, path: &str) -> Result<f64, Refusal> {
+    let value = member(object, key, path)?;
+    match exact(value).map(|exact| exact.nearest()) {
+        Some(nearest) if nearest.is_finite() => Ok(nearest),
+        Some(_) => Err(fault(format!("{path}.{key} has no double"))),
+        None => Err(fault(format!(
+            "{path}.{key} is no finite number: {}",
+            python::repr(value)
+        ))),
     }
 }
 
 /// The routed hit latencies of each position of one block, keyed by the position's slot and arm.
 type Positions = BTreeMap<(u64, Arm), Vec<u64>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    Fail,
+    Inconclusive,
+}
+
+impl Verdict {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+}
 
 /// One gated quantile's comparison: the contrast `k` of each null and candidate block in block order,
 /// the band `K`, the written tolerance, the blocks found missing and the verdict.
@@ -111,7 +132,7 @@ struct Comparison {
     band: Option<i128>,
     tolerance: f64,
     missing: Vec<u64>,
-    verdict: &'static str,
+    verdict: Verdict,
 }
 
 impl Comparison {
@@ -147,22 +168,83 @@ impl Comparison {
         figures.insert("coverage", Value::Float(blocks / (blocks + 1.0)));
         figures.insert("tolerance", Value::Float(self.tolerance));
         figures.insert("missing_blocks", self.missing());
-        figures.insert("verdict", text(self.verdict));
+        figures.insert("verdict", text(self.verdict.name()));
         Value::Object(figures)
+    }
+}
+
+/// The comparisons as a decoded object, keyed by each quantile's name in [`GATED`].
+fn written(comparisons: &[Comparison]) -> Object {
+    let mut out = Object::new();
+    for (name, comparison) in GATED.iter().zip(comparisons) {
+        out.insert(*name, comparison.value());
+    }
+    out
+}
+
+/// `contrast` is the contrast `k` of a block of four positions at the rank `q`: the sum of its `B`
+/// quantiles less the sum of its `A` quantiles, exact in whole microseconds.
+fn contrast(slots: &Positions, q: (u64, u64), block: u64) -> Result<i128, Refusal> {
+    let mut contrast = 0_i128;
+    for ((_, arm), values) in slots {
+        let value = quantile(values, q)
+            .ok_or_else(|| fault(format!("block {block} holds a position with no routed hit")))?;
+        match arm {
+            Arm::B => contrast += i128::from(value),
+            Arm::A => contrast -= i128::from(value),
+        }
+    }
+    Ok(contrast)
+}
+
+/// `verdict` is one comparison's verdict, with `counts` the declared `null_blocks` and `blocks` and
+/// `twice` twice the tolerance in microseconds. It is inconclusive while a block is missing, the null
+/// contrasts are not `null_blocks`, the candidate contrasts are not `blocks`, there is no band or the
+/// band `K` exceeds the tolerance (`K > 2T`). It then passes when every candidate contrast `k` has
+/// `k + K <= 2T`, fails when every one has `k - K > 2T`, and is inconclusive otherwise.
+fn verdict(
+    null: &[i128],
+    candidate: &[i128],
+    missing: &[u64],
+    counts: (u64, u64),
+    band: Option<i128>,
+    twice: &Decimal,
+) -> Verdict {
+    let (null_blocks, blocks) = counts;
+    if !missing.is_empty() || length(null) != null_blocks || length(candidate) != blocks {
+        return Verdict::Inconclusive;
+    }
+    let Some(band) = band else {
+        return Verdict::Inconclusive;
+    };
+    if decimal(band) > *twice {
+        return Verdict::Inconclusive;
+    }
+    if candidate
+        .iter()
+        .all(|&contrast| decimal(contrast + band) <= *twice)
+    {
+        Verdict::Pass
+    } else if candidate
+        .iter()
+        .all(|&contrast| decimal(contrast - band) > *twice)
+    {
+        Verdict::Fail
+    } else {
+        Verdict::Inconclusive
     }
 }
 
 /// `comparisons` groups `runs` by null kind and block, the candidate blocks first and each kind in block
 /// order, and inside a block by slot and arm. A block with other than four positions, or with a
 /// position whose pooled routed hits are fewer than `position_hits`, is missing and gives no contrast.
-/// A comparison is inconclusive while a block is missing, the null contrasts are not `null_blocks`,
-/// the candidate contrasts are not `blocks`, there is no band or the band exceeds the tolerance; it
-/// then passes when every candidate block passes, fails when every one fails, and is inconclusive
-/// otherwise.
+/// Each quantile of [`GATED`] then takes its [`verdict`].
 fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refusal> {
     let position_hits = count(protocol, "position_hits", PROTOCOL)?;
-    let null_blocks = count(protocol, "null_blocks", PROTOCOL)?;
-    let blocks = count(protocol, "blocks", PROTOCOL)?;
+    let counts = (
+        count(protocol, "null_blocks", PROTOCOL)?,
+        count(protocol, "blocks", PROTOCOL)?,
+    );
     let tolerances = section(protocol, "tolerance_ms", PROTOCOL)?;
     let mut positions: BTreeMap<(bool, u64), Positions> = BTreeMap::new();
     for run in runs {
@@ -173,6 +255,7 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
             .or_default()
             .extend(hit_latencies(routed(run)));
     }
+    let ranks = GATED.map(rank);
     let mut contrasts: [(Vec<i128>, Vec<i128>); GATED.len()] = Default::default();
     let mut missing = Vec::new();
     for ((null, block), mut slots) in positions {
@@ -183,17 +266,8 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
         for values in slots.values_mut() {
             values.sort_unstable();
         }
-        for (name, (null_side, candidate_side)) in GATED.iter().zip(&mut contrasts) {
-            let mut contrast = 0_i128;
-            for ((_, arm), values) in &slots {
-                let value = quantile(values, rank(name)).ok_or_else(|| {
-                    fault(format!("block {block} holds a position with no routed hit"))
-                })?;
-                match arm {
-                    Arm::B => contrast += i128::from(value),
-                    Arm::A => contrast -= i128::from(value),
-                }
-            }
+        for ((null_side, candidate_side), q) in contrasts.iter_mut().zip(ranks) {
+            let contrast = contrast(&slots, q, block)?;
             if null {
                 null_side.push(contrast);
             } else {
@@ -203,39 +277,15 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
     }
     let mut out = Vec::with_capacity(GATED.len());
     for (name, (null, candidate)) in GATED.iter().zip(contrasts) {
-        let tolerance = declared(tolerances, name, TOLERANCES)?;
-        let twice = &tolerance * 2000;
+        let twice = &declared_us(tolerances, name, TOLERANCES)? * 2;
         let band = null.iter().map(|contrast| contrast.abs()).max();
-        let verdict = match band {
-            Some(band)
-                if missing.is_empty()
-                    && length(&null) == null_blocks
-                    && length(&candidate) == blocks
-                    && decimal(band) <= twice =>
-            {
-                if candidate
-                    .iter()
-                    .all(|&contrast| decimal(contrast + band) <= twice)
-                {
-                    "pass"
-                } else if candidate
-                    .iter()
-                    .all(|&contrast| decimal(contrast - band) > twice)
-                {
-                    "fail"
-                } else {
-                    "inconclusive"
-                }
-            }
-            _ => "inconclusive",
-        };
         out.push(Comparison {
-            tolerance: double(&tolerance, name, TOLERANCES)?,
+            verdict: verdict(&null, &candidate, &missing, counts, band, &twice),
+            tolerance: written_ms(tolerances, name, TOLERANCES)?,
             null,
             candidate,
             band,
             missing: missing.clone(),
-            verdict,
         });
     }
     Ok(out)
@@ -243,11 +293,54 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
 
 /// `compare` is the comparison of each quantile of [`GATED`] as a decoded object, keyed by its name.
 pub fn compare(runs: &[Run], protocol: &Object) -> Result<Object, Refusal> {
-    let mut out = Object::new();
-    for (name, comparison) in GATED.iter().zip(comparisons(runs, protocol)?) {
-        out.insert(*name, comparison.value());
-    }
-    Ok(out)
+    Ok(written(&comparisons(runs, protocol)?))
+}
+
+/// What a cell's judgment reads of its qualification and workload.
+struct Inputs<'a> {
+    protocol: &'a Object,
+    spec: &'a Object,
+    path: String,
+    records: &'a [Value],
+    max_lag: u64,
+    min_hits: u64,
+    max_non_hits: u64,
+}
+
+fn inputs<'a>(q: &'a Value, workload: &Text) -> Result<Inputs<'a>, Refusal> {
+    let Value::Object(q) = q else {
+        return Err(fault(format!(
+            "the qualification is no object: {}",
+            python::repr(q)
+        )));
+    };
+    let protocol = section(q, "protocol", QUALIFICATION)?;
+    let workloads = section(q, "workloads", QUALIFICATION)?;
+    let path = format!(
+        "{QUALIFICATION}.workloads.{}",
+        python::str_of(&Value::String(workload.clone()))
+    );
+    let Some(Value::Object(spec)) = workloads.get_text(workload) else {
+        return Err(fault(format!("{path} is no object")));
+    };
+    let max_lag = count(protocol, "max_lag_us", PROTOCOL)?;
+    let min_hits = count(q, "min_hits", QUALIFICATION)?;
+    let max_non_hits = count(protocol, "max_non_hits", PROTOCOL)?;
+    let Value::Array(records) = member(spec, "records", &path)? else {
+        return Err(fault(format!(
+            "{path}.records is no list: {}",
+            python::repr(member(spec, "records", &path)?)
+        )));
+    };
+    Ok(Inputs {
+        protocol,
+        spec,
+        path,
+        records,
+        max_lag,
+        min_hits,
+        max_non_hits,
+    })
 }
 
 /// `judge_cell` is one gated cell's `arms`, `comparison`, `reasons` and `verdict` from its admitted
@@ -259,39 +352,7 @@ pub fn compare(runs: &[Run], protocol: &Object) -> Result<Object, Refusal> {
 /// cannot, a run with no sample, a tolerance with no double and a breached ceiling with no double are
 /// faults that name the input.
 pub fn judge_cell(q: &Value, workload: &Text, runs: &[Run]) -> Result<Value, Refusal> {
-    let Value::Object(q) = q else {
-        return Err(fault(format!(
-            "the qualification is no object: {}",
-            python::repr(q)
-        )));
-    };
-    let protocol = section(q, "protocol", QUALIFICATION)?;
-    let workloads = section(q, "workloads", QUALIFICATION)?;
-    let spec = match workloads.get_text(workload) {
-        Some(Value::Object(spec)) => spec,
-        _ => {
-            return Err(fault(format!(
-                "qualification.workloads.{} is no object",
-                python::str_of(&Value::String(workload.clone()))
-            )));
-        }
-    };
-    let max_lag = count(protocol, "max_lag_us", PROTOCOL)?;
-    let min_hits = count(q, "min_hits", QUALIFICATION)?;
-    let max_non_hits = count(protocol, "max_non_hits", PROTOCOL)?;
-    let path = format!(
-        "{QUALIFICATION}.workloads.{}",
-        python::str_of(&Value::String(workload.clone()))
-    );
-    let records = match member(spec, "records", &path)? {
-        Value::Array(records) => records,
-        other => {
-            return Err(fault(format!(
-                "{path}.records is no list: {}",
-                python::repr(other)
-            )));
-        }
-    };
+    let inputs = inputs(q, workload)?;
     let mut reasons = Vec::new();
     let mut limited = Vec::new();
     for run in runs {
@@ -301,85 +362,87 @@ pub fn judge_cell(q: &Value, workload: &Text, runs: &[Run]) -> Result<Value, Ref
             .map(lag_us)
             .max()
             .ok_or_else(|| fault(format!("run {} holds no sample", run.id.repr())))?;
-        if lag > max_lag {
+        if lag > inputs.max_lag {
             limited.push(Value::String(run.id.clone()));
         }
     }
     if !limited.is_empty() {
         reasons.push(format!(
             "generator-limited: a request's first attempt lags its intended send by more than \
-             {max_lag} us in {}",
+             {} us in {}",
+            inputs.max_lag,
             python::repr(&Value::Array(limited.clone()))
         ));
     }
     let mut arms = Object::new();
-    let mut pooled = Vec::new();
     let mut tallies = Vec::new();
+    let mut candidate_hits = Vec::new();
     for arm in [Arm::A, Arm::B] {
         let members: Vec<&Run> = runs
             .iter()
             .filter(|run| !run.null && run.arm == arm)
             .collect();
-        let (stats, hits) = arm_stats(&members, records)?;
-        let samples: usize = members.iter().map(|run| routed(run).count()).sum();
-        arms.insert(arm.name(), Value::Object(stats));
-        let samples = u64::try_from(samples).expect("a count fits a u64");
-        tallies.push((arm, length(&hits), samples - length(&hits)));
-        pooled.push(hits);
+        let pooled = pool(&members, inputs.records)?;
+        let hits = length(&pooled.hits);
+        tallies.push((arm, hits, pooled.samples - hits));
+        arms.insert(arm.name(), Value::Object(pooled.stats));
+        if arm == Arm::B {
+            candidate_hits = pooled.hits;
+        }
     }
-    let short: Vec<Arm> = tallies
-        .iter()
-        .filter(|(_, hits, _)| *hits < min_hits)
-        .map(|(arm, _, _)| *arm)
-        .collect();
-    for (arm, hits, _) in tallies.iter().filter(|(arm, ..)| short.contains(arm)) {
-        reasons.push(format!(
-            "arm {} pooled {hits} hits, under {min_hits}",
-            arm.name()
-        ));
+    let mut short = Vec::new();
+    for &(arm, hits, _) in &tallies {
+        if hits < inputs.min_hits {
+            short.push(arm);
+            reasons.push(format!(
+                "arm {} pooled {hits} hits, under {}",
+                arm.name(),
+                inputs.min_hits
+            ));
+        }
     }
-    let excess: Vec<Arm> = tallies
-        .iter()
-        .filter(|(_, _, non_hits)| *non_hits > max_non_hits)
-        .map(|(arm, _, _)| *arm)
-        .collect();
-    for (arm, _, non_hits) in tallies.iter().filter(|(arm, ..)| excess.contains(arm)) {
-        reasons.push(format!(
-            "arm {} pooled {non_hits} routed non-hit samples, over {max_non_hits}",
-            arm.name()
-        ));
+    let mut excess = Vec::new();
+    for &(arm, _, non_hits) in &tallies {
+        if non_hits > inputs.max_non_hits {
+            excess.push(arm);
+            reasons.push(format!(
+                "arm {} pooled {non_hits} routed non-hit samples, over {}",
+                arm.name(),
+                inputs.max_non_hits
+            ));
+        }
     }
     let mut breached = excess.contains(&Arm::B);
     if !short.contains(&Arm::B) {
         for name in GATED {
             let key = format!("{name}_ms");
-            let ceiling = declared(spec, &key, &path)?;
-            let value = quantile(&pooled[1], rank(name))
+            let ceiling = declared_us(inputs.spec, &key, &inputs.path)?;
+            let value = quantile(&candidate_hits, rank(name))
                 .ok_or_else(|| fault(format!("arm B pools no hit to take its {name} of")))?;
-            if decimal(i128::from(value)) >= &ceiling * 1000 {
+            if decimal(i128::from(value)) >= ceiling {
                 breached = true;
                 reasons.push(format!(
                     "candidate {name} {} ms is not below the absolute {} ms",
                     repr_float(ms(value)),
-                    repr_float(double(&ceiling, &key, &path)?)
+                    repr_float(written_ms(inputs.spec, &key, &inputs.path)?)
                 ));
             }
         }
     }
-    let comparison = comparisons(runs, protocol)?;
+    let comparison = comparisons(runs, inputs.protocol)?;
     for (name, c) in GATED.iter().zip(&comparison) {
         let blocks = python::repr(&Comparison::contrasts(&c.candidate));
-        if c.verdict == "fail" {
-            reasons.push(format!(
+        match c.verdict {
+            Verdict::Fail => reasons.push(format!(
                 "{name} regresses past {} ms in every block: {blocks}",
                 repr_float(c.tolerance)
-            ));
-        } else if c.verdict == "inconclusive" {
-            reasons.push(format!(
+            )),
+            Verdict::Inconclusive => reasons.push(format!(
                 "{name} comparison is inconclusive: band {}, blocks {blocks}, missing blocks {}",
                 python::repr(&c.band()),
                 python::repr(&c.missing())
-            ));
+            )),
+            Verdict::Pass => {}
         }
     }
     let verdict = if !limited.is_empty() {
@@ -389,16 +452,12 @@ pub fn judge_cell(q: &Value, workload: &Text, runs: &[Run]) -> Result<Value, Ref
     } else if !short.is_empty() || !excess.is_empty() {
         "inconclusive"
     } else {
-        let verdicts: Vec<Value> = comparison.iter().map(|c| text(c.verdict)).collect();
+        let verdicts: Vec<Value> = comparison.iter().map(|c| text(c.verdict.name())).collect();
         worst(&verdicts)
     };
-    let mut compared = Object::new();
-    for (name, c) in GATED.iter().zip(&comparison) {
-        compared.insert(*name, c.value());
-    }
     let mut cell = Object::new();
     cell.insert("arms", Value::Object(arms));
-    cell.insert("comparison", Value::Object(compared));
+    cell.insert("comparison", Value::Object(written(&comparison)));
     cell.insert(
         "reasons",
         Value::Array(reasons.into_iter().map(text).collect()),

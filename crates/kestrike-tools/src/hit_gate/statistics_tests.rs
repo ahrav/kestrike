@@ -368,7 +368,7 @@ fn ms_writes_the_nearest_double_of_a_whole_counts_thousandth() {
     let rows = items(recorded(
         "ms_writes_the_nearest_double_of_a_whole_counts_thousandth",
     ));
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     for row in rows {
         let [count, written] = items(row) else {
             panic!("a row is a count and its written figure");
@@ -420,6 +420,23 @@ fn a_sample_whose_times_fall_out_of_order_is_none() {
     for times in [[2, 1, 3, 4], [1, 3, 2, 4], [1, 2, 4, 3]] {
         assert_eq!(at(times), None, "{times:?}");
     }
+}
+
+#[test]
+fn a_sample_reads_back_each_field_it_was_built_with() {
+    let sample = Sample::new(1, 2, 3, 4, 5, Stratum::Refused, 6).expect("in order");
+    assert_eq!(
+        (
+            sample.intended(),
+            sample.attempted(),
+            sample.admitted(),
+            sample.end(),
+            sample.record(),
+            sample.stratum(),
+            sample.source()
+        ),
+        (1, 2, 3, 4, 5, Stratum::Refused, 6)
+    );
 }
 
 #[test]
