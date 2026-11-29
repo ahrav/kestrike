@@ -1593,8 +1593,9 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                 }
+                let signalled = Instant::now();
                 interrupt.record(libc::SIGHUP);
-                Instant::now()
+                signalled
             });
             let stop = bounded(&script, &marker, Duration::from_secs(600), &interrupt);
             let returned = Instant::now();

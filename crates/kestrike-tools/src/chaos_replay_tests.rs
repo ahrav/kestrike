@@ -544,7 +544,16 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
     let tree = Tree::new("replay-start");
     tree.stored(&held());
     tree.judge(COPY);
-    assert_eq!(lines_of(&tree), Vec::<String>::new());
+    let mut environ = tree.environ();
+    environ.push(("TMPDIR".into(), tree.path("a temporary directory").into()));
+    let lines = replay_within(
+        &tree.root(),
+        &tree.under(),
+        &environ,
+        &Interrupt::new(),
+        JUDGE_WAIT,
+    );
+    assert_eq!(lines, Ok(Vec::new()));
     let log = tree.log();
     let field = |name: &str| {
         log.lines()
@@ -569,8 +578,7 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
         std::env::vars_os().any(|(name, _)| name != "PATH" && name != "REPLAY_LOG"),
         "the test process holds a variable outside the given pairs"
     );
-    let mut given: Vec<String> = tree
-        .environ()
+    let mut given: Vec<String> = environ
         .iter()
         .map(|(name, value)| format!("{}={}", name.display(), value.display()))
         .collect();
@@ -836,8 +844,9 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
             while started(&tree).is_none() && begun.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let signalled = Instant::now();
             interrupt.record(libc::SIGTERM);
-            Instant::now()
+            signalled
         });
         let stopped = tree.replay_within(JUDGE_WAIT, &interrupt);
         let returned = Instant::now();

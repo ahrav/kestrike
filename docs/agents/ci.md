@@ -1599,8 +1599,12 @@ require:
   `out_of_scope` item, one line on standard output for each refusal. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
   `/tmp` where it is unset or empty. The tool trusts the working directory and
-  the scratch parent its starter names: it reads both paths as given and acts
-  in both directories with the starter's authority. The hook starts the image
+  the scratch parent its starter names: it reads under the root as given and
+  acts in both directories with the starter's authority, checking the owner of
+  neither. It refuses a scratch parent that does not resolve or that resolves
+  to the tree's `chaos/` or below it, with one line on standard error and exit
+  1, and makes a scratch tree a judge removed again only by an exclusive
+  `mkdir` of mode 0700, stopping where the name holds another entry. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
   runs, ledger and judge files stay the tip's. A person runs it again as that
