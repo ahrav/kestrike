@@ -1338,6 +1338,115 @@ const I2_WITNESSES: &[&str] = &[
     "the replacement read the visible version exactly",
 ];
 
+/// Owner polls a displaced peer's census is watched for, counted from the
+/// turn that saw the displacement.
+const SETTLE_POLLS: u64 = 4;
+
+const WATCHED: &str = "the census watch ran its owner polls";
+const IDLE_AT_REPLACEMENT: &str = "the device held no command at the replacement";
+const FOUND_DRAINED: &str = "the replacement found the old work drained";
+
+/// The displacement is counted: starts the watch of the displaced peer's
+/// census.
+fn note_displaced(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.polls_at_close = world.owner_polls;
+    mark_displaced(world, now)
+}
+
+/// The displaced peer's census reads empty, or the owner polled
+/// `SETTLE_POLLS` times since the displacement was counted.
+fn freed_or_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    old_drained(world, now) || world.owner_polls >= world.history.polls_at_close + SETTLE_POLLS
+}
+
+/// `old_kept` at the end of the watch. A census that reads empty is judged
+/// at once. A census that still holds the slot is judged once the owner
+/// polled `SETTLE_POLLS` times since the displacement was counted; with
+/// fewer polls the run ends unsuccessful under `WATCHED`, so a kept slot
+/// is credited only after the polls in which the owner cancels the read.
+fn settled_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let watched = world.owner_polls >= world.history.polls_at_close + SETTLE_POLLS;
+    if !old_drained(world, now) && premised(world, watched, WATCHED) == 0 {
+        return 0;
+    }
+    old_kept(world, now)
+}
+
+/// The device holds no command and the first boot's peer holds no request.
+fn drained_and_idle(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    old_drained(world, now) && device_drained(world, now)
+}
+
+/// The check after a replacement that found the read released: the device
+/// holds no command and the displaced peer holds no request. Either one
+/// failing to form ends the run unsuccessful under its name.
+fn found_drained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let idle = device_drained(world, now);
+    if premised(world, idle, IDLE_AT_REPLACEMENT) == 0 {
+        return 0;
+    }
+    let drained = old_drained(world, now);
+    premised(world, drained, FOUND_DRAINED)
+}
+
+/// I2 for a GET whose read the device holds through the displacement and
+/// the owner's passes after it. The owner cancels a displaced request's
+/// read in a later pass than the one that counts the displacement, and the
+/// volume reports that cancel in a later poll still. `old-kept` therefore
+/// watches the displaced peer's census over the owner's next
+/// `SETTLE_POLLS` polls and judges it at the first turn it reads empty, or
+/// at the end of that wait: a slot freed in any of those polls is judged
+/// in the turn the census first reads empty, and a slot still held is
+/// credited only with `WATCHED` marked.
+const I2_GET_SETTLED: [Step; 9] = [
+    step("arm", always, arm),
+    step("old-get", active_put, fresh_get),
+    step("old-read-held", old_held, note_epoch),
+    step("displace", always, displace),
+    step("displaced", displaced, note_displaced),
+    step("old-kept", freed_or_settled, settled_kept),
+    step("release-old-read", always, release_reads),
+    step("old-drained", old_drained, mark_old_drained),
+    JUDGE,
+];
+
+/// The same GET and held read, released before the replacement boot exists
+/// for the owner. The history waits until the device holds no command and
+/// the peer's census reads empty, and only then lets the replacement open
+/// its session. After the same wait the device holds no command and the
+/// displaced peer holds no request.
+const I2_GET_DRAINED_FIRST: [Step; 9] = [
+    step("arm", always, arm),
+    step("old-get", active_put, fresh_get),
+    step("old-read-held", old_held, note_epoch),
+    step("release-old-read", always, release_everything),
+    step("old-drained", drained_and_idle, mark_old_drained),
+    step("displace", always, displace),
+    step("displaced", displaced, note_displaced),
+    step("old-idle", freed_or_settled, found_drained),
+    JUDGE,
+];
+
+const I2_SETTLED_WITNESSES: &[&str] = &[
+    "old read held",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    WATCHED,
+    "the displaced session's work drained only after its terminal",
+    "old read released",
+    "old work drained",
+];
+
+const I2_DRAINED_FIRST_WITNESSES: &[&str] = &[
+    "old read held",
+    "old read released",
+    "old work drained",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    IDLE_AT_REPLACEMENT,
+    FOUND_DRAINED,
+];
+
 fn note_put_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.history.old_epoch = world.scene.clients[0].session_epoch();
     world
@@ -5415,7 +5524,7 @@ const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified 
 
 const I16: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 101] = [
+pub(crate) const INCIDENTS: [History; 103] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -5662,6 +5771,20 @@ pub(crate) const INCIDENTS: [History; 101] = [
             "a replacement boot displaced the old session",
             "old work drained",
         ],
+    ),
+    history(
+        "i2-get-settled",
+        &I2_GET_SETTLED,
+        I2_SETTLED_WITNESSES,
+        CUSTODY,
+        Expect::Pass,
+    ),
+    history(
+        "i2-get-drained-first",
+        &I2_GET_DRAINED_FIRST,
+        I2_DRAINED_FIRST_WITNESSES,
+        &[],
+        Expect::Pass,
     ),
     uploading(
         history(
@@ -7129,6 +7252,19 @@ mod tests {
                     "{}: {obligation:?} has no witnessed check",
                     incident.name
                 );
+            }
+        }
+    }
+
+    /// Under each sampled root a displaced session's GET keeps its slot
+    /// through the polls in which the owner cancels its held read, and a
+    /// replacement that finds the read released finds the device idle and
+    /// the old work drained.
+    #[test]
+    fn a_displaced_get_keeps_its_slot_through_the_polls_that_cancel_its_held_read() {
+        for name in ["i2-get-settled", "i2-get-drained-first"] {
+            for root in [1, 2, 3] {
+                passes_at(name, root);
             }
         }
     }
