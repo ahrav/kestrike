@@ -80,6 +80,8 @@ mod grant_tests;
 #[cfg(test)]
 mod handoff_span_tests;
 mod helpers;
+#[cfg(test)]
+mod helpers_cancel_tests;
 #[cfg(all(test, loom))]
 mod helpers_model;
 #[cfg(test)]
@@ -94,6 +96,8 @@ mod lost_volume_tests;
 mod lost_waiting_read_tests;
 #[cfg(test)]
 mod maintain_below_live_tests;
+#[cfg(test)]
+mod medium_admission_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_submit_clock_tests;

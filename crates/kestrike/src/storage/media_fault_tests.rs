@@ -44,7 +44,7 @@ fn writes_after(control: &SimControl, from: usize) -> Vec<CommandToken> {
 
 /// Ticks the device and polls the volume at the device clock `turns` times,
 /// one controller round each, returning each read's end.
-fn ends(dev: &mut Device<'_, '_>, turns: usize) -> Vec<ReadStatus> {
+pub(super) fn ends(dev: &mut Device<'_, '_>, turns: usize) -> Vec<ReadStatus> {
     let mut out = Vec::with_capacity(16);
     let mut ended = Vec::new();
     for _ in 0..turns {

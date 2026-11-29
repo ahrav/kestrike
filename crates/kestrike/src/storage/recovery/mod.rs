@@ -94,6 +94,8 @@ mod delta_replay_tests;
 #[cfg(test)]
 pub(crate) mod delta_tests;
 mod durable;
+#[cfg(test)]
+mod first_landing_tests;
 pub(crate) mod io_share;
 #[cfg(test)]
 mod io_share_tests;

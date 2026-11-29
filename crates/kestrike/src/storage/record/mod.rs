@@ -43,6 +43,10 @@ mod inspect_read_error_tests;
 mod inspect_replaced_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_unit_advance_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_window_end_tests;
 #[cfg(test)]
 mod key_bits_tests;
 mod layout;

@@ -16,7 +16,7 @@ use super::super::authority_tests::Clock;
 use super::super::bootstrap_tests::{
     FORMAT, LAYOUT, arena, attach_with, generations, over, place, run, tick, writes,
 };
-use super::super::gate_fixture::{Reserving, medium, ticks};
+use super::super::gate_fixture::{Reserving, gate_log, medium, ticks};
 use super::super::volume_tests::{CHUNK, storage as plain};
 use super::super::{Grant, ReadEvent, ReadStatus};
 use crate::storage::test_platform::TestPlatform;
@@ -66,17 +66,6 @@ fn reset_writes_the_tenure_session() {
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
     assert_eq!(volume.session(), expected);
     assert_eq!(generations(&store), [Some(expected); 2]);
-}
-
-/// The gate's three commands for the fixture authority's own pair: Register with no current key, Acquire under the own key, and the Report at ordinal 3.
-fn gate_log() -> [super::super::super::device::ReservationCommand; 3] {
-    use super::super::super::device::ReservationCommand;
-    let own = super::super::gate_fixture::own();
-    [
-        ReservationCommand::Register { new: own.key },
-        ReservationCommand::Acquire { current: own.key },
-        ReservationCommand::Report { not_before: 3 },
-    ]
 }
 
 /// The witness of a gate still waiting after `delivered` gate completions: the simulated device accepted or refused no medium

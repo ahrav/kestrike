@@ -554,6 +554,8 @@ mod grace_kani;
 mod grace_model;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod gray_read_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod held;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
@@ -672,6 +674,8 @@ mod expire_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod extent;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod extent_payload_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
@@ -702,11 +706,15 @@ mod finalize;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod first_pass_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod foreign_return_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fragmented_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod free;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod funded_interval_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod funded_recovery_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod gate;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -717,12 +725,20 @@ mod grace_tests;
 mod header_mismatch_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hit_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod holder_panic_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod image;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod in_flight_headroom_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod incarnation_retire_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod init;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod insert_summary_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod invalidate_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -731,6 +747,8 @@ mod join_refusal_tests;
 mod join_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod keyops_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod leaked_guard_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lease;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

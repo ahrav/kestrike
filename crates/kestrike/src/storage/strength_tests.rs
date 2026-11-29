@@ -63,7 +63,7 @@ pub(super) const RECORD: Geometry = Geometry {
 const TICKS: usize = 64;
 /// Funded actions the reclaim episode may spend: each maintenance call and
 /// each publication attempt counts one.
-const FUNDED: u32 = 8;
+pub(super) const FUNDED: u32 = 8;
 /// Turns the healthy owner may take to serve its read beside the failed one.
 const SERVE_BOUND: u32 = 16;
 
@@ -156,7 +156,8 @@ fn alias(obligation: Obligation) -> &'static str {
     OBLIGATIONS[obligation as usize].alias
 }
 
-fn judged(rows: &[Row]) -> Verdict {
+/// The oracle's verdict on `rows` under the episodes' record geometry and a per-key search budget.
+pub(super) fn judged(rows: &[Row]) -> Verdict {
     check_within(
         &Recorder::rebuilt(rows.iter().cloned()),
         RECORD,
@@ -304,7 +305,8 @@ fn collected(
     None
 }
 
-fn outcome(status: ReadStatus) -> Outcome {
+/// The oracle's outcome for a read that ended in `status`.
+pub(super) fn outcome(status: ReadStatus) -> Outcome {
     match status {
         ReadStatus::Complete => Outcome::Complete,
         ReadStatus::HeaderMismatch(_) => Outcome::Damaged(Failure::HeaderMismatch),
@@ -323,7 +325,7 @@ fn outcome(status: ReadStatus) -> Outcome {
 /// mismatches are decided after the command completed. The episodes'
 /// storage reads one command at a time, so the read's last command is the
 /// one that ended it.
-fn device_result(status: ReadStatus) -> Outcome {
+pub(super) fn device_result(status: ReadStatus) -> Outcome {
     match status {
         ReadStatus::DeviceError => Outcome::Damaged(Failure::DeviceError),
         ReadStatus::Short => Outcome::Damaged(Failure::Short),
@@ -502,7 +504,7 @@ fn removed(
 
 /// Whether production's ledger holds no retired slot, so grace ended for
 /// every invalidated publication.
-fn grace_empty(storage: &Storage<TestPlatform>) -> bool {
+pub(super) fn grace_empty(storage: &Storage<TestPlatform>) -> bool {
     storage
         .pool_report()
         .and_then(|report| report.ledger)
