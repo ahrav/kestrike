@@ -1,3 +1,9 @@
+//! Each case judges the held fixture, or a copy of it with plants, whole and asserts on the run record.
+//! Stamps of two writers at most the clock error apart leave their order undecided.
+//! A collection that ends short of a rule's window leaves that rule `unobserved`.
+//! A restoration stamped at or after the run window's start and before its end plus `clock_error_seconds` ends
+//! observation for that package, and only contradictions before the restoration count.
+
 use std::collections::BTreeSet;
 
 use super::judge::RULES;
