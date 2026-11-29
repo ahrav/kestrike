@@ -730,6 +730,46 @@ fn a_case_that_ends_before_its_timeout_halts_the_watch() {
     }
 }
 
+#[test]
+fn a_failed_look_at_the_case_ends_the_watch_with_its_error_and_no_stop() {
+    for lost in [true, false] {
+        let mut scene = Scene::new("watch-case-lost", "fis-read-latency");
+        let handle = scene.case();
+        let at = crate::fis_support::episode::T0 + 0.5;
+        if lost {
+            handle.lose_at(at);
+        } else {
+            handle.end_at(at, 1);
+        }
+        let plan = Plan {
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["restored"],
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        let (_, status, reason) = watched.outcome();
+        if lost {
+            let Err(Failure::System(error)) = &watched.watched else {
+                panic!("the look's error ends the watch: {:?}", watched.watched);
+            };
+            assert_eq!(error.errno(), Some(libc::ECHILD));
+            assert!(fis.log_times(STOP).is_empty(), "{:?}", fis.calls());
+            assert_ne!(status, "HALTED", "{:?}", watched.section);
+            assert_eq!(reason, "", "no failure is recorded");
+            assert!(watched.get("abort") == Some(&Value::Null), "{:?}", watched.section);
+        } else {
+            assert!(watched.watched.is_ok(), "{:?}", watched.watched);
+            assert_eq!(fis.log_times(STOP).len(), 1, "{:?}", fis.calls());
+            assert_eq!(status, "HALTED");
+            assert!(reason.contains("without an observed timeout"), "{reason}");
+        }
+    }
+}
+
 /// The terminal window ends with the run: the clock stands 2.5 s before the run's deadline as the
 /// watch begins, so the terminal window of 3 s opens cut at the run's deadline, every reading comes
 /// at or before it, and the experiment outlives the window, where an uncut window would lose its
