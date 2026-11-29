@@ -92,7 +92,8 @@ fn an_earlier_log_of_another_shape_is_a_fault_once_its_kind_is_reached() {
         let missing = Text::from("the earlier revision log lists no ");
         let raised = string(members(row).get("raises").expect("an exception class"));
         if *raised == "KeyError" {
-            assert!(refusal.sentence().starts_with(&missing), "{refusal}");
+            let key = string(members(row).get("key").expect("the missing key"));
+            assert_eq!(refusal.sentence(), &text!(missing, key), "{refusal}");
         } else {
             assert_eq!(raised, &Text::from("TypeError"));
             assert!(

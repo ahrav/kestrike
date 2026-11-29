@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "98118fe6cfcefd0a9368cc425fc314fc27ee594a",
+  "commit": "9ff5c7d408a6071f563af30effa9b1b434715775",
   "python": "3.9.25",
   "unicode": "13.0.0"
  },
@@ -1378,6 +1378,51 @@
     ]
    ],
    "refusal": "malformed measurement records: the statistics censoring is not the rule this judge applies, \"a timeout is censored at its deadline and ranks above every completed latency; the hit gate's samples format records no timeout or deadline, so each outcome's tail holds its completed latencies uncensored and a cell holding errors reads inconclusive\""
+  },
+  {
+   "name": "the bounds method and the drift rule changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bounds",
+      "method"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "drift"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bounds is not the rule this judge applies, {'method': 'Bonferroni', 'per_tail': \"familywise_alpha / (2 m), m the policy family's member count\"}"
+  },
+  {
+   "name": "alpha and power statuses outside the two",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "draft"
+    ],
+    [
+     "set",
+     [
+      "power",
+      "status"
+     ],
+     "draft"
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
   },
   {
    "name": "an alpha status outside the two and a provisional power of 0.8",
@@ -3221,7 +3266,8 @@
      ]
     ]
    },
-   "raises": "KeyError"
+   "raises": "KeyError",
+   "key": "frame"
   },
   {
    "name": "an earlier log that is a list",
@@ -3278,7 +3324,8 @@
      ]
     ]
    },
-   "raises": "KeyError"
+   "raises": "KeyError",
+   "key": "statistics"
   },
   {
    "name": "an earlier frame list of null",
