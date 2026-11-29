@@ -1557,7 +1557,10 @@ reads to a bound of 4 MiB. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
 and a sentence that names the entry, and so is an entry whose mount id the
 listing does not hold on exactly one line with a sixth field, as with a
-listing that cannot be read. The kernel reports the mount id from Linux 5.8,
+listing that cannot be read. Inside a plain chroot whose directory is no
+mount, the listing leaves out the mount that holds `/`, so every push is
+refused for `/`; the remedy is to make the chroot's directory a mount first
+(`mount --bind DIR DIR` before `chroot`), or to push outside it. The kernel reports the mount id from Linux 5.8,
 and ID-mapped mounts and the option both come with Linux 5.12, so the test
 holds on every kernel that has such mounts; where `statx` reports no mount
 id, no such mount exists and the walk goes on by the reported owner. Two
@@ -1629,9 +1632,14 @@ owns. A pusher that is not id 0 inside a rootless container whose root
 directory belongs to the container's root is refused so. Where the map
 cannot be read, owners are compared by their reported ids, 0 included. Where a range of the map covers the overflow
 id there is no exception either: a directory that reads as that id is
-refused. The tool takes the two files from procfs alone: a file on a
+refused. The tool takes its three files from procfs alone. It opens `/proc`
+itself without following a link and requires procfs's root directory there,
+by the filesystem's type and the inode number 1; a `/proc` that is a link, a
+plain directory or another filesystem reads as no file. It opens each name
+below that directory without following a link, and the process's own
+directory by the id that the link `self` holds there. A file on a
 filesystem that does not report itself as procfs is not read, and another
-entry of procfs bound over either file's name is read as that file. Where the map
+entry of procfs bound over a file's name is read as that file. Where the map
 cannot be read, is no regular file, is longer than the tool's bound for it
 (340 lines of 33 bytes, which the kernel's own text stays within), or has a
 text of another form (a missing final line feed, a line

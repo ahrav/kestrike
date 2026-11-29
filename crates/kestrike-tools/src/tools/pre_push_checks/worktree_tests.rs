@@ -338,7 +338,10 @@ fn on_procfs(_: &str) -> Option<(String, u32)> {
 }
 
 fn plain(path: &std::path::Path, limit: u64) -> Option<(String, u32)> {
-    super::regular(path).and_then(|file| super::content(file, limit))
+    match crate::ownership::open_regular(path) {
+        Ok(crate::ownership::Opened::File(file)) => super::content(file, limit),
+        _ => None,
+    }
 }
 
 #[test]
@@ -1255,7 +1258,7 @@ fn the_host_s_two_files_read_as_the_mapping_of_their_text_and_owner() {
     let me = crate::ownership::real_uid();
     let overflow = on_procfs("/proc/sys/kernel/overflowuid");
     let map = on_procfs("/proc/self/uid_map");
-    let kernel = super::kernel(super::regular);
+    let kernel = super::kernel(super::under(std::path::Path::new("/proc")));
     assert_eq!(kernel("sys/kernel/overflowuid", 16), overflow);
     assert_eq!(kernel("self/uid_map", 11_220), map);
     let (text, owner) = overflow.unwrap_or_default();
@@ -1282,24 +1285,128 @@ fn the_two_files_come_from_procfs_through_the_descriptor_the_opener_returns() {
     let handing = |file: &std::path::Path| {
         let file = file.to_path_buf();
         let asked = &asked;
-        super::kernel(move |path: &std::path::Path| {
-            asked.borrow_mut().push(path.to_path_buf());
+        super::kernel(move |name: &str| {
+            asked.borrow_mut().push(name.to_owned());
             std::fs::File::open(&file).ok()
         })
     };
     let names = ["sys/kernel/overflowuid", "self/uid_map", "self/mountinfo"];
-    let paths = names.map(|name| std::path::Path::new("/proc").join(name));
     for name in names {
         assert_eq!(handing(&forged)(name, 11_220), None, "{name}");
     }
-    assert_eq!(asked.take(), paths);
+    assert_eq!(asked.take(), names);
     assert_eq!(plain(&forged, 16), Some(("65534\n".to_owned(), me)));
     let version = on_procfs("/proc/version");
     for name in names {
         let read = handing(std::path::Path::new("/proc/version"))(name, 11_220);
         assert_eq!(read, version, "{name}");
     }
-    assert_eq!(asked.take(), paths);
+    assert_eq!(asked.take(), names);
+    let directory = std::fs::File::open(&scratch.0).expect("the directory opens");
+    assert_eq!(super::content(directory, 16), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_root_is_pinned_only_as_the_root_directory_of_a_procfs_and_not_through_a_link() {
+    let scratch = crate::paths::tests::Scratch::new("procfs-root");
+    let link = scratch.0.join("proc");
+    std::os::unix::fs::symlink("/proc", &link).expect("the link is made");
+    let task = format!("/proc/{}/task", std::process::id());
+    for other in [
+        scratch.0.to_str(),
+        link.to_str(),
+        Some("/proc/sys"),
+        Some(&task),
+    ] {
+        let other = other.expect("the path is UTF-8");
+        assert!(super::pinned(other.as_ref()).is_none(), "{other}");
+    }
+    let mounted = on_procfs("/proc/version").is_some();
+    assert_eq!(super::pinned("/proc".as_ref()).is_some(), mounted);
+    if mounted {
+        let top = super::pinned("/proc".as_ref()).expect("the root is pinned");
+        let own = super::link_at(&top, "self").expect("the link reads");
+        let named = std::fs::read_link("/proc/self").expect("the link reads");
+        assert_eq!(named.to_str(), Some(own.as_str()));
+        let read = |name: &str| super::under(name.as_ref())("self/uid_map").is_some();
+        assert!(read("/proc"));
+        assert!(!read(&task), "a directory of procfs that holds the name");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_s_text_is_read_in_the_directory_handed_in_and_only_below_32_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let scratch = crate::paths::tests::Scratch::new("procfs-self");
+    let at = |name: &str| scratch.0.join(name);
+    symlink("1234", at("self")).expect("the link is made");
+    symlink("1".repeat(31), at("long")).expect("the link is made");
+    symlink("1".repeat(32), at("longer")).expect("the link is made");
+    symlink(std::ffi::OsStr::from_bytes(b"12\xff"), at("bytes")).expect("the link is made");
+    std::fs::write(at("file"), "1234").expect("the file is written");
+    let top = std::fs::File::open(&scratch.0).expect("the directory opens");
+    let read = |name: &str| super::link_at(&top, name);
+    assert_eq!(read("self").as_deref(), Some("1234"));
+    assert_eq!(read("long"), Some("1".repeat(31)));
+    for name in ["longer", "bytes", "file", "absent"] {
+        assert_eq!(read(name), None, "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_name_below_the_root_is_opened_with_no_link_followed() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = crate::paths::tests::Scratch::new("procfs-names");
+    let at = |name: &str| scratch.0.join(name);
+    for directory in ["sys/kernel", "1234", "elsewhere"] {
+        std::fs::create_dir_all(at(directory)).expect("the directory is made");
+    }
+    for file in [
+        "sys/kernel/overflowuid",
+        "1234/uid_map",
+        "elsewhere/overflowuid",
+    ] {
+        std::fs::write(at(file), "65534\n").expect("the file is written");
+    }
+    symlink("1234", at("self")).expect("the link is made");
+    symlink("overflowuid", at("sys/kernel/linked")).expect("the link is made");
+    symlink("/proc/version", at("sys/kernel/version")).expect("the link is made");
+    symlink("elsewhere", at("through")).expect("the link is made");
+    let top = std::fs::File::open(&scratch.0).expect("the directory opens");
+    let me = crate::ownership::real_uid();
+    let read = |name: &str, own: Option<&str>| {
+        super::below(&top, name, own).and_then(|file| super::content(file, 16))
+    };
+    let text = Some(("65534\n".to_owned(), me));
+    assert_eq!(read("sys/kernel/overflowuid", None), text);
+    assert_eq!(read("elsewhere/overflowuid", None), text);
+    assert_eq!(read("self/uid_map", Some("1234")), text);
+    for (name, own) in [
+        ("sys/kernel/linked", None),
+        ("sys/kernel/version", None),
+        ("through/overflowuid", None),
+        ("self/uid_map", None),
+        ("self/uid_map", Some("self")),
+        ("self/uid_map", Some("4321")),
+        ("sys/kernel/absent", None),
+        ("sys/kernel", None),
+    ] {
+        assert_eq!(read(name, own), None, "{name} {own:?}");
+    }
+    let opener = super::under(&scratch.0);
+    for name in [
+        "sys/kernel/overflowuid",
+        "self/uid_map",
+        "elsewhere/overflowuid",
+    ] {
+        assert!(opener(name).is_none(), "{name}");
+    }
 }
 
 #[test]
@@ -1371,11 +1478,9 @@ fn files_outside_procfs_grant_no_exception_to_the_account_that_wrote_them() {
         Some(&format!("{user} {user} 1\n")),
     );
     let read = |procfs: bool| {
-        let under = |path: &std::path::Path| {
-            proc.join(path.strip_prefix("/proc").expect("the path is of /proc"))
-        };
         if procfs {
-            super::read(super::kernel(|path| super::regular(&under(path))), user)
+            let open = |name: &str| std::fs::File::open(proc.join(name)).ok();
+            super::read(super::kernel(open), user)
         } else {
             super::read(|file, limit| plain(&proc.join(file), limit), user)
         }
@@ -1683,6 +1788,17 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
     let unlisted = "stands on a mount that /proc/self/mountinfo does not list once, so the tool \
                     cannot tell whether the mount maps user ids; push with a view of /proc whose \
                     mountinfo lists that mount";
+    assert_eq!(
+        line(exposed("/", Exposure::Unlisted)),
+        (
+            format!(
+                "pre-push: the scratch directory /tmp/build/tmp is reached through /, which \
+                 {unlisted}; inside a chroot, make its directory a mount first (mount --bind DIR \
+                 DIR), or push outside it"
+            ),
+            2
+        )
+    );
     for (exposure, cause) in [(Exposure::Mapped, mapped), (Exposure::Unlisted, unlisted)] {
         assert_eq!(
             line(exposed("/tmp", exposure)),

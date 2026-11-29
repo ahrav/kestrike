@@ -743,22 +743,94 @@ fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping
 
 /// [`on_procfs`] checks the same descriptor that [`content`] reads, so replacing the path cannot
 /// redirect the read.
-fn kernel(open: impl Fn(&Path) -> Option<File>) -> impl Fn(&str, u64) -> Option<(String, u32)> {
+fn kernel(open: impl Fn(&str) -> Option<File>) -> impl Fn(&str, u64) -> Option<(String, u32)> {
     move |name, limit| {
-        let file = open(&Path::new(PROC).join(name)).filter(on_procfs)?;
+        let file = open(name).filter(on_procfs)?;
         content(file, limit)
     }
 }
 
-fn regular(path: &Path) -> Option<File> {
-    match ownership::open_regular(path) {
-        Ok(Opened::File(file)) => Some(file),
-        _ => None,
+/// `pinned` accepts `root` only as the root directory of a procfs, whose inode number is 1.
+/// `O_NOFOLLOW` leaves a final symlink unresolved, so `O_DIRECTORY` rejects it.
+#[cfg(target_os = "linux")]
+fn pinned(root: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let top = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(root)
+        .ok()?;
+    let root = on_procfs(&top) && top.metadata().is_ok_and(|found| found.ino() == 1);
+    root.then_some(top)
+}
+
+#[cfg(target_os = "linux")]
+fn open_at(dir: &File, name: &str, flags: libc::c_int) -> Option<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: `name` is NUL-terminated and outlives the call, and `dir` is open for its borrow.
+    let opened = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC) };
+    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+    (opened >= 0).then(|| unsafe { File::from_raw_fd(opened) })
+}
+
+/// `link_at` returns `None` when `readlinkat` reports 32 bytes because an exact fit and a
+/// truncated target produce the same count.
+#[cfg(target_os = "linux")]
+fn link_at(dir: &File, name: &str) -> Option<String> {
+    use std::os::fd::AsRawFd;
+
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut text = [0u8; 32];
+    let (to, size) = (text.as_mut_ptr().cast(), text.len());
+    // SAFETY: `name` is NUL-terminated and outlives the call, `dir` is open for its borrow, and
+    // `to` is writable for `size` bytes.
+    let read = unsafe { libc::readlinkat(dir.as_raw_fd(), name.as_ptr(), to, size) };
+    let read = usize::try_from(read).ok().filter(|read| *read < size)?;
+    String::from_utf8(text[..read].to_vec()).ok()
+}
+
+/// The opener keeps the same starting directory even if `root` is renamed or replaced. It resolves
+/// each component with `O_NOFOLLOW`, using the numeric PID read from that directory's `self` link
+/// for `self`.
+#[cfg(target_os = "linux")]
+fn under(root: &Path) -> impl Fn(&str) -> Option<File> {
+    let top = pinned(root);
+    let own = top.as_ref().and_then(|top| link_at(top, "self"));
+    let own = own.filter(|own| number(own).is_some());
+    move |name| below(top.as_ref()?, name, own.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn below(top: &File, name: &str, own: Option<&str>) -> Option<File> {
+    let mut parts = name.split('/').peekable();
+    let mut at = None;
+    while let Some(part) = parts.next() {
+        let part = if part == "self" { own? } else { part };
+        let flags = if parts.peek().is_some() {
+            libc::O_PATH | libc::O_DIRECTORY
+        } else {
+            libc::O_NONBLOCK | libc::O_NOCTTY
+        };
+        at = Some(open_at(
+            at.as_ref().unwrap_or(top),
+            part,
+            flags | libc::O_NOFOLLOW,
+        )?);
     }
+    at
+}
+
+#[cfg(not(target_os = "linux"))]
+fn under(_: &Path) -> impl Fn(&str) -> Option<File> {
+    |_| None
 }
 
 fn content(file: File, limit: u64) -> Option<(String, u32)> {
-    let owner = file.metadata().ok()?.uid();
+    let owner = file.metadata().ok().filter(fs::Metadata::is_file)?.uid();
     let mut bytes = Vec::new();
     let read = file.take(limit + 1).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8(bytes).ok()?;
@@ -1131,6 +1203,12 @@ impl Unusable {
                                          mounts that are not ID-mapped, or push outside this \
                                          container if / is one"
                         .to_owned(),
+                    Exposure::Unlisted if at == Path::new("/") => {
+                        "push with a view of /proc whose mountinfo lists that mount; inside a \
+                         chroot, make its directory a mount first (mount --bind DIR DIR), or push \
+                         outside it"
+                            .to_owned()
+                    }
                     Exposure::Unlisted => {
                         "push with a view of /proc whose mountinfo lists that mount".to_owned()
                     }
@@ -1209,7 +1287,7 @@ fn parent() -> Result<PathBuf, Unusable> {
 
 /// `checked` reads the mapping from procfs and judges every directory on the path, `/` included.
 pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
-    checked_with(kernel(regular), None, chosen)
+    checked_with(kernel(under(Path::new(PROC))), None, chosen)
 }
 
 pub(super) fn checked_with(
