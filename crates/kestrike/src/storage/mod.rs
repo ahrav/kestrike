@@ -658,6 +658,8 @@ mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod departed_record_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod depth_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod device;
@@ -698,6 +700,8 @@ mod check_bound_policy_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod checkpoint;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod clean_service_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod config_index_limit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_advance_refusal_tests;
@@ -705,6 +709,8 @@ mod coverage_advance_refusal_tests;
 mod coverage_hull_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_close_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod final_return_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod finalize;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -914,6 +920,8 @@ mod remove_pool_gate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reservation_cutoff_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reservation_pinned_extent_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reservation_refusal_tests;
@@ -926,9 +934,13 @@ mod reserve_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retire_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod retirement_era_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retry_unwind_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod return_phase_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reused_victim_slot_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod run_bound_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

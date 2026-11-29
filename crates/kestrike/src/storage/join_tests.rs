@@ -766,6 +766,7 @@ fn ready_holds_terminal_read_right_capacity_and_every_claim_returns_once() {
     let first = join(&storage, &key(1));
     let second = join(&storage, &key(1));
     assert_eq!(storage.fill_row(SHARD, 0).observers, 2);
+    let serial = fill.serial();
     let lease = fill
         .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
         .unwrap();
@@ -774,14 +775,25 @@ fn ready_holds_terminal_read_right_capacity_and_every_claim_returns_once() {
     assert_eq!(credits(&storage), 1, "the row's credit");
     assert_eq!(refs(&storage, id), 2, "the anchor and the row's right");
 
-    // The row stays while any follower is joined.
+    // The row stays while any follower is joined: the pass retains its
+    // departed record, and the row keeps its credit and its right.
     drop(first);
-    assert_eq!(service(&storage).released, 0);
+    let pass = service(&storage);
+    assert_eq!((pass.released, pass.retained), (0, 1));
+    assert!(records(&storage).contains(&departed(serial, true)));
+    assert_eq!((credits(&storage), refs(&storage, id)), (1, 2));
     assert_eq!(storage.fill_row(SHARD, 0).observers, 1);
     let read = acquire(second);
+    assert_eq!(read.id(), id, "the follower reads the published version");
     assert_eq!(storage.fill_row(SHARD, 0).observers, 0);
     assert_eq!(refs(&storage, id), 3);
-    assert_eq!(service(&storage).released, 1);
+    let pass = service(&storage);
+    assert_eq!((pass.released, pass.retained), (1, 0));
+    assert!(
+        records(&storage)
+            .iter()
+            .all(|record| *record == Record::Free)
+    );
     assert_eq!(refs(&storage, id), 2, "the row's right returned");
     assert_eq!(credits(&storage), 1, "the read's credit alone");
     assert_eq!(service(&storage).released, 0, "nothing returns twice");

@@ -1085,30 +1085,48 @@ fn a_stale_candidate_is_absent_and_changes_nothing() {
     assert!(!report.mark_pending);
 }
 
-/// A candidate whose key was invalidated and republished under a new
-/// identity between selection and commit is `Absent`: the commit matches
-/// the exact identity, so the new pair stays visible and its member linked.
+/// A candidate whose key was invalidated and republished, or replaced by
+/// `Completed::replace`, under a new identity between selection and commit
+/// is `Absent`: the commit matches the exact identity, so the new pair stays
+/// visible and its member linked, and the candidate's slot is not claimed
+/// again.
 #[test]
 fn a_candidate_replaced_before_commit_leaves_the_new_identity() {
-    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
-    let slot = publish(storage, 1);
-    STORAGE.with(|cell| cell.set(Some(storage)));
-    INTERPOSE_BEFORE_COMMIT.with(|hook| {
-        hook.set(Some(|| {
-            let storage = STORAGE.with(std::cell::Cell::get).unwrap();
-            super::attempt_tests::invalidate(storage, &key(1)).unwrap();
-            publish(storage, 1);
-        }))
-    });
-    let report = evict(storage);
-    assert_eq!(report.commit, Some(Commit::Absent));
-    let (members, _, _, in_flight) = domain(storage);
-    assert_eq!(members.len(), 1);
-    assert_ne!(members[0], slot);
-    assert_eq!(in_flight, 0);
-    let mut reader = storage.register().unwrap();
-    let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
-    assert_eq!(hit_key(&lease), key(1));
+    fn republished() {
+        let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+        super::attempt_tests::invalidate(storage, &key(1)).unwrap();
+        publish(storage, 1);
+    }
+    fn replaced() {
+        let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+        let replacement = super::lookup_tests::replace(storage, key(1), DEADLINE, &body(2));
+        assert!(
+            replacement.replaced.is_some(),
+            "the replacement ended the candidate's mapping"
+        );
+    }
+    for hook in [republished as fn(), replaced] {
+        let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+        let slot = publish(storage, 1);
+        let candidate = storage.slot_state(SlotIndex(slot)).unwrap().1;
+        STORAGE.with(|cell| cell.set(Some(storage)));
+        INTERPOSE_BEFORE_COMMIT.with(|cell| cell.set(Some(hook)));
+        let report = evict(storage);
+        assert_eq!(report.commit, Some(Commit::Absent));
+        let (members, _, _, in_flight) = domain(storage);
+        assert_eq!(members.len(), 1);
+        assert_ne!(members[0], slot);
+        assert_eq!(in_flight, 0);
+        assert_eq!(
+            storage.slot_state(SlotIndex(slot)).unwrap().1,
+            candidate,
+            "the candidate's slot was claimed again"
+        );
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
+        assert_eq!(hit_key(&lease), key(1));
+        assert_eq!(lease.id().slot_index(), members[0]);
+    }
 }
 
 /// The metadata bytes at the head of each payload [`step_over_a_device`]

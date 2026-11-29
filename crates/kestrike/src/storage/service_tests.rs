@@ -312,7 +312,12 @@ fn the_same_pending_cohort_costs_the_same_work_at_any_occupancy() {
 /// The number of minimum-funded calls until the eligible slot `target`
 /// returns, at most `limit`, or `None`. With `restart`, the retired
 /// cursor is put back on slot 0 before every call: the planted defect of a
-/// pass that always starts over.
+/// pass that always starts over. A call that starts with `held_per_call`
+/// slots of `held` in front of it, all in one bitmap word, decides at least
+/// that many held slots, and each of the first two resuming calls decides
+/// exactly that many and exhausts its allowance. Only the call that reaches
+/// `target` returns a slot, and the resuming calls together decide each
+/// slot of `held` once.
 fn calls_to_return(
     storage: &Storage<TestPlatform>,
     target: usize,
@@ -321,6 +326,9 @@ fn calls_to_return(
     restart: bool,
 ) -> Option<usize> {
     let minimum = storage.service_minimum();
+    let per_call = held_per_call(storage);
+    let word = |slot: usize| slot / u64::BITS as usize;
+    let mut decided = 0;
     for call in 1..=limit {
         if restart {
             let mut access = storage.live_pool().unwrap().lock().unwrap();
@@ -329,14 +337,32 @@ fn calls_to_return(
         let (before, _) = cursors(storage);
         let (report, _, _) = serve(storage, minimum);
         assert_eq!(report.first, before);
+        let mut ahead = report.first..report.first + per_call;
+        if word(ahead.start) == word(ahead.end - 1) && ahead.all(|slot| held.contains(&slot)) {
+            assert!(report.held >= per_call, "call {call}: {report:?}");
+            if !restart && call <= 2 {
+                assert_eq!(
+                    (report.first, report.covered, report.held),
+                    ((call - 1) * per_call, per_call, per_call),
+                    "call {call}: {report:?}"
+                );
+                assert!(report.budget_exhausted, "call {call}: {report:?}");
+            }
+        }
+        decided += report.held;
         // Every held object stays counted and in place, whatever the pass
         // decided.
         for &slot in held {
             assert_eq!(state(storage, slot), SlotState::Retired);
         }
         if state(storage, target) == SlotState::Free {
+            assert_eq!(report.serviced, 1, "call {call}: {report:?}");
+            if !restart {
+                assert_eq!(decided, held.len(), "each held slot is decided once");
+            }
             return Some(call);
         }
+        assert_eq!(report.serviced, 0, "call {call}: {report:?}");
     }
     None
 }
@@ -409,6 +435,10 @@ fn eligible_return(held: usize, restart: bool) -> Option<usize> {
 fn a_held_object_beside_an_eligible_one_never_keeps_the_pass_from_it() {
     let calls = eligible_return(64, false).expect("the eligible object returned");
     assert!(calls > 1, "one call decided every held object: {calls}");
+    // This layout's numbers: five held slots a call, so the eligible slot,
+    // the 65th decision, returns within ceil(65 / 5) + 1 calls.
+    assert_eq!(held_per_call(&storage(66, 65)), 5);
+    assert!(calls <= 14, "{calls}");
 }
 
 /// The planted control: a pass that restarts its cursor every call decides
@@ -626,7 +656,9 @@ fn a_short_allowance_stops_in_front_and_the_exact_one_completes_the_visit() {
 /// funded call visits each once, wrapping inside the pass, and the cursor
 /// comes back to where it started. The retired pass and the park pass each
 /// read summary words 1 and 2 and the last member's bitmap word, then
-/// summary words 0 and 1 and the early member's bitmap word.
+/// summary words 0 and 1 and the early member's bitmap word. The same holds
+/// for members in the first and the third group, and from a cursor at slot
+/// 0, where the pass reaches both before the table's end.
 #[test]
 fn a_pass_from_a_mid_table_cursor_wraps_and_visits_each_member_once() {
     const SLOTS: usize = 3 * GROUP_SLOTS;
@@ -676,18 +708,73 @@ fn a_pass_from_a_mid_table_cursor_wraps_and_visits_each_member_once() {
             SERVICE_CONTROLS - 1 + 6 * (probe - RETIRED_PROBE) + 2 * 2
         );
         // With the cohort returned, an idle call reports the cursors where
-        // the passes left them and every position covered.
-        let (idle, _, _) = serve(&storage, 1 << 12);
-        assert_eq!(
-            (
-                idle.first,
-                idle.park_first,
-                idle.covered,
-                idle.park_covered,
-                idle.pending
-            ),
-            (middle, middle, SLOTS, SLOTS, false)
-        );
+        // the passes left them and every position covered, at a large
+        // allowance and at the call minimum, and costs its controls alone.
+        for allowance in [1 << 12, storage.service_minimum()] {
+            let (idle, charged, _) = serve(&storage, allowance);
+            assert_eq!(
+                (
+                    idle.first,
+                    idle.park_first,
+                    idle.covered,
+                    idle.park_covered,
+                    idle.pending
+                ),
+                (middle, middle, SLOTS, SLOTS, false)
+            );
+            assert_eq!((idle.probes, idle.visited), (0, 0));
+            assert!(!idle.budget_exhausted);
+            assert_eq!(
+                (charged.coordination_attempts, charged.updates),
+                (1, SERVICE_CONTROLS - 1)
+            );
+            assert_eq!((charged.visits, charged.comparisons), (0, 0));
+        }
+    }
+    // The members in the groups beside the cursor's: one in the first group
+    // and one in the third, from the mid-table cursor and from slot 0, where
+    // no wrap is needed. One funded call returns both, covers every position
+    // once in each pass and leaves both cursors where it found them.
+    let (below, above) = (5, 2 * GROUP_SLOTS + 9);
+    for cursor in [middle, 0] {
+        for park in [false, true] {
+            let storage = storage(8, SLOTS);
+            {
+                let mut access = storage.live_pool().unwrap().lock().unwrap();
+                let tables = access.tables();
+                tables.state.cursor_slot = cursor;
+                tables.state.cursor_park = cursor;
+            }
+            for slot in [below, above] {
+                if park {
+                    park_at(&storage, slot);
+                } else {
+                    retire_at(&storage, slot);
+                }
+            }
+            let (report, _, _) = serve(&storage, 1 << 12);
+            assert_eq!(
+                (
+                    report.first,
+                    report.park_first,
+                    report.covered,
+                    report.park_covered
+                ),
+                (cursor, cursor, SLOTS, SLOTS),
+                "cursor {cursor}, park {park}"
+            );
+            assert_eq!(
+                (report.visited, report.serviced, report.skipped),
+                (2, 2, 0),
+                "cursor {cursor}, park {park}"
+            );
+            assert!(!report.budget_exhausted);
+            assert_eq!(cursors(&storage), (cursor, cursor));
+            assert_eq!(
+                (state(&storage, below), state(&storage, above)),
+                (SlotState::Free, SlotState::Free)
+            );
+        }
     }
 }
 

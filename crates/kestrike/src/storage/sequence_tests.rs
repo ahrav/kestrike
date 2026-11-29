@@ -488,32 +488,49 @@ fn a_cancelled_sequence_returns_every_extent_its_block_and_its_slot_once() {
 /// Sequences whose extents interleave return only their own extents:
 /// the first return leaves the other sequence's extents held between the
 /// freed runs, with return visits from 3 through `held_work`; the second
-/// joins every run back into the free volume.
+/// joins every run back into the free volume. A return by service of a
+/// dropped reservation, one extent per minimum-funded visit, leaves the
+/// other sequence as a cancel does.
 #[test]
 fn interleaved_sequences_return_only_their_own_extents() {
-    let storage = storage();
-    let first = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
-    let second = storage.reserve(Some(0), Some(300), &mut budget()).unwrap();
-    let [one, two] = interleaved(&storage, [&first, &second], 3);
-    for object in [&one, &two] {
-        for pair in object.extents.windows(2) {
-            let end = pair[0].start_unit() + u64::from(pair[0].len_units());
-            assert_ne!(end, pair[1].start_unit(), "extents of one sequence adjoin");
-            let end = pair[1].start_unit() + u64::from(pair[1].len_units());
-            assert_ne!(end, pair[0].start_unit(), "extents of one sequence adjoin");
+    for by_service in [false, true] {
+        let storage = storage();
+        let first = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
+        let second = storage.reserve(Some(0), Some(300), &mut budget()).unwrap();
+        let [one, two] = interleaved(&storage, [&first, &second], 3);
+        for object in [&one, &two] {
+            for pair in object.extents.windows(2) {
+                let end = pair[0].start_unit() + u64::from(pair[0].len_units());
+                assert_ne!(end, pair[1].start_unit(), "extents of one sequence adjoin");
+                let end = pair[1].start_unit() + u64::from(pair[1].len_units());
+                assert_ne!(end, pair[0].start_unit(), "extents of one sequence adjoin");
+            }
         }
+        census(&storage, &[&one, &two], 0).unwrap();
+        let live = storage.live_pool().unwrap();
+        for (reservation, other) in [(first, Some(&two)), (second, None)] {
+            if by_service {
+                drop(reservation);
+                let visits: Vec<(usize, usize)> = (0..3)
+                    .map(|_| {
+                        let report = storage
+                            .service(&mut WorkBudget::new(storage.service_minimum()))
+                            .unwrap();
+                        (report.partial, report.serviced)
+                    })
+                    .collect();
+                assert_eq!(visits, [(1, 0), (1, 0), (0, 1)]);
+            } else {
+                let work = live.held_work(live.records()[reservation.id().slot_index()].locator());
+                super::reserve::take_return_visits();
+                reservation.cancel().unwrap();
+                let visits = super::reserve::take_return_visits();
+                assert!(visits >= 3 && visits <= work, "{visits} of {work}");
+            }
+            census(&storage, other.as_slice(), 0).unwrap();
+        }
+        assert!(whole(&storage));
     }
-    census(&storage, &[&one, &two], 0).unwrap();
-    let live = storage.live_pool().unwrap();
-    for (reservation, other) in [(first, Some(&two)), (second, None)] {
-        let work = live.held_work(live.records()[reservation.id().slot_index()].locator());
-        super::reserve::take_return_visits();
-        reservation.cancel().unwrap();
-        let visits = super::reserve::take_return_visits();
-        assert!(visits >= 3 && visits <= work, "{visits} of {work}");
-        census(&storage, other.as_slice(), 0).unwrap();
-    }
-    assert!(whole(&storage));
 }
 
 /// A run of adjoining extents requires every unit to be held before it

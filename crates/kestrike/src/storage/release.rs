@@ -2521,6 +2521,7 @@ mod tests {
         let slot = resident.id().slot_index();
         assert_eq!(slot, stale.slot_index());
         let before = live.word(slot);
+        let ledger = storage.pool_report().unwrap().ledger;
         assert_eq!(
             storage.return_allocation(
                 ReturnTransfer::new(&storage, stale),
@@ -2530,6 +2531,29 @@ mod tests {
         );
         assert_eq!(live.word(slot), before);
         assert_eq!(live.telemetry().pending_marks.load(Ordering::Acquire), 0);
+        // The stale park set no parked bit, and after a certification pass a
+        // funded service call finds nothing: the second owner keeps its
+        // identity, its resident slot and its charge.
+        assert!(
+            live.parked_slots()
+                .iter()
+                .chain(live.parked_summary())
+                .all(|word| word.load(Ordering::Acquire) == 0)
+        );
+        assert_eq!(storage.pool_report().unwrap().ledger, ledger);
+        let _ = storage.certify(&mut WorkBudget::new(64)).unwrap();
+        let pass = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+        assert_eq!(
+            (pass.serviced, pass.partial, pass.held, pass.skipped),
+            (0, 0, 0, 0)
+        );
+        assert!(storage.identity_is_current(resident.id()));
+        assert_eq!(
+            storage.slot_state(SlotIndex(slot)),
+            Some((SlotState::Resident, resident.id().incarnation()))
+        );
+        assert_eq!(live.word(slot), before);
+        assert_eq!(storage.pool_report().unwrap().ledger, ledger);
 
         // The resident's drop misses the held gate and parks its retirement.
         let access = live.lock().unwrap();
