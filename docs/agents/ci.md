@@ -1871,8 +1871,9 @@ require:
   `crates/kestrike-tools/src/gameday/`, the tool's root
   `crates/kestrike-tools/src/tools/host_stop_controller/`, one of the case
   directories `crates/kestrike-tools/tests/host_stop/`, `host_stop_checks/`
-  and `host_stop_controller/`, or their helpers' directory
-  `host_stop_support/` runs them at any tip; at a
+  and `host_stop_controller/`, or one of their helpers' directories
+  `host_stop_support/` and `restart/` runs them at any tip (the cases of
+  `restart/` itself run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
