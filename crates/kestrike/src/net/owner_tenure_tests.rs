@@ -280,7 +280,9 @@ fn view_bits(scene: &Scene<'_, '_>) -> u8 {
         .bits()
 }
 
-fn install_view(scene: &mut Scene<'_, '_>) {
+/// One observation in which the shard read names the own volume `vol-0a` active under the scene's tenure and the
+/// own-volume read returns it Active.
+pub(crate) fn install_view(scene: &mut Scene<'_, '_>) {
     let token = token(scene);
     install_view_at(scene, token);
 }
@@ -295,10 +297,12 @@ fn install_view_at(scene: &mut Scene<'_, '_>, token: Token) {
     );
 }
 
-struct Holder {
-    bits: u8,
-    volume: Option<(String, WireState)>,
-    tenure: Option<Tenure>,
+/// What one Holder reply asserts: its validity bits, the volume it names with its state, and its tenure.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Holder {
+    pub(crate) bits: u8,
+    pub(crate) volume: Option<(String, WireState)>,
+    pub(crate) tenure: Option<Tenure>,
 }
 
 fn holder(scene: &mut Scene<'_, '_>, queries: usize) -> Holder {

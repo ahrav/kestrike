@@ -142,19 +142,34 @@ fn start_refuses_every_reserve_that_leaves_puts_too_few_slots_and_admits_each_ex
     let admitted = [
         reserving(1, 1, 2, 1),
         reserving(2, 1, 2, 1),
+        reserving(3, 1, 1, 0),
         reserving(4, 1, 0, 0),
         reserving(4, 2, 0, 0),
-        reserving(3, 2, 1, 0),
     ];
     for config in admitted {
         assert_eq!(started(config), Ok(()), "{config:?}");
     }
+    // Each reserve bounds its own PUT cap and no sum ties the two: a table reserve below the two peers'
+    // reserves added together starts.
+    for (get_reserve, peer_get_reserve, puts, peer_puts) in
+        [(1, 2, 1, 0), (2, 2, 2, 0), (3, 2, 1, 0)]
+    {
+        assert!(get_reserve < PRINCIPALS.len() as u32 * peer_get_reserve);
+        let config = reserving(get_reserve, peer_get_reserve, puts, peer_puts);
+        assert_eq!(started(config), Ok(()), "{config:?}");
+    }
+    // Each refusal over a PUT cap has a start above that differs in one reserve alone, lowered by one to
+    // the exact fit: (3, 1, 2, 1) beside (2, 1, 2, 1), (4, 1, 1, 0) beside (3, 1, 1, 0), (4, 2, 1, 0) beside
+    // (3, 2, 1, 0), and (1, 2, 2, 1) and (2, 2, 2, 1) beside (1, 1, 2, 1) and (2, 1, 2, 1). The checks that
+    // run before the reserves read neither reserve, so the reserve comparison is what refuses.
     let refused = [
         reserving(0, 1, 2, 1),
         reserving(1, 0, 2, 1),
         reserving(3, 1, 2, 1),
         reserving(1, 2, 2, 1),
+        reserving(2, 2, 2, 1),
         reserving(4, 1, 1, 0),
+        reserving(4, 2, 1, 0),
         reserving(5, 1, 0, 0),
         reserving(1, 3, 0, 0),
         reserving(u32::MAX, 1, 0, 0),

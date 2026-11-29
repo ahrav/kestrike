@@ -19,7 +19,7 @@ use super::link::{Faults, TxRelease, network};
 use super::owner_tests::{
     OWNER, PRINCIPALS, client, collect, drive, hold_next_read, key, open, payload, pool, start,
 };
-use super::put_tests::{error, request, scene_with, send_all, upload_at};
+use super::put_tests::{cancel, error, request, scene_with, send_all, upload_at};
 use super::reserve_tests::audited;
 
 /// A GET whose fragment the application holds, whose next read the device
@@ -297,49 +297,82 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference_stay_held,
 );
 
+/// A replaced session's PUT whose writes are held drains charged against its
+/// peer. While it drains, the new epoch's GET is admitted inside the reserve,
+/// the peer's BEGINs, on another wire slot and on the old upload's own slot,
+/// are refused `RequestPressure`, and another peer's BEGIN of the upload's key
+/// is answered `InProgress`. The old PUT releases only after its writes land,
+/// and the peer's BEGIN on that slot and of that key is then admitted, as it
+/// is when no BEGIN was sent while the writes were held.
 #[test]
 fn a_replaced_peer_at_its_put_cap_reads_inside_its_reserve_while_its_old_put_drains() {
-    scene_with(OWNER, &PRINCIPALS, |mut scene| {
-        let reached = audited(&mut scene, OWNER);
-        let object = payload(2 * FRAGMENT_LEN as usize, 71);
-        let (at, serial) = upload_at(&mut scene, request(3, 1), &object, 60_000);
-        let writes = send_all(&mut scene, at, serial, &object, 0..2);
-        for &token in &writes {
-            scene.control.hold(token);
-        }
-        scene.reopen(1);
-        let census = scene.owner.peer_census(PeerId(1));
-        assert_eq!(
-            (census.active, census.draining),
-            (0, 1),
-            "the old PUT drains"
-        );
-        assert_eq!(scene.owner.put_occupancy().peers[1], 1, "and stays charged");
-        assert_eq!(
-            scene.read(1, 1, 0),
-            (Some(Outcome::Complete), payload(1000, 1)),
-            "the new epoch's GET is admitted inside the reserve"
-        );
-        scene.refresh(1);
-        let begin = scene.frame(1, Kind::PutBegin, request(2, 50), 6, |_| {});
-        assert_eq!(error(&scene.one(1, &begin)), Some(Status::RequestPressure));
-        scene.turns(20);
-        assert_eq!(
-            scene.owner.put_occupancy().peers[1],
-            1,
-            "the held writes keep the charge"
-        );
-        for &token in &writes {
-            scene.control.release(token);
-        }
-        scene.turns(20);
-        assert_eq!(
-            scene.owner.put_occupancy().live,
-            0,
-            "the old PUT released at its writes' end"
-        );
-        scene.begin(1, request(2, 51), 6);
-        let seen = reached.get();
-        assert!(seen.peer_put_cap && seen.full_share, "{seen:?}");
-    });
+    for begins_while_held in [true, false] {
+        scene_with(OWNER, &PRINCIPALS, |mut scene| {
+            let reached = audited(&mut scene, OWNER);
+            let object = payload(2 * FRAGMENT_LEN as usize, 71);
+            let (at, serial) = upload_at(&mut scene, request(3, 1), &object, 60_000);
+            let writes = send_all(&mut scene, at, serial, &object, 0..2);
+            for &token in &writes {
+                scene.control.hold(token);
+            }
+            scene.reopen(1);
+            let census = scene.owner.peer_census(PeerId(1));
+            assert_eq!(
+                (census.active, census.draining),
+                (0, 1),
+                "the old PUT drains"
+            );
+            assert_eq!(scene.live(), 1, "the old PUT is the one live request");
+            assert_eq!(scene.owner.put_occupancy().peers[1], 1, "and stays charged");
+            assert_eq!(
+                scene.read(1, 1, 0),
+                (Some(Outcome::Complete), payload(1000, 1)),
+                "the new epoch's GET is admitted inside the reserve"
+            );
+            scene.refresh(1);
+            // A refused BEGIN settles its generation of the slot in the new session.
+            let mut again = at;
+            if begins_while_held {
+                let begin = scene.frame(1, Kind::PutBegin, request(2, 50), 6, |_| {});
+                assert_eq!(error(&scene.one(1, &begin)), Some(Status::RequestPressure));
+                let same_key = scene.frame(0, Kind::PutBegin, request(2, 1), 5, |_| {});
+                assert_eq!(error(&scene.one(0, &same_key)), Some(Status::InProgress));
+                let same_slot = scene.frame(1, Kind::PutBegin, at, 5, |_| {});
+                assert_eq!(
+                    error(&scene.one(1, &same_slot)),
+                    Some(Status::RequestPressure)
+                );
+                again = request(3, 2);
+                assert_eq!(
+                    scene.owner.put_occupancy().live,
+                    1,
+                    "the draining upload is still the one live PUT"
+                );
+            }
+            scene.turns(20);
+            assert_eq!(
+                scene.owner.put_occupancy().peers[1],
+                1,
+                "the held writes keep the charge"
+            );
+            for &token in &writes {
+                scene.control.release(token);
+            }
+            scene.turns(20);
+            assert_eq!(
+                scene.owner.put_occupancy().live,
+                0,
+                "the old PUT released at its writes' end"
+            );
+            let begun = scene.begin(1, again, 5);
+            let header = scene.frame(1, Kind::PutCancel, again, 5, cancel(begun));
+            assert_eq!(error(&scene.one(1, &header)), Some(Status::Cancelled));
+            scene.begin(1, request(2, 51), 6);
+            let seen = reached.get();
+            assert!(
+                !begins_while_held || (seen.peer_put_cap && seen.full_share),
+                "{seen:?}"
+            );
+        });
+    }
 }
