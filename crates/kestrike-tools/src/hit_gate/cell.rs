@@ -12,11 +12,11 @@
 use std::collections::BTreeMap;
 
 use super::statistics::{
-    Arm, Run, fault, hit_latencies, lag_us, ms, pool, quantile, rank, room, routed, shown, whole,
+    Arm, Run, fault, hit_latencies, lag_us, microseconds, ms, pool, quantile, rank, room, routed,
+    shown, whole,
 };
 use super::{GATED, Refusal};
 use crate::decimal::{Decimal, nearest_double};
-use crate::gameday::exact;
 use crate::json::{Integer, Object, Value};
 use crate::python::{self, repr_float};
 use crate::text::Text;
@@ -79,10 +79,10 @@ fn count(object: &Object, key: &str, path: &str) -> Result<u64, Refusal> {
     })
 }
 
-/// `declared` reads the declared millisecond number `path.key` as its exact decimal.
+/// `declared` reads the declared millisecond number `path.key` as its exact microseconds.
 fn declared(object: &Object, key: &str, path: &str) -> Result<Decimal, Refusal> {
     let value = member(object, key, path)?;
-    exact(value).ok_or_else(|| {
+    microseconds(value).ok_or_else(|| {
         fault(format!(
             "{path}.{key} is no finite number: {}",
             shown(value)
@@ -90,10 +90,10 @@ fn declared(object: &Object, key: &str, path: &str) -> Result<Decimal, Refusal> 
     })
 }
 
-/// `written_ms` is the double nearest `declared`, the exact decimal of `path.key`, and a fault where
-/// that rounding overflows.
+/// `written_ms` is the written millisecond figure of `declared`, the exact microseconds of `path.key`,
+/// and a fault where its rounding overflows.
 fn written_ms(declared: &Decimal, key: &str, path: &str) -> Result<f64, Refusal> {
-    let nearest = declared.nearest();
+    let nearest = ms(declared);
     if nearest.is_finite() {
         Ok(nearest)
     } else {
@@ -329,7 +329,7 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
     let mut out = Vec::with_capacity(GATED.len());
     for row in rows {
         let tolerance = declared(tolerances, row.name, TOLERANCES)?;
-        let twice = &tolerance * 2000;
+        let twice = &tolerance * 2;
         let band = row.null.iter().map(|contrast| contrast.abs()).max();
         out.push(Comparison {
             name: row.name,
@@ -452,7 +452,7 @@ fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<
         let ceiling = declared(inputs.spec, &key, &inputs.path)?;
         let value = quantile(hits, rank(name))
             .ok_or_else(|| fault(format!("arm B pools no hit to take its {name} of")))?;
-        if decimal(i128::from(value)) >= &ceiling * 1000 {
+        if decimal(i128::from(value)) >= ceiling {
             breached = true;
             reasons.push(format!(
                 "candidate {name} {} ms is not below the absolute {} ms",
