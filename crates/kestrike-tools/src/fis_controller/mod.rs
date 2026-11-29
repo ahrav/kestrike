@@ -56,14 +56,31 @@
 //! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
 //! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.
+//!
+//! The run of one episode to its start's acknowledgement: [`Episode::new`] builds an episode's state
+//! from the profiles file, the contract and the [`Invocation`], rejecting a profile name the file
+//! declares no profile under and a link at the observer log's or the receipt's name; [`Episode::run`] makes the target check, starts the lane's case,
+//! waits for its readiness, arms the custody marker, creates the template and starts the experiment
+//! under one client token, and ends there or at the first failure, which it records in the section
+//! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and
+//! [`LaneCase`] is the case it starts, which a seam hands out.
+//!
+//! [`Episode::delete_template`] deletes the episode's template inside one effect window, first
+//! finding it by its creation tag where only the tag is known, and behind a confirmed deletion
+//! lists the template's experiments. [`Episode::template_experiments`] is that listing, returned as
+//! [`Experiments`], and [`Episode::late_start`] binds the one listed experiment that carries the
+//! start token and requests its stop where its listed state is not terminal.
 
 mod arguments;
 mod aws;
 mod bounds;
 mod constants;
 mod deadline;
+mod deletion;
+mod episode;
 mod error;
 mod failure;
+mod lane_case;
 mod lane_role;
 mod mappings;
 mod marker;
@@ -71,6 +88,7 @@ mod marks;
 mod operator;
 mod profiles;
 mod replies;
+mod run;
 mod seam;
 mod seconds;
 mod section;
@@ -89,8 +107,11 @@ pub use constants::{
     RUN_CALLS, RUN_WINDOWS, TAG_VALUE_MAX,
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
+pub use deletion::Experiments;
+pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
+pub use lane_case::{LaneCase, LaneStart};
 pub use lane_role::close_seconds;
 pub use mappings::{MAPPINGS_BYTES, mapped_volume};
 pub use marker::{Marker, Moment, Progress, Unremoved};

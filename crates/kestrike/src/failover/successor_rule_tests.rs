@@ -5,7 +5,7 @@
 //!
 //! Each test holds a table of next values over one prior value, every next value built by changing the fields
 //! its row names, with the verdict the rules give written beside it. A row changes one clause of the rules, or
-//! two when it shows which rule is named first; the row that adds a pair also appends the attach the pair pins,
+//! two when it shows which rule is named first; a row that adds a pair also appends the attach the pair pins,
 //! since the codec admits no pair without one. The rows marked "strictly later" keep the named checkpoint's
 //! `(session, capture)` and move something else the Checkpoint rule covers.
 
@@ -543,7 +543,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
         era: ERA + 1,
         ..attach
     };
-    let table: [Row<VolumeRecord>; 32] = [
+    let table: [Row<VolumeRecord>; 33] = [
         ("unchanged", prior.clone(), Ok(())),
         (
             "another volume",
@@ -719,6 +719,35 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
             VolumeRecord {
                 next: 5,
                 events: vec![force, attach, event(4, EventKind::Attach, 9)],
+                pairs: vec![
+                    recorded(12, 0xE1, 3),
+                    RecordedPair {
+                        host: host(9),
+                        pair: Pair {
+                            exhid: Exhid::new([0xE2; 16])
+                                .expect("premise: a nonzero host identifier"),
+                            key: Key::decode((3 << 32) | 8)
+                                .expect("premise: a key of epoch 3 and incarnation 8"),
+                        },
+                        attach: 4,
+                    },
+                ],
+                ..prior.clone()
+            },
+            Ok(()),
+        ),
+        // Neither record needs format 3, so the added pair need not pin its host's live attach: host 9's detach
+        // follows the attach the pair pins.
+        (
+            "a pair added for an appended attach that its host's detach follows",
+            VolumeRecord {
+                next: 6,
+                events: vec![
+                    force,
+                    attach,
+                    event(4, EventKind::Attach, 9),
+                    event(5, EventKind::Detach, 9),
+                ],
                 pairs: vec![
                     recorded(12, 0xE1, 3),
                     RecordedPair {

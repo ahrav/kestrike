@@ -6,7 +6,13 @@
 //! encoder (`encode`), the parser (`parse`) and the ordered checks (`checked`) are then asked about the same
 //! header: the canonical one is written and read back field for field, one with a duration is refused by all
 //! three naming the duration field, and, in the control, one whose manifest disagrees with its lengths is
-//! refused by all three naming the manifest field.
+//! refused by all three naming the manifest field. A refusal by the encoder leaves its output as it was.
+//!
+//! The zero-duration and the duration tests read three headers: the object built here, and the headers of the
+//! two PUT RESULT goldens of the codec's golden set, `put result` and `put result empty`, whose hand-built
+//! bytes are the golden datagrams. The durations are every one-bit value of the 32-bit field and a few mixed
+//! ones: whichever byte of the field a check skips, a one-bit duration sets only that byte, and the check
+//! accepts it.
 //!
 //! Each test reads the three verdicts into a value and asserts afterwards.
 
@@ -14,6 +20,7 @@ use crate::storage::Crc32c;
 
 use super::datagram::HEADER_LEN;
 use super::frame::{Field, FrameError, Header, Kind, MAGIC, VERSION, checked, encode, parse};
+use super::frame_tests::{Raw, header_of};
 use super::geometry::FRAGMENT_LEN;
 
 const METADATA_LEN: u32 = 300;
@@ -59,6 +66,43 @@ fn result(remaining_ms: u32) -> Header {
     }
 }
 
+/// The PUT RESULT goldens, read from the codec's golden set by name. The premise: the set holds both.
+fn goldens() -> [(&'static str, Raw); 2] {
+    ["put result", "put result empty"].map(|name| {
+        let found = super::frame_tests::goldens()
+            .into_iter()
+            .find(|(golden, _)| *golden == name);
+        let Some(golden) = found else {
+            panic!("premise: the golden set holds {name}");
+        };
+        golden
+    })
+}
+
+/// The PUT RESULT headers the duration tests read, each with `remaining_ms` as given: the object of [`result`]
+/// and the header of each of [`goldens`].
+fn results(remaining_ms: u32) -> [(&'static str, Header); 3] {
+    let [object, empty] = goldens().map(|(name, raw)| {
+        let header = Header {
+            remaining_ms,
+            ..header_of(&raw)
+        };
+        (name, header)
+    });
+    [
+        ("the object built here", result(remaining_ms)),
+        object,
+        empty,
+    ]
+}
+
+/// The nonzero durations: each bit of the field alone, then mixed values up to the field's maximum.
+fn durations() -> Vec<u32> {
+    let mut durations: Vec<u32> = (0..u32::BITS).map(|bit| 1 << bit).collect();
+    durations.extend([3, 1000, 60_000, 0x0102_0304, u32::MAX - 1, u32::MAX]);
+    durations
+}
+
 /// The 192 bytes of `header` with an empty body, big-endian at the offsets the module documentation of
 /// `net/frame.rs` gives, with the header crc folded over bytes `[0, 176)` while its own field reads zero. The
 /// body crc of an empty body is zero.
@@ -93,53 +137,92 @@ fn wire(crc: Crc32c, header: &Header) -> [u8; HEADER_LEN] {
     bytes
 }
 
-/// What the encoder, the parser and the ordered checks each say of one header: the encoder's result with the
-/// bytes it left in a buffer that started as `0xEE`, and the header each reader returns for the hand-built
-/// bytes.
+/// The byte the encoder's buffer holds before the call, which no encoded header repeats in every position.
+const UNWRITTEN: u8 = 0xEE;
+
+/// What the encoder, the parser and the ordered checks each say of one header: the encoder's result beside the
+/// bytes it left in a buffer that started as [`UNWRITTEN`], whether it wrote the header or refused it, and the
+/// header each reader returns for the hand-built bytes.
 type Verdicts = (
-    Result<[u8; HEADER_LEN], FrameError>,
+    (Result<(), FrameError>, [u8; HEADER_LEN]),
     Result<Header, FrameError>,
     Result<Header, FrameError>,
 );
 
 fn verdicts(header: &Header) -> Verdicts {
     let crc = Crc32c::detect();
-    let mut out = [0xEE; HEADER_LEN];
-    let encoded = encode(crc, header, [&[], &[]], &mut out).map(|()| out);
+    let mut out = [UNWRITTEN; HEADER_LEN];
+    let encoded = encode(crc, header, [&[], &[]], &mut out);
     let bytes = wire(crc, header);
     let parsed = parse(crc, &bytes, false).map(|frame| frame.header());
     let ordered = checked(crc, &bytes, false).map(|frame| frame.header());
-    (encoded, parsed, ordered)
+    ((encoded, out), parsed, ordered)
 }
 
-/// All three refuse through `field` of a PUT RESULT.
+/// All three accept `header`: the encoder writes exactly the hand-built bytes, and each reader returns every
+/// field as built.
+fn accepted(header: Header) -> Verdicts {
+    let written = wire(Crc32c::detect(), &header);
+    ((Ok(()), written), Ok(header), Ok(header))
+}
+
+/// All three refuse through `field` of a PUT RESULT, and the encoder's buffer is as it was before the call.
 fn refused(field: Field) -> Verdicts {
     let error = FrameError::Field {
         kind: Kind::PutResult,
         field,
     };
-    (Err(error), Err(error), Err(error))
+    (
+        (Err(error), [UNWRITTEN; HEADER_LEN]),
+        Err(error),
+        Err(error),
+    )
 }
 
 /// A PUT RESULT with the request, the key, a nonzero serial, a canonical manifest and `remaining_ms` zero is
-/// canonical: the encoder writes exactly the hand-built bytes, and the parser and the ordered checks accept
-/// those bytes and return every field as built, `remaining_ms` zero among them.
+/// canonical, the object built here and each golden alike: the encoder writes exactly the hand-built bytes,
+/// and the parser and the ordered checks accept those bytes and return every field as built, `remaining_ms`
+/// zero among them. The hand-built bytes of a golden's header are the golden datagram.
 #[test]
 fn a_result_with_its_manifest_and_no_duration_is_written_and_read_back() {
-    let header = result(0);
-    let expected = (Ok(wire(Crc32c::detect(), &header)), Ok(header), Ok(header));
-    let found = verdicts(&header);
+    let crc = Crc32c::detect();
+    let built = goldens().map(|(name, raw)| (name, wire(crc, &header_of(&raw)).to_vec()));
+    let golden = goldens().map(|(name, raw)| (name, raw.bytes()));
+    let found = results(0).map(|(name, header)| (name, verdicts(&header)));
+    let expected = results(0).map(|(name, header)| (name, accepted(header)));
+    assert_eq!(built, golden);
     assert_eq!(found, expected);
 }
 
-/// A PUT RESULT that names a duration, the least or the greatest, is not canonical: the encoder refuses the
-/// header, and the parser and the ordered checks refuse its 192 bytes under a correct header crc, each naming
+/// A PUT RESULT that names a duration is not canonical, whichever bits of the field the duration sets: for
+/// each header of [`results`] under each duration of [`durations`], the encoder refuses the header and writes
+/// nothing, and the parser and the ordered checks refuse its 192 bytes under a correct header crc, each naming
 /// the duration field of PUT RESULT.
 #[test]
 fn a_result_with_a_duration_is_refused_by_the_encoder_and_both_readers() {
-    let found = [1, u32::MAX].map(|remaining_ms| (remaining_ms, verdicts(&result(remaining_ms))));
-    let expected = [1, u32::MAX].map(|remaining_ms| (remaining_ms, refused(Field::Remaining)));
-    assert_eq!(found, expected);
+    let durations = durations();
+    let found: Vec<_> = durations
+        .iter()
+        .flat_map(|&remaining_ms| {
+            results(remaining_ms).map(|(name, header)| (name, remaining_ms, verdicts(&header)))
+        })
+        .collect();
+    let unrefused: Vec<_> = found
+        .iter()
+        .filter(|(_, _, verdicts)| *verdicts != refused(Field::Remaining))
+        .collect();
+    assert_eq!(
+        (durations.len(), found.len()),
+        (38, 3 * 38),
+        "every one-bit duration and six mixed ones, on each of the three headers"
+    );
+    assert!(
+        unrefused.is_empty(),
+        "a PUT RESULT's remaining_ms is zero, so all three refuse a nonzero one through the duration field \
+         and the encoder writes nothing; {} of {} cases went otherwise: {unrefused:#?}",
+        unrefused.len(),
+        found.len()
+    );
 }
 
 /// The control, on the manifest half with `remaining_ms` zero: a PUT RESULT whose total differs from the sum

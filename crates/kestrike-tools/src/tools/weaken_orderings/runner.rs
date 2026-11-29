@@ -22,7 +22,7 @@ use super::halt::Halt;
 use super::pins::{Pins, lane_env, overlay, pin, workflow_pins};
 use crate::environ::set;
 use crate::genmc::correspondence::check_correspondence;
-use crate::genmc::evidence::check_config;
+use crate::genmc::evidence::{Roots, check_config};
 use crate::genmc::input::listed;
 use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
@@ -758,6 +758,12 @@ impl Runner<'_> {
     /// case once per plant into `runs`: the cases not yet run go to one lane call, with the profile
     /// [`profile`] chooses.
     ///
+    /// Of the cases this call judges under one lane call's evidence directory, the first whose outcome
+    /// carries [`Roots`] gives that lane call's roots. A later case of the same directory whose roots
+    /// differ gets no verdict and no executions, and a case with the first roots keeps its verdict. Cases
+    /// of two lane calls are compared with no roots but their own call's, and a later call of `genmc`
+    /// starts with no roots held.
+    ///
     /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
     /// starts and before any path is built from it: the lane names a directory of the kernel package and
     /// its evidence files after each case.
@@ -842,6 +848,7 @@ impl Runner<'_> {
             }
         }
         let mut results = Vec::new();
+        let mut first: BTreeMap<PathBuf, Roots> = BTreeMap::new();
         for case in cases {
             let ran = &runs[&("genmc", case.clone())];
             let (verdict, reason, executions) = if ran.code.is_none() {
@@ -854,6 +861,7 @@ impl Runner<'_> {
                 let kernel = family_kernel(case, &self.kernels).map(|(path, _)| path);
                 let kill = kernel.map(|kernel| (failure, kernel));
                 let named = case.to_str().unwrap_or_default();
+                // `first` holds the roots of the first case with roots of each evidence directory.
                 let outcome = genmc_result(
                     &self.copy,
                     &self.declared,
@@ -862,6 +870,12 @@ impl Runner<'_> {
                     &ran.evidence,
                     row.is_some(),
                     ran.exit.as_ref(),
+                    |roots| {
+                        let held = first
+                            .entry(ran.evidence.clone())
+                            .or_insert_with(|| roots.clone());
+                        held == roots
+                    },
                 )
                 .map_err(Halt::failed)?;
                 let executions = outcome

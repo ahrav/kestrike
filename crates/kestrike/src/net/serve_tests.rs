@@ -1858,7 +1858,7 @@ impl super::serve::Retained<'_> for Tx {
     }
 }
 
-/// A chunk the receipt passed, or of an ended request, stays retained while a device holds it: it keeps its place in the two-buffer bound, so no next command is granted, and an ended request keeps draining. `reap` drops it once the device lets go, with no further ACK, and its return count names only the requests that stopped holding.
+/// A chunk the receipt passed, or of an ended request, stays retained while a device holds it: it keeps its place in the two-buffer bound, so no next command is granted, and an ended request keeps draining. `reap` drops it once the device lets go, with no further ACK, and its return count names only the requests that stopped holding. A retained chunk shares its flag with the test, so each flag's strong count is two while its chunk is retained and one once it is dropped.
 #[test]
 fn a_device_held_chunk_stays_retained_until_reaped() {
     let table = RequestTable::<Request<Tx>>::new(4, 2, 2);
@@ -1903,11 +1903,20 @@ fn a_device_held_chunk_stays_retained_until_reaped() {
         "both passed chunks stay while the device reads them"
     );
     assert!(!core.wants_grant(id), "they keep the read at two buffers");
+    let shares = |held: &[std::rc::Rc<std::cell::Cell<bool>>; 2]| {
+        [
+            std::rc::Rc::strong_count(&held[0]),
+            std::rc::Rc::strong_count(&held[1]),
+        ]
+    };
+    assert_eq!(shares(&held), [2, 2]);
     core.check_indexes();
     assert_eq!(core.reap(), 0, "nothing returned yet");
+    assert_eq!(shares(&held), [2, 2]);
     held[0].set(false);
     assert_eq!(core.reap(), 0, "one chunk still held");
     assert_eq!(core.retained(id), 1);
+    assert_eq!(shares(&held), [1, 2], "the returned chunk alone is dropped");
     assert!(
         core.wants_grant(id),
         "the returned buffer admits the next command"
@@ -1931,8 +1940,128 @@ fn a_device_held_chunk_stays_retained_until_reaped() {
     held[1].set(false);
     assert_eq!(core.reap(), 1, "the last return ends the request's hold");
     assert_eq!(core.retained(id), 0);
+    assert_eq!(shares(&held), [1, 1]);
     assert_eq!(core.release_drained(|_| true), 1);
     assert_eq!(core.reap(), 0, "no request holds a chunk");
+}
+
+/// What `episode` reads of its request at one point: the retained chunks, the strong count of each chunk's flag, which is the episode's own and one per retained chunk, and whether `wants_grant` admits the read's next command.
+type Place = (usize, [usize; 2], bool);
+
+/// One request retains the first two one-fragment chunks of a four-fragment payload, each read by a device when its entry of `device_reads` is set. One poll sends START and both fragments, and one ACK then moves the receipt base to `base`, below the fragment count, so the transfer stays unfinished and the request does not end. The device then returns the first chunk and after it the second, with no further ACK. Returns the request's place right after the ACK, and what a reap returned with the place after it at three points: while every hold lasts, once no device reads the first chunk, and once no device reads either.
+fn episode(device_reads: [bool; 2], base: u32) -> (Place, [(u32, Place); 3]) {
+    let table = RequestTable::<Request<Tx>>::new(4, 2, 2);
+    let mut core =
+        Core::<Tx>::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let request = get(1, 0, 4);
+    let GetOutcome::Read { id, .. } = core.get(session(4), &request, 0) else {
+        panic!("a new request");
+    };
+    core.read_started(id);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 4 * 8192,
+    };
+    let flags = device_reads.map(|reads| std::rc::Rc::new(std::cell::Cell::new(reads)));
+    let place = |core: &Core<Tx>| {
+        (
+            core.retained(id),
+            [
+                std::rc::Rc::strong_count(&flags[0]),
+                std::rc::Rc::strong_count(&flags[1]),
+            ],
+            core.wants_grant(id),
+        )
+    };
+    assert!(core.chunk(
+        id,
+        manifest,
+        0..8192,
+        Tx(payload(8192).into(), flags[0].clone()),
+        &[],
+        0,
+    ));
+    core.granted(id);
+    assert!(core.chunk(
+        id,
+        manifest,
+        8192..16384,
+        Tx(payload(8192).into(), flags[1].clone()),
+        &[],
+        0,
+    ));
+    let mut sent = Vec::new();
+    core.poll(0, 8, |frames| {
+        frames
+            .map(|out| sent.push((out.header.kind, out.header.index)))
+            .count()
+    });
+    assert_eq!(sent, [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)]);
+    assert_eq!(
+        place(&core),
+        (2, [2, 2], false),
+        "before the ACK the request retains both chunks"
+    );
+    core.ack(session(4), &ack(&request, &manifest, base, 4), 0);
+    let after_ack = place(&core);
+    let while_held = (core.reap(), place(&core));
+    flags[0].set(false);
+    let first_returned = (core.reap(), place(&core));
+    flags[1].set(false);
+    let both_returned = (core.reap(), place(&core));
+    assert!(!core.is_ended(id), "the transfer stays unfinished");
+    (after_ack, [while_held, first_returned, both_returned])
+}
+
+/// Two passed chunks a device reads stay retained after the ACK and keep the read at two buffers. When one hold ends a reap drops that chunk alone and the next command is admitted; when the other ends a reap drops it too and the request, which this episode leaves live, stops holding.
+#[test]
+fn two_passed_chunks_a_device_reads_keep_their_place_until_a_reap_after_each_return() {
+    let both = (2, [2, 2], false);
+    assert_eq!(
+        episode([true, true], 2),
+        (
+            both,
+            [(0, both), (0, (1, [1, 2], true)), (1, (0, [1, 1], true))]
+        )
+    );
+}
+
+/// Of two passed chunks, the one no device reads leaves retention at the ACK, and the one a device reads stays, through the reaps before its return, until the reap after it.
+#[test]
+fn a_passed_chunk_a_device_reads_outlives_its_passed_neighbour_no_device_reads() {
+    let held = (1, [1, 2], true);
+    assert_eq!(
+        episode([false, true], 2),
+        (held, [(0, held), (0, held), (1, (0, [1, 1], true))])
+    );
+}
+
+/// With no device hold the same ACK drops both passed chunks at once, the next command is admitted, and no reap finds a holder.
+#[test]
+fn two_passed_chunks_no_device_reads_leave_at_the_ack() {
+    let none = (0, [1, 1], true);
+    assert_eq!(episode([false, false], 2), (none, [(0, none); 3]));
+}
+
+/// An ACK that passes the first chunk only, with a device reading both: the passed chunk stays until a reap after its return, and the chunk the base has not passed stays while its device reads it and after the device lets go.
+#[test]
+fn a_chunk_the_base_has_not_passed_stays_with_and_without_a_device_reading_it() {
+    let (both, second_only) = ((2, [2, 2], false), (1, [1, 2], true));
+    assert_eq!(
+        episode([true, true], 1),
+        (both, [(0, both), (1, second_only), (0, second_only)])
+    );
+}
+
+/// The same ACK with no device hold drops the passed chunk at once, and the chunk the base has not passed stays through every reap.
+#[test]
+fn a_chunk_the_base_has_not_passed_stays_when_no_device_reads_either_chunk() {
+    let second_only = (1, [1, 2], true);
+    assert_eq!(
+        episode([false, false], 1),
+        (second_only, [(0, second_only); 3])
+    );
 }
 
 /// Holders in different words of the holding set: a reap drops exactly the chunks whose device let go and keeps the chunks of holders still read, and an ended holder's drain waits for its own return.

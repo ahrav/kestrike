@@ -36,6 +36,9 @@
 //! `git worktree add` runs. After a Git read or scan returns, the tool honors the recorded signal
 //! regardless of the result and starts no further read, scan or check, and it then prints only a failed
 //! worktree removal and a running check whose SIGKILL or reap failed.
+//!
+//! The tool makes a worktree's directory only under a scratch path that resolves to a directory, and
+//! exits 1 if the scratch path's metadata lookup fails or reports a type other than directory.
 
 mod cancel;
 mod lock;
