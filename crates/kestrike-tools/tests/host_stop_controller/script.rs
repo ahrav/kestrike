@@ -7,8 +7,9 @@
 //!
 //! The scanned source is each production file under `src/host_stop/`, `src/host_stop_controller/`,
 //! `src/gameday/` and the tool's root `src/tools/host_stop_controller/`: every `.rs` file there but
-//! the unit test files (`*_tests.rs`) and the test support of `src/gameday/`. A `use` item names no
-//! call, so the counts below pass over the tokens between `use` and its `;`.
+//! the unit test files (`*_tests.rs`) and the two test-only files `src/gameday/test_support.rs` and
+//! `src/gameday/window_controls.rs`, which `src/gameday/mod.rs` declares under `cfg(test)`. A `use` item
+//! names no call, so the counts below pass over the tokens between `use` and its `;`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,12 @@ const FIVE: [(&str, &str); 5] = [
     ("ec2", "describe-instances"),
     ("ec2", "stop-instances"),
     ("sts", "get-caller-identity"),
+];
+
+/// The test-only files the scan passes over, by their paths below the package.
+const TEST_ONLY: [&str; 2] = [
+    "src/gameday/test_support.rs",
+    "src/gameday/window_controls.rs",
 ];
 
 const DIRECTORIES: [&str; 4] = [
@@ -112,22 +119,24 @@ fn scanned() -> Vec<Source> {
     files.sort();
     files
         .into_iter()
-        .filter(|path| {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("");
-            !name.ends_with("_tests.rs") && name != "test_support.rs"
-        })
-        .map(|path| Source {
-            path: path
+        .filter_map(|path| {
+            let rel = path
                 .strip_prefix(package())
                 .expect("under the package")
                 .to_string_lossy()
-                .into_owned(),
-            tokens: tokens(&fs::read_to_string(&path).expect("the source reads")),
+                .into_owned();
+            is_scanned(&rel).then(|| Source {
+                tokens: tokens(&fs::read_to_string(&path).expect("the source reads")),
+                path: rel,
+            })
         })
         .collect()
+}
+
+/// Whether the file at `rel`, a path below the package, is production source: no unit test file
+/// (`*_tests.rs`) and none of [`TEST_ONLY`].
+fn is_scanned(rel: &str) -> bool {
+    !rel.ends_with("_tests.rs") && !TEST_ONLY.contains(&rel)
 }
 
 fn ident(token: Option<&Token>, name: &str) -> bool {
@@ -466,8 +475,8 @@ const NETWORK_TYPES: [&str; 7] = [
 const NETWORK_CALLS: [&str; 2] = ["socket", "connect"];
 
 /// The library modules the scanned files may name by a `crate::` path, with the one item named where
-/// only one may be: none of them starts a process.
-const CRATE_MODULES: [(&str, Option<&str>); 13] = [
+/// only one may be: no module named whole and no item named alone starts a process.
+const CRATE_MODULES: [(&str, Option<&str>); 14] = [
     ("args", None),
     ("classes", None),
     ("decimal", None),
@@ -479,12 +488,40 @@ const CRATE_MODULES: [(&str, Option<&str>); 13] = [
     ("json", None),
     ("paths", None),
     ("plants", Some("files")),
+    ("process", Some("refuse_ignored_sigchld")),
     ("python", None),
     ("text", None),
 ];
 
 fn barred(name: &str) -> bool {
     LAUNCHES.contains(&name) || name.starts_with("exec") || NETWORK_CALLS.contains(&name)
+}
+
+/// `CACHE_DROPS` groups libc page-cache advice APIs with the kernel's `drop_caches` control.
+const CACHE_DROPS: [&str; 5] = [
+    "posix_fadvise",
+    "posix_fadvise64",
+    "madvise",
+    "posix_madvise",
+    "drop_caches",
+];
+
+/// `cache_kept` reports the first identifier equal to a [`CACHE_DROPS`] entry or string literal
+/// containing one.
+fn cache_kept(sources: &[Source]) -> Result<(), String> {
+    for source in sources {
+        for token in &source.tokens {
+            let named = match token {
+                Token::Ident(name) => CACHE_DROPS.contains(&name.as_str()),
+                Token::Str(text) => CACHE_DROPS.iter().any(|name| text.contains(name)),
+                Token::Punct(_) => false,
+            };
+            if named {
+                return Err(format!("{}: {token:?} drops cached pages", source.path));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The process check over `sources`: `Command::new` stands once, in the launch's file, which alone
@@ -604,6 +641,27 @@ fn one_launch(sources: &[Source]) -> Result<(), String> {
     Ok(())
 }
 
+/// The planted libc calls exercise identifier matching; the `/proc/sys/vm/drop_caches` path
+/// exercises substring matching in string literals.
+#[test]
+fn no_call_drops_cached_pages() {
+    let sources = scanned();
+    assert_eq!(cache_kept(&sources), Ok(()));
+    for plant in [
+        "fn f(fd: i32) { let _ = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) }; }\n",
+        "fn f(a: *mut c_void, n: usize) { let _ = unsafe { libc::madvise(a, n, 4) }; }\n",
+        "fn f() { let _ = std::fs::write(\"/proc/sys/vm/drop_caches\", \"1\"); }\n",
+    ] {
+        let mut planted = sources.clone();
+        planted.push(Source {
+            path: "src/gameday/plant.rs".to_owned(),
+            tokens: tokens(plant),
+        });
+        let failed = format!("{:?}", cache_kept(&planted));
+        assert!(failed.contains("drops cached pages"), "{plant}: {failed}");
+    }
+}
+
 /// The calls of the controller through `Controller::aws` are the five calls: the stop request
 /// alone passes `Kind::Stop`, which turns the CLI's retries off, and every other call is a read.
 /// `aws` is named only in a call or in its definition, `reply` reaches the seam once, from
@@ -617,6 +675,39 @@ fn the_call_sites_are_the_five_calls() {
             .any(|s| s.path == "src/host_stop_controller/controller.rs")
     );
     five_calls(&sources).unwrap_or_else(|failed| panic!("{failed}"));
+}
+
+/// The scan passes over the unit test files and the two test-only files by their whole paths, which
+/// `src/gameday/mod.rs` declares under `cfg(test)`; a file of either name elsewhere is scanned.
+#[test]
+fn the_scan_passes_over_the_test_only_files_alone() {
+    for rel in TEST_ONLY {
+        assert!(!is_scanned(rel), "{rel}");
+        let name = rel.rsplit('/').next().expect("a file name");
+        let module = name.strip_suffix(".rs").expect("a Rust file");
+        let root =
+            fs::read_to_string(package().join("src/gameday/mod.rs")).expect("the source reads");
+        assert!(
+            root.contains(&format!("#[cfg(test)]\nmod {module};\n")),
+            "{rel} is declared under cfg(test)"
+        );
+    }
+    for rel in [
+        "src/host_stop/test_support.rs",
+        "src/host_stop_controller/window_controls.rs",
+        "src/gameday/more/test_support.rs",
+        "src/gameday/window.rs",
+    ] {
+        assert!(is_scanned(rel), "{rel}");
+    }
+    assert!(!is_scanned("src/gameday/window_tests.rs"));
+    let paths: Vec<String> = scanned().into_iter().map(|source| source.path).collect();
+    assert!(paths.iter().any(|path| path == "src/gameday/window.rs"));
+    assert!(
+        TEST_ONLY
+            .iter()
+            .all(|rel| !paths.iter().any(|path| path == rel))
+    );
 }
 
 /// The seam `System` is named once, where the tool's root builds the seam, and the one `launch`
@@ -730,6 +821,11 @@ fn the_scan_sees_a_launch_written_another_way() {
             PLANT,
             "fn f(e: &Environ, d: &Path) { let _ = crate::plants::git::text(e, d, &[]); }\n",
             "crate::plants is named",
+        ),
+        (
+            LAUNCH,
+            "fn f(c: &mut Child) { let _ = crate::process::exited_within(c, Duration::ZERO, None); }\n",
+            "crate::process is named",
         ),
         (
             PLANT,

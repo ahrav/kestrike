@@ -84,10 +84,17 @@ pub const THREAD_STATUS: &str = "/proc/thread-self/status";
 ///
 /// The status file cannot be read, or it holds no `Umask:` line of an octal mask.
 pub fn umask() -> io::Result<u32> {
-    let status = fs::read_to_string(THREAD_STATUS)?;
+    mask_of(&fs::read(THREAD_STATUS)?)
+}
+
+/// `mask_of` is the mask on the `Umask:` line of `status`, the bytes of a thread's status file. The
+/// value of that line alone is decoded, so a thread name of any bytes on the `Name:` line leaves the
+/// mask readable.
+fn mask_of(status: &[u8]) -> io::Result<u32> {
     status
-        .lines()
-        .find_map(|line| line.strip_prefix("Umask:"))
+        .split(|byte| *byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Umask:"))
+        .and_then(|mask| std::str::from_utf8(mask).ok())
         .and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok())
         .ok_or_else(|| io::Error::other("it names no umask"))
 }

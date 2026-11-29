@@ -27,9 +27,10 @@ type DefectRow = (
 fn sites(scanned: &str) -> Vec<Site> {
     let view = View {
         source: scanned,
+        production: scanned,
         scanned,
     };
-    ordered_sites(view, &fence_calls(view).found, "", &[])
+    ordered_sites(view, &fence_calls(view).found, "", &[]).0
 }
 
 fn ordering_ops(scanned: &str) -> Vec<(&'static str, Op)> {
@@ -393,12 +394,12 @@ const SITE_ROWS: &[SiteRow] = &[
     ("an inner cfg(test) attribute", FILL, "#![cfg(test)]\nfn peek(state: &AtomicU64) -> u64 {\n    state.load(Ordering::Acquire)\n}\n", &[(3, "Ordering::Acquire", "Acquire", "load")]),
     ("a_strength_constant_takes_its_op_from_the_code", CREDIT, "impl Strength for Sequential {\n    const OTHER: Ordering = Ordering::SeqCst;\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
     ("a fence path measured in code points of the source", FILL, "fn extra() {\n    std::/*\u{e9}*/sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(2, "std::/*\u{e9}*/sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
-    ("a raw final segment of a fence path", FILL, "fn extra() {\n    std::sync::atomic::r#fence(Ordering::SeqCst);\n}\n", &[(2, "fence(Ordering::SeqCst);", "fence", "fence")]),
+    ("a raw final segment of a fence path", FILL, "fn extra() {\n    std::sync::atomic::r#fence(Ordering::SeqCst);\n}\n", &[(2, "std::sync::atomic::r#fence(Ordering::SeqCst);", "fence", "fence")]),
     ("a raw intermediate segment of a fence path", FILL, "fn extra() {\n    std::r#sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(2, "sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
     ("a raw fence definition", FILL, "fn r#fence() {}\n", &[(1, "fence()", "fence", "fence")]),
     ("a raw fence method call", FILL, "fn extra(x: &W) {\n    x.r#fence();\n}\n", &[(2, "fence();", "fence", "fence")]),
     ("a `$fence` call behind a path segment", FILL, "macro_rules! fwd {\n    ($s:ty, $fence:path) => {\n        x::$fence(Ordering::SeqCst)\n    };\n}\nfwd!(u8, settle);\n", &[(3, "x::$fence(Ordering::SeqCst)", "fence", "fence")]),
-    ("a word and a space before a rooted fence path", FILL, "fn extra() -> u8 {\n    return ::std::sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(2, "return ::std::sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
+    ("a word and a space before a rooted fence path", FILL, "fn extra() -> u8 {\n    return ::std::sync::atomic::fence(Ordering::SeqCst);\n}\n", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence", "fence")]),
     ("a fence path at the window's edge: the path's first character 200 code points back", FILL, "fn extra() {\n    std::sync::atomic::                                                                                                                                                                                     fence(Ordering::SeqCst);\n}\n", &[(2, "std::sync::atomic::                                                                                                                                                                                     fence(Ordering::SeqCst);", "fence", "fence")]),
     ("a fence path at the window's edge: the path's first character 201 code points back", FILL, "fn extra() {\n    std::sync::atomic::                                                                                                                                                                                      fence(Ordering::SeqCst);\n}\n", &[(2, "td::sync::atomic::                                                                                                                                                                                      fence(Ordering::SeqCst);", "fence", "fence")]),
     ("a test-only item among a macro's tokens", FILL, "m!(#[cfg(test)] fn probe(state: &AtomicU64) -> u64 { state.load(Ordering::Acquire) });\n", &[]),

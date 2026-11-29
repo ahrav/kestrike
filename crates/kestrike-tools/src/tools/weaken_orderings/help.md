@@ -19,7 +19,10 @@ closure parameters, and, unless it is an item or a statement, outside
 every macro's tokens. Sites are matched outside comments and literals. A
 fence call is a call of a path, a leading `::` included, whose last
 segment holds `fence`, declarations and definitions
-aside. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
+aside. An `r#` directly before the fence name, with `::` before it, is
+part of the name. A strict or reserved keyword other than `crate`,
+`self`, `super` and `Self` that begins the path and has `::` after it is
+no segment, so the call starts at that `::`. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
 the file holds at least one definition of it with a body and every such
 body is empty; the rule reads only that file. An ordering passed directly
 to a fence call belongs to the fence; an ordering nested deeper in the
@@ -45,7 +48,10 @@ atomic method, called as `receiver.method(...)`, whose argument it is. A
 compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
 `load`, each read by argument position while no earlier argument holds
-`<` or `>` outside brackets. The `op` of a strength constant, a
+`<` or `>` outside brackets. The one ordering of a `load`, `store`, `swap`
+or `fetch_*` call other than `fetch_update` is its last argument: an
+ordering directly in the call's brackets before it is no site, and an
+`S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
 `const NAME: Ordering` item, comes from each `S::NAME` mention in its
 file's scanned production text: the mentions must all sit in atomic calls
 of one op. A constant with no such mention takes its op from `EXTERNAL`,
@@ -56,7 +62,8 @@ load with it. Any other constant with no mention is unread. The row's
 `op` must agree with the one the matcher reads.
 
 A row holds `id`, `path`, `find`, text that occurs exactly once in the
-file's production text and holds exactly one site, `replace`, the `find`
+file's production text, covers no text of a test-only element and holds
+exactly one site, `replace`, the `find`
 after one step, and `op` (`load`, `store`, `rmw` or `fence`). It may hold
 a GenMC `binding` and a `twin` list. Each twin entry names a `lane`
 (`loom`, `genmc` or `rc11`), a `test` and `steps`, the positive number of
@@ -67,8 +74,8 @@ disposition:
 - `kill`: a nonempty list with at most one entry per lane, each `lane`
   (`loom` or `genmc`), `tests` and `failure`, recording that the named
   tests failed with `failure` under the row's plant;
-- `survives`: `reason` and `passed`, a list of `lane` and `tests` entries
-  that passed under the plant, empty when no model run decides the site;
+- `survives`: `reason` and `passed`, a list of `lane` and `tests` entries,
+  with no `failure`, that passed under the plant, empty when no model run decides the site;
 - `unrun`: `needs`, a list of `lane`, `tests` and `failure` entries naming
   the runs that decide the row and a failure each would count as a kill,
   or an empty list beside a `reason` that states why no model run decides
@@ -84,8 +91,13 @@ enclosing item in `scope`, given as a binding's `scope` is: the nested
 item headers, an `impl` header for a strength constant. An item's body is
 the first `{` block after its header, and a `;` before that brace ends the
 search, so a header whose signature holds a `;`, such as `[W; N]`, is
-named through its return type. A bound row's enclosing item is its
-binding's production scope, and its `find` holds the binding's call. The
+named through its return type. A header that is empty once comments
+and white space are normalized names no item. The site must lie in
+the body at its own place, so a matching statement elsewhere in the
+text does not stand for it. A bound row's enclosing item is its
+binding's production scope, and its `find` holds the binding's call. A
+bound row whose binding has an empty production scope list, or none,
+passes the enclosing-item check; its file and call are still checked. The
 binding guard of the GenMC judge holds that call to its scope.
 
 A loom test's model source is the module file its path reaches from
@@ -93,7 +105,12 @@ A loom test's model source is the module file its path reaches from
 its parent's declaration, a `#[path]` one or a bare `mod name;`, read as
 the scope rule below reads declarations, and the last file reached
 declares the remaining module inline. A module that its parent declares
-more than once, inline or by two files, has no model source. A GenMC
+more than once, inline, by two files or by path attributes that reach two
+places, has no model source. A path attribute's target is followed from
+its module file's directory as the compiler opens it, each link before
+the `..` after it, and the module's children load beside that path. The
+model source is named as the compiler records it and a panic prints it:
+the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
 `<family>_kernel.rs`, the family being the leading lowercase letters of the
 case name; `check` and `run` find it by the same rule.
@@ -106,7 +123,8 @@ from the directory its module file's declarations load from: the crate's
 source directory for a root, `D` for `D/mod.rs`, `D` for the sibling
 `D.rs` that a bare `mod D;` loads, and its own directory for a file a path
 attribute loads. A `#[path = "..."]` on a `mod` item loads that path from
-the module file's own directory. Inside inline `mod` blocks both load from
+the module file's own directory, each link followed before the `..` after
+it. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
@@ -126,12 +144,14 @@ keyword loads nothing. A module name may be a raw identifier.
 - `unrowed site`: a site that no accepted row's `find` holds; `site rows`:
   a site whose rows are not one per step;
 - `find`: a `find` that does not occur exactly once in its file's
-  production text, or that holds other than one site;
+  production text, whose one occurrence covers text of a test-only
+  element, or that holds other than one site;
 - `step`: a `replace` that is not its `find` after one step for its `op`,
   an `op` the matcher reads otherwise, or a rowed site whose `op` the
   matcher cannot read;
 - `spelling`: in a scoped file's production text, an ordering variant
-  outside an `Ordering::` path, a test-only element that `analyzed` lists
+  outside an `Ordering::` path, an ordering before the last argument of
+  a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update`, a test-only element that `analyzed` lists
   as cut, a glob import of `Ordering`'s variants, an
   `Ordering as` rename, a fence path named outside a call, a fence called
   as a method, a fence callee the matcher cannot delimit, a `$fence` call
@@ -142,7 +162,7 @@ keyword loads nothing. A module name may be a raw identifier.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a production file the kernel package includes by `#[path]`
-  that `files` lacks, a listed file the package does not include as
+  from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
   file declares through declarations that reach the crate root or that
@@ -160,7 +180,8 @@ keyword loads nothing. A module name may be a raw identifier.
   report lists the files declared only in test-only items under
   `excluded`;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
-  bound in another file, holding no call or scope, or whose call the row's
+  bound in another file, holding no call or scope or a call that is empty
+  once comments and white space are normalized, or whose call the row's
   `find` lacks; a twin list that is no list of entries, a twin whose `test`
   is no twin of its `lane` (a loom control of a loom record of
   `verification/obligations.json`, a GenMC violation case, a `Sometimes`
@@ -170,20 +191,26 @@ keyword loads nothing. A module name may be a raw identifier.
   `controls`, for `genmc` a `positive` GenMC case); a loom test whose
   model source cannot be read; a loom `failure` that some model source of
   its tests holds in no message literal of an assertion, a panic or an
-  `expect`, as the whole literal, its text before the first `{`, or the
+  `expect` (the argument after one comma of `assert!` and
+  `debug_assert!`, after two of their `_eq` and `_ne` forms, and the first
+  of `panic!`, `unreachable!` and `expect`, or any literal after a `<`, a
+  `>` or a `|` of the bracket's depth), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a
-  `check!` call in the kernel file of its case's family, or whose family has
-  no kernel file;
+  `check!` call in the kernel file of its case's family, as the `killed`
+  rule of `run` below reads such a call, or whose family has no kernel
+  file;
 - `disposition`: a row with no disposition, more than one, or a malformed
   one: a `kill` that is no nonempty list, a `survives` or `unrun` that is
-  no object, a missing or blank field such as a `survives` row with an
+  no object, a `passed` entry holding a `failure`, a missing or blank field such as a `survives` row with an
   empty reason, a lane other than `loom` or `genmc`, `kill` entries
   naming a lane twice, or an empty `passed` or `needs` on a row outside
   `UNMODELED`;
 - `enclosing item`: a row without a binding and without a `scope`, or a
-  row whose enclosing item resolves to other than one body, whose body
+  row whose enclosing item resolves to other than one body (a header that
+  normalizes to empty text resolves to none), whose site lies outside
+  that body's text, whose body
   lacks the row's `find`, or whose site lies in an `fn` or `impl` nested in
   that body;
 - `revision`: a `kill` or `survives` row whose `revision` is no string of
@@ -198,10 +225,30 @@ The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
 unrun rows, the site count, the excluded files and `credited`, true
-exactly when `check` refuses nothing and no row is unrun. Exit 0 is a
-catalog without refusals, unrun rows included; 1 is a refusal; 2 is a
-catalog, declaration or package that cannot be read,
-reported as `{"error": ...}` on standard output. A usage error exits 2
+exactly when `check` refuses nothing, no row is unrun and the files hold
+at least one site. Exit 0 is a catalog without refusals, unrun rows
+included; 1 is a refusal; 2 is a catalog, declaration or package that
+cannot be read, a package whose path, with links followed, names no
+directory, a path that leaves the checkout or a GenMC case name of
+another shape than a case name has,
+reported as `{"error": ...}` on standard output. A path leaves the
+checkout, and its file is not read, where the declared kernel package is
+absolute, holds a `..` component or is a link out of the checkout; where
+an entry of that package, `crates/kestrike/src` or a directory above it, a
+source under it, a module file or a listed file is a link that leads
+outside the checkout, or stands too deep for its links to be inspected;
+and where a `#[path]` attribute names a target that is absolute, or
+whose path, each link followed before the `..` after it, leaves the
+checkout or reaches a directory no repository path names, and declares a
+module on the path of a loom test whose model source `check` reads, a
+test of a `kill` or an `unrun` entry; each such attribute of a module
+declared more than once is held. Build state under a `target`
+component of the kernel package is set aside: it is neither read nor held
+to the checkout. The catalog and the three declarations are read where a
+link at their paths leads. A case name, under the declaration's `cases`
+or in one of its profiles, is a lowercase ASCII letter followed by
+lowercase ASCII letters, digits, `_` or `-`: the lane names a directory
+and files after it. A usage error exits 2
 with the tool's usage text on standard error and no report, and `--help`
 prints this text and exits 0.
 
@@ -245,15 +292,28 @@ a `DIR` inside the checkout, a `DIR` that cannot be listed (a regular file
 among them), is not empty or cannot hold the copy, and a checkout where
 `git status` names a path under `crates/kestrike-tools`, changed or
 untracked and not ignored, or a change of the root `Cargo.toml`,
-`.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`
-(whose `STABLE` pin the launcher builds the tool with),
-`scripts/judge-genmc.py` or `scripts/judge-rc11.py`, which the lane judges
-with, so the report's revision names the code that judged it: the launcher
-builds the tool from the working tree on each call. The check does not hold
+`.cargo/config.toml`, `scripts/tool.sh` or
+`.github/workflows/agent-checks.yml` (whose `STABLE` pin the launcher
+builds the tool with), so the report's revision names the code that judged
+it: the launcher builds the tool, which holds the run's judgments, from the
+working tree on each call, and a lane the run starts runs in the copy. The
+check does not hold
 the ignored `Cargo.lock`, which fixes the dependency versions, or a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
-since uncommitted changes stay out of the copy, and refuses a copy whose
+since uncommitted changes stay out of the copy, and refuses a copy that
+is not that revision's tree at the checkout's top: it compares each file
+and link that the tree lists recursively with the copy, by mode and by
+blob id, a file's bytes and a link's text, and names the first path that
+differs, as a path does that an
+`export-ignore` attribute left out or whose bytes an `export-subst` or an
+end-of-line attribute changed. A submodule's path must be the empty
+directory the archive writes there; a submodule's commit and contents are
+in neither the copy nor the comparison. A tree record with no entry below
+it is not compared, so an empty directory that the copy lacks goes
+unseen. Each Git call of the run reads the
+repository's own objects, with replace entries off.
+It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
 matched quotes. It refuses a planted file whose bytes a text restore cannot
@@ -265,9 +325,12 @@ loom test is selected, or a read that fails, quoting Cargo's last lines.
 When a GenMC case is selected it refuses a copy whose declaration the
 copy's GenMC judge refuses on the unweakened sources:
 `check_transcription`, a binding whose kernel or production operation
-drifted, or `check_correspondence`, a case that disagrees with the litmus
-tests it names. A plant then differs from the judged sources in its one
-site.
+drifted or a declared file that is absolute, holds a `..` component or is
+a link out of the copy, or `check_correspondence`, a case that disagrees
+with the litmus tests it names. A plant then differs from the judged
+sources in its one site. It refuses, before a path is built from the name
+or a lane starts, a GenMC case whose name is no case name, and a loom test
+whose name holds a `/` or a NUL byte, since each names files under `DIR`.
 A run with a loom test refuses a copy that resolves a loom version other
 than the `LOOM` pin or whose resolution fails. It writes its copy, build
 outputs, evidence, `progress.json` and `report.json` under `DIR`; the
@@ -334,8 +397,24 @@ pass, which outlasts the lane's own 30-second grace.
   `judge_case`. `survived`: `judge_case` accepts the case's positive
   declaration. `killed`: it accepts that declaration as a violation that
   names the case family's kernel file and the entry's `failure` as its one
-  `check!`. A planted case counts once the lane's `cargo check` of the case
-  compiled the kernel package.
+  `check!`: the violation stands at the line of the one `check!`
+  invocation outside comments and literals that carries the failure as its
+  last argument, counted by line feeds. The call is read by its text:
+  `check`, `!` and `(`, `[` or `{`, with white space and comments between
+  them, and the failure as a `c"..."` literal with only white space,
+  comments and one comma between it and the bracket that closes the call
+  as it opened. A raw C string is no message. The line is that of the
+  `check` token, also where a path before it starts on a line above. The
+  message is refused where its line holds another `check`, `!` and
+  opening bracket, where the kernel file starts with `#!` and not with
+  `#![`, and where the kernel file gives `check` another name with
+  `as`. The reading does not show that a call is expanded or
+  active under `cfg`: a `check!` among another macro's tokens and a
+  literal that ends a condition count as candidates, and a line at which
+  no check fires gives `no verdict`. The judgment compares the kernel
+  file's name and that line with the violation's, not the assertion's
+  identity. A planted case counts once the
+  lane's `cargo check` of the case compiled the kernel package.
 - Anything else is `no verdict`, with its reason: a timeout, missing
   rebuild evidence, another failure text or assertion, an ignored or
   absent test, a build failure, a crashed test, or a lane output the
@@ -367,7 +446,8 @@ JSON files get the mode a plain create gets under the umask.
 Exit 0: a completed run whose every row agrees; 1: a completed run with a
 row that does not, named under `mismatched`, or an unhandled error, shown
 by one line `weaken-orderings: MESSAGE` and no `report.json`; 2: a refused work directory,
-checkout, catalog, configuration, GenMC declaration, pin or file, a
+checkout, copy, catalog, configuration, GenMC declaration, case or test
+name, pin or file, a
 `--row` that names no row, or a usage error; 3: a red baseline; 4: a
 baseline test that left a scoped file changed, a changed plant, a failed
 restore or a restore that left a scoped file changed. A completed run writes `report.json` and

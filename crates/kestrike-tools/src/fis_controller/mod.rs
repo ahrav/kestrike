@@ -38,9 +38,8 @@
 //! Each function returns a value or a typed error and prints nothing; [`Failure`] is the error of a
 //! phase's step, and the narrower errors ([`SystemError`], [`Unremoved`]) convert into it or carry
 //! the system's error. The calling process ignores `SIGXFSZ`, so a write past the soft `RLIMIT_FSIZE` returns `EFBIG` and takes the write's cleanup; under the
-//! signal's default action the process ends in the write. The module makes no call and starts no
-//! process of its own; a phase makes those through a [`Seam`], and [`call`] and [`start`] read the
-//! signal record before they ask it.
+//! signal's default action the process ends in the write. A phase makes its calls and starts its
+//! case through a [`Seam`], and [`call`] and [`start`] read the signal record before they ask it.
 //!
 //! The module trusts the directories its caller names: it writes and removes the marks, the marker
 //! and the files under them by name with the caller's authority and checks no owner.
@@ -49,24 +48,38 @@
 //! to [`Marker::new`], [`Marks::new`] and [`observer`]: the names of the observer log, the marker
 //! and the marks contain the episode bytes verbatim. The module validates profile names with
 //! `episode_name` in [`check_manifest`].
+//!
+//! The call and what a phase reads from it: [`Aws::call`] starts the `--aws` command as a child
+//! process, sends it SIGKILL at the call's limit and returns once it is reaped; [`paged`],
+//! [`acknowledged`], [`readable`], [`observed`] and [`listed`] check a reply's shape;
+//! [`mapped_volume`] reads the target volume from the mappings file the caller names;
+//! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
+//! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
+//! template, and [`Binding::unbound`] compares the first observed experiment with it.
 
 mod arguments;
+mod aws;
 mod bounds;
 mod constants;
 mod deadline;
 mod error;
 mod failure;
 mod lane_role;
+mod mappings;
 mod marker;
 mod marks;
 mod operator;
 mod profiles;
+mod replies;
 mod seam;
 mod seconds;
 mod section;
+mod targets;
+mod template;
 mod whole;
 
 pub use arguments::positive_seconds;
+pub use aws::{Aws, words};
 pub use bounds::{
     check_grace, check_profiles, cleanup_bound, episode_bound, phase_bound, run_bound,
 };
@@ -79,10 +92,17 @@ pub use deadline::{Deadlines, call, duration, now, seconds, start};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
 pub use lane_role::close_seconds;
+pub use mappings::{MAPPINGS_BYTES, mapped_volume};
 pub use marker::{Marker, Moment, Progress, Unremoved};
 pub use marks::{FAULT_END, FAULT_START, Marks, ROLE, event, observer};
 pub use operator::{Operator, check_operator, strings};
 pub use profiles::{Manifest, check_attachments, check_episode, check_manifest};
+pub use replies::{
+    TERMINAL, acknowledged, experiment, faulting, listed, observed, paged, partial, readable,
+    terminal,
+};
 pub use seam::{Case, Launch, Seam};
 pub use section::{NVME_IO_TIMEOUT, Opening, Owned, Section, Status, Verdict, kernel_timeout};
+pub use targets::{Target, Targets, check_targets, least_latency};
+pub use template::{Binding, Template};
 pub use whole::{make_directory, write_file};
