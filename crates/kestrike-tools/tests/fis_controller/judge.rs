@@ -1,7 +1,7 @@
 //! The tests run `judge` with a `PATH` that resolves `python3` to the stand-in.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,9 +12,10 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::fis_controller::{Judged, Judgment, LINES, judge};
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{Text, Value};
+use kestrike_tools::python::hexdigest;
 
 use crate::fis_support::stand_in::gone;
-use crate::fis_support::{Scratch, delivered, value};
+use crate::fis_support::{Scratch, delivered, tree, value};
 
 const STAND_IN: &str = r#"#!/bin/sh
 state="${0%/*}"
@@ -25,8 +26,13 @@ mode="$(/usr/bin/cat "$state/mode")"
 case "$mode" in
 never) exec /usr/bin/sleep 30 ;;
 early) printf '[]'; exit 0 ;;
-held) exec 3<&0; /usr/bin/sleep 5 <&3 > /dev/null 2>&1 & printf '[]'; exit 0 ;;
-held-fail) exec 3<&0; /usr/bin/sleep 5 <&3 > /dev/null 2>&1 & printf '[]'; exit 3 ;;
+held | held-fail | held-never)
+  while [ ! -e "$state/open" ]; do /usr/bin/sleep 0.01; done
+  case "$mode" in
+  held) printf '[]'; exit 0 ;;
+  held-fail) printf '[]'; exit 3 ;;
+  esac
+  exec /usr/bin/sleep 30 ;;
 esac
 /usr/bin/cat > "$state/input"
 case "$mode" in
@@ -42,6 +48,8 @@ struct Bench {
     environ: Environ,
     identity: Value,
 }
+
+type Held = (Result<Judged, Interrupted>, File);
 
 fn executable(path: &Path, text: &str) {
     let mut writer = Command::new("/bin/sh")
@@ -118,6 +126,24 @@ impl Bench {
             assert!(Instant::now() < deadline, "the stand-in wrote its id");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// `hold` opens a reader on the receipt pipe before releasing the stand-in; the pipe stays open
+    /// while the caller keeps the returned file.
+    fn hold(&self) -> File {
+        let input = format!("/proc/{}/fd/0", self.pid());
+        let held = File::open(&input).unwrap_or_else(|error| panic!("{input}: {error}"));
+        self.scratch.file("open", b"");
+        held
+    }
+
+    fn held(&self, record: &mut Record<'_>, receipt: &[u8], limit: Duration) -> Held {
+        thread::scope(|scope| {
+            let holder = scope.spawn(|| self.hold());
+            let judged = judge(record, &self.judgment(receipt, limit));
+            let pipe = holder.join().expect("the stand-in's input opens");
+            (judged, pipe)
+        })
     }
 }
 
@@ -331,8 +357,86 @@ fn an_answer_behind_a_write_that_has_not_ended_is_no_credit() {
         ),
     ] {
         let bench = Bench::new(&format!("judge-{mode}"), mode, "");
-        assert_eq!(unjudged(bench.judge(&receipt)), expected, "{mode}");
+        let (judged, pipe) = bench.held(&mut unarmed(), &receipt, Duration::from_secs(30));
+        assert_eq!(unjudged(judged.expect("no signal")), expected, "{mode}");
+        drop(pipe);
     }
     let bench = Bench::new("judge-held-fits", "held", "");
-    assert_eq!(bench.judge(b"{}"), reasons(&[]), "a write that ended");
+    let (judged, pipe) = bench.held(&mut unarmed(), b"{}", Duration::from_secs(30));
+    assert_eq!(judged, Ok(reasons(&[])), "a write that ended");
+    drop(pipe);
+}
+
+#[test]
+fn the_limit_and_a_signal_end_a_judge_whose_receipt_s_write_cannot_end() {
+    let receipt = vec![b' '; pipe_capacity() + 1];
+    let bench = Bench::new("judge-held-limit", "held-never", "");
+    let (judged, pipe) = bench.held(&mut unarmed(), &receipt, Duration::from_millis(1500));
+    let why = unjudged(judged.expect("no signal"));
+    assert!(
+        why.starts_with("the hardware judge gave no answer: timed out after 1.5s"),
+        "{why}"
+    );
+    assert!(why.ends_with("; the receipt's write did not end"), "{why}");
+    assert!(gone(&bench.pid()));
+    drop(pipe);
+
+    let bench = Bench::new("judge-held-signal", "held-never", "");
+    let store = delivered();
+    let mut record = Record::new(store);
+    record.arm();
+    let (ended, sent, pipe) = thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let pipe = bench.hold();
+            store.deliver(Signal::Terminate);
+            (Instant::now(), pipe)
+        });
+        let limit = Duration::from_secs(25);
+        let ended = judge(&mut record, &bench.judgment(&receipt, limit));
+        let returned = Instant::now();
+        let (sent, pipe) = holder.join().expect("the stand-in's input opens");
+        (ended, returned.saturating_duration_since(sent), pipe)
+    });
+    assert_eq!(ended, Err(Interrupted(Signal::Terminate)));
+    assert!(
+        sent < Duration::from_secs(2),
+        "the signal's return waits for no write: {sent:?}"
+    );
+    assert!(gone(&bench.pid()));
+    drop(pipe);
+}
+
+#[test]
+fn an_answer_of_another_shape_is_quoted_to_200_characters() {
+    let answer = format!("'\u{e9}{}\nthe rest of the answer", "x".repeat(197));
+    let bench = Bench::new("judge-long-shape", "answer", &answer);
+    let expected = format!(
+        "the hardware judge answered neither its reasons nor its refusal: \"'\u{e9}{}\\n\"",
+        "x".repeat(197)
+    );
+    assert_eq!(unjudged(bench.judge(b"{}")), expected);
+}
+
+#[test]
+fn the_child_s_lines_are_the_ten_lines_and_name_three_names_the_lane_defines() {
+    assert_eq!(
+        hexdigest(LINES.as_bytes()),
+        "8e971ce9c5234e6afca18654b8f29ff034a879d5f039009d396889ba19cba145"
+    );
+    assert_eq!(LINES.lines().count(), 10);
+    let lane = fs::read_to_string(tree().join("scripts/hardware-lane.py")).expect("the lane reads");
+    for defined in ["def judge_launch(", "FAULTS = (", "Stop = "] {
+        assert!(
+            lane.lines().any(|line| line.starts_with(defined)),
+            "{defined}"
+        );
+        let name = defined
+            .trim_start_matches("def ")
+            .trim_end_matches([' ', '=', '(']);
+        assert!(LINES.contains(&format!("lane.{name}")), "{name}");
+    }
+}
+
+fn unarmed() -> Record<'static> {
+    Record::new(delivered())
 }

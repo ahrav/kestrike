@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use kestrike_tools::fis_controller::{Episode, Failure};
 use kestrike_tools::hardware_host::Observer;
-use kestrike_tools::host_stop::{Delivered, Disk, Record};
+use kestrike_tools::host_stop::{Delivered, Disk, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
@@ -50,6 +50,10 @@ pub(crate) struct Closing {
     pub(crate) failed_before_abandon: bool,
     pub(crate) ignore_abandon: bool,
     pub(crate) stays: bool,
+    /// The case stores SIGTERM in this record as it exits.
+    pub(crate) signal: Option<&'static Delivered>,
+    pub(crate) episode: &'static str,
+    pub(crate) line_suffix: &'static str,
 }
 
 impl Closing {
@@ -70,6 +74,9 @@ impl Closing {
             failed_before_abandon: false,
             ignore_abandon: false,
             stays: false,
+            signal: None,
+            episode: EPISODE,
+            line_suffix: "",
         }
     }
 
@@ -95,8 +102,9 @@ impl Closing {
             (self.credited, self.first_failure, cases)
         };
         let manifest = fs::read(hardware_manifest()).expect("the hardware manifest reads");
+        let episode = self.episode;
         format!(
-            r#"{{"envelope": {{"version": 1, "section": "hardware"}}, "hardware": {{"profile": "{lane}", "role": "owner", "episode": "{EPISODE}", "manifest_sha256": "{}", "credited": {credited}, "first_failure": {first}, "cases": {cases}}}}}"#,
+            r#"{{"envelope": {{"version": 1, "section": "hardware"}}, "hardware": {{"profile": "{lane}", "role": "owner", "episode": "{episode}", "manifest_sha256": "{}", "credited": {credited}, "first_failure": {first}, "cases": {cases}}}}}"#,
             hexdigest(&manifest)
         )
     }
@@ -113,6 +121,8 @@ pub(crate) struct Ended {
     pub(crate) started_mark: bool,
     pub(crate) abandoned_mark: bool,
     pub(crate) took: Duration,
+    pub(crate) deadline: Option<f64>,
+    pub(crate) at: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -133,9 +143,11 @@ impl Ended {
         handle: &Handle,
         judged: &[Asked],
         [receipt, started, abandoned]: [PathBuf; 3],
-        took: Duration,
+        (took, at): (Duration, u64),
     ) -> Self {
         Self {
+            deadline: episode.deadlines().run(),
+            at,
             section: section(episode),
             result,
             signals: handle.signals(),
@@ -217,18 +229,20 @@ impl Scene {
             self.mark("abandoned"),
         );
         let mut clock = self.plane.clock.clone();
-        let case = handle.clone();
         let early = owned(&log).len() + closing.early;
         let mut closed = false;
-        handle.beside(move |waiting| {
+        handle.beside(move |case, waiting| {
             if closed {
                 return None;
             }
             let mut end = |settled: bool, code: i32| {
                 fs::write(&receipt, closing.receipt(&lane, settled)).expect("the receipt writes");
                 if settled || !closing.no_receipt {
-                    let line = format!("receipt: {}\n", receipt.display());
+                    let line = format!("receipt: {}{}\n", receipt.display(), closing.line_suffix);
                     case.output(line.as_bytes()).expect("the case logs");
+                }
+                if let Some(store) = closing.signal {
+                    store.deliver(Signal::Terminate);
                 }
                 case.end(code);
                 closed = true;
@@ -310,6 +324,7 @@ impl Scene {
                         episode.section()
                     );
                     assert!(episode.section().get("case_exit").is_none());
+                    assert!(episode.section().get("custody_unknown").is_none());
                     episode.finish(stage, &Disk, record, true)
                 }
             };
@@ -320,7 +335,7 @@ impl Scene {
                 &handle,
                 &stage.plane.judges.log,
                 paths,
-                took,
+                (took, clock.now()),
             )
         })
     }
@@ -341,7 +356,8 @@ impl Scene {
                 Ok(())
             };
             let took = Duration::from_nanos(clock.now() - begun);
-            Ended::of(episode, result, &handle, &plane.judges.log, paths, took)
+            let times = (took, clock.now());
+            Ended::of(episode, result, &handle, &plane.judges.log, paths, times)
         })
     }
 

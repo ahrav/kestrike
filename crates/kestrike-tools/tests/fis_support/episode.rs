@@ -141,6 +141,7 @@ pub(crate) struct Scene {
     pub(crate) environ: Environ,
     pub(crate) reservation: Option<Reservation>,
     pub(crate) profiles_sha256: Option<String>,
+    pub(crate) manifest: PathBuf,
     /// The handle of the case the next start hands out, once a case is held.
     pub(crate) handle: Option<Handle>,
 }
@@ -238,6 +239,7 @@ impl Scene {
             environ,
             reservation: None,
             profiles_sha256: Some(PROFILES_SHA256.to_owned()),
+            manifest: hardware_manifest(),
             handle: None,
         }
     }
@@ -306,7 +308,7 @@ impl Scene {
             shown(self.path("artifacts")),
             shown(self.path("custody")),
         );
-        let manifest = shown(hardware_manifest());
+        let manifest = shown(self.manifest.clone());
         let words = [
             "/usr/bin/env",
             "lane-stand-in",
@@ -396,7 +398,7 @@ impl Scene {
             self.path("artifacts").into_os_string(),
             self.path("custody").into_os_string(),
         );
-        let manifest = hardware_manifest();
+        let manifest = self.manifest.clone();
         let lane = Text::from(LANE);
         let top = tree();
         let invocation = Invocation {

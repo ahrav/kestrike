@@ -31,7 +31,7 @@ struct State {
     beside: RefCell<Option<Beside>>,
 }
 
-type Beside = Box<dyn FnMut(bool) -> Option<u64>>;
+type Beside = Box<dyn FnMut(&Handle, bool) -> Option<u64>>;
 
 impl State {
     /// The case's code, once it ended; an end set for a time the clock reached takes effect here.
@@ -98,6 +98,15 @@ impl Case {
         *self.state.log.borrow_mut() = Some(log);
     }
 
+    fn beside(&self, waiting: bool) -> Option<u64> {
+        if !self.state.open() {
+            return None;
+        }
+        let handle = Handle(Rc::clone(&self.state));
+        let mut beside = self.state.beside.borrow_mut();
+        beside.as_mut().and_then(|beside| beside(&handle, waiting))
+    }
+
     /// Waits for the case's end within `bound` (none for no bound), the record read first.
     fn wait_for(
         &self,
@@ -107,12 +116,7 @@ impl Case {
         record.read()?;
         let begun = self.state.clock.now();
         loop {
-            let due = self
-                .state
-                .beside
-                .borrow_mut()
-                .as_mut()
-                .and_then(|beside| beside(true));
+            let due = self.beside(true);
             if let Some(code) = self.state.settled() {
                 return Ok(Some(code));
             }
@@ -134,7 +138,11 @@ impl Case {
                 (None, None) => panic!("a wait with no bound needs an end the case will reach"),
             };
             self.state.clock.pass(record, span)?;
-            if left.is_some_and(|left| span >= left) || self.state.beside.borrow().is_none() {
+            let bounded = left.is_some_and(|left| span >= left);
+            if bounded && !span.is_zero() {
+                self.beside(true);
+            }
+            if bounded || self.state.beside.borrow().is_none() {
                 return Ok(self.state.settled());
             }
         }
@@ -185,8 +193,12 @@ impl Handle {
         }
     }
 
-    pub(crate) fn beside(&self, beside: impl FnMut(bool) -> Option<u64> + 'static) {
+    pub(crate) fn beside(&self, beside: impl FnMut(&Handle, bool) -> Option<u64> + 'static) {
         *self.0.beside.borrow_mut() = Some(Box::new(beside));
+    }
+
+    pub(crate) fn owners(&self) -> usize {
+        Rc::strong_count(&self.0)
     }
 
     pub(crate) fn signals(&self) -> Vec<&'static str> {
@@ -196,9 +208,7 @@ impl Handle {
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
-        if let Some(beside) = self.state.beside.borrow_mut().as_mut() {
-            beside(false);
-        }
+        self.beside(false);
         Ok(self.state.settled())
     }
 
