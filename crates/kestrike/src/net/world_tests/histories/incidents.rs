@@ -1664,6 +1664,140 @@ const I2_DRAINED_FIRST_WITNESSES: &[&str] = &[
     FOUND_DRAINED,
 ];
 
+const DISPLACED_SENT: &str = "the displaced client sent a frame";
+const DISPLACED_SILENT: &str = "the displaced client stayed silent";
+const REFUSALS_LEVEL: &str = "a silent displaced client drew no refusal";
+
+/// World time within which a datagram falls due at its receiver: two turns
+/// of the links' clock, the largest delay a link of the world draws when
+/// it draws faults.
+const DUE_US: u64 = 2 * super::super::LINK_TURN_US;
+
+/// Records the owner's session refusals and the time, and asks the world
+/// to reach the time at which a datagram sent now has fallen due at the
+/// owner.
+fn note_send(world: &mut Mixed<'_, '_, '_>, now: u64) {
+    world.history.noted_drops = session_refusals(world);
+    world.history.since = now;
+    world.history.wake = Some(now + DUE_US + 1);
+}
+
+/// The displaced boot, which the world no longer polls, cancels its old
+/// GET and polls once: the poll sends the GET's CANCEL under the displaced
+/// session. A poll that sent no datagram ends the run unsuccessful.
+fn displaced_sends(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    note_send(world, now);
+    let old = world.history.ids[0];
+    let client = world.scene.spare.as_mut().expect("the displaced client");
+    client.cancel(old);
+    let report = client.poll(now);
+    premised(world, report.sent > 0, DISPLACED_SENT)
+}
+
+/// The displaced boot sends nothing.
+fn displaced_silent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    note_send(world, now);
+    mark(world, DISPLACED_SILENT)
+}
+
+/// World time is more than two link turns past the recorded send.
+fn fell_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.since + DUE_US
+}
+
+/// With the displaced boot silent the owner's session refusals did not
+/// move, so the rise `old-refused` judges is the displaced boot's frame.
+/// A count that moved ends the run unsuccessful.
+fn refusals_level(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let level = session_refusals(world) == world.history.noted_drops;
+    premised(world, level, REFUSALS_LEVEL)
+}
+
+/// I2 for a displaced boot's frame, judged once it fell due at the owner.
+/// The property is the clause "a displaced session's frames are refused
+/// while its held work drains" of the obligation record
+/// `incident-histories-hold-their-witnesses-and-replay` in
+/// `verification/obligations.json`. The judgment fails through the rule
+/// "the owner accepted the displaced session's frames", which `i2-get`
+/// judges once the refusals rise.
+///
+/// The world moves its link clocks only when it advances world time, and
+/// it advances world time only when no event is runnable; the owner is
+/// runnable while a due datagram waits for it. World time more than two
+/// link turns past the send therefore means the owner took the displaced
+/// boot's CANCEL, whether it refused the frame or admitted it. `old-refused`
+/// runs at that time and does not wait for the refusals to rise, so an
+/// owner that admits the frame fails through the rule and the run does
+/// not end inconclusive.
+const I2_GET_DUE: [Step; 16] = [
+    step("arm", always, arm),
+    step("old-get", active_put, fresh_get),
+    step("old-read-held", old_held, note_epoch),
+    step("displace", always, displace),
+    step("displaced", displaced, mark_displaced),
+    step("release-old-read", always, release_reads),
+    step("old-drained", old_drained, mark_old_drained),
+    step("fill-successor", always, fill_c),
+    step("publish-successor", fill_written, publish_fill),
+    step("new-get", active_put, new_get),
+    step("old-frames", always, displaced_sends),
+    step("old-refused", fell_due, old_refused),
+    step("new-read", new_decided, new_exact),
+    step("unrelated-get", active_get, unrelated_get),
+    step("unrelated-read", old_decided, unrelated_read),
+    JUDGE,
+];
+
+/// The same steps with the displaced boot silent: it cancels nothing and
+/// is not polled, and after the same wait the owner's session refusals
+/// stand where they stood.
+const I2_GET_SILENT: [Step; 16] = replaced(
+    replaced(
+        I2_GET_DUE,
+        "old-frames",
+        step("old-silent", always, displaced_silent),
+    ),
+    "old-refused",
+    step("old-level", fell_due, refusals_level),
+);
+
+/// The steps of `I2_GET_DUE` with the refusal count judged as it stood
+/// when the displaced boot sent. The judging step keeps the readiness of
+/// `old-refused`, so it runs once the frame fell due at the owner and not
+/// when the refusals rise: a count that did not move by then fails
+/// through the rule.
+const I2_GET_DUE_ACCEPTED: [Step; 16] = replaced(
+    I2_GET_DUE,
+    "old-refused",
+    step("old-accepted", fell_due, old_accepted),
+);
+
+const I2_DUE_WITNESSES: &[&str] = &[
+    "old read held",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    "old work drained",
+    "the replacement took a new session identity",
+    DISPLACED_SENT,
+    "the displaced session's frames were refused",
+    "the replacement read the visible version exactly",
+    "unrelated work progressed",
+];
+
+const I2_SILENT_WITNESSES: &[&str] = &[
+    "old read held",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    "old work drained",
+    "the replacement took a new session identity",
+    DISPLACED_SILENT,
+    REFUSALS_LEVEL,
+    "the replacement read the visible version exactly",
+    "unrelated work progressed",
+];
+
+const I2_DUE: &[Obligation] = &[Obligation::Contain, Obligation::Bytes, Obligation::Progress];
+
 fn note_put_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.history.old_epoch = world.scene.clients[0].session_epoch();
     world
@@ -6448,7 +6582,7 @@ const I17_PROMPT_WITNESSES: &[&str] = &[
     clippy::large_const_arrays,
     reason = "the receipt script resolves history names from a const array's declaration"
 )]
-pub(crate) const INCIDENTS: [History; 110] = [
+pub(crate) const INCIDENTS: [History; 113] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -6709,6 +6843,36 @@ pub(crate) const INCIDENTS: [History; 110] = [
         I2_DRAINED_FIRST_WITNESSES,
         &[],
         Expect::Pass,
+    ),
+    history(
+        "i2-get-frame-due",
+        &I2_GET_DUE,
+        I2_DUE_WITNESSES,
+        I2_DUE,
+        Expect::Pass,
+    ),
+    history(
+        "i2-get-silent",
+        &I2_GET_SILENT,
+        I2_SILENT_WITNESSES,
+        I2_DUE,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "i2-get-due-accept-old",
+            &I2_GET_DUE_ACCEPTED,
+            I2_DUE_WITNESSES,
+            I2_DUE,
+            Expect::Violation(
+                Obligation::Contain,
+                "the owner accepted the displaced session's frames",
+            ),
+        ),
+        &[
+            "a replacement boot displaced the old session",
+            DISPLACED_SENT,
+        ],
     ),
     uploading(
         history(
@@ -8549,6 +8713,18 @@ mod tests {
         }
     }
 
+    /// Under each sampled root the owner has refused a displaced boot's
+    /// frame by the time it fell due, and a displaced boot that stays
+    /// silent draws no refusal over the same wait.
+    #[test]
+    fn a_displaced_boots_frame_is_refused_once_due_and_a_silent_boot_draws_no_refusal() {
+        for name in ["i2-get-frame-due", "i2-get-silent"] {
+            for root in [1, 2, 3] {
+                passes_at(name, root);
+            }
+        }
+    }
+
     #[test]
     fn every_incident_control_fails_through_its_named_check() {
         use Obligation::{Bytes, Contain, Custody, History, Progress, Resources};
@@ -8590,6 +8766,11 @@ mod tests {
             ),
             (
                 "i2-get-accept-old",
+                Contain,
+                "the owner accepted the displaced session's frames",
+            ),
+            (
+                "i2-get-due-accept-old",
                 Contain,
                 "the owner accepted the displaced session's frames",
             ),
