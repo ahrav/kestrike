@@ -168,7 +168,8 @@ impl Links {
 
     /// `identifiers` gives, for each of `texts` in turn, the names that `findall` of the pattern of the
     /// last [`Links::definitions`] finds in it; the first call that fails ends the request. With no
-    /// pattern, the question's `None`, `findall` raises `AttributeError`.
+    /// pattern, the question's `None`, `findall` raises `AttributeError`. An answer that holds another
+    /// count of lists than `texts` is refused.
     ///
     /// # Errors
     ///
@@ -177,9 +178,12 @@ impl Links {
         &mut self,
         texts: &[Text],
     ) -> Result<Result<Vec<Vec<Text>>, Failed>, Failure> {
+        let asked = texts.len();
         let texts = texts.iter().cloned().map(Value::String).collect();
         let reply = self.ask("identifiers", vec![("texts", Value::Array(texts))])?;
-        self.answered(reply, |value| list(value, strings))
+        self.answered(reply, |value| {
+            list(value, strings).filter(|lists| lists.len() == asked)
+        })
     }
 
     /// `cases` iterates the runner's `cases()` once and gives one row for each case, in order: the case's

@@ -8,7 +8,8 @@
 ///
 /// It keeps descriptor 1 for its answers under a new descriptor, which `os.dup` makes close-on-exec,
 /// and points descriptor 1 and `sys.stdout` at standard error, so what a loaded file prints reaches
-/// standard error. It loads `tla/check.py` as the module `model_links_runner` and, only where that
+/// standard error. It reads its requests on a descriptor of its own and points descriptor 0 and
+/// `sys.stdin` at the null device, so a loaded file and its children read no request. It loads `tla/check.py` as the module `model_links_runner` and, only where that
 /// loaded, `scripts/judge-verus.py` as `model_links_judge`, each entered in `sys.modules` before it
 /// runs, and answers with number 0: `ok`, or the file whose load raised an `Exception` or a
 /// `SystemExit` with `str(error)`; after a failed load it reads nothing. It then reads one JSON request
@@ -28,6 +29,9 @@ from pathlib import Path
 answers = os.dup(1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
+requests = os.fdopen(os.dup(0), 'rb')
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+sys.stdin = open(os.devnull)
 root = Path(sys.argv[1])
 identifier = None
 def say(answer):
@@ -35,8 +39,12 @@ def say(answer):
     while data:
         data = data[os.write(answers, data):]
 def raised(error):
+    try:
+        text = str(error)
+    except (Exception, SystemExit) as second:
+        return raised(second)
     kind = 'exception' if isinstance(error, Exception) else 'exit'
-    return {'kind': kind, 'class': type(error).__name__, 'text': str(error)}
+    return {'kind': kind, 'class': type(error).__name__, 'text': text}
 def typed(value):
     return {'kind': 'type', 'class': type(value).__name__}
 def module_of(relative, name):
@@ -91,14 +99,15 @@ def identifiers(request):
     for text in request['texts']:
         try:
             found = identifier.findall(text)
+            names = [*found] if isinstance(found, list) else None
         except (Exception, SystemExit) as error:
             return {'failed': raised(error)}
-        if not isinstance(found, list):
+        if names is None:
             return {'failed': typed(found)}
-        odd = [name for name in found if not isinstance(name, str)]
+        odd = [name for name in names if not isinstance(name, str)]
         if odd:
             return {'failed': typed(odd[0])}
-        lists.append(found)
+        lists.append(names)
     return {'ok': lists}
 def cases(request):
     name, rows = request['name'], []
@@ -106,6 +115,7 @@ def cases(request):
         for case in runner.cases():
             if case.target == name and runner.exit_status(case.expected) == 0:
                 rows.append([*case.coverage])
+                set(rows[-1])
                 for action in rows[-1]:
                     if not isinstance(action, str):
                         raise TypeError('a coverage name is a ' + type(action).__name__)
@@ -132,7 +142,9 @@ def file(request):
 asks = {'definitions': definitions, 'identifiers': identifiers, 'cases': cases, 'file': file}
 try:
     if started():
-        for line in iter(sys.stdin.buffer.readline, b''):
+        for line in iter(requests.readline, b''):
+            if not line.endswith(b'\n'):
+                raise SystemExit(1)
             try:
                 request = json.loads(line)
             except ValueError:
