@@ -1098,10 +1098,52 @@ fn a_digit_assigned_after_unicode_13_is_no_digit_of_a_judged_line() {
          none("join-production's graph holds other events than the run reported")),
         ("a text event in Kawi ids that the graph lacks", judge(&with_text_event(0x11f50), &graph), killed.clone()),
         ("a graph node in Kawi ids that the text lacks",
-         judge(&killing, &graph.replace("}\n", &format!("\t\"{}\" [label=<W x>]\n}}\n", extra(0x11f50)))), killed),
+         judge(&killing, &graph.replace("}\n", &format!("\t\"{}\" [label=<W x>]\n}}\n", extra(0x11f50)))), killed.clone()),
     ];
     for (row, found, wanted) in rows {
         assert_eq!(found, wanted, "{row}");
+    }
+    // One field in Kawi digits, every other number in ASCII: each number of a pattern is read in the
+    // digits of Unicode 13.0 on its own.
+    let k = |n| kawi(n);
+    let error_node = |first: &str, second: &str, number: &str| {
+        graph.replace(
+            "}\n",
+            &format!(
+                "\t\"({first}, {second})\" [label=<ERROR <FONT COLOR=\"gray\"> join_kernel.rs:{number}</FONT>>]\n}}\n"
+            ),
+        )
+    };
+    let text_event = |ids: &str| {
+        killing.replace(
+            "*** Verification unsuccesful.",
+            &format!("\t({ids}): W x\n*** Verification unsuccesful."),
+        )
+    };
+    let graph_event =
+        |ids: &str| graph.replace("}\n", &format!("\t\"({ids})\" [label=<W x>]\n}}\n"));
+    let no_error = || none("join-production reports 0 ERROR events");
+    #[rustfmt::skip]
+    let fields: Vec<(&str, Counted, Counted)> = vec![
+        ("the first id of an ERROR line", judge(&killing.replace("(0, 4): ERROR", &format!("({}, 4): ERROR", k(0))), &graph), no_error()),
+        ("the second id of an ERROR line", judge(&killing.replace("(0, 4): ERROR", &format!("(0, {}): ERROR", k(4))), &graph), no_error()),
+        ("the first id of a text event", judge(&text_event(&format!("{}, 2", k(1))), &graph), killed.clone()),
+        ("the second id of a text event", judge(&text_event(&format!("1, {}", k(2))), &graph), killed.clone()),
+        ("a text event in ASCII ids that the graph lacks", judge(&text_event("1, 2"), &graph),
+         none("join-production's graph holds other events than the run reported")),
+        ("the first id of a graph node", judge(&killing, &graph_event(&format!("{}, 2", k(1)))), killed.clone()),
+        ("the second id of a graph node", judge(&killing, &graph_event(&format!("1, {}", k(2)))), killed.clone()),
+        ("a graph node in ASCII ids that the text lacks", judge(&killing, &graph_event("1, 2")),
+         none("join-production's graph holds other events than the run reported")),
+        ("the first id of a second error node", judge(&killing, &error_node(&k(0), "4", &line.to_string())), killed.clone()),
+        ("the second id of a second error node", judge(&killing, &error_node("0", &k(4), &line.to_string())), killed.clone()),
+        ("the line of a second error node", judge(&killing, &error_node("0", "4", &k(line))), killed.clone()),
+        ("a second error node in ASCII", judge(&killing, &error_node("0", "4", &line.to_string())),
+         none(&format!("join-production's graph marks errors [('0', '4', 'join_kernel.rs', '{line}'), ('0', '4', 'join_kernel.rs', '{line}')], \
+the run reported ('0', '4') at {at}"))),
+    ];
+    for (row, found, wanted) in fields {
+        assert_eq!(found, wanted, "{row}, alone in Kawi digits");
     }
     let failed = "running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured\n";
     let site = Some((FILL_MODEL, 333));
@@ -1128,6 +1170,22 @@ fn a_digit_assigned_after_unicode_13_is_no_digit_of_a_judged_line() {
             loom(&beside),
             *wanted,
             "a panic's thread id and column from U+{zero:X}"
+        );
+        let thread = format!(
+            "thread 't' ({number}) panicked at {FILL_MODEL}:333:9:\n{RUN_FAILURE}\n{failed}"
+        );
+        assert_eq!(
+            loom(&thread),
+            *wanted,
+            "a panic's thread id alone from U+{zero:X}"
+        );
+        let column = format!(
+            "thread 't' (7) panicked at {FILL_MODEL}:333:{number}:\n{RUN_FAILURE}\n{failed}"
+        );
+        assert_eq!(
+            loom(&column),
+            *wanted,
+            "a panic's column alone from U+{zero:X}"
         );
     }
     for (zero, wanted) in [

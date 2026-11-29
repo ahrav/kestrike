@@ -15,20 +15,24 @@ use regex::Regex;
 use super::refusal::{
     Error, Refusal, listed, lookup, member, openable, read_error, string, strings, text, texts,
 };
-use crate::classes::{WORD, compiled, is_word};
+use crate::classes::{compiled, is_word};
 use crate::genmc::{bodies, normalized, read_source};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
 use crate::paths::joined;
-use crate::python::{equal, repr, same, str_of, truthy};
+use crate::python::{WORD, equal, repr, same, str_of, truthy};
 
 static ORDERING: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"^(?:{WORD}+::)*Ordering::({WORD}+)$")));
+    LazyLock::new(|| compiled(&format!(r"^(?:{w}+::)*Ordering::({w}+)$", w = *WORD)));
 
-static STRENGTH: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"^S::({WORD}+)$")));
+static STRENGTH: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"^S::({w}+)$", w = *WORD)));
 
-static CONSTANT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"const ({WORD}+):Ordering=Ordering::({WORD}+);")));
+static CONSTANT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"const ({w}+):Ordering=Ordering::({w}+);",
+        w = *WORD
+    ))
+});
 
 /// The method rule of each binding kind: whether the last segment of a site's callee is an operation of
 /// that kind. A kind outside this table is unknown.
@@ -282,8 +286,8 @@ fn locate(
     }
     let scope = scopes.remove(0);
     let call_value = member(site, "call")?;
-    let call_text = string(call_value, "a site's call")?;
-    let call = normalized(call_text);
+    let call_text = text(call_value, "a site's call")?;
+    let call = normalized_text(call_text);
     let operands = match lookup(site, "operands")? {
         Some(operands) if truthy(operands) => operands,
         _ => member(entry, "operands")?,
@@ -292,7 +296,9 @@ fn locate(
         .iter()
         .map(normalized_text)
         .collect();
-    let found = calls(&scope, &call);
+    let found = call
+        .to_str()
+        .map_or_else(Vec::new, |call| calls(&scope, call));
     if !count_is(found.len(), lookup(site, "among")?) {
         return Ok(Err(format!(
             "{id}: the {side} {call_text} appears {} times in {where_}",
@@ -496,8 +502,10 @@ pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>,
                 file.clone()
             };
             let call_value = member(site, "call")?;
-            let call = string(call_value, "a site's call")?;
-            let method = call.rsplit('.').next().unwrap_or(call);
+            // `Display` writes a surrogate as an escape, which no method name or prefix of a kind's
+            // rule holds, so the rule reads the written segment as it reads the declared one.
+            let call = text(call_value, "a site's call")?.to_string();
+            let method = call.rsplit('.').next().unwrap_or(&call);
             let method = method.rsplit("::").next().unwrap_or(method);
             if !holds(method) {
                 drift.push(format!("{}: the {side} {call} is no {kind}", str_of(id)));

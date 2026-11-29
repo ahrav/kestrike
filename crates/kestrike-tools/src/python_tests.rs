@@ -582,3 +582,53 @@ fn format_g_writes_six_significant_digits_as_python_formats_g() {
         assert_eq!(python::format_g(value), expected, "{call}");
     }
 }
+
+/// The classes [`python::DIGIT`] and [`python::WORD`] leave out each range of later digits from its
+/// first code point to its last and nothing beside it: both ends of a range are outside both classes,
+/// and the code point on either side of a range is in a class exactly where the crate's own class
+/// holds it.
+#[test]
+fn the_digit_and_word_classes_leave_out_each_range_of_later_digits_to_its_ends() {
+    use crate::classes::{compiled, is_digit, is_word};
+    let digit = compiled(&format!("^{}$", *python::DIGIT));
+    let word = compiled(&format!("^{}$", *python::WORD));
+    for (low, high) in super::LATER_DIGITS {
+        for end in [low, high] {
+            let c = char::from_u32(end).expect("a code point");
+            assert!(
+                is_digit(c) && is_word(c),
+                "U+{end:X} is a digit of the crate"
+            );
+            assert!(python::is_later_digit(end), "U+{end:X}");
+            assert!(!digit.is_match(&c.to_string()), "U+{end:X} as a digit");
+            assert!(
+                !word.is_match(&c.to_string()),
+                "U+{end:X} as a word character"
+            );
+        }
+        for beside in [low - 1, high + 1] {
+            let c = char::from_u32(beside).expect("a code point");
+            assert!(!python::is_later_digit(beside), "U+{beside:X}");
+            assert_eq!(
+                digit.is_match(&c.to_string()),
+                is_digit(c),
+                "U+{beside:X} as a digit"
+            );
+            assert_eq!(
+                word.is_match(&c.to_string()),
+                is_word(c),
+                "U+{beside:X} as a word character"
+            );
+        }
+    }
+    for (c, in_digit, in_word) in [
+        ('7', true, true),
+        ('\u{663}', true, true),
+        ('a', false, true),
+        ('_', false, true),
+        ('-', false, false),
+    ] {
+        assert_eq!(digit.is_match(&c.to_string()), in_digit, "{c}");
+        assert_eq!(word.is_match(&c.to_string()), in_word, "{c}");
+    }
+}

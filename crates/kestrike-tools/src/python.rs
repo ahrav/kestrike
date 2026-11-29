@@ -534,15 +534,24 @@ const LATER_DIGITS: [(u32, u32); 10] = [
     (0x1e5f1, 0x1e5fa),
 ];
 
-/// The regular-expression class of the decimal digits of Unicode 13.0, which `\d` matches in a `str`
-/// pattern of Python 3.9: the crate's `\d` without the digits assigned later.
-pub(crate) static DIGIT: LazyLock<String> = LazyLock::new(|| {
-    let later: String = LATER_DIGITS
+/// [`LATER_DIGITS`] as the ranges of a regular-expression class.
+fn later_ranges() -> String {
+    LATER_DIGITS
         .iter()
         .map(|(low, high)| format!(r"\x{{{low:x}}}-\x{{{high:x}}}"))
-        .collect();
-    format!(r"[\d--[{later}]]")
-});
+        .collect()
+}
+
+/// The regular-expression class of the decimal digits of Unicode 13.0, which `\d` matches in a `str`
+/// pattern of Python 3.9: the crate's `\d` without the digits assigned later.
+pub(crate) static DIGIT: LazyLock<String> =
+    LazyLock::new(|| format!(r"[\d--[{}]]", later_ranges()));
+
+/// The crate's word class without the decimal digits that Unicode assigned after 13.0, which `\w`
+/// of a `str` pattern of Python 3.9 leaves out. A letter or another number assigned after 13.0 stays
+/// in the class.
+pub(crate) static WORD: LazyLock<String> =
+    LazyLock::new(|| format!(r"[{}--[{}]]", crate::classes::WORD, later_ranges()));
 
 /// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
 /// digit.

@@ -589,6 +589,12 @@ fn a_text_normalizes_with_its_surrogates_as_code_points() {
     wanted.extend([0xd800, 0xe000, 0xe800, 0xdfff]);
     wanted.extend(spelled("b c"));
     assert_eq!(normalized(mixed), wanted);
+    // A code point of the two planes that stand in for surrogates is itself beside a surrogate that
+    // stays, whichever surrogate it would stand for.
+    let planes = vec![
+        0xd800, 0xf0000, 0x10_0000, 0xdfff, 0xf07ff, 0x10_07ff, 0xf0000, 0xd800, 0x10_0000,
+    ];
+    assert_eq!(normalized(planes.clone()), planes);
     // A string literal and a char literal that hold a surrogate are emptied with it.
     for (quote, prefix) in [('"', ""), ('\'', ""), ('"', "x "), ('\'', "x "), ('"', "b")] {
         let mut literal = spelled(prefix);
@@ -612,6 +618,8 @@ fn a_declared_surrogate_matches_no_look_alike_of_a_source() {
         "fn alike\u{fffd}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
          fn alike\u{e000}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
          fn alike\\ud800() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn alike\u{f0000}\u{f0000}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
+         fn alike\u{100000}\u{100000}() {\n    cell.load(Ordering::SeqCst);\n}\n\n\
          fn operands() {\n    cell.store(v\u{fffd}, Ordering::Release);\n    \
          cell.store(v\u{e000}, Ordering::Release);\n    cell.store(v\\ud800, Ordering::Release);\n}\n\n\
          fn anchored() {\n    cell.store(v, Ordering::Release);\n    mark\u{fffd};\n    mark\u{e000};\n    \
@@ -654,6 +662,26 @@ fn a_declared_surrogate_matches_no_look_alike_of_a_source() {
         scope(r"\udfff"),
         [r"alike: the production scope fn alike\udfff in src/l.rs appears 0 times"]
     );
+    // A private-use code point of either plane that stands in for surrogates is itself in a header:
+    // twice it names the source's header, and beside a surrogate it names none.
+    for plane in ['\u{f0000}', '\u{100000}'] {
+        assert_eq!(
+            scope(&format!("{plane}{plane}")),
+            none(),
+            "U+{:X} twice",
+            u32::from(plane)
+        );
+        for header in [format!(r"{plane}\ud800"), format!(r"\ud800{plane}")] {
+            assert_eq!(
+                scope(&header),
+                [format!(
+                    "alike: the production scope fn alike{header} in src/l.rs appears 0 times"
+                )],
+                "U+{:X} beside a surrogate",
+                u32::from(plane)
+            );
+        }
+    }
     assert_eq!(
         operand(r"\ud800"),
         [format!(
@@ -922,4 +950,134 @@ fn the_first_call_with_the_bound_operands_gives_the_orderings() {
         drift(r#"["SeqCst"]"#),
         ["second: the production orderings are ['Release'], bound ['SeqCst']"]
     );
+}
+
+/// A decimal digit that Unicode assigned after 13.0 is no word character of an ordering's path or
+/// name, of a strength constant or of a constant's definition: an argument that holds one is an
+/// operand, and a definition that holds one defines nothing. A digit of Unicode 13.0 in the same place
+/// is a word character. U+11F50 is the later digit and U+0663 the earlier one.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_word_character_of_an_ordering_or_a_constant() {
+    let (later, earlier) = ('\u{11f50}', '\u{663}');
+    let scratch = Scratch::new("transcription-later-digit");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::create_dir_all(scratch.0.join("kernels/src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/d.rs"),
+        format!(
+            "fn later_path() {{\n    cell.load(m{later}::Ordering::SeqCst);\n}}\n\n\
+             fn earlier_path() {{\n    cell.load(m{earlier}::Ordering::SeqCst);\n}}\n\n\
+             fn later_name() {{\n    cell.load(Ordering::SeqCst{later});\n}}\n\n\
+             fn earlier_name() {{\n    cell.load(Ordering::SeqCst{earlier});\n}}\n"
+        ),
+    )
+    .expect("the source writes");
+    let production = |scope: &str, ordering: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/d.rs"], "strengths": [], "bindings": [
+                {{"id": "{scope}", "kind": "load", "operands": [], "orderings": ["{ordering}"],
+                  "production": {{"file": "src/d.rs", "scope": ["fn {scope}"], "call": "cell.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the source reads")
+    };
+    let kernel = |constants: &str, named: &str, ordering: &str| {
+        fs::write(
+            scratch.0.join("kernels/src/k.rs"),
+            format!(
+                "struct Sequential;\n\nimpl ModelStrength for Sequential {{\n{constants}}}\n\n\
+                 fn read() {{\n    CELL.load(S::{named});\n}}\n"
+            ),
+        )
+        .expect("the kernel writes");
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": [], "strengths": {STRENGTHS}, "bindings": [
+                {{"id": "strength", "kind": "load", "operands": [], "orderings": ["{ordering}"],
+                  "kernel": {{"file": "src/k.rs", "scope": ["fn read"], "call": "CELL.load"}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0).expect("the kernel reads")
+    };
+    let constant = |name: &str, ordering: &str| {
+        format!("    const {name}: Ordering = Ordering::{ordering};\n")
+    };
+    let none = Vec::<String>::new;
+    #[rustfmt::skip]
+    let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
+        ("a later digit in an ordering's path", production("later_path", "SeqCst"),
+         vec![format!("later_path: the production cell.load operands are [['m{later}::Ordering::SeqCst']], bound []")]),
+        ("an earlier digit in an ordering's path", production("earlier_path", "SeqCst"), none()),
+        ("a later digit in an ordering's name", production("later_name", &format!("SeqCst{later}")),
+         vec![format!("later_name: the production cell.load operands are [['Ordering::SeqCst{later}']], bound []")]),
+        ("an earlier digit in an ordering's name", production("earlier_name", &format!("SeqCst{earlier}")), none()),
+        ("a later digit in a strength constant", kernel(&constant(&format!("L{later}"), "SeqCst"), &format!("L{later}"), "SeqCst"),
+         vec![format!("strength: the kernel CELL.load operands are [['S::L{later}']], bound []")]),
+        ("an earlier digit in a strength constant", kernel(&constant(&format!("L{earlier}"), "SeqCst"), &format!("L{earlier}"), "SeqCst"), none()),
+        ("a later digit in the ordering of a second definition, which defines nothing",
+         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{later}"))), "LOAD", "SeqCst"), none()),
+        ("an earlier digit in the ordering of a second definition, which is the last",
+         kernel(&(constant("LOAD", "SeqCst") + &constant("LOAD", &format!("Relaxed{earlier}"))), "LOAD", "SeqCst"),
+         vec![format!("strength: the kernel orderings are ['Relaxed{earlier}'], bound ['SeqCst']")]),
+        ("a later digit in the ordering of the only definition", kernel(&constant("LOAD", &format!("SeqCst{later}")), "LOAD", &format!("SeqCst{later}")),
+         vec!["strength: the kernel names S::LOAD, which no declared strength of kernels/src/k.rs defines".to_owned()]),
+        ("an earlier digit in the ordering of the only definition",
+         kernel(&constant("LOAD", &format!("SeqCst{earlier}")), "LOAD", &format!("SeqCst{earlier}")), none()),
+    ];
+    for (row, found, wanted) in rows {
+        assert_eq!(found, wanted, "{row}");
+    }
+}
+
+/// A site's call is normalized as its source is, with a lone surrogate as a code point: a comment of
+/// the call goes with what it holds, so the call it leaves is found, and a surrogate that stays stands
+/// in no source, so the call appears 0 times. The kind's rule reads the last segment of the call as it
+/// is declared, comment and surrogate included. A drift line writes a surrogate as `\ud800`.
+#[test]
+fn a_site_s_call_is_normalized_with_its_surrogates_as_code_points() {
+    let scratch = Scratch::new("transcription-call");
+    fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
+    fs::write(
+        scratch.0.join("src/h.rs"),
+        "fn h() {\n    self.observers.fetch_sub(1, Ordering::Release);\n}\n",
+    )
+    .expect("the source writes");
+    let drift = |kind: &str, call: &str| {
+        let declared = parse(&format!(
+            r#"{{"package": "kernels", "transcribed": ["src/h.rs"], "strengths": [], "bindings": [
+                {{"id": "h", "kind": "{kind}", "operands": ["1"], "orderings": ["Release"],
+                  "production": {{"file": "src/h.rs", "scope": ["fn h"], "call": {call}}}}}]}}"#
+        ))
+        .expect("JSON");
+        transcription_drift(&declared, &scratch.0)
+    };
+    let absent = |call: &str| vec![format!("h: the production {call} appears 0 times in fn h")];
+    let none = Vec::<String>::new;
+    #[rustfmt::skip]
+    let rows: Vec<(&str, &str, &str, Vec<String>)> = vec![
+        ("the call as the source spells it", "rmw", r#""self.observers.fetch_sub""#, none()),
+        ("a surrogate in a block comment of the call", "rmw", r#""self.observers/*\ud800*/.fetch_sub""#, none()),
+        ("a surrogate in a line comment that ends the call", "rmw", r#""self.observers.fetch_sub//\ud800""#, none()),
+        ("a surrogate in a comment that ends the method", "rmw", r#""self.observers.fetch_sub/*\ud800*/""#, none()),
+        ("the same call under a kind whose rule reads the whole segment", "store", r#""self.observers.fetch_sub/*\ud800*/""#,
+         vec![r"h: the production self.observers.fetch_sub/*\ud800*/ is no store".to_owned()]),
+        ("a bare surrogate in the call", "rmw", r#""self.observers\ud800.fetch_sub""#, absent(r"self.observers\ud800.fetch_sub")),
+        ("a bare surrogate that ends a method of the kind's prefix", "rmw", r#""self.observers.fetch_sub\ud800""#,
+         absent(r"self.observers.fetch_sub\ud800")),
+        ("a bare surrogate that ends a method the kind names whole", "load", r#""self.observers.load\ud800""#,
+         vec![r"h: the production self.observers.load\ud800 is no load".to_owned()]),
+        ("a surrogate as the last segment, under the kind that takes every method", "call", r#""self.observers.\ud800""#,
+         absent(r"self.observers.\ud800")),
+        ("a surrogate ahead of a fence's name", "fence", r#""atomic::\ud800fence""#,
+         vec![r"h: the production atomic::\ud800fence is no fence".to_owned()]),
+        ("a call that is the surrogate", "call", r#""\ud800""#, absent(r"\ud800")),
+    ];
+    for (row, kind, call, wanted) in rows {
+        assert_eq!(
+            drift(kind, call).expect("the source reads"),
+            wanted,
+            "{row}"
+        );
+    }
+    let number = drift("rmw", "7");
+    assert!(matches!(number, Err(Error::Type(_))), "{number:?}");
 }
