@@ -4,9 +4,10 @@
 //! from then on the verdict is `INVALID`, `INCONCLUSIVE` or `DISPROVEN` and `first_failure` holds its
 //! reason. [`Section::fail`] records a failure only while none stands. [`Section::contaminate`] and
 //! [`Section::disprove`] replace a standing failure in the two cases they name, each keeping the
-//! replaced reason as `diagnostic`. The rules own `verdict`, `first_failure` and `diagnostic`, and
-//! [`Section::set_status`] owns `status`: [`Section::insert`] and [`Section::remove`] refuse those
-//! four keys, so their values keep the shapes the rules read.
+//! replaced reason as `diagnostic`. The rules own `verdict`, `first_failure` and `diagnostic`,
+//! [`Section::set_status`] owns `status`, and an episode's [`Binding`](super::Binding) owns
+//! `unbound_targets`: [`Section::insert`] and [`Section::remove`] refuse those five keys, so their
+//! values keep the shapes their writers give them.
 
 use std::fmt;
 use std::fs;
@@ -23,8 +24,14 @@ use crate::text::{Text, newlines};
 /// `kernel_nvme_io_timeout`.
 pub const NVME_IO_TIMEOUT: &str = "/sys/module/nvme_core/parameters/io_timeout";
 
-/// The keys the rules and [`Section::set_status`] own.
-const OWNED: [&str; 4] = ["verdict", "first_failure", "diagnostic", "status"];
+/// The keys the rules, [`Section::set_status`] and the binding own.
+const OWNED: [&str; 5] = [
+    "verdict",
+    "first_failure",
+    "diagnostic",
+    "status",
+    "unbound_targets",
+];
 
 /// A verdict that records a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +176,13 @@ impl Section {
     pub fn remove(&mut self, key: &str) -> Result<Option<Value>, Owned> {
         owned(key)?;
         Ok(self.members.remove(key))
+    }
+
+    /// Records the targets of an experiment the binding found unbound; the binding is the key's one
+    /// writer.
+    pub(super) fn unbind(&mut self, targets: Vec<Value>) {
+        self.members
+            .insert("unbound_targets", Value::Array(targets));
     }
 
     pub fn set_status(&mut self, status: Status) {

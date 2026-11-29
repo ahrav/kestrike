@@ -35,9 +35,14 @@ struct State {
     killed_after: Cell<u64>,
     killed: Cell<bool>,
     lost_at: Cell<Option<u64>>,
+    waits: RefCell<Vec<Option<Duration>>>,
+    failed_looks: RefCell<Vec<u64>>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
+    beside: RefCell<Option<Beside>>,
 }
+
+type Beside = Box<dyn FnMut(&Handle, bool) -> Option<u64>>;
 
 impl State {
     fn exited(&self) -> Option<i32> {
@@ -101,8 +106,11 @@ impl Case {
             killed_after: Cell::new(0),
             killed: Cell::new(false),
             lost_at: Cell::new(None),
+            waits: RefCell::new(Vec::new()),
+            failed_looks: RefCell::new(Vec::new()),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
+            beside: RefCell::new(None),
         });
         (
             Self {
@@ -121,34 +129,70 @@ impl Case {
         *self.state.log.borrow_mut() = Some(log);
     }
 
+    fn beside(&self, waiting: bool, until: Option<u64>) -> Option<u64> {
+        if !self.state.open() {
+            return None;
+        }
+        let handle = Handle(Rc::clone(&self.state));
+        let mut beside = self.state.beside.borrow_mut();
+        let beside = beside.as_mut()?;
+        match until {
+            Some(until) => self.state.clock.held(until, || beside(&handle, waiting)),
+            None => beside(&handle, waiting),
+        }
+    }
+
     /// Waits for the case's end within `bound` (none for no bound), the record read first.
     fn wait_for(
         &self,
         record: &mut Record<'_>,
         bound: Option<Duration>,
     ) -> Result<Option<i32>, Failure> {
+        self.state.waits.borrow_mut().push(bound);
         record.read()?;
         match self.state.look() {
             End::Lost => return Err(echild()),
             End::Code(code) => return Ok(Some(code)),
             End::Open => {}
         }
-        let now = self.state.clock.now();
-        let until = |at: u64| Duration::from_nanos(at.saturating_sub(now));
-        let until_end = self.state.ends_at.get().map(|(at, _)| until(at));
-        let until_loss = self.state.lost_at.get().map(until);
-        let next = [until_end, until_loss].into_iter().flatten().min();
-        let span = match (next, bound) {
-            (Some(next), Some(bound)) => next.min(bound),
-            (Some(next), None) => next,
-            (None, Some(bound)) => bound,
-            (None, None) => panic!("a wait with no bound needs an end the case will reach"),
-        };
-        self.state.clock.pass(record, span)?;
-        match self.state.look() {
-            End::Lost => Err(echild()),
-            End::Code(code) => Ok(Some(code)),
-            End::Open => Ok(None),
+        let begun = self.state.clock.now();
+        let deadline = bound
+            .map(|bound| begun.saturating_add(u64::try_from(bound.as_nanos()).unwrap_or(u64::MAX)));
+        loop {
+            let due = self.beside(true, deadline);
+            match self.state.look() {
+                End::Lost => return Err(echild()),
+                End::Code(code) => return Ok(Some(code)),
+                End::Open => {}
+            }
+            let now = self.state.clock.now();
+            let until = |at: u64| Duration::from_nanos(at.saturating_sub(now));
+            let left = deadline.map(until);
+            let spans = [
+                self.state.ends_at.get().map(|(at, _)| at),
+                self.state.lost_at.get(),
+                due.filter(|due| *due > now),
+            ];
+            let next = spans.into_iter().flatten().map(until).min();
+            let span = match (next, left) {
+                (Some(next), Some(left)) => next.min(left),
+                (Some(next), None) => next,
+                (None, Some(left)) => left,
+                (None, None) => panic!("a wait with no bound needs an end the case will reach"),
+            };
+            self.state.clock.pass(record, span)?;
+            let bounded = left.is_some_and(|left| span >= left);
+            if bounded && !span.is_zero() {
+                self.beside(true, deadline);
+            }
+            match self.state.look() {
+                End::Lost => return Err(echild()),
+                End::Code(code) => return Ok(Some(code)),
+                End::Open => {}
+            }
+            if bounded || self.state.beside.borrow().is_none() {
+                return Ok(None);
+            }
         }
     }
 }
@@ -212,15 +256,36 @@ impl Handle {
         }
     }
 
+    pub(crate) fn beside(&self, beside: impl FnMut(&Handle, bool) -> Option<u64> + 'static) {
+        *self.0.beside.borrow_mut() = Some(Box::new(beside));
+    }
+
+    pub(crate) fn owners(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
     pub(crate) fn signals(&self) -> Vec<&'static str> {
         self.0.signals.borrow().clone()
+    }
+
+    pub(crate) fn waits(&self) -> Vec<Option<Duration>> {
+        self.0.waits.borrow().clone()
+    }
+
+    pub(crate) fn failed_looks(&self) -> Vec<u64> {
+        self.0.failed_looks.borrow().clone()
     }
 }
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
+        self.beside(false, None);
         match self.state.look() {
-            End::Lost => Err(io::Error::from_raw_os_error(libc::ECHILD)),
+            End::Lost => {
+                let now = self.state.clock.now();
+                self.state.failed_looks.borrow_mut().push(now);
+                Err(io::Error::from_raw_os_error(libc::ECHILD))
+            }
             End::Code(code) => Ok(Some(code)),
             End::Open => Ok(None),
         }

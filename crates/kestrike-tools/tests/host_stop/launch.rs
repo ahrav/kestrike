@@ -16,7 +16,7 @@ use kestrike_tools::host_stop::{
     output,
 };
 
-use super::{PLACE, ROLE, Scratch, first_start, gone, no_marker, passed, start_window, starts};
+use super::{Scratch, first_start, gone, no_marker, passed, start_window, starts, window};
 
 /// The stand-in `aws`: it writes its process id to `$HOST_STOP_PID`, then acts as `$HOST_STOP_MODE`
 /// names. It uses shell builtins and programs named by their absolute paths alone, since its `PATH`
@@ -706,8 +706,8 @@ const EMPTY_CASE: &str = "host_stop::launch::an_empty_path_entry_names_the_worki
 
 #[test]
 fn an_empty_path_entry_names_the_working_directory() {
-    if let (Some(_), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
-        let bin = Path::new(&place);
+    if let Some((_, place)) = window() {
+        let bin = place.as_path();
         let pid = bin
             .parent()
             .expect("the stand-in's directory has a parent")
@@ -855,7 +855,7 @@ fn output_refuses_an_ignored_sigchld_before_it_starts_the_command() {
         let ended = output(&mut record, command, &["touch"], Duration::from_secs(20));
         (ended, marker.exists())
     };
-    if let (Some(role), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+    if let Some((role, place)) = window() {
         assert_eq!(role, "output-chld");
         let status = fs::read_to_string("/proc/self/status").expect("the status reads");
         let ignored = status
@@ -868,7 +868,6 @@ fn output_refuses_an_ignored_sigchld_before_it_starts_the_command() {
             0,
             "the window starts with SIGCHLD ignored"
         );
-        let place = PathBuf::from(place);
         let (ended, made) = marked(&place);
         let Err(Ended::Failed(failed)) = ended else {
             panic!("an ignored SIGCHLD refuses the command: {ended:?}");
@@ -919,11 +918,11 @@ const NOCLDWAIT_CASE: &str = "host_stop::launch::a_sigchld_action_with_sa_nocldw
 /// stand-in answers and the command makes its marker.
 #[test]
 fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts() {
-    if let (Some(role), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+    if let Some((role, place)) = window() {
         let flagged = role == "nocldwait";
         let standin = Standin::new("launch-nocldwait-window");
         let env = standin.env("echo");
-        let marker = PathBuf::from(place).join("marker");
+        let marker = place.join("marker");
         let mut touch = Command::new("/usr/bin/touch");
         touch.arg(&marker);
         if flagged {

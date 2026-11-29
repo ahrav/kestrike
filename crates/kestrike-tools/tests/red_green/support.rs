@@ -22,6 +22,7 @@ use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 pub use crate::pre_push_checks::push::executable;
 
 use super::standins;
+use crate::restart::{role_needs_its_token, shell_token, started_by_shell};
 
 pub const TEST: &str = "storage::device::table_tests::a_poll_reports_each_completion_once";
 pub const EXPECT: &str = "a poll counts that completion as delivered";
@@ -75,7 +76,7 @@ pub fn root() -> PathBuf {
 /// libtest writes its own output to `/dev/null`.
 #[test]
 fn role() {
-    if std::env::var_os(ROLE).is_none() {
+    if started_by_shell(ROLE).is_none() {
         return;
     }
     let list = std::env::var_os(ARGS).expect("the role is given its arguments");
@@ -532,7 +533,7 @@ impl Fixture {
     pub fn start(&self, call: &Call) -> Command {
         let exe = std::env::current_exe().expect("the test executable is known");
         let top = call.top.clone().unwrap_or_else(root);
-        let mut script = String::new();
+        let mut script = shell_token(ROLE);
         if let Some(mask) = call.umask {
             script.push_str(&format!("umask {mask:03o}; "));
         }
@@ -558,7 +559,7 @@ impl Fixture {
             .current_dir(call.cwd.as_deref().unwrap_or(&self.repo))
             .env_clear()
             .envs(call.env.as_ref().unwrap_or(&self.env).iter().cloned())
-            .env(ROLE, "run")
+            .env(ROLE, &self.root)
             .env(ARGS, &list);
         command
     }
@@ -1162,4 +1163,9 @@ impl Place {
              [ -e '{base}.signalled' ] && : > '{base}.released'; fi; "
         )
     }
+}
+
+#[test]
+fn the_role_variable_starts_a_run_only_with_the_token_of_its_start() {
+    role_needs_its_token(ROLE_TEST, &[ROLE], ROLE, "the role is given its arguments");
 }

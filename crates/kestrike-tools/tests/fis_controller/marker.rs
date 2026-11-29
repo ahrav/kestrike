@@ -8,13 +8,14 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::fis_controller::{
-    Failure, Marker, Moment, Opening, Progress, Section, Unremoved,
+    Binding, Failure, Marker, Moment, Opening, Progress, Section, Template, Unremoved,
+    check_operator, least_latency,
 };
 use kestrike_tools::host_stop::Disk;
-use kestrike_tools::json::{Integer, Text, Value};
+use kestrike_tools::json::{self, Integer, Text, Value};
 
 use crate::fis_support::steps::Steps;
-use crate::fis_support::{Scratch, listing};
+use crate::fis_support::{Scratch, listing, operator, profile, profiles, value};
 
 const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
 const AFTER: &str = "after the episode";
@@ -170,9 +171,28 @@ fn section(members: &[(&str, Value)]) -> Section {
     .into_iter()
     .chain(members.iter().cloned())
     {
-        section.insert(key, value).expect("the key is the caller's");
+        if key == "unbound_targets" {
+            unbind(&mut section, &value);
+        } else {
+            section.insert(key, value).expect("the key is the caller's");
+        }
     }
     section
+}
+
+/// Records `targets` as `unbound_targets` through the key's one writer: a binding that compares an
+/// experiment holding those targets and nothing else with the base contract's template.
+pub(super) fn unbind(section: &mut Section, targets: &Value) {
+    let contract = check_operator(&operator("2")).expect("the base contract is admitted");
+    let profile = profile("fis-read-latency");
+    let (name, episode) = (text("fis-read-latency"), text("e1"));
+    let template = Template::new(&contract, &profile, &name, &episode);
+    let least = least_latency(&profiles()).expect("the checked-in file holds the default");
+    let experiment = value(&format!(
+        r#"{{"targets": {{"Volumes": {{"resourceArns": {}}}}}}}"#,
+        json::line(targets)
+    ));
+    assert!(Binding::new().unbound(section, &template, &least, &experiment));
 }
 
 /// One row: the note, the creation request's tag, the moment, whether the boot identity reads, the
