@@ -247,35 +247,66 @@ mod tests {
         }
     }
 
+    /// The debits of one completion that reached the word check: the gate
+    /// try and the transition.
+    fn two_steps() -> WorkCounters {
+        WorkCounters {
+            coordination_attempts: 1,
+            updates: 1,
+            ..WorkCounters::default()
+        }
+    }
+
+    /// A deadline below one second keeps zero whole seconds; one of nine
+    /// and a half seconds keeps nine.
     #[test]
     fn completion_binds_the_record_and_moves_the_ledger() {
+        for (deadline, whole_seconds) in [(1_000, 0), (9_500_000_000, 9)] {
+            binds_and_moves_the_ledger(deadline, whole_seconds);
+        }
+    }
+
+    /// One completion at `deadline` ticks whose word still names the owner:
+    /// the first call binds, with the two debits and nothing else.
+    fn binds_and_moves_the_ledger(deadline: u64, whole_seconds: u32) {
         let storage = storage(SLOTS);
         let metadata = [1u8, 2, 3, 4, 5, 6, 7, 8];
         let body: Vec<u8> = (0..60u8).map(|b| b.wrapping_mul(3)).collect();
         let allocation = filled(&storage, &metadata, &body);
         let id = allocation.id();
         let address = allocation.locator();
+        // Sentinels in the record's fingerprint and deadline: the bind's two
+        // stores replace them.
+        let record = &storage.live_pool().unwrap().records()[id.slot_index()];
+        record.set_fingerprint(77);
+        record.set_expires_at_s(77);
+        assert_eq!(
+            storage.slot_state(SlotIndex(id.slot_index())),
+            Some((SlotState::Filling, 1))
+        );
         // The locator ends at the record's last 512-byte sector: header, metadata and body.
         let record_len = allocation.layout().record().record_len();
         assert_eq!(address.record_end(), record_len.next_multiple_of(512));
         let before = partition(&storage);
+        assert_eq!((before.0.reserved, before.0.resident), (68, 0));
+        assert_eq!(
+            (before.1.free, before.1.filling, before.1.resident),
+            (SLOTS - 1, 1, 0)
+        );
         let allocations = crate::instrument::allocations();
 
         let mut spent = budget();
-        let completed = complete(allocation, KEY, 1_000, &mut spent);
-        assert_eq!(
-            spent.counters(),
-            WorkCounters {
-                coordination_attempts: 1,
-                updates: 1,
-                ..WorkCounters::default()
-            }
-        );
+        let completed = complete(allocation, KEY, deadline, &mut spent);
+        assert_eq!(spent.counters(), two_steps());
         assert_eq!(completed.id(), id);
         assert_eq!(completed.locator(), address);
         assert_eq!(crate::instrument::allocations(), allocations);
-        // A deadline below one second keeps zero whole seconds.
-        assert_eq!(completed.expires_at_s(), 0);
+        assert_eq!(completed.expires_at_s(), whole_seconds);
+        // The key's fingerprint is zero on a storage with no index.
+        assert_eq!(
+            (record.fingerprint(), record.expires_at_s()),
+            (0, whole_seconds)
+        );
         // The first extent starts at the volume's first unit.
         assert_eq!(
             (
@@ -423,13 +454,20 @@ mod tests {
                     _ => live.set_incarnation(slot, live.incarnation(slot) + 1),
                 }
             }
+            // The word the completion meets: the owner's incarnation in
+            // another state, then the next incarnation in the owner's state.
+            assert_eq!(
+                storage.slot_state(SlotIndex(slot)),
+                Some([(SlotState::Resident, 1), (SlotState::Filling, 2)][perturb]),
+                "{perturb}"
+            );
             let mut spent = budget();
             let allocations = crate::instrument::allocations();
             let (returned, error) = replacement.complete(KEY, 1, &mut spent).err().unwrap();
             assert_eq!(crate::instrument::allocations(), allocations);
             assert_eq!(error, CompleteError::Rejected, "{perturb}");
-            assert_eq!(spent.counters().coordination_attempts, 1);
-            assert_eq!(spent.counters().updates, 1);
+            // Both steps are debited and nothing else.
+            assert_eq!(spent.counters(), two_steps(), "{perturb}");
             replacement = returned;
             {
                 let _held = live.lock().unwrap();
@@ -440,6 +478,14 @@ mod tests {
             }
             assert_eq!(record.fingerprint(), 77);
             assert_eq!(record.expires_at_s(), 77);
+            // Each rejection alone leaves the ledger and the restored word
+            // as they were.
+            assert_eq!(partition(&storage), before, "{perturb}");
+            assert_eq!(
+                storage.slot_state(SlotIndex(slot)),
+                Some((SlotState::Filling, 1)),
+                "{perturb}"
+            );
         }
 
         assert_eq!(replacement.id(), replacement_id);
@@ -455,13 +501,37 @@ mod tests {
         // The same owner completes afterwards, after close (close changes
         // admission only); both are resident until the old one returns, and
         // the incumbent's record stays bound across the other slot's
-        // completion, return and service.
+        // completion, return and service. The completion pays the same two
+        // steps as one that met no rejection and replaces both sentinels:
+        // the key's fingerprint is zero on a storage with no index, and a
+        // deadline of nine and a half seconds keeps nine whole seconds.
         storage.close();
         let allocations = crate::instrument::allocations();
-        let replacement = complete(replacement, KEY, 1, &mut budget());
+        let mut spent = budget();
+        let replacement = complete(replacement, KEY, 9_500_000_000, &mut spent);
         assert_eq!(crate::instrument::allocations(), allocations);
-        assert_eq!(partition(&storage).0.resident, 136);
-        assert_eq!(partition(&storage).1.resident, 2);
+        assert_eq!(spent.counters(), two_steps());
+        assert_eq!((record.fingerprint(), record.expires_at_s()), (0, 9));
+        assert_eq!(replacement.expires_at_s(), 9);
+        assert_eq!(
+            partition(&storage),
+            (
+                RawPartition {
+                    reserved: 0,
+                    resident: 136,
+                    ..before.0
+                },
+                SlotPartition {
+                    filling: 0,
+                    resident: 2,
+                    ..before.1
+                },
+            )
+        );
+        assert_eq!(
+            storage.slot_state(SlotIndex(slot)),
+            Some((SlotState::Resident, 1))
+        );
         assert_eq!(
             storage.return_allocation(replacement.release(), &mut budget()),
             Ok(ReturnOutcome::Returned)

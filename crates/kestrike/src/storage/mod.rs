@@ -722,6 +722,10 @@ mod claim_reserve_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_service_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod clock_sample_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod colliding_header_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod config_index_limit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod config_reserve_fit_tests;
