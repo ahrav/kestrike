@@ -4,21 +4,25 @@
 //! it holds under a descriptor above 2, which its command line names. The module writes a request
 //! whole while it reads the child's answer, by one poll of both pipes with the request pipe
 //! non-blocking, so neither side waits on a write the other cannot take. It reads one answer a request
-//! and refuses answer bytes that arrive before its request is whole, bytes after an answer's line, and
-//! an answer whose number is another request's. The poll wakes at an interval to read the child's exit
-//! apart from the end of its answers, which a process the child started can hold open. After every
+//! and rejects answer bytes it reads before it finishes writing the request, bytes following the
+//! answer line, and answers whose number differs from the request number. The module checks the
+//! child's exit status at intervals of at most [`POLL`], regardless of the poll result, since a
+//! process the child started can hold the answers open after the child exits. Once the module detects
+//! child exit, it stops writing the request and reads only the answer bytes queued at that check.
+//! After every
 //! way the child fails, the module asks nothing more and the child is reaped. The module signals the
 //! child by its id, which is sound only while the handle holds the child unreaped and is its one
 //! waiter: no other code of the process waits for any child, and SIGCHLD is neither ignored nor set
 //! with `SA_NOCLDWAIT`, which [`start`] checks. The module installs no signal handler and sets no limit
 //! on a call; where a signal ends the calling process, the child reads the end of its input and its
-//! loop ends. The caller's process ignores SIGPIPE, as a Rust program does from its start, so a write
-//! to a child that closed its input returns an error.
+//! loop ends. The interpreter then exits unless a loaded file keeps it running with a non-daemon
+//! thread or an exit callback. The caller must ignore SIGPIPE (Rust's startup default) so a write to
+//! a child that closed its input returns an error.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -55,6 +59,9 @@ const HELD: &str =
     "`python3` ended before an answer was whole while another process held its answers open, and";
 const PAIR: &str = "a request to `python3` holds a surrogate pair, which its JSON would read as one \
                     character, so nothing was written";
+const ANSWERED_PAIR: &str = "an answer of `python3` holds a surrogate pair, which its JSON would \
+                             read as one character";
+const UNWAITED: &str = "the exit of `python3` cannot be read, so the module did not signal it: ";
 
 /// The sentence for a way the child itself failed. The handle that returned it asks nothing more and
 /// returns the same sentence for each later request.
@@ -87,6 +94,8 @@ pub enum Started {
 /// The handle of one child: the child and its pipes while it answers, `None` once a failure is kept
 /// in `spent` or the handle closed. Dropping it without [`Links::close`] sends SIGKILL to a child it
 /// still holds unreaped and reaps it.
+///
+/// The [`start`] requirements for waiters, `SIGCHLD`, and `SIGPIPE` apply for the handle's whole life.
 #[derive(Debug)]
 pub struct Links {
     live: Option<Live>,
@@ -94,12 +103,10 @@ pub struct Links {
     spent: Option<Failure>,
 }
 
-/// The child the handle holds, its status once the module's wait reaped it, the request pipe until it
-/// is closed, and the answers pipe.
+/// `input` is `None` once the module closed the request pipe.
 #[derive(Debug)]
 struct Live {
     child: Child,
-    status: Option<ExitStatus>,
     input: Option<ChildStdin>,
     answers: File,
 }
@@ -109,9 +116,10 @@ enum Broke {
     /// The answers reached their end. The grace runs from `from`, the failed write's instant where
     /// `write` holds that write's sentence, else the instant of the read that found the end.
     Closed { from: Instant, write: Option<Text> },
-    /// The child exited, and the module's wait reaped it, while its answers stayed open and no answer
-    /// was whole.
-    Held(Option<Text>),
+    /// The module collected the child's exit status while the answers pipe remained open.
+    Held(ExitStatus),
+    /// `Unwaited` stores the error message when waiting for the child's exit status fails.
+    Unwaited(Text),
     /// Any other failure, with its sentence.
     Other(Text),
 }
@@ -128,6 +136,11 @@ enum Until {
 /// `<answers>` the number of the descriptor above 2 that holds the write end of the answers' pipe,
 /// and reads the load's answer. `root` is the caller's resolved root. A pipe given as `errors` is the
 /// caller's to drain: the child blocks on a full one.
+///
+/// From `start` until the handle is closed or dropped, the handle is the process's one waiter for
+/// children. `SIGCHLD` uses its default action or a handler, with `SA_NOCLDWAIT` clear. The process
+/// ignores SIGPIPE. `start` trusts the interpreter's site initialization, which runs before the
+/// question's text, to leave standard input unread and standard output unwritten.
 ///
 /// # Errors
 ///
@@ -146,8 +159,15 @@ pub fn start(
         |error: io::Error| Failure(text!("`python3` cannot be started: ", error.to_string()));
     let (reader, writer) = io::pipe().map_err(failed)?;
     let answers = File::from(OwnedFd::from(reader));
-    nonblocking(answers.as_raw_fd()).map_err(failed)?;
+    nonblocking(answers.as_fd()).map_err(failed)?;
     let writer = above_two(OwnedFd::from(writer)).map_err(failed)?;
+    let errors = if errors.as_raw_fd() > 2 {
+        let copy = errors.try_clone().map_err(failed)?;
+        drop(errors);
+        copy
+    } else {
+        errors
+    };
     let mut command = Command::new(PYTHON);
     command
         .args(["-I", "-B", "-c", QUESTION])
@@ -159,22 +179,20 @@ pub fn start(
         .stdin(Stdio::piped())
         .stdout(errors.try_clone().map_err(failed)?)
         .stderr(errors);
-    inherited(&mut command, writer.as_raw_fd());
-    let mut child = command.spawn().map_err(failed)?;
+    let mut child = spawned(command, &writer).map_err(failed)?;
     drop(writer);
-    let input = child.stdin.take();
+    let input = child.stdin.take().expect("the request pipe is piped");
+    let set = nonblocking(input.as_fd());
     let mut links = Links {
         live: Some(Live {
             child,
-            status: None,
-            input,
+            input: Some(input),
             answers,
         }),
         asked: 0,
         spent: None,
     };
-    let input = links.live().input.as_ref().map(AsRawFd::as_raw_fd);
-    if let Err(error) = input.map_or(Ok(()), nonblocking) {
+    if let Err(error) = set {
         let reason = text!("`python3` cannot be started: ", error.to_string());
         return Err(links.spend(reason));
     }
@@ -189,9 +207,9 @@ pub fn start(
     match links.close() {
         Ok(()) => Ok(started),
         Err(Failure(after)) => {
-            let (file, error) = match &started {
-                Started::Refused { file, error } => (*file, error.clone()),
-                Started::Unrendered { file, class, text } => (*file, text!(class, ": ", text)),
+            let (file, error) = match started {
+                Started::Refused { file, error } => (file, error),
+                Started::Unrendered { file, class, text } => (file, text!(class, ": ", text)),
                 Started::Loaded(_) => unreachable!("a refused load holds no handle"),
             };
             Err(Failure(text!(
@@ -239,17 +257,21 @@ impl Links {
     /// The child fails, as [`Failure`] states.
     pub fn definitions(&mut self, text: &Text) -> Result<Result<Definitions, Failed>, Failure> {
         let reply = self.ask("definitions", vec![("text", Value::String(text.clone()))])?;
-        self.answered(reply, |value| {
-            let [names, next] = members(value, ["names", "next"])?;
-            let next = match next {
-                Value::Null => None,
-                next => Some(string(next)?),
-            };
-            Some(Definitions {
-                names: strings(names)?,
-                next,
-            })
-        })
+        self.answered(
+            reply,
+            |_| true,
+            |value| {
+                let [names, next] = members(value, ["names", "next"])?;
+                let next = match next {
+                    Value::Null => None,
+                    next => Some(string(next)?),
+                };
+                Some(Definitions {
+                    names: strings(names)?,
+                    next,
+                })
+            },
+        )
     }
 
     /// `identifiers` gives, for each of `texts` in turn, the names that `findall` of the pattern of the
@@ -267,9 +289,16 @@ impl Links {
         let asked = texts.len();
         let texts = texts.iter().cloned().map(Value::String).collect();
         let reply = self.ask("identifiers", vec![("texts", Value::Array(texts))])?;
-        self.answered(reply, |value| {
-            list(value, strings).filter(|lists| lists.len() == asked)
-        })
+        self.answered(
+            reply,
+            |failed| {
+                matches!(
+                    failed,
+                    Failed::Exception { .. } | Failed::Exit { .. } | Failed::Type { .. }
+                )
+            },
+            |value| list(value, strings).filter(|lists| lists.len() == asked),
+        )
     }
 
     /// `cases` iterates the runner's `cases()` once and gives one row for each case, in order: the case's
@@ -281,12 +310,21 @@ impl Links {
     /// The child fails, as [`Failure`] states.
     pub fn cases(&mut self, name: &Text) -> Result<Result<Vec<Row>, Failed>, Failure> {
         let reply = self.ask("cases", vec![("name", Value::String(name.clone()))])?;
-        self.answered(reply, |value| {
-            list(value, |row| match row {
-                Value::Null => Some(None),
-                row => strings(row).map(Some),
-            })
-        })
+        self.answered(
+            reply,
+            |failed| {
+                matches!(
+                    failed,
+                    Failed::Exception { .. } | Failed::Exit { .. } | Failed::Rendering { .. }
+                )
+            },
+            |value| {
+                list(value, |row| match row {
+                    Value::Null => Some(None),
+                    row => strings(row).map(Some),
+                })
+            },
+        )
     }
 
     /// `file` asks the judge for `code_text(source_text(resolved), cited)` and then `masked_literals` of
@@ -314,11 +352,16 @@ impl Links {
                     masked: string(masked)?,
                 }))
             }),
-            Reply::Failed(failed, Some(step)) => match step.to_str() {
-                Some("read") => raised(failed).map(|failed| Err((Half::Read, failed))),
-                Some("mask") => raised(failed).map(|failed| Err((Half::Mask, failed))),
-                _ => None,
-            },
+            Reply::Failed(failed, Some(step)) => {
+                let half = match step.to_str() {
+                    Some("read") => Some(Half::Read),
+                    Some("mask") => Some(Half::Mask),
+                    _ => None,
+                };
+                let failed =
+                    raised(failed).filter(|failed| !matches!(failed, Failed::Reading { .. }));
+                half.zip(failed).map(Err)
+            }
             Reply::Failed(_, None) => None,
         };
         answer.ok_or_else(|| self.spend(text!(SHAPE)))
@@ -337,15 +380,20 @@ impl Links {
         }
         self.live_mut().input = None;
         match self.pump(&[], Until::End) {
-            Ok(_) | Err(Broke::Closed { .. } | Broke::Held(_)) => {}
-            Err(Broke::Other(reason)) => return Err(self.spend(reason)),
+            Ok(_) => unreachable!("a read to the end of the answers returns no line"),
+            Err(Broke::Closed { .. }) => {}
+            Err(Broke::Held(status)) => {
+                self.live = None;
+                return Err(Failure(text!(
+                    "`python3` ",
+                    ending(status),
+                    " once its input closed while another process held its answers open"
+                )));
+            }
+            Err(broke) => return Err(self.broken(broke)),
         }
         let mut live = self.live.take().expect("an open handle holds its child");
-        let status = match live.status {
-            Some(status) => Ok(status),
-            None => live.child.wait(),
-        };
-        match status {
+        match live.child.wait() {
             Ok(status) if status.success() => Ok(()),
             Ok(status) => Err(Failure(text!(
                 "`python3` ",
@@ -389,11 +437,12 @@ impl Links {
     fn answered<T>(
         &mut self,
         reply: Reply,
+        takes: fn(&Failed) -> bool,
         value: impl FnOnce(Value) -> Option<T>,
     ) -> Result<Result<T, Failed>, Failure> {
         let answer = match reply {
             Reply::Ok(read) => value(read).map(Ok),
-            Reply::Failed(failed, None) => raised(failed).map(Err),
+            Reply::Failed(failed, None) => raised(failed).filter(takes).map(Err),
             Reply::Failed(_, Some(_)) => None,
         };
         answer.ok_or_else(|| self.spend(text!(SHAPE)))
@@ -418,6 +467,7 @@ impl Links {
             Ok(reply) => Ok(reply),
             Err(Refused::Shape) => Err(self.spend(text!(SHAPE))),
             Err(Refused::Number) => Err(self.spend(text!(NUMBER))),
+            Err(Refused::Pair) => Err(self.spend(text!(ANSWERED_PAIR))),
         }
     }
 
@@ -425,12 +475,10 @@ impl Links {
     fn broken(&mut self, broke: Broke) -> Failure {
         match broke {
             Broke::Closed { from, write } => self.ended(from, write),
-            Broke::Held(write) => {
-                let status = self
-                    .live()
-                    .status
-                    .expect("a held end follows the module's reap");
-                self.spend(text!(led(write.as_ref(), HELD), " ", ending(status)))
+            Broke::Held(status) => self.spend(text!(HELD, " ", ending(status))),
+            Broke::Unwaited(reason) => {
+                self.live = None;
+                self.spend(reason)
             }
             Broke::Other(reason) => self.spend(reason),
         }
@@ -439,18 +487,21 @@ impl Links {
     /// `pump` writes `request` whole, each write after a poll finds room for it, while it reads the
     /// answers. For [`Until::Line`] it returns the first line read without its line feed once `request`
     /// is written whole; for [`Until::End`] it reads to the end of the answers, where any byte is
-    /// refused. The poll wakes every [`POLL`], and an idle wake reads the child's exit: once the child
-    /// has exited, `pump` reads only what the answers hold without waiting, since another process can
-    /// hold their write end open. After a failed write it writes nothing more and reads on for
-    /// [`ENDING`], so a child that is exiting is reported by its answers' end or its exit, with the
-    /// grace still counted from the failed write.
+    /// refused.
+    ///
+    /// After `pump` observes the child's exit, it stops writing and drains the available bytes without
+    /// waiting, because another process may keep the write end open.
+    ///
+    /// After a write fails, `pump` stops writing and continues reading during the [`ENDING`] grace
+    /// period measured from the failure.
     fn pump(&mut self, mut request: &[u8], until: Until) -> Result<Vec<u8>, Broke> {
         let live = self.live.as_mut().expect("an open handle holds its child");
-        let pause = libc::c_int::try_from(POLL.as_millis()).expect("the pause fits c_int");
         let mut read = Vec::new();
         let mut searched = 0;
         let mut chunk = vec![0; CHUNK];
         let mut broken: Option<(Text, Instant)> = None;
+        let mut exited: Option<(ExitStatus, usize)> = None;
+        let mut check = Instant::now();
         loop {
             let write = || broken.as_ref().map(|(reason, _)| reason.clone());
             if until == Until::End && !read.is_empty() {
@@ -468,16 +519,32 @@ impl Links {
                 return Ok(read);
             }
             searched = read.len();
-            let timeout = match (&live.status, &broken) {
+            if exited.is_none() && Instant::now() >= check {
+                match live.child.try_wait() {
+                    Ok(Some(status)) => exited = Some((status, queued(&live.answers)?)),
+                    Ok(None) => check = Instant::now().checked_add(POLL).unwrap_or(check),
+                    Err(error) => return Err(Broke::Unwaited(unwaited(write(), &error))),
+                }
+            }
+            let timeout = match (&exited, &broken) {
                 (Some(_), _) => 0,
-                (None, None) => pause,
+                (None, None) => millis(check),
                 (None, Some((reason, at))) => match left(*at) {
-                    Some(left) => left.min(pause),
-                    None => return Err(Broke::Other(reason.clone())),
+                    Some(left) => left.min(millis(check)),
+                    None => match live.child.try_wait() {
+                        Ok(Some(status)) => {
+                            exited = Some((status, queued(&live.answers)?));
+                            0
+                        }
+                        Ok(None) => return Err(Broke::Other(reason.clone())),
+                        Err(error) => return Err(Broke::Unwaited(unwaited(write(), &error))),
+                    },
                 },
             };
             let writing = match &live.input {
-                Some(input) if !request.is_empty() && broken.is_none() => Some(input.as_raw_fd()),
+                Some(input) if !request.is_empty() && broken.is_none() && exited.is_none() => {
+                    Some(input.as_raw_fd())
+                }
                 _ => None,
             };
             let mut fds = [
@@ -505,8 +572,10 @@ impl Links {
                 );
                 return Err(Broke::Other(reason));
             }
-            if fds[0].revents != 0 {
-                match live.answers.read(&mut chunk) {
+            let left = exited.map(|(_, left)| left);
+            if fds[0].revents & libc::POLLIN != 0 && left != Some(0) {
+                let take = left.map_or(CHUNK, |left| left.min(CHUNK));
+                match live.answers.read(&mut chunk[..take]) {
                     Ok(0) => {
                         let from = broken.as_ref().map_or_else(Instant::now, |(_, at)| *at);
                         return Err(Broke::Closed {
@@ -514,7 +583,12 @@ impl Links {
                             write: write(),
                         });
                     }
-                    Ok(count) => read.extend_from_slice(&chunk[..count]),
+                    Ok(count) => {
+                        read.extend_from_slice(&chunk[..count]);
+                        if let Some((_, left)) = &mut exited {
+                            *left = left.saturating_sub(count);
+                        }
+                    }
                     Err(error) if retried(&error) => {}
                     Err(error) => {
                         let reason =
@@ -522,6 +596,12 @@ impl Links {
                         return Err(Broke::Other(reason));
                     }
                 }
+            } else if fds[0].revents != 0 && fds[0].revents & libc::POLLIN == 0 {
+                let from = broken.as_ref().map_or_else(Instant::now, |(_, at)| *at);
+                return Err(Broke::Closed {
+                    from,
+                    write: write(),
+                });
             } else if fds[1].revents != 0 {
                 let input = live.input.as_mut().expect("a polled request pipe is open");
                 match input.write(request) {
@@ -535,17 +615,8 @@ impl Links {
                         broken = Some((reason, Instant::now()));
                     }
                 }
-            } else if live.status.is_some() {
-                return Err(Broke::Held(write()));
-            } else {
-                match live.child.try_wait() {
-                    Ok(status) => live.status = status,
-                    Err(error) => {
-                        let reason =
-                            text!("the exit of `python3` cannot be read: ", error.to_string());
-                        return Err(Broke::Other(reason));
-                    }
-                }
+            } else if let Some((status, _)) = exited {
+                return Err(Broke::Held(status));
             }
         }
     }
@@ -558,22 +629,13 @@ impl Links {
         let lead = led(write.as_ref(), CLOSED);
         let live = self.live_mut();
         live.input = None;
-        let exit = loop {
-            if live.status.is_some() {
-                break Ok(live.status);
-            }
-            match live.child.try_wait() {
-                Ok(Some(status)) => live.status = Some(status),
-                Ok(None) => match ENDING.checked_sub(from.elapsed()) {
-                    Some(left) if !left.is_zero() => std::thread::sleep(left.min(POLL)),
-                    _ => break Ok(None),
-                },
-                Err(error) => break Err(error),
-            }
+        let exit = match crate::process::exited_by(&mut live.child, from.checked_add(ENDING)) {
+            Ok(None) => live.child.try_wait(),
+            exit => exit,
         };
         let after = if write.is_some() { " that write" } else { "" };
         let reason = match exit {
-            Ok(Some(status)) => text!(lead, " and ", ending(status)),
+            Ok(Some(status)) => text!(CLOSED, " and ", ending(status)),
             Ok(None) => text!(
                 lead,
                 " and still ran ",
@@ -581,7 +643,10 @@ impl Links {
                 " s after",
                 after
             ),
-            Err(error) => text!(lead, " and its exit cannot be read: ", error.to_string()),
+            Err(error) => {
+                self.live = None;
+                text!(lead, "; ", UNWAITED, error.to_string())
+            }
         };
         self.spend(reason)
     }
@@ -599,36 +664,45 @@ impl Links {
     /// signal, since its id may name another process. A child that still runs gets SIGKILL and is
     /// reaped by a wait with no limit, for as long as the kernel takes to end a killed child.
     fn stop(&mut self) -> Text {
-        let Some(mut live) = self.live.take() else {
+        let Some(Live {
+            mut child,
+            input,
+            answers,
+        }) = self.live.take()
+        else {
             return Text::new();
         };
-        if live.status.is_some() {
-            return Text::new();
-        }
-        match live.child.try_wait() {
+        drop((input, answers));
+        match child.try_wait() {
             Ok(Some(_)) => return Text::new(),
             Ok(None) => {}
-            Err(error) => {
-                return text!(
-                    "; the exit of `python3` cannot be read, so the module did not signal it: ",
-                    error.to_string()
-                );
-            }
+            Err(error) => return text!("; ", UNWAITED, error.to_string()),
         }
-        if let Err(error) = live.child.kill() {
-            return text!("; `python3` cannot be stopped: ", error.to_string());
+        if let Err(error) = child.kill() {
+            let unstopped = text!("; `python3` cannot be stopped: ", error.to_string());
+            return match crate::process::exited_within(&mut child, ENDING, None) {
+                Ok(Some(status)) => text!(
+                    unstopped,
+                    ", and it ",
+                    ending(status),
+                    " once its pipes closed and was reaped"
+                ),
+                Ok(None) => text!(
+                    unstopped,
+                    ", and it still ran ",
+                    ENDING.as_secs().to_string(),
+                    " s after its pipes closed"
+                ),
+                Err(wait) => text!(unstopped, ", and ", UNWAITED, wait.to_string()),
+            };
         }
-        match live.child.wait() {
+        match child.wait() {
             Ok(_) => text!("; the module sent SIGKILL to `python3` and reaped it"),
             Err(error) => text!(
                 "; the module sent SIGKILL to `python3`, whose exit cannot be read: ",
                 error.to_string()
             ),
         }
-    }
-
-    fn live(&self) -> &Live {
-        self.live.as_ref().expect("an open handle holds its child")
     }
 
     fn live_mut(&mut self) -> &mut Live {
@@ -659,6 +733,38 @@ fn left(at: Instant) -> Option<libc::c_int> {
     Some(libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX))
 }
 
+/// `millis` is the poll timeout in milliseconds until `at`, rounded up, 0 once `at` has passed.
+fn millis(at: Instant) -> libc::c_int {
+    let left = at.saturating_duration_since(Instant::now());
+    let rounded = left.as_millis() + u128::from(!left.subsec_nanos().is_multiple_of(1_000_000));
+    libc::c_int::try_from(rounded).unwrap_or(libc::c_int::MAX)
+}
+
+/// `queued` returns the number of unread bytes in the `answers` pipe.
+fn queued(answers: &File) -> Result<usize, Broke> {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes one `c_int` through the pointer, which names a local that outlives the
+    // call, and `answers` keeps the descriptor open throughout the call.
+    let read = unsafe { libc::ioctl(answers.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+    let counted = if read == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        usize::try_from(count).map_err(io::Error::other)
+    };
+    counted.map_err(|error| {
+        let reason = text!(
+            "the answers of `python3` cannot be counted: ",
+            error.to_string()
+        );
+        Broke::Other(reason)
+    })
+}
+
+/// When `write` is `Some`, `unwaited` places the write error before the child wait error.
+fn unwaited(write: Option<Text>, error: &io::Error) -> Text {
+    led(write.as_ref(), &format!("{UNWAITED}{error}"))
+}
+
 /// Whether a read or a write that failed with `error` is tried again after the next poll.
 fn retried(error: &io::Error) -> bool {
     matches!(
@@ -668,7 +774,7 @@ fn retried(error: &io::Error) -> bool {
 }
 
 /// `ending` is the words for how the child ended: its exit status or the signal that ended it.
-fn ending(status: ExitStatus) -> Text {
+pub(super) fn ending(status: ExitStatus) -> Text {
     match (status.code(), status.signal()) {
         (Some(code), _) => text!("exited ", code),
         (None, Some(signal)) => text!("was ended by signal ", signal),
@@ -694,7 +800,8 @@ fn paired(value: &Value) -> bool {
 
 /// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd`, the module's end of a pipe.
 /// The child's end is another description and stays blocking.
-fn nonblocking(fd: RawFd) -> io::Result<()> {
+fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let fd = fd.as_raw_fd();
     // SAFETY: `fcntl` with `F_GETFL` takes a descriptor its caller owns and touches no memory.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags == -1 {
@@ -713,20 +820,22 @@ fn above_two(fd: OwnedFd) -> io::Result<OwnedFd> {
     if fd.as_raw_fd() > 2 {
         return Ok(fd);
     }
-    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor `fd` owns and an integer.
-    let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-    if copy == -1 {
-        return Err(io::Error::last_os_error());
+    let copy = fd.try_clone()?;
+    if copy.as_raw_fd() > 2 {
+        Ok(copy)
+    } else {
+        Err(io::Error::other(
+            "a copy of the answers' pipe took a standard descriptor",
+        ))
     }
-    // SAFETY: `copy` is a new descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
-/// `inherited` makes the child keep `descriptor` open across its `exec`; the parent's copy stays
-/// close-on-exec.
-fn inherited(command: &mut Command, descriptor: RawFd) {
+fn spawned(mut command: Command, answers: &OwnedFd) -> io::Result<Child> {
+    let descriptor = answers.as_raw_fd();
     // SAFETY: the hook runs in the forked child before `exec` and calls only `fcntl`, which is
-    // async-signal-safe; the error path reads `errno` alone. The closure owns its one integer.
+    // async-signal-safe; the error path reads `errno` alone. `answers` is borrowed until `spawn`
+    // returns, so the number names its open descriptor in the forked child, and `command` is consumed,
+    // so only this `spawn` can run the hook.
     unsafe {
         command.pre_exec(move || {
             if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
@@ -735,4 +844,5 @@ fn inherited(command: &mut Command, descriptor: RawFd) {
             Ok(())
         });
     }
+    command.spawn()
 }

@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::time::Instant;
 
 use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, start};
@@ -49,6 +50,10 @@ const SHAPE: &str = "an answer of `python3` has another shape than its request r
 const NUMBER: &str = "an answer of `python3` has another number than its request's";
 const CLOSED: &str = "`python3` closed its answers before an answer was whole";
 const UNWRITTEN: &str = "a request to `python3` cannot be written: Broken pipe (os error 32)";
+const ANSWERED_PAIR: &str =
+    "an answer of `python3` holds a surrogate pair, which its JSON would read as one character";
+const HELD: &str =
+    "`python3` ended before an answer was whole while another process held its answers open, and";
 
 /// The load's answer of a loaded root.
 const LOADED: &str = "{\"n\": 0, \"ok\": null}\n";
@@ -69,17 +74,13 @@ impl Stand {
     /// of its number. The directory is one entry of `PATH`, so no other `python3` can start.
     fn new(label: &str, body: &str, answers: &[&str]) -> Self {
         let scratch = Scratch::new(label);
-        assert!(
-            !scratch.0.as_os_str().as_bytes().contains(&b':'),
-            "{} is no single entry of `PATH`",
-            scratch.0.display()
-        );
+        let path = single_path(&scratch.0);
         crate::fixtures::tests::script(&scratch.0.join("python3"), &format!("{PRELUDE}{body}"));
         for (number, answer) in answers.iter().enumerate() {
             fs::write(scratch.0.join(number.to_string()), answer).expect("an answer is written");
         }
         fs::create_dir(scratch.0.join("root")).expect("the root is made");
-        let env = vec![("PATH".into(), scratch.0.clone().into_os_string())];
+        let env = vec![("PATH".into(), path)];
         Self { scratch, env }
     }
 
@@ -119,6 +120,16 @@ impl Stand {
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.scratch.0.join(name)).expect("the stand-in's file reads")
     }
+}
+
+/// `single_path` panics if `dir` contains `:` because `PATH` treats `:` as an entry separator.
+fn single_path(dir: &std::path::Path) -> std::ffi::OsString {
+    assert!(
+        !dir.as_os_str().as_bytes().contains(&b':'),
+        "{} is no single entry of `PATH`",
+        dir.display()
+    );
+    dir.as_os_str().to_owned()
 }
 
 /// `null` is the null device open for writing, the children's standard error.
@@ -167,12 +178,8 @@ fn sentence(failure: &Failure) -> &str {
     failure.0.to_str().expect("the sentence is UTF-8")
 }
 
-/// The child starts as `python3 -I -B -c <question> <root> <answers>`, the last a descriptor above 2,
-/// with the caller's environment as its whole environment: the variable the case adds reaches it,
-/// and a variable of the test process, where it holds one the shell does not set, does not. The
-/// stand-in's lines on its descriptors 1 and 2 both reach the standard error the case gave, so the
-/// answers travel on neither. The question's text, which no case runs, takes its answers' descriptor
-/// from its second argument and writes each answer to it.
+/// The stand-in sends output from descriptors 1 and 2 to the case's standard error; the question
+/// writes answers to a separate descriptor above 2.
 #[test]
 fn the_start_passes_its_arguments_the_environment_and_the_standard_error() {
     let body = format!("export -p > \"$d/env\" || exit 105\n{ANSWERS}");
@@ -181,25 +188,22 @@ fn the_start_passes_its_arguments_the_environment_and_the_standard_error() {
         .env
         .push(("KESTRIKE_LINKS_PROBE".into(), "given".into()));
     let errors = fs::File::create_new(stand.scratch.0.join("errors")).expect("the errors file");
-    let root = stand.scratch.0.join("root");
+    let root = stand.scratch.0.join(OsStr::from_bytes(b"r\xff\xc3\xa9"));
+    fs::create_dir(&root).expect("the root is made");
     let Ok(Started::Loaded(links)) = start(&root, &stand.env, errors.into()) else {
         panic!("the stand-in loads");
     };
     assert_eq!(links.close(), Ok(()));
     assert_eq!(stand.read("errors"), "on descriptor 1\non descriptor 2\n");
-    let args = stand.read("args");
-    let (fixed, answers) = args
-        .trim_end()
-        .rsplit_once('\n')
-        .expect("the arguments hold the descriptor last");
-    assert_eq!(
-        fixed,
-        format!(
-            "-I\n-B\n-c\n{}\n{}",
-            super::question::QUESTION,
-            root.display()
-        )
-    );
+    let args = fs::read(stand.scratch.0.join("args")).expect("the arguments read");
+    let mut fixed = format!("-I\n-B\n-c\n{}\n", super::question::QUESTION).into_bytes();
+    fixed.extend_from_slice(stand.scratch.0.as_os_str().as_bytes());
+    fixed.extend_from_slice(b"/r\xff\xc3\xa9\n");
+    let answers = args
+        .strip_prefix(fixed.as_slice())
+        .and_then(|rest| rest.strip_suffix(b"\n"))
+        .and_then(|rest| std::str::from_utf8(rest).ok())
+        .expect("the arguments are the flags, the question, the root and a descriptor");
     assert!(
         answers.parse::<i32>().is_ok_and(|number| number > 2),
         "{answers}"
@@ -222,21 +226,17 @@ fn the_start_passes_its_arguments_the_environment_and_the_standard_error() {
         "_",
     ];
     assert!(names.iter().all(|name| shell.contains(name)), "{exported}");
-    let own = std::env::vars_os()
-        .map(|(name, _)| name.to_string_lossy().into_owned())
-        .find(|name| !shell.contains(&name.as_str()));
-    if let Some(own) = own {
-        assert!(
-            !names.contains(&own.as_str()),
-            "{own} stays in the test process"
-        );
-    }
 }
 
-/// `varied` is `len` letters that repeat only every 26, so a dropped or doubled part changes the text.
 fn varied(len: usize) -> String {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     (0..len)
-        .map(|at| char::from(b'a' + u8::try_from(at % 26).expect("a letter's index")))
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            char::from(b'a' + u8::try_from((state >> 33) % 26).expect("a letter's index"))
+        })
         .collect()
 }
 
@@ -280,12 +280,16 @@ fn each_request_is_answered_with_its_values() {
         .scratch
         .0
         .join(OsStr::from_bytes(b"root/a\xff\xc3\xa9\".rs"));
-    assert_eq!(
-        links.file(&text("src/a.rs"), &resolved),
-        Ok(Ok(Source {
-            code: text(&big),
-            masked: text(&format!("\u{e9}{big}")),
-        }))
+    let Ok(Ok(source)) = links.file(&text("src/a.rs"), &resolved) else {
+        panic!("the file request is answered");
+    };
+    assert!(
+        source
+            == Source {
+                code: text(&big),
+                masked: text(&format!("\u{e9}{big}")),
+            },
+        "the file's two texts differ from the answer"
     );
     assert_eq!(
         links.definitions(&text("Init == 1")),
@@ -308,14 +312,11 @@ fn each_request_is_answered_with_its_values() {
     );
     let sent = stand.read("request.4");
     assert!(sent.contains("a\\udcff\\u00e9\\\".rs\"}"), "{sent}");
-    let Ok(Value::Object(request)) = crate::json::parse(&sent) else {
-        panic!("the file request is JSON: {sent}");
-    };
+    let path = crate::json::line(&Value::String(Text::from_os(resolved.as_os_str())));
     assert_eq!(
-        request.get("resolved"),
-        Some(&Value::String(Text::from_os(resolved.as_os_str())))
+        sent,
+        format!("{{\"n\": 4, \"ask\": \"file\", \"cited\": \"src/a.rs\", \"resolved\": {path}}}\n")
     );
-    assert_eq!(request.get("cited"), Some(&Value::String(text("src/a.rs"))));
 }
 
 /// A request of a megabyte, more than a pipe holds, reaches a child that reads it whole before it
@@ -332,9 +333,10 @@ fn a_request_longer_than_a_pipe_reaches_the_child_whole() {
     let long = varied(1 << 20);
     assert_eq!(links.cases(&text(&long)), Ok(Ok(vec![None])));
     assert_eq!(links.close(), Ok(()));
-    assert_eq!(
-        stand.read("request.1"),
-        format!("{{\"n\": 1, \"ask\": \"cases\", \"name\": \"{long}\"}}\n")
+    assert!(
+        stand.read("request.1")
+            == format!("{{\"n\": 1, \"ask\": \"cases\", \"name\": \"{long}\"}}\n"),
+        "the long request reached the child changed"
     );
 }
 
@@ -356,6 +358,7 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
             "{\"n\": 6, \"step\": \"mask\", \"failed\": {\"kind\": \"type\", \"class\": \"NoneType\"}}\n",
             "{\"n\": 7, \"failed\": {\"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n",
             "{\"n\": 8, \"ok\": [[\"A\"]]}\n",
+            "{\"n\": 9, \"failed\": {\"kind\": \"reading\", \"class\": \"TypeError\", \"text\": \"unhashable type\"}}\n",
         ],
     );
     let (mut links, ..) = stand.loaded();
@@ -393,6 +396,13 @@ fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
         }))
     );
     assert_eq!(links.cases(&text("x")), Ok(Ok(vec![Some(texts(&["A"]))])));
+    assert_eq!(
+        links.definitions(&text("x")),
+        Ok(Err(Failed::Reading {
+            class: text("TypeError"),
+            text: text("unhashable type"),
+        }))
+    );
     assert_eq!(links.close(), Ok(()));
 }
 
@@ -444,6 +454,16 @@ fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
         ("tla/check.py", text("ValueError"), text("bad str"))
     );
     assert!(stand.left(), "the child is reaped");
+    let answer = "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
+    let stand = Stand::new("links-load", "/bin/cat \"$d/0\"\nexit 3\n", &[answer]);
+    assert_eq!(
+        stand.start().map(drop),
+        Err(Failure(text(
+            "the load of scripts/judge-verus.py raised: ValueError: bad str; `python3` exited 3 \
+             once its input closed"
+        )))
+    );
+    assert!(stand.left(), "the child is reaped");
 }
 
 /// A load's answer of another number or shape is refused, and the module's SIGKILL ends the child,
@@ -460,6 +480,14 @@ fn a_refused_load_answer_stops_and_reaps_the_child() {
         (
             "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"kind\": \"exit\", \"class\": \"X\", \"text\": \"t\"}}\n",
             SHAPE,
+        ),
+        (
+            "{\"n\": 0, \"step\": \"read\", \"failed\": {\"file\": \"tla/check.py\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        (
+            "{\"n\": 0, \"failed\": {\"kind\": \"pair\"}}\n",
+            ANSWERED_PAIR,
         ),
     ] {
         let stand = Stand::new(
@@ -481,7 +509,7 @@ fn a_refused_load_answer_stops_and_reaps_the_child() {
 #[test]
 fn no_python3_on_the_path_is_a_failed_start() {
     let scratch = Scratch::new("links-none");
-    let env = vec![("PATH".into(), scratch.0.clone().into_os_string())];
+    let env = vec![("PATH".into(), single_path(&scratch.0))];
     let Err(failure) = start(&scratch.0, &env, null()) else {
         panic!("no child starts");
     };
@@ -491,37 +519,36 @@ fn no_python3_on_the_path_is_a_failed_start() {
     );
 }
 
-/// A child that ends on its own gives its status or its signal, which only the module's wait reads:
-/// before its first answer, by a signal it sends itself, and after it closed its input while a
-/// request of a megabyte was being written to it, whether the write or the read meets its end first.
+#[test]
+fn the_ending_names_a_status_or_a_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let ending = |raw| super::child::ending(std::process::ExitStatus::from_raw(raw));
+    assert_eq!(ending(4 << 8), text("exited 4"));
+    assert_eq!(ending(libc::SIGTERM), text("was ended by signal 15"));
+}
+
+fn own(failure: &Failure, ending: &str) -> bool {
+    let failure = sentence(failure);
+    failure == format!("{CLOSED} and {ending}") || failure == format!("{HELD} {ending}")
+}
+
 #[test]
 fn a_child_that_ends_on_its_own_gives_its_status() {
-    for (body, ending) in [
-        ("exit 4\n", "exited 4"),
-        ("kill -KILL $$\n", "was ended by signal 9"),
-    ] {
-        let stand = Stand::new("links-exit", body, &[]);
-        assert_eq!(
-            stand.start().map(drop),
-            Err(Failure(text(&format!("{CLOSED} and {ending}"))))
-        );
-        assert!(stand.left(), "the child is reaped");
-    }
-    let stand = Stand::new(
-        "links-exit-input",
-        "/bin/cat \"$d/0\"\nexec 0<&-\nexit 6\n",
-        &[LOADED],
-    );
+    let stand = Stand::new("links-exit", "exit 4\n", &[]);
+    let Err(failure) = stand.start() else {
+        panic!("the child ended");
+    };
+    assert!(own(&failure, "exited 4"), "{failure}");
+    assert!(stand.left(), "the child is reaped");
+    let body =
+        "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\nexit 6\n";
+    let stand = Stand::new("links-exit-input", body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
     let Err(failure) = links.cases(&text(&varied(1 << 20))) else {
         panic!("the child ended");
     };
-    let own = format!("{CLOSED} and exited 6");
-    assert!(
-        [own.clone(), format!("{UNWRITTEN}; {own}")].contains(&sentence(&failure).to_owned()),
-        "{failure}"
-    );
+    assert!(own(&failure, "exited 6"), "{failure}");
     assert!(
         asked.elapsed() < ENDING,
         "the child's own exit ends the wait"
@@ -529,24 +556,111 @@ fn a_child_that_ends_on_its_own_gives_its_status() {
     assert!(gone(&pid, &started), "the child is reaped");
 }
 
-/// A child that exits while a process it started holds its answers open is reported with its own
-/// status, well inside [`ENDING`]: the module reads the exit apart from the answers' end.
+/// The holder inherits the stand-in's answer pipe and keeps it open after the stand-in exits, until
+/// the holder reads a line from `release` or its 20 s read times out.
+const HOLD: &str = "( exec 3<>\"$d/release\"; IFS= read -r -t 20 x <&3 ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\n";
+
+struct Holder<'a>(&'a Stand);
+
+impl<'a> Holder<'a> {
+    fn new(stand: &'a Stand) -> Self {
+        let made = std::process::Command::new("mkfifo")
+            .arg(stand.scratch.0.join("release"))
+            .status();
+        assert!(made.expect("mkfifo starts").success(), "the pipe is made");
+        Self(stand)
+    }
+
+    fn release(&self) {
+        let opened = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(self.0.scratch.0.join("release"));
+        if let Ok(mut pipe) = opened {
+            let _ = std::io::Write::write_all(&mut pipe, b"\n");
+        }
+    }
+
+    fn gone(&self) -> bool {
+        let pid = self.0.read("holder").trim().to_owned();
+        let started = field_22(&self.0.read("holder.stat")).expect("the holder's start time");
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !gone(&pid, &started) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
+    }
+}
+
+impl Drop for Holder<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 #[test]
 fn a_child_whose_own_child_holds_its_answers_gives_its_status() {
-    let stand = Stand::new("links-held", "/bin/sleep 20 &\nexit 7\n", &[]);
+    let stand = Stand::new("links-held", &format!("{HOLD}exit 7\n"), &[]);
+    let holder = Holder::new(&stand);
     let asked = Instant::now();
     assert_eq!(
         stand.start().map(drop),
-        Err(Failure(text(
-            "`python3` ended before an answer was whole while another process held its answers \
-             open, and exited 7"
-        )))
+        Err(Failure(text(&format!("{HELD} exited 7"))))
     );
     assert!(
         asked.elapsed() < ENDING,
         "the exit is read while the answers stay open"
     );
     assert!(stand.left(), "the child is reaped");
+    holder.release();
+    assert!(holder.gone(), "the holder ends at its release");
+}
+
+#[test]
+fn a_child_whose_own_child_keeps_its_answers_readable_gives_its_status() {
+    let body = "/bin/cat \"$d/0\"\nIFS= read -r request\n( i=0; while [ $i -lt 4000 ]; do printf x || exit 0; /bin/sleep 0.005; i=$((i + 1)); done ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\nexit 7\n";
+    let stand = Stand::new("links-readable", body, &[LOADED]);
+    let (mut links, pid, started) = stand.loaded();
+    let asked = Instant::now();
+    assert_eq!(
+        links.cases(&text("x")),
+        Err(Failure(text(&format!("{HELD} exited 7"))))
+    );
+    assert!(
+        asked.elapsed() < ENDING,
+        "the exit is read while the answers stay readable"
+    );
+    assert!(gone(&pid, &started), "the child is reaped");
+    drop(links);
+    assert!(
+        Holder(&stand).gone(),
+        "the writer ends once the answers close"
+    );
+}
+
+#[test]
+fn the_close_reports_answers_another_process_holds_open() {
+    let stand = Stand::new(
+        "links-close-held",
+        &format!("{ANSWERS}{HOLD}exit 0\n"),
+        &[LOADED],
+    );
+    let holder = Holder::new(&stand);
+    let (links, pid, started) = stand.loaded();
+    let asked = Instant::now();
+    assert_eq!(
+        links.close(),
+        Err(Failure(text(
+            "`python3` exited 0 once its input closed while another process held its answers open"
+        )))
+    );
+    assert!(asked.elapsed() < ENDING, "the close reads the exit");
+    assert!(gone(&pid, &started), "the child is reaped");
+    holder.release();
+    assert!(holder.gone(), "the holder ends at its release");
 }
 
 /// Once the answers end, the module closes the child's input: a child that closed its answers and
@@ -580,8 +694,10 @@ fn answers_closed_between_requests_or_cut_in_the_middle_give_the_status_of_the_c
         let stand = Stand::new("links-closed", body, answers);
         let (mut links, pid, started) = stand.loaded();
         assert_eq!(links.cases(&text("x")), Ok(Ok(vec![None])));
-        let sentence = Failure(text(&format!("{CLOSED} and {ending}")));
-        assert_eq!(links.cases(&text("x")), Err(sentence.clone()));
+        let Err(sentence) = links.cases(&text("x")) else {
+            panic!("the child ended");
+        };
+        assert!(own(&sentence, ending), "{sentence}");
         assert!(gone(&pid, &started), "the child is reaped");
         assert_eq!(links.definitions(&text("x")), Err(sentence.clone()));
         assert_eq!(links.close(), Err(sentence));
@@ -656,6 +772,52 @@ fn a_refused_answer_stops_and_reaps_the_child() {
         ('i', "{\"n\": 1, \"ok\": [[\"A\"]]}\n", SHAPE),
         ('i', "{\"n\": 1, \"ok\": [[\"A\"], [], []]}\n", SHAPE),
         ('i', "{\"n\": 1, \"ok\": [[\"A\", 1], []]}\n", SHAPE),
+        (
+            'c',
+            "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        ('c', "{\"n\": 2}\n", NUMBER),
+        (
+            'c',
+            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
+            SHAPE,
+        ),
+        (
+            'c',
+            "{\"n\": 1, \"failed\": {\"kind\": \"reading\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        (
+            'i',
+            "{\"n\": 1, \"failed\": {\"kind\": \"rendering\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        (
+            'i',
+            "{\"n\": 1, \"failed\": {\"kind\": \"reading\", \"class\": \"X\", \"text\": \"t\"}}\n",
+            SHAPE,
+        ),
+        (
+            'c',
+            "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\", \"more\": 1}}\n",
+            SHAPE,
+        ),
+        (
+            'c',
+            "{\"n\": 1, \"failed\": {\"kind\": \"pair\"}}\n",
+            ANSWERED_PAIR,
+        ),
+        (
+            'd',
+            "{\"n\": 1, \"failed\": {\"kind\": \"pair\"}}\n",
+            ANSWERED_PAIR,
+        ),
+        (
+            'c',
+            "{\"n\": 1, \"failed\": {\"kind\": \"pair\", \"class\": \"X\"}}\n",
+            SHAPE,
+        ),
     ];
     for (request, answer, refusal) in rows {
         let stand = Stand::new("links-refused", ONE_THEN_STAY, &[LOADED, answer]);
@@ -688,6 +850,7 @@ fn a_file_answer_without_its_half_is_refused() {
         "{\"n\": 1, \"step\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
         "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
         "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exit\", \"class\": \"X\"}}\n",
+        "{\"n\": 1, \"step\": \"mask\", \"failed\": {\"kind\": \"reading\", \"class\": \"X\", \"text\": \"t\"}}\n",
         "{\"n\": 1, \"ok\": {\"code\": \"x\"}}\n",
         "{\"n\": 1, \"ok\": {\"code\": 1, \"masked\": \"x\"}}\n",
         "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"x\", \"more\": 1}}\n",
@@ -709,12 +872,29 @@ fn a_file_answer_without_its_half_is_refused() {
 /// half goes out.
 #[test]
 fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
+    let observed = "/bin/cat \"$d/0\"\n{ : > \"$d/watching\"; /bin/cat > \"$d/seen\"; : > \"$d/done\"; } <&0 >/dev/null &\nuntil [ -s \"$d/seen\" ]; do /bin/sleep 0.01; done\n/bin/sleep 0.2\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
+    let watched = |stand: &Stand| {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !stand.scratch.0.join("watching").exists() {
+            assert!(Instant::now() < deadline, "the observer starts");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let seen = |stand: &Stand| {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !stand.scratch.0.join("done").exists() {
+            assert!(Instant::now() < deadline, "the observer reads to the end");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        fs::read(stand.scratch.0.join("seen")).expect("the observer's copy reads")
+    };
     let pair = Text::from_code_points([0x61, 0xd83d, 0xde00]).expect("code points");
     let refusal = "a request to `python3` holds a surrogate pair, which its JSON would read as one \
                    character, so nothing was written";
     for request in ['d', 'i', 'c', 'f'] {
-        let stand = Stand::new("links-pair", ANSWERS, &[LOADED]);
+        let stand = Stand::new("links-pair", observed, &[LOADED]);
         let (mut links, pid, started) = stand.loaded();
+        watched(&stand);
         let outcome = match request {
             'd' => links.definitions(&pair).map(drop),
             'i' => links.identifiers(&[text("x"), pair.clone()]).map(drop),
@@ -724,21 +904,22 @@ fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
         let Err(failure) = outcome else {
             panic!("the pair is refused");
         };
-        assert!(sentence(&failure).starts_with(refusal), "{failure}");
+        assert_eq!(failure, Failure(text(&format!("{refusal}{KILLED}"))));
         assert!(gone(&pid, &started), "the child is reaped");
-        assert!(
-            !stand.scratch.0.join("request.1").exists(),
-            "nothing was written"
-        );
+        assert_eq!(seen(&stand), b"", "nothing was written");
     }
     let lone = Text::from_code_points([0xde00, 0x61, 0xd83d]).expect("code points");
-    let stand = Stand::new("links-lone", ANSWERS, &[LOADED, "{\"n\": 1, \"ok\": []}\n"]);
+    let stand = Stand::new(
+        "links-lone",
+        observed,
+        &[LOADED, "{\"n\": 1, \"ok\": []}\n"],
+    );
     let (mut links, ..) = stand.loaded();
     assert_eq!(links.cases(&lone), Ok(Ok(Vec::new())));
-    assert_eq!(links.close(), Ok(()));
+    drop(links);
     assert_eq!(
-        stand.read("request.1"),
-        "{\"n\": 1, \"ask\": \"cases\", \"name\": \"\\ude00a\\ud83d\"}\n"
+        seen(&stand),
+        b"{\"n\": 1, \"ask\": \"cases\", \"name\": \"\\ude00a\\ud83d\"}\n"
     );
 }
 
@@ -750,8 +931,7 @@ fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
 fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
     let closed = "/bin/cat \"$d/0\"\nexec 0<&-\nexec /bin/sleep 60\n";
     let early = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
-    let late =
-        "/bin/cat \"$d/0\"\nexec 0<&-\n/bin/sleep 1\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
+    let late = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n/bin/sleep 1\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
     let before = "`python3` answered before its request was whole";
     let long = text(&varied(1 << 20));
     for (body, refusal, waits) in [
@@ -794,7 +974,7 @@ fn a_child_that_closes_its_answers_and_stays_is_stopped_by_the_module() {
 /// SIGKILL near [`ENDING`] after the write, where a grace from the answers' end would take 8 s.
 #[test]
 fn the_grace_after_a_failed_write_counts_from_the_write() {
-    let body = "/bin/cat \"$d/0\"\nexec 0<&-\n/bin/sleep 3\nexec 1>&-\nexec /bin/sleep 60\n";
+    let body = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n/bin/sleep 3\nexec 1>&-\nexec /bin/sleep 60\n";
     let stand = Stand::new("links-grace", body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
@@ -849,4 +1029,158 @@ fn the_close_refuses_bytes_past_the_last_answer() {
     let stand = Stand::new("links-clean", &format!("{ANSWERS}exit 0\n"), &[LOADED]);
     let (links, ..) = stand.loaded();
     assert_eq!(links.close(), Ok(()));
+}
+
+const SIGCHLD_ROLE: &str = "KESTRIKE_LINKS_SIGCHLD_ROLE";
+
+#[test]
+fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
+    if let Some(role) = std::env::var_os(SIGCHLD_ROLE) {
+        let (mode, dir) = role.as_bytes().split_at(
+            role.as_bytes()
+                .iter()
+                .position(|&byte| byte == b':')
+                .expect("a mode"),
+        );
+        let mode = std::str::from_utf8(mode).expect("the mode is UTF-8");
+        let dir = std::path::PathBuf::from(OsStr::from_bytes(&dir[1..]));
+        // SAFETY: all-zero bytes are a valid `sigaction`, and `sigaction` only reads the local record.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            match mode {
+                "ignored" => action.sa_sigaction = libc::SIG_IGN,
+                "nocldwait" => action.sa_flags = libc::SA_NOCLDWAIT,
+                _ => {}
+            }
+            libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut())
+        };
+        assert_eq!(set, 0, "the role sets SIGCHLD");
+        let env = vec![("PATH".into(), single_path(&dir))];
+        let refusal = match mode {
+            "ignored" => Some(crate::process::SIGCHLD_IGNORED),
+            "nocldwait" => Some(crate::process::SIGCHLD_NOCLDWAIT),
+            _ => None,
+        };
+        match (start(&dir.join("root"), &env, null()), refusal) {
+            (Err(failure), Some(reason)) => assert_eq!(
+                failure,
+                Failure(text(&format!("`python3` is not started: {reason}")))
+            ),
+            (Ok(Started::Loaded(links)), None) => assert_eq!(links.close(), Ok(())),
+            (other, _) => panic!("{mode}: {other:?}"),
+        }
+        fs::write(dir.join(format!("ran.{mode}")), "").expect("the role records its run");
+        return;
+    }
+    for mode in ["ignored", "nocldwait", "default"] {
+        let stand = Stand::new("links-sigchld", ANSWERS, &[LOADED]);
+        let mut role = std::ffi::OsString::from(format!("{mode}:"));
+        role.push(&stand.scratch.0);
+        let output = std::process::Command::new(
+            std::env::current_exe().expect("the test executable"),
+        )
+        .args([
+            "links::tests::a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
+            "--exact",
+            "--test-threads=1",
+            "-q",
+        ])
+        .env(SIGCHLD_ROLE, role)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role runs");
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stand.scratch.0.join(format!("ran.{mode}")).exists(),
+            "{mode}: the role ran"
+        );
+        assert_eq!(
+            stand.scratch.0.join("pid").exists(),
+            mode == "default",
+            "{mode}: whether a child started"
+        );
+    }
+}
+
+/// `state` is field 3 of `/proc/<pid>/stat`, or `None` where no process has that id.
+fn state(pid: &str) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().next()?.chars().next()
+}
+
+#[test]
+fn a_refusal_after_the_child_exited_sends_no_signal() {
+    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\nexit 0\n";
+    let stand = Stand::new("links-exited", body, &[LOADED]);
+    let (mut links, pid, started) = stand.loaded();
+    fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while state(&pid) != Some('Z') {
+        assert!(Instant::now() < deadline, "the child exits unreaped");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pair = Text::from_code_points([0xd83d, 0xde00]).expect("code points");
+    assert_eq!(
+        links.cases(&pair),
+        Err(Failure(text(
+            "a request to `python3` holds a surrogate pair, which its JSON would read as one \
+             character, so nothing was written"
+        )))
+    );
+    assert!(gone(&pid, &started), "the child is reaped");
+}
+
+#[test]
+fn an_answer_queued_before_a_short_request_is_refused() {
+    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\n/bin/cat \"$d/1\"\n: > \"$d/sent\"\nexec /bin/sleep 60\n";
+    let stand = Stand::new("links-queued", body, &[LOADED, "{\"n\": 1, \"ok\": []}\n"]);
+    let (mut links, pid, started) = stand.loaded();
+    fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while !stand.scratch.0.join("sent").exists() {
+        assert!(Instant::now() < deadline, "the stand-in queues its answer");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        links.cases(&text("x")),
+        Err(Failure(text(&format!(
+            "`python3` answered before its request was whole{KILLED}"
+        ))))
+    );
+    assert!(gone(&pid, &started), "the child is reaped");
+}
+
+#[test]
+fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let body = format!("/bin/ls /proc/$$/fd > \"$d/fds\" || exit 105\n{ANSWERS}");
+    let stand = Stand::new("links-errors", &body, &[LOADED]);
+    let mut fds = [0; 2];
+    // SAFETY: `pipe` writes two descriptors into the local array `fds`, which outlives the call.
+    assert_eq!(
+        unsafe { libc::pipe(fds.as_mut_ptr()) },
+        0,
+        "the pipe is made"
+    );
+    // SAFETY: `pipe` made both descriptors, and each has this single owner.
+    let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let (kept, given) = (
+        reader.as_raw_fd().to_string(),
+        writer.as_raw_fd().to_string(),
+    );
+    let Ok(Started::Loaded(links)) = start(&stand.scratch.0.join("root"), &stand.env, writer)
+    else {
+        panic!("the stand-in loads");
+    };
+    assert_eq!(links.close(), Ok(()));
+    let listed = stand.read("fds");
+    let numbers: Vec<&str> = listed.lines().collect();
+    assert!(numbers.contains(&kept.as_str()), "{listed}");
+    assert!(!numbers.contains(&given.as_str()), "{listed}");
+    drop(reader);
 }

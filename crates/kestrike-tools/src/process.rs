@@ -355,6 +355,20 @@ pub(crate) fn exited_within(
     polled(limit, POLL, &recorded, || child.try_wait())
 }
 
+/// `exited_by` polls until the child exits or the monotonic instant `cutoff` passes, and returns its
+/// status. With `cutoff` set to `None`, it polls until the child exits. The first poll runs before
+/// the clock is read, so a child that has exited is reported even past the cutoff.
+///
+/// # Errors
+///
+/// `exited_by` propagates the first error from `child.try_wait()`.
+pub(crate) fn exited_by(
+    child: &mut Child,
+    cutoff: Option<Instant>,
+) -> io::Result<Option<ExitStatus>> {
+    polled_until(cutoff, POLL, &|| false, || child.try_wait())
+}
+
 /// The refusal of a tool started with SIGCHLD ignored: the kernel then reaps each child as it ends, so
 /// every wait fails once the child has run and the child's outcome is unknown.
 pub(crate) const SIGCHLD_IGNORED: &str = "SIGCHLD is ignored, so the child's exit cannot be read";

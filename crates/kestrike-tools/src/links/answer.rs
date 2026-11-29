@@ -22,10 +22,12 @@ pub enum Failed {
     Rendering { class: Text, text: Text },
     /// The call returned a value of another type than the check reads; `class` names that type.
     Type { class: Text },
+    /// When the question raises an exception while reading a `definitions` result, `class` holds the
+    /// exception's class name and `text` holds `str(error)`.
+    Reading { class: Text, text: Text },
 }
 
-/// The runner's definitions of a model's text: every name in the runner's order, `Next` among them
-/// where the model defines it, and the body of `Next`, `None` where it is absent.
+/// The runner returns the body of `Next` when the model defines `Next`, or `None` otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definitions {
     pub names: Vec<Text>,
@@ -63,6 +65,7 @@ pub(super) enum Reply {
 pub(super) enum Refused {
     Shape,
     Number,
+    Pair,
 }
 
 /// `reply` reads the answer `value` to the request numbered `number`. The number is read first, so an
@@ -86,34 +89,36 @@ pub(super) fn reply(value: Value, number: u64) -> Result<Reply, Refused> {
     }
     match (object.remove("ok"), object.remove("failed")) {
         (Some(value), None) if step.is_none() => Ok(Reply::Ok(value)),
+        (None, Some(Value::Object(failed))) if step.is_none() && is_pair(&failed) => {
+            Err(Refused::Pair)
+        }
         (None, Some(Value::Object(failed))) => Ok(Reply::Failed(failed, step)),
         _ => Err(Refused::Shape),
     }
 }
 
+fn is_pair(failed: &Object) -> bool {
+    failed.len() == 1
+        && matches!(failed.get("kind"), Some(Value::String(kind)) if kind.to_str() == Some("pair"))
+}
+
 /// `raised` reads a failed step: its kind, its class and, for a raised error, its text.
-pub(super) fn raised(failed: Object) -> Option<Failed> {
-    let kind = match failed.get("kind") {
-        Some(Value::String(kind)) => kind.to_str()?.to_owned(),
-        _ => return None,
-    };
-    match (kind.as_str(), failed.len()) {
-        ("type", 2) => {
-            let [_, class] = fields(failed, ["kind", "class"])?;
-            Some(Failed::Type {
-                class: string(class)?,
-            })
-        }
-        (_, 3) => {
-            let [_, class, text] = fields(failed, ["kind", "class", "text"])?;
-            let (class, text) = (string(class)?, string(text)?);
-            match kind.as_str() {
-                "exception" => Some(Failed::Exception { class, text }),
-                "exit" => Some(Failed::Exit { class, text }),
-                "rendering" => Some(Failed::Rendering { class, text }),
-                _ => None,
-            }
-        }
+pub(super) fn raised(mut failed: Object) -> Option<Failed> {
+    let kind = string(failed.remove("kind")?)?;
+    let kind = kind.to_str()?;
+    if kind == "type" {
+        let [class] = fields(failed, ["class"])?;
+        return Some(Failed::Type {
+            class: string(class)?,
+        });
+    }
+    let [class, text] = fields(failed, ["class", "text"])?;
+    let (class, text) = (string(class)?, string(text)?);
+    match kind {
+        "exception" => Some(Failed::Exception { class, text }),
+        "exit" => Some(Failed::Exit { class, text }),
+        "rendering" => Some(Failed::Rendering { class, text }),
+        "reading" => Some(Failed::Reading { class, text }),
         _ => None,
     }
 }

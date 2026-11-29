@@ -16,44 +16,47 @@
 /// with `str(error)`; after a failed load it reads nothing. It then reads one JSON request a line and
 /// writes one JSON answer a line that repeats the request's `n`.
 ///
-/// Each step that calls the runner or the judge catches `Exception` and `SystemExit` and answers
-/// with the kind, the class name and `str(error)`. Where `str(error)` raises in turn, the kind is
-/// `rendering` with the class and the text of that second error. A result of another type than the
-/// check reads is a failed step of the kind `type` with the name of the type found; an error raised
-/// while the question reads a result of `definitions` names the type of the whole result. In `cases`,
-/// each coverage name of a counted case enters one set inside the step, and a name that is no text
-/// raises a `TypeError` there. A `definitions` step that gives no value leaves no pattern for
-/// `identifiers`. The path of `file` is opened as the bytes the request's text stands for.
-///
 /// At the end of its input the question exits 0; an interrupt ends it with exit status 130, and a
 /// closed answer descriptor or a request line without its line feed with exit status 1, each without
 /// a traceback.
-pub(super) const QUESTION: &str = r#"import importlib.util, json, os, sys
+pub(super) const QUESTION: &str = r#"import importlib.util, json, os, re, sys
 from collections.abc import Mapping
 from pathlib import Path
 answers = int(sys.argv[2])
 os.set_inheritable(answers, False)
 sys.stdout = sys.stderr
 requests = os.fdopen(os.dup(0), 'rb')
-os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 sys.stdin = open(os.devnull)
+os.dup2(sys.stdin.fileno(), 0)
 root = Path(sys.argv[1])
 identifier = None
+pair = re.compile('[\ud800-\udbff][\udc00-\udfff]')
+def paired(value):
+    if isinstance(value, str):
+        return pair.search(value) is not None
+    if isinstance(value, dict):
+        return any(paired(key) or paired(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(paired(item) for item in value)
+    return False
 def say(answer):
+    if paired(answer):
+        answer = {'n': answer['n'], 'failed': {'kind': 'pair'}}
     data = (json.dumps(answer) + '\n').encode()
     while data:
         data = data[os.write(answers, data):]
-def raised(error):
-    try:
+def raised(error, caught=True):
+    if not caught:
         text = str(error)
-    except (Exception, SystemExit) as second:
+    else:
         try:
-            text = str(second)
-        except (Exception, SystemExit):
-            text = ''
-        return {'kind': 'rendering', 'class': type(second).__name__, 'text': text}
+            text = str(error)
+        except (Exception, SystemExit) as second:
+            return {'kind': 'rendering', 'class': type(second).__name__, 'text': str(second)}
     kind = 'exception' if isinstance(error, Exception) else 'exit'
     return {'kind': kind, 'class': type(error).__name__, 'text': text}
+def reading(error):
+    return {'kind': 'reading', 'class': type(error).__name__, 'text': str(error)}
 def typed(value):
     return {'kind': 'type', 'class': type(value).__name__}
 def module_of(relative, name):
@@ -82,18 +85,19 @@ def started():
 def shown(found):
     if not isinstance(found, Mapping):
         return {'failed': typed(found)}
-    names = [*found]
-    for name in names:
-        if not isinstance(name, str):
-            return {'failed': typed(name)}
-    if 'Next' not in names:
-        return {'ok': {'names': names, 'next': None}}
+    if 'Next' not in found:
+        return {'ok': {'names': [], 'next': None}}
     entry = found['Next']
     if not isinstance(entry, (tuple, list)) or len(entry) < 3:
         return {'failed': typed(entry)}
     body = entry[2]
     if not isinstance(body, str):
         return {'failed': typed(body)}
+    names = [*found]
+    set(names) - {'Next'}
+    for name in names:
+        if not isinstance(name, str):
+            return {'failed': typed(name)}
     return {'ok': {'names': names, 'next': body}}
 def definitions(request):
     global identifier
@@ -105,8 +109,8 @@ def definitions(request):
         return {'failed': raised(error)}
     try:
         answer = shown(found)
-    except (Exception, SystemExit):
-        answer = {'failed': typed(found)}
+    except (Exception, SystemExit) as error:
+        return {'failed': reading(error)}
     if 'ok' in answer:
         identifier = read
     return answer
@@ -116,8 +120,10 @@ def identifiers(request):
         try:
             found = identifier.findall(text)
             names = [*found] if isinstance(found, list) else None
+            if names is not None:
+                set(names)
         except (Exception, SystemExit) as error:
-            return {'failed': raised(error)}
+            return {'failed': raised(error, False)}
         if names is None:
             return {'failed': typed(found)}
         odd = [name for name in names if not isinstance(name, str)]
@@ -146,14 +152,18 @@ def file(request):
     try:
         resolved = Path(os.fsdecode(request['resolved'].encode('utf-8', 'surrogateescape')))
         code = judge.code_text(judge.source_text(resolved), request['cited'])
-    except (Exception, SystemExit) as error:
+    except Exception as error:
         return {'step': 'read', 'failed': raised(error)}
+    except SystemExit as error:
+        return {'step': 'read', 'failed': raised(error, False)}
     if not isinstance(code, str):
         return {'step': 'read', 'failed': typed(code)}
     try:
         masked = judge.masked_literals(code)
-    except (Exception, SystemExit) as error:
+    except Exception as error:
         return {'step': 'mask', 'failed': raised(error)}
+    except SystemExit as error:
+        return {'step': 'mask', 'failed': raised(error, False)}
     if not isinstance(masked, str):
         return {'step': 'mask', 'failed': typed(masked)}
     return {'ok': {'code': code, 'masked': masked}}
