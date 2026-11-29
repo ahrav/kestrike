@@ -28,6 +28,9 @@ pub(crate) const T0: f64 = 1000.0;
 /// The command the scene's lane is started by.
 pub(crate) const LANE: &str = "/usr/bin/env lane-stand-in";
 
+pub(crate) const PROFILES_SHA256: &str =
+    "1f1e1d1c1b1a19181716151413121110f0e0d0c0b0a090807060504030201000";
+
 /// The episode of every scene.
 pub(crate) const EPISODE: &str = "e1";
 
@@ -137,6 +140,7 @@ pub(crate) struct Scene {
     pub(crate) poll: f64,
     pub(crate) environ: Environ,
     pub(crate) reservation: Option<Reservation>,
+    pub(crate) profiles_sha256: Option<String>,
     /// The handle of the case the next start hands out, once a case is held.
     pub(crate) handle: Option<Handle>,
 }
@@ -233,6 +237,7 @@ impl Scene {
             poll: 0.05,
             environ,
             reservation: None,
+            profiles_sha256: Some(PROFILES_SHA256.to_owned()),
             handle: None,
         }
     }
@@ -406,6 +411,7 @@ impl Scene {
             top: &top,
             environ: &self.environ,
             reservation: self.reservation.as_ref(),
+            profiles_sha256: self.profiles_sha256.as_deref(),
         };
         let mut episode: Result<Episode<'_, Case>, Stopped> =
             Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract);

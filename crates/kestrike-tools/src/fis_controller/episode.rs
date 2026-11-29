@@ -57,6 +57,7 @@ pub struct Invocation<'a> {
     pub environ: &'a Environ,
     /// The host reservation, where the controller holds one; the case starts holding it.
     pub reservation: Option<&'a Reservation>,
+    pub profiles_sha256: Option<&'a str>,
 }
 
 /// Why an episode's construction or run ended before its end. The state stands as the step that

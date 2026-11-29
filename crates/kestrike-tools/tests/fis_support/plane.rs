@@ -7,13 +7,14 @@ use std::ffi::OsString;
 use std::io;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Launch, Seam};
+use kestrike_tools::fis_controller::{Judged, Judgment, Launch, Seam};
 use kestrike_tools::host_stop::{Interrupted, Record};
 use kestrike_tools::json::Value;
 
 use super::calls::{Calls, Reply};
 use super::case::Case;
 use super::clock::Clock;
+use super::judges::Judges;
 use super::starts::{Started, Starts};
 
 #[derive(Default)]
@@ -21,6 +22,7 @@ pub(crate) struct Plane {
     pub(crate) clock: Clock,
     pub(crate) calls: Calls,
     pub(crate) starts: Starts,
+    pub(crate) judges: Judges,
 }
 
 impl Plane {
@@ -58,5 +60,13 @@ impl Seam for Plane {
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
         self.starts.start(launch)
+    }
+
+    fn judge(
+        &mut self,
+        record: &mut Record<'_>,
+        judgment: &Judgment<'_>,
+    ) -> Result<Judged, Interrupted> {
+        self.judges.judge(record, judgment)
     }
 }

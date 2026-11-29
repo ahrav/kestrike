@@ -128,7 +128,7 @@ type Reader = JoinHandle<io::Result<Vec<u8>>>;
 /// `PATH`, a start, a reader thread, a wait or a read that fails, output other than UTF-8, the cut,
 /// or an exit other than 0.
 pub fn launch(record: &mut Record<'_>, call: &Call<'_>) -> Result<String, Ended> {
-    let ended = run(record, call, find);
+    let ended = run(record, call, |env| find(env, AWS));
     finish(record, ended)
 }
 
@@ -440,7 +440,7 @@ fn joined(reader: Reader) -> io::Result<String> {
     Ok(newlines(text))
 }
 
-fn find(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+pub(crate) fn find(env: &[(OsString, OsString)], program: &str) -> Option<PathBuf> {
     let (_, path) = env.iter().find(|(name, _)| name == "PATH")?;
     path.as_bytes()
         .split(|&byte| byte == b':')
@@ -448,7 +448,7 @@ fn find(env: &[(OsString, OsString)]) -> Option<PathBuf> {
             b"" => PathBuf::from("."),
             directory => PathBuf::from(OsStr::from_bytes(directory)),
         })
-        .map(|directory| directory.join(AWS))
+        .map(|directory| directory.join(program))
         .find(|candidate| {
             fs::metadata(candidate)
                 .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)

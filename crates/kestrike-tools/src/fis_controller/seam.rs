@@ -9,6 +9,7 @@ use std::io;
 use std::time::Duration;
 
 use super::failure::Failure;
+use super::judge::{Judged, Judgment};
 use crate::hardware_host::{Clocks, Reservation};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::Value;
@@ -50,6 +51,12 @@ pub trait Seam {
     ///
     /// The error of the start.
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Self::Case>;
+
+    fn judge(
+        &mut self,
+        record: &mut Record<'_>,
+        judgment: &Judgment<'_>,
+    ) -> Result<Judged, Interrupted>;
 }
 
 /// What the case's start takes: its words, the variables added to the environment, the open log

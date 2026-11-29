@@ -28,7 +28,10 @@ struct State {
     killed: Cell<bool>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
+    beside: RefCell<Option<Beside>>,
 }
+
+type Beside = Box<dyn FnMut(bool) -> Option<u64>>;
 
 impl State {
     /// The case's code, once it ended; an end set for a time the clock reached takes effect here.
@@ -76,6 +79,7 @@ impl Case {
             killed: Cell::new(false),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
+            beside: RefCell::new(None),
         });
         (
             Self {
@@ -101,23 +105,39 @@ impl Case {
         bound: Option<Duration>,
     ) -> Result<Option<i32>, Failure> {
         record.read()?;
-        if let Some(code) = self.state.settled() {
-            return Ok(Some(code));
+        let begun = self.state.clock.now();
+        loop {
+            let due = self
+                .state
+                .beside
+                .borrow_mut()
+                .as_mut()
+                .and_then(|beside| beside(true));
+            if let Some(code) = self.state.settled() {
+                return Ok(Some(code));
+            }
+            let now = self.state.clock.now();
+            let left = bound.map(|bound| bound.saturating_sub(Duration::from_nanos(now - begun)));
+            let spans = [
+                self.state.ends_at.get().map(|(at, _)| at),
+                due.filter(|due| *due > now),
+            ];
+            let next = spans
+                .into_iter()
+                .flatten()
+                .map(|at| Duration::from_nanos(at.saturating_sub(now)))
+                .min();
+            let span = match (next, left) {
+                (Some(next), Some(left)) => next.min(left),
+                (Some(next), None) => next,
+                (None, Some(left)) => left,
+                (None, None) => panic!("a wait with no bound needs an end the case will reach"),
+            };
+            self.state.clock.pass(record, span)?;
+            if left.is_some_and(|left| span >= left) || self.state.beside.borrow().is_none() {
+                return Ok(self.state.settled());
+            }
         }
-        let now = self.state.clock.now();
-        let until_end = self
-            .state
-            .ends_at
-            .get()
-            .map(|(at, _)| Duration::from_nanos(at.saturating_sub(now)));
-        let span = match (until_end, bound) {
-            (Some(end), Some(bound)) => end.min(bound),
-            (Some(end), None) => end,
-            (None, Some(bound)) => bound,
-            (None, None) => panic!("a wait with no bound needs an end the case will reach"),
-        };
-        self.state.clock.pass(record, span)?;
-        Ok(self.state.settled())
     }
 }
 
@@ -165,6 +185,10 @@ impl Handle {
         }
     }
 
+    pub(crate) fn beside(&self, beside: impl FnMut(bool) -> Option<u64> + 'static) {
+        *self.0.beside.borrow_mut() = Some(Box::new(beside));
+    }
+
     pub(crate) fn signals(&self) -> Vec<&'static str> {
         self.0.signals.borrow().clone()
     }
@@ -172,6 +196,9 @@ impl Handle {
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
+        if let Some(beside) = self.state.beside.borrow_mut().as_mut() {
+            beside(false);
+        }
         Ok(self.state.settled())
     }
 
