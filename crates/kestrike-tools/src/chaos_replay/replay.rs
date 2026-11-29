@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use super::copy::copy;
 use super::listing::{self, run_of};
-use super::receipt::{self, Failed, Judging, Ledger, Top, Unheld, foreign, own, read_json};
+use super::receipt::{
+    self, Failed, Judging, Ledger, Top, Unheld, effective_user, exposed, foreign, own, read_json,
+};
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -70,6 +72,17 @@ pub(super) fn replay_within(
             "the scratch tree cannot be made under {}: it lies inside {}",
             Text::from_os(under.as_os_str()),
             Text::from_os(chaos.as_os_str())
+        )));
+    }
+    let exposure = fs::metadata(&parent)
+        .map_err(|error| error.to_string())
+        .and_then(|status| {
+            exposed(&status, effective_user()).map_or(Ok(()), |reason| Err(reason.to_owned()))
+        });
+    if let Err(reason) = exposure {
+        return Err(Stopped::Scratch(format!(
+            "the scratch tree cannot be made under {}: {reason}",
+            Text::from_os(under.as_os_str())
         )));
     }
     let scratch = make_temp_dir("chaos-replay-", under).map_err(|error| {

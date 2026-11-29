@@ -159,16 +159,32 @@ pub(super) fn taken(path: &Path) -> String {
 
 pub(super) fn foreign(path: &Path) -> String {
     format!(
-        "the scratch tree {} has an owner or a mode that is not the replaying user's as its file \
-         system reports them; name a TMPDIR on a file system that reports the user's own files as \
-         the user's",
+        "the scratch tree {} is not a directory owned by the effective user with no group or other \
+         bits, or its name was replaced",
         Text::from_os(path.as_os_str())
     )
 }
 
-pub(super) fn own(status: &fs::Metadata) -> bool {
+/// A user who can rename the entries of the scratch parent can put another directory of the caller's
+/// under the scratch tree's name. The parent's owner can rename entries. Group and other writers can
+/// rename them when the sticky bit is clear.
+pub(super) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> {
+    if parent.uid() != user && parent.uid() != 0 {
+        Some("it belongs to another account than the effective user and root")
+    } else if parent.mode() & 0o022 != 0 && parent.mode() & 0o1000 == 0 {
+        Some("group or others can write it and it has no sticky bit")
+    } else {
+        None
+    }
+}
+
+pub(super) fn effective_user() -> u32 {
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
-    owned_by(status, unsafe { libc::geteuid() })
+    unsafe { libc::geteuid() }
+}
+
+pub(super) fn own(status: &fs::Metadata) -> bool {
+    owned_by(status, effective_user())
 }
 
 pub(super) fn owned_by(status: &fs::Metadata, user: u32) -> bool {
@@ -281,7 +297,8 @@ impl Top {
     }
 }
 
-/// `O_NOFOLLOW` refuses a link at `name`, so the walk stays in the directories below `parent`.
+/// `O_DIRECTORY` with `O_NOFOLLOW` opens `name` only where the entry itself is a directory. Each
+/// relative lookup starts at the directory descriptor opened by the preceding step.
 fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     let name = CString::new(name.as_bytes())?;
     // SAFETY: `name` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
@@ -318,15 +335,13 @@ fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
     }
     // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
     let copy = unsafe { OwnedFd::from_raw_fd(copy) };
-    let descriptor = copy.as_raw_fd();
     // SAFETY: between fork and exec, the child calls `fchdir`, which is async-signal-safe and
-    // allocates nothing. `copy` is open in the parent for the whole of `spawn`, so the child's copy
-    // stands at the same number when the closure runs. `F_DUPFD_CLOEXEC` placed it at 3 or above, and
-    // the child's standard-stream redirections target descriptors 0 through 2 before the closure runs.
-    // `command`, which holds the closure, is dropped with `copy` at the return.
+    // allocates nothing. The closure owns `copy`, keeping the descriptor open through `fchdir`.
+    // `F_DUPFD_CLOEXEC` placed it at 3 or above, and the child's standard-stream redirections
+    // target descriptors 0 through 2 before the closure runs.
     unsafe {
         command.pre_exec(move || {
-            if libc::fchdir(descriptor) != 0 {
+            if libc::fchdir(copy.as_raw_fd()) != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())

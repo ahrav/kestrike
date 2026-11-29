@@ -194,6 +194,35 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
 }
 
 #[test]
+fn a_scratch_parent_others_can_write_is_refused_on_standard_error_unless_it_is_sticky() {
+    for (mode, refused) in [(0o777, true), (0o1777, false)] {
+        let tree = Tree::new(COPY);
+        fs::set_permissions(&tree.tmp, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let run = tree.run(&[]);
+        fs::set_permissions(&tree.tmp, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+        if refused {
+            let expected = format!(
+                "chaos-receipt-replay: the scratch tree cannot be made under {}: group or others \
+                 can write it and it has no sticky bit\n",
+                tree.tmp.display()
+            );
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(1), "", expected.as_str())
+            );
+            assert!(!tree.marked(".where").exists(), "no judge starts");
+        } else {
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(0), "", "")
+            );
+            assert!(tree.marked(".where").exists(), "the judge runs");
+        }
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
+#[test]
 fn a_missing_scratch_parent_is_one_line_on_standard_error_with_exit_1_and_no_judge() {
     let tree = Tree::new(COPY);
     let missing = tree.tmp.join("missing");

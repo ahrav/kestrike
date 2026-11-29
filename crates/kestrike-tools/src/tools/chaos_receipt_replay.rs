@@ -10,7 +10,7 @@ pub use replayed::run;
 #[cfg(target_os = "linux")]
 mod replayed {
     use std::ffi::OsString;
-    use std::fs::File;
+    use std::fs::{File, Metadata};
     use std::io::{self, Write};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
@@ -19,7 +19,7 @@ mod replayed {
     use super::NAME;
     use crate::chaos_replay::{Stopped, replay};
     use crate::process::{
-        INTERRUPT, ignore_file_size_signal, install_handlers, refuse_ignored_sigchld,
+        INTERRUPT, Interrupt, ignore_file_size_signal, install_handlers, refuse_ignored_sigchld,
     };
     use crate::stream::{SLICE, emit, writable};
 
@@ -68,7 +68,7 @@ mod replayed {
             return true;
         }
         if let Some(pipe) = reopened(stream) {
-            return piped(&pipe, text.as_bytes());
+            return piped(&pipe, text.as_bytes(), &INTERRUPT);
         }
         let mut rest = text;
         while !rest.is_empty() {
@@ -105,10 +105,7 @@ mod replayed {
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(format!("/proc/self/fd/{}", stream.as_raw_fd()))
             .ok()?;
-        let opened = pipe.metadata().ok()?;
-        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
-            return None;
-        }
+        let pipe = same(pipe, &named)?;
         if flags & libc::O_DIRECT != 0 {
             let packets = libc::O_NONBLOCK | libc::O_DIRECT;
             // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and an integer and touches no memory
@@ -123,16 +120,21 @@ mod replayed {
 
     /// One nonblocking write of the whole remainder lets the kernel pack the bytes into the pipe's
     /// pages up to the pipe's available capacity.
-    fn piped(mut pipe: &File, mut rest: &[u8]) -> bool {
+    fn same(pipe: File, named: &Metadata) -> Option<File> {
+        let opened = pipe.metadata().ok()?;
+        ((opened.dev(), opened.ino()) == (named.dev(), named.ino())).then_some(pipe)
+    }
+
+    fn piped(mut pipe: &File, mut rest: &[u8], interrupt: &Interrupt) -> bool {
         while !rest.is_empty() {
-            if INTERRUPT.check().is_err() {
+            if interrupt.check().is_err() {
                 return false;
             }
             match pipe.write(rest) {
                 Ok(0) => return false,
                 Ok(count) => rest = &rest[count..],
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if writable(pipe.as_fd(), || INTERRUPT.check()).is_err() {
+                    if writable(pipe.as_fd(), || interrupt.check()).is_err() {
                         return false;
                     }
                 }
@@ -146,6 +148,65 @@ mod replayed {
     /// `signal` is SIGINT, SIGTERM or SIGHUP, so `128 + signal` fits a `u8`.
     fn exit_of(signal: i32) -> u8 {
         u8::try_from(128 + signal).unwrap_or(1)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::Read;
+        use std::thread;
+        use std::time::Duration;
+
+        use super::*;
+
+        #[test]
+        fn a_reopened_file_that_is_another_pipe_than_the_stream_is_given_up() {
+            let (_first_reader, first) = io::pipe().expect("a pipe");
+            let (_second_reader, second) = io::pipe().expect("a pipe");
+            let file = |writer: &io::PipeWriter| {
+                File::from(std::os::fd::OwnedFd::from(
+                    writer.try_clone().expect("a duplicate"),
+                ))
+            };
+            let of = |writer: &io::PipeWriter| file(writer).metadata().expect("the pipe's status");
+            assert!(
+                same(file(&first), &of(&first)).is_some(),
+                "the stream's own pipe is taken"
+            );
+            assert!(
+                same(file(&second), &of(&first)).is_none(),
+                "another pipe than the stream's is given up"
+            );
+            assert!(reopened(first.as_fd()).is_some(), "a pipe is reopened");
+        }
+
+        #[test]
+        fn the_rest_of_a_text_follows_a_short_write_once_the_reader_takes_bytes() {
+            let (mut reader, writer) = io::pipe().expect("a pipe");
+            let pipe = reopened(writer.as_fd()).expect("the pipe is reopened");
+            let text: Vec<u8> = (0..1 << 20).map(|at| b'a' + (at % 23) as u8).collect();
+            let expected = text.clone();
+            let taken = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes).expect("the pipe reads");
+                bytes
+            });
+            assert!(
+                piped(&pipe, &text, &Interrupt::new()),
+                "every byte is written"
+            );
+            drop(pipe);
+            drop(writer);
+            assert_eq!(taken.join().expect("the reader ends"), expected);
+            let (_reader, writer) = io::pipe().expect("a pipe");
+            let pipe = reopened(writer.as_fd()).expect("the pipe is reopened");
+            let interrupt = Interrupt::new();
+            interrupt.record(libc::SIGTERM);
+            assert!(
+                !piped(&pipe, &text, &interrupt),
+                "a recorded signal ends the write"
+            );
+        }
     }
 }
 

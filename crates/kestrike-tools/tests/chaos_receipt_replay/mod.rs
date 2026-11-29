@@ -10,6 +10,7 @@ mod streams;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -69,7 +70,10 @@ impl Tree {
         let top = make_temp_dir("chaos-receipt-replay-", parent).expect("the scratch is made");
         let (root, tmp, bin) = (top.join("tree"), top.join("tmp"), top.join("bin"));
         for dir in [&root, &tmp, &bin] {
-            fs::create_dir(dir).expect("the directory is made");
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .expect("the directory is made");
         }
         executable(&bin.join("python3"), PYTHON);
         let tree = Self {

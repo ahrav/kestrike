@@ -4,7 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, owned_by};
+use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed, owned_by};
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
@@ -44,6 +44,8 @@ impl Tree {
         for directory in ["tree/chaos/receipts", "tree/chaos/runs", "under", "bin"] {
             fs::create_dir_all(scratch.0.join(directory)).expect("the directory is made");
         }
+        fs::set_permissions(scratch.0.join("under"), fs::Permissions::from_mode(0o700))
+            .expect("the scratch parent is set to 0700");
         crate::fixtures::tests::script(&scratch.0.join("bin/python3"), PYTHON);
         let tree = Self { scratch };
         tree.write(
@@ -1943,6 +1945,68 @@ fn a_directory_is_the_replay_s_own_for_its_owner_alone_and_with_no_group_or_othe
     fs::set_permissions(&scratch, fs::Permissions::from_mode(0o710)).expect("set to 0710");
     let status = fs::symlink_metadata(&scratch).expect("the top's status");
     assert!(!owned_by(&status, user), "a group bit is refused");
+}
+
+#[test]
+fn a_scratch_parent_that_group_or_others_can_write_is_refused_unless_it_is_sticky() {
+    for (mode, refused) in [
+        (0o777, true),
+        (0o770, true),
+        (0o702, true),
+        (0o1777, false),
+        (0o755, false),
+    ] {
+        let tree = Tree::new("replay-parent-exposed");
+        tree.stored(&held());
+        tree.judge(COPY);
+        fs::set_permissions(tree.under(), fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+        let replayed = tree.replay();
+        fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("set to 0700");
+        if refused {
+            assert_eq!(
+                replayed,
+                Err(Stopped::Scratch(format!(
+                    "the scratch tree cannot be made under {}: group or others can write it and it \
+                     has no sticky bit",
+                    tree.under().display()
+                ))),
+                "{mode:o}"
+            );
+            assert_eq!(tree.calls(), 0, "{mode:o}: no judge starts");
+        } else {
+            assert_eq!(replayed, Ok(Vec::new()), "{mode:o}");
+            assert_eq!(tree.calls(), 1, "{mode:o}: the judge runs");
+        }
+        assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new(), "{mode:o}");
+    }
+}
+
+#[test]
+fn a_scratch_parent_of_another_account_than_the_user_and_root_is_refused() {
+    let tree = Tree::new("replay-parent-owner");
+    let status = fs::metadata(tree.under()).expect("the parent's status");
+    let user = status.uid();
+    assert_eq!(
+        exposed(&status, user),
+        None,
+        "the caller's own parent passes"
+    );
+    let root = fs::metadata("/").expect("the root's status");
+    if root.uid() == 0 && root.mode() & 0o022 == 0 {
+        assert_eq!(exposed(&root, user), None, "a parent of root's passes");
+    } else {
+        eprintln!("the arm of root's parent is passed over: / is not root's own with no write bit");
+    }
+    if user == 0 {
+        eprintln!("the arm of another account is passed over: the case's directory is root's");
+        return;
+    }
+    assert_eq!(
+        exposed(&status, user.wrapping_add(1)),
+        Some("it belongs to another account than the effective user and root"),
+        "the same parent is another account's for another user"
+    );
 }
 
 #[test]
