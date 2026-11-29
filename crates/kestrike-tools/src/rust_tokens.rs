@@ -124,6 +124,7 @@ pub enum Reason {
     GuardedPrefix,
     EmptyExponent,
     BasedFloat,
+    LifetimeBeforeString,
     TooLong,
 }
 
@@ -141,6 +142,9 @@ impl fmt::Display for Reason {
             Reason::BasedFloat => {
                 "a number with a base prefix stands directly before a fraction's `.` or an exponent's `e`"
             },
+            Reason::LifetimeBeforeString => {
+                "a lifetime named b, r, c, br or cr stands directly before a double quote, which the compiler accepts; rename the lifetime or put a space behind it"
+            }
             Reason::TooLong => "the text holds 2^32 - 1 bytes or more",
         })
     }
@@ -159,6 +163,8 @@ const TWO_SIGNS: [&str; 21] = [
 ];
 
 const THREE_SIGNS: [&str; 4] = ["<<=", ">>=", "...", "..="];
+
+const STRING_PREFIXES: [&str; 5] = ["b\"", "r\"", "c\"", "br\"", "cr\""];
 
 pub fn read(text: &str) -> Result<Tokens, Refusal> {
     let _clear = ClearSpans::new();
@@ -241,6 +247,7 @@ enum Check {
     Word,
     Pound,
     Number,
+    Quote,
 }
 
 struct Leaf {
@@ -336,13 +343,13 @@ impl Walk<'_> {
                             frame.trees.next();
                         }
                     }
-                    let kind = if range.len() == 1 {
-                        Kind::Punct
+                    let (kind, check) = if range.len() == 1 {
+                        (Kind::Punct, Check::Quote)
                     } else {
-                        Kind::Lifetime
+                        (Kind::Lifetime, Check::Plain)
                     };
                     self.push(frame, kind, range.clone());
-                    self.leaf(range, Check::Plain);
+                    self.leaf(range, check);
                 }
                 TokenTree::Punct(sign) => self.signs(frame, sign.as_char(), range.start),
             }
@@ -553,6 +560,10 @@ fn check(text: &str, start: usize, leaves: &[Leaf]) -> Result<(), (usize, Reason
             Check::Word => matches!(next, Some(b'#' | b'"' | b'\'')).then_some(Reason::Prefix),
             Check::Pound => matches!(next, Some(b'#' | b'"')).then_some(Reason::GuardedPrefix),
             Check::Number => number_refusal(text, leaf.range.start),
+            Check::Quote => STRING_PREFIXES
+                .iter()
+                .any(|prefix| text[leaf.range.end..].starts_with(prefix))
+                .then_some(Reason::LifetimeBeforeString),
         };
         if let Some(reason) = reason {
             return Err((leaf.range.start, reason));

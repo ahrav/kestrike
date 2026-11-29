@@ -254,9 +254,10 @@ enum Member {
     LongChar,
     DigitPastBase,
     BasedFraction,
+    BasedExponent,
 }
 
-const MEMBERS: [Member; 8] = [
+const MEMBERS: [Member; 9] = [
     Member::ReservedRaw,
     Member::UnknownEscape,
     Member::LoneReturn,
@@ -265,6 +266,7 @@ const MEMBERS: [Member; 8] = [
     Member::LongChar,
     Member::DigitPastBase,
     Member::BasedFraction,
+    Member::BasedExponent,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -272,10 +274,13 @@ enum Expect {
     Same,
     Refused(usize, Reason),
     Class(Member, usize, Reason),
+    Accepted(&'static [&'static str], usize, Reason),
 }
 
-use Expect::{Class, Refused, Same};
-use Reason::{BasedFloat, EmptyExponent, Frontmatter, Gap, GuardedPrefix, Lex, Prefix};
+use Expect::{Accepted, Class, Refused, Same};
+use Reason::{
+    BasedFloat, EmptyExponent, Frontmatter, Gap, GuardedPrefix, Lex, LifetimeBeforeString, Prefix,
+};
 
 #[rustfmt::skip]
 const ROWS: &[(&str, Expect)] = &[
@@ -381,6 +386,15 @@ const ROWS: &[(&str, Expect)] = &[
     ("'ab'", Class(Member::LongChar, 1, Lex)),
     ("0b12", Class(Member::DigitPastBase, 1, Lex)),
     ("0o8", Class(Member::DigitPastBase, 1, Lex)),
+    ("0b1e5", Class(Member::BasedExponent, 1, BasedFloat)),
+    ("0o7e-2", Class(Member::BasedExponent, 1, BasedFloat)),
+    ("'b\"x\"", Accepted(&["'b", "\"x\""], 1, LifetimeBeforeString)),
+    ("'r\"x\"", Accepted(&["'r", "\"x\""], 1, LifetimeBeforeString)),
+    ("'c\"x\"", Accepted(&["'c", "\"x\""], 1, LifetimeBeforeString)),
+    ("'br\"x\"", Accepted(&["'br", "\"x\""], 1, LifetimeBeforeString)),
+    ("'cr\"x\"", Accepted(&["'cr", "\"x\""], 1, LifetimeBeforeString)),
+    ("'b\"\u{e9}\"", Accepted(&["'b", "\"\u{e9}\""], 1, Lex)),
+    ("'r\"a\\\"b\"", Accepted(&["'r", "\"a\\\"b\""], 1, Lex)),
 ];
 
 #[test]
@@ -392,6 +406,14 @@ fn every_row_reads_as_it_expects() {
             (Outcome::BothRefuse(refusal), Refused(line, reason))
             | (Outcome::ReaderRefuses(refusal), Class(_, line, reason)) => {
                 refusal.line() == line && refusal.reason() == reason
+            }
+            (Outcome::ReaderRefuses(refusal), Accepted(compiled, line, reason)) => {
+                let lexed: Vec<&str> = lexed(text)
+                    .expect("the lexer leaves the row unflagged")
+                    .into_iter()
+                    .map(|(range, _)| &text[range])
+                    .collect();
+                lexed == compiled && refusal.line() == line && refusal.reason() == reason
             }
             _ => false,
         };
