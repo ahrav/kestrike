@@ -1,0 +1,361 @@
+//! [`Episode`], one FIS episode's state, which the run of [`Episode::run`] and the phases after it
+//! read and record.
+//!
+//! [`Episode::new`] rejects a link at the observer log's path or at the receipt's path and resolves
+//! the artifacts directory once, so each mark keeps its own name under the resolved directory and a
+//! link at that name reads as a link. It reads the profiles file, the kernel's NVMe timeout and the
+//! hardware manifest, and makes and changes no file.
+//!
+//! The directories of an [`Invocation`] are the caller's own: the run writes and removes files under
+//! them by name with the caller's authority and checks no owner.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use super::deadline::Deadlines;
+use super::error::{Error, Rejected};
+use super::failure::{Failure, SystemError};
+use super::lane_role::close_seconds;
+use super::marker::{Marker, Progress};
+use super::marks::{Marks, observer};
+use super::operator::Operator;
+use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
+use super::targets::least_latency;
+use super::whole::is_symlink;
+use crate::environ::Environ;
+use crate::hardware_host::{BOOT_ID, Observer, Reservation};
+use crate::host_stop::Files;
+use crate::json::Value;
+use crate::paths;
+use crate::text::{Text, text};
+
+/// The controller's arguments and environment that an episode reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Invocation<'a> {
+    /// One file name component, which the caller admits with
+    /// [`episode_name`](crate::hardware_lane::episode_name).
+    pub episode: &'a OsStr,
+    pub observer: &'a OsStr,
+    /// The directory of the receipt, the marks and the case's log.
+    pub artifacts: &'a OsStr,
+    pub custody: &'a OsStr,
+    pub hardware_manifest: &'a Path,
+    /// The command that starts the lane, split by the shell's rules.
+    pub lane: &'a Text,
+    pub aws_seconds: f64,
+    pub poll: f64,
+    /// The checkout's top: `git rev-parse HEAD` in its `scripts` directory is the launch identity's
+    /// revision.
+    pub top: &'a Path,
+    /// The controller's environment: `KESTRIKE_MAPPINGS` names the mappings file of the target
+    /// check and of the launch identity, and the revision's `git` starts with these variables alone.
+    pub environ: &'a Environ,
+    /// The host reservation, where the controller holds one; the case starts holding it.
+    pub reservation: Option<&'a Reservation>,
+}
+
+/// Why an episode's construction or run ended before its end. The state stands as the step that
+/// failed left it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The controller's rejection: a link at a name the episode writes or removes.
+    Rejected(Rejected),
+    /// A bound that converts a whole number past the largest float, or a lane that names no item of
+    /// a list of the hardware manifest.
+    Bound(Error),
+    /// A step's failure.
+    Failed(Failure),
+}
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected(rejected) => rejected.fmt(f),
+            Self::Bound(error) => error.fmt(f),
+            Self::Failed(failure) => failure.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl From<Error> for Stopped {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Rejected(rejected) => Self::Rejected(rejected),
+            other => Self::Bound(other),
+        }
+    }
+}
+
+impl From<Rejected> for Stopped {
+    fn from(rejected: Rejected) -> Self {
+        Self::Rejected(rejected)
+    }
+}
+
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<SystemError> for Stopped {
+    fn from(error: SystemError) -> Self {
+        Self::Failed(Failure::System(error))
+    }
+}
+
+/// One episode's state, over the case type `C` of the seam its run takes. The run records the case,
+/// its log, the launch identity, the creation's tag, the template, the start's reading on the
+/// monotonic clock in nanoseconds and the experiment as it reaches each; [`Episode::deadlines`] holds
+/// the run's deadline from the case's start.
+pub struct Episode<'a, C> {
+    pub(super) invocation: Invocation<'a>,
+    pub(super) operator: &'a Operator,
+    pub(super) profiles: &'a Value,
+    pub(super) profile: &'a Value,
+    pub(super) name: &'a Text,
+    pub(super) section: Section,
+    pub(super) observer: Observer,
+    pub(super) receipt: PathBuf,
+    pub(super) marks: Marks,
+    pub(super) marker: Marker,
+    pub(super) deadlines: Deadlines,
+    pub(super) close_seconds: f64,
+    pub(super) least: Value,
+    pub(super) case: Option<C>,
+    pub(super) case_log: Option<PathBuf>,
+    pub(super) launch_identity: Option<Value>,
+    pub(super) lost_creation: Option<Text>,
+    pub(super) template_gone: bool,
+    pub(super) template_id: Option<Text>,
+    pub(super) requested_ns: Option<u64>,
+    pub(super) experiment_id: Option<Text>,
+    pub(super) terminal: bool,
+    pub(super) restoration: Option<bool>,
+}
+
+impl<'a, C> Episode<'a, C> {
+    /// The state of the profile `name` of `profiles` before its run: the section with the profile's
+    /// name, the episode, the profile's action and attachment, the contract's volumes and the three
+    /// timeouts; the observer log of the role `fis` under the lane's profile; the receipt's path
+    /// `<artifacts>/fis-<name>-<episode>.json`; the marks and the marker; the deadline rules of the
+    /// poll and the call's seconds; the lane's close seconds; and the profiles file's least latency.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped::Rejected`] for a link at the observer log's path, then at the receipt's path;
+    /// [`close_seconds`]'s errors; [`Failure::Unreadable`] for a profiles file without the profile,
+    /// or a member the section, the lane or [`least_latency`] reads; the system error of a link's
+    /// check, of the kernel timeout's read or of the resolve; [`Failure::Refused`] for seconds that
+    /// [`Deadlines::new`] refuses.
+    pub fn new(
+        files: &impl Files,
+        invocation: Invocation<'a>,
+        profiles: &'a Value,
+        name: &'a Text,
+        operator: &'a Operator,
+    ) -> Result<Self, Stopped> {
+        let profile = match field(profiles, "profiles")? {
+            Value::Object(declared) => declared.get_text(name),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Failure::Unreadable(text!(
+                "the FIS profiles file declares no profile ",
+                name.repr()
+            ))
+        })?;
+        let opening = Opening {
+            profile: name.clone(),
+            episode: Text::from_os(invocation.episode),
+            action: field(profile, "action")?.clone(),
+            attachment: field(profile, "attachment")?.clone(),
+            targets: Value::Array(
+                operator
+                    .volumes()
+                    .iter()
+                    .map(|volume| Value::String(volume.clone()))
+                    .collect(),
+            ),
+            test_timeout_io_us: field(profile, "timeout_io_us")?.clone(),
+            production_timeout_io_us: field(profiles, "production_timeout_io_us")?.clone(),
+            kernel_nvme_io_timeout: kernel_timeout(Path::new(NVME_IO_TIMEOUT))?,
+        };
+        let section = Section::new(opening);
+        let (lane_profile, lane_role) = lane(profile)?;
+        let observer = observer(
+            invocation.observer,
+            invocation.episode,
+            lane_profile.clone(),
+        );
+        if let Some(log) = observer.path()
+            && is_symlink(files, log)?
+        {
+            return Err(linked("the observer log ", log));
+        }
+        let mut file = b"fis-".to_vec();
+        let shown = name.to_os().ok_or_else(|| {
+            Failure::Unreadable(text!("the profile name ", name.repr(), " names no file"))
+        })?;
+        file.extend_from_slice(shown.as_bytes());
+        file.push(b'-');
+        file.extend_from_slice(invocation.episode.as_bytes());
+        file.extend_from_slice(b".json");
+        let receipt = PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(&paths::join(
+            invocation.artifacts.as_bytes(),
+            &file,
+        ))));
+        if is_symlink(files, &receipt)? {
+            return Err(linked("the receipt path ", &receipt));
+        }
+        let close_seconds = close_seconds(profile, invocation.hardware_manifest)?;
+        let least = least_latency(profiles)?;
+        let marks = Marks::new(Path::new(invocation.artifacts), invocation.episode)?;
+        let marker = Marker::new(
+            invocation.custody,
+            invocation.episode,
+            lane_profile,
+            lane_role,
+            PathBuf::from(BOOT_ID),
+        );
+        let deadlines = Deadlines::new(invocation.poll, invocation.aws_seconds)?;
+        Ok(Self {
+            invocation,
+            operator,
+            profiles,
+            profile,
+            name,
+            section,
+            observer,
+            receipt,
+            marks,
+            marker,
+            deadlines,
+            close_seconds,
+            least,
+            case: None,
+            case_log: None,
+            launch_identity: None,
+            lost_creation: None,
+            template_gone: false,
+            template_id: None,
+            requested_ns: None,
+            experiment_id: None,
+            terminal: false,
+            restoration: None,
+        })
+    }
+
+    pub fn section(&self) -> &Section {
+        &self.section
+    }
+
+    pub fn observer(&self) -> &Observer {
+        &self.observer
+    }
+
+    pub fn receipt(&self) -> &Path {
+        &self.receipt
+    }
+
+    pub fn marks(&self) -> &Marks {
+        &self.marks
+    }
+
+    pub fn marker(&self) -> &Marker {
+        &self.marker
+    }
+
+    pub fn deadlines(&self) -> &Deadlines {
+        &self.deadlines
+    }
+
+    pub fn close_seconds(&self) -> f64 {
+        self.close_seconds
+    }
+
+    pub fn least(&self) -> &Value {
+        &self.least
+    }
+
+    pub fn case(&self) -> Option<&C> {
+        self.case.as_ref()
+    }
+
+    pub fn case_mut(&mut self) -> Option<&mut C> {
+        self.case.as_mut()
+    }
+
+    pub fn case_log(&self) -> Option<&Path> {
+        self.case_log.as_deref()
+    }
+
+    pub fn launch_identity(&self) -> Option<&Value> {
+        self.launch_identity.as_ref()
+    }
+
+    pub fn lost_creation(&self) -> Option<&Text> {
+        self.lost_creation.as_ref()
+    }
+
+    pub fn template_id(&self) -> Option<&Text> {
+        self.template_id.as_ref()
+    }
+
+    pub fn requested_ns(&self) -> Option<u64> {
+        self.requested_ns
+    }
+
+    pub fn experiment_id(&self) -> Option<&Text> {
+        self.experiment_id.as_ref()
+    }
+
+    /// What the custody marker reads of the episode's progress as it stands.
+    pub fn progress(&self) -> Progress {
+        Progress {
+            experiment_id: self.experiment_id.clone(),
+            terminal: self.terminal,
+            lost_creation: self.lost_creation.clone(),
+            template_gone: self.template_gone,
+            requested: self.requested_ns.is_some(),
+            restoration: self.restoration,
+        }
+    }
+}
+
+/// The member `key` of an object of the profiles file.
+pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failure> {
+    match value {
+        Value::Object(fields) => fields.get(key),
+        _ => None,
+    }
+    .ok_or_else(|| Failure::Unreadable(text!("the FIS profiles file holds no ", key)))
+}
+
+/// The lane's profile and role of `profile`, each a string.
+pub(super) fn lane(profile: &Value) -> Result<(Text, Text), Failure> {
+    let lane = field(profile, "lane")?;
+    let named = |key: &str| match field(lane, key)? {
+        Value::String(name) => Ok(name.clone()),
+        other => Err(Failure::Unreadable(text!(
+            "the profile's lane ",
+            key,
+            " ",
+            crate::python::repr(other),
+            " is no string"
+        ))),
+    };
+    Ok((named("profile")?, named("role")?))
+}
+
+fn linked(what: &str, path: &Path) -> Stopped {
+    Stopped::Rejected(Rejected::new(text!(
+        what,
+        Text::from_os(path.as_os_str()),
+        " is a symlink"
+    )))
+}

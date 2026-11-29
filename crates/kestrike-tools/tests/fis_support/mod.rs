@@ -8,12 +8,17 @@
 //!
 //! The rows of [`rows`], the stand-in `aws` of [`stand_in`], the takeover check of [`takeover`] and
 //! the windows of [`window`].
+//!
+//! The scene of one episode's run over the plane in [`episode`], and the one-owner check over a
+//! launch log's lines in [`owner`].
 
 #![cfg(target_os = "linux")]
 
 pub(crate) mod calls;
 pub(crate) mod case;
 pub(crate) mod clock;
+pub(crate) mod episode;
+pub(crate) mod owner;
 pub(crate) mod plane;
 pub(crate) mod rejections;
 pub(crate) mod rows;
