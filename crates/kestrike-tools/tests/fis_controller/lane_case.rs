@@ -715,8 +715,6 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
     }
 }
 
-/// The case takes the controller's standard input, with the reservation and without: a window fed
-/// from a file of its own starts the stand-in, which reads that file as its standard input.
 #[test]
 fn the_real_case_inherits_the_controller_s_standard_input() {
     let name = "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input";

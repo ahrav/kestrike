@@ -122,7 +122,7 @@ impl Deadlines {
     /// # Errors
     ///
     /// A reading's system error; [`Failure::Refused`] for a limit whose [`duration`] passes
-    /// 2,147,483,647 ms, the largest timeout `poll(2)` takes: a C `int` of milliseconds.
+    /// 2,147,483,647 ms, the range of the call's timeout.
     pub fn limit(
         &self,
         clocks: &impl Clocks,

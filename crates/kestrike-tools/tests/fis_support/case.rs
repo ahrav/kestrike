@@ -52,6 +52,8 @@ impl State {
         self.lost_at.get().is_some_and(|at| at <= self.clock.now())
     }
 
+    /// While `end` is `End::Open`, `look` gives `reaped()` precedence over `exited()`, even if the
+    /// exit occurred first.
     fn look(&self) -> End {
         if self.end.get() == End::Open {
             if self.reaped() {
@@ -181,9 +183,7 @@ impl Handle {
         }
     }
 
-    /// Loses the case once the clock reaches `seconds`, as one the kernel reaped: each later look
-    /// fails with `ECHILD`, a wait and a kill return that error behind the record's read, and no
-    /// signal is sent.
+    /// Each look at or after `seconds` fails with `ECHILD`.
     pub(crate) fn lose_at(&self, seconds: f64) {
         if self.0.open() {
             self.0.lost_at.set(Some(nanoseconds(seconds)));
@@ -230,6 +230,8 @@ impl fis_controller::Case for Case {
         self.wait_for(record, Some(bound))
     }
 
+    /// While `end` is `End::Open`, `terminate` on a reaped case records `End::Lost` and returns
+    /// `ESRCH`; once `end` is recorded, `terminate` returns `Ok(())` and leaves `signals` unchanged.
     fn terminate(&mut self) -> io::Result<()> {
         if self.state.end.get() != End::Open {
             return Ok(());
@@ -250,6 +252,8 @@ impl fis_controller::Case for Case {
         Ok(())
     }
 
+    /// While `end` is `End::Open`, `kill` on a reaped case records `End::Lost` and returns `ESRCH`
+    /// before it reads `record`.
     fn kill(&mut self, record: &mut Record<'_>) -> Result<i32, Failure> {
         if self.state.end.get() == End::Open && self.state.reaped() {
             self.state.end.set(End::Lost);
