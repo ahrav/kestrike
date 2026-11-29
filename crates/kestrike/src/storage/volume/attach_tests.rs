@@ -17,7 +17,7 @@ use super::super::bootstrap_tests::{
     FORMAT, LAYOUT, arena, attach_with, generations, over, place, run, tick, writes,
 };
 use super::super::gate_fixture::{Reserving, medium, ticks};
-use super::super::volume_tests::storage as plain;
+use super::super::volume_tests::{CHUNK, storage as plain};
 use super::super::{Grant, ReadEvent, ReadStatus};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, Storage};
@@ -1511,13 +1511,20 @@ enum Stop {
     Never,
     /// The serving window closes.
     Expired,
-    /// The tenure withdraws.
+    /// The tenure withdraws on a report.
     Withdrawn,
+    /// The tenure withdraws as planned.
+    Planned,
     /// The serving clock reads earlier than the owner's last deadline sample, with no event and no turn in between.
     ClockBackward,
 }
 
-const STOPS: [Stop; 3] = [Stop::Expired, Stop::Withdrawn, Stop::ClockBackward];
+const STOPS: [Stop; 4] = [
+    Stop::Expired,
+    Stop::Withdrawn,
+    Stop::Planned,
+    Stop::ClockBackward,
+];
 
 /// Stops the authority admitting as `stop` names and checks that it refuses a read on a fresh reading: `NotServing` once withdrawn, `WindowExpired` otherwise. `Stop::Never` changes nothing.
 fn stop(volume: &mut TestVolume<'_, '_>, time: &std::cell::Cell<u64>, stop: Stop) {
@@ -1532,13 +1539,18 @@ fn stop(volume: &mut TestVolume<'_, '_>, time: &std::cell::Cell<u64>, stop: Stop
                 ReportTrigger::new(crate::failover::evidence::NotSole::ReservationType).unwrap(),
             )));
         }
+        Stop::Planned => {
+            volume.authority_event(Event::Withdraw(Cause::Planned));
+        }
         Stop::ClockBackward => time.set(SAMPLED - 1),
     }
     let denial = volume
         .admit_authority(Operation::Read, volume.serving_token())
         .expect_err("the authority refuses a read on a fresh reading");
     match stop {
-        Stop::Withdrawn => assert_eq!(denial, Denial::NotServing(State::Withdrawn)),
+        Stop::Withdrawn | Stop::Planned => {
+            assert_eq!(denial, Denial::NotServing(State::Withdrawn));
+        }
         _ => assert_eq!(denial, Denial::WindowExpired),
     }
 }
@@ -1556,30 +1568,76 @@ fn delivered(out: &[ReadEvent<'_>]) -> (usize, Option<ReadStatus>) {
     (chunks, done)
 }
 
+/// The read a run makes and the serving clock's history before the authority stops admitting.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    /// Operation slots of the volume.
+    slots: u32,
+    /// The record's first unit, its metadata and body lengths and its seed.
+    record: (u64, u32, u32, u64),
+    /// Commands the record's read takes.
+    commands: usize,
+    /// Whether the serving clock reads zero until the first handoff and the authority samples `SAMPLED` only after it. Otherwise the clock reads `SAMPLED` from the attach on.
+    sampled_after_handoff: bool,
+}
+
+/// A read of two commands under a clock that reads `SAMPLED` from the attach on.
+const TWO_COMMANDS: Shape = Shape {
+    slots: 1,
+    record: (3, 100, 2 * CHUNK + 5, 1),
+    commands: 2,
+    sampled_after_handoff: false,
+};
+
+/// A read of three commands, two of two windows and one of one, under a clock the authority samples after the first handoff.
+const THREE_COMMANDS: Shape = Shape {
+    slots: 2,
+    record: (0, 0, 4 * CHUNK, 21),
+    commands: 3,
+    sampled_after_handoff: true,
+};
+
+/// A read of three commands on the volume, at the place and under the clock of `TWO_COMMANDS`.
+const THREE_COMMANDS_HELD_CLOCK: Shape = Shape {
+    record: (3, 100, 4 * CHUNK, 1),
+    commands: 3,
+    ..TWO_COMMANDS
+};
+
 /// The first command's `Chunk` event is handed off inside the window; the grant of the second command then arrives after the authority stopped admitting.
-/// FRESH-AT-EFFECT: the grant submits no read command, and the read ends `Quiesced` with no further `Chunk` event.
-/// In the control, whose authority keeps admitting, the same grant submits the second command and the read ends `Complete` with a second `Chunk` event.
+/// FRESH-AT-EFFECT: the grant submits no read command, no tick of the sixteen after it submits one, and the read ends `Quiesced` with no further `Chunk` event, its one chunk being the start of the record's payload.
+/// In the control, whose authority keeps admitting, the same grant submits the second command and the read ends `Complete` with exactly the record's payload, over two commands and over three.
+/// The serving clock reads its sample from the attach on, for a read of two commands and of three, or only from the first handoff on, for a read of three.
 #[test]
 fn a_grant_after_the_first_handoff_submits_no_command_once_the_authority_refuses() {
-    for case in STOPS.into_iter().chain([Stop::Never]) {
-        grant_after_the_first_handoff(case, false);
+    for shape in [TWO_COMMANDS, THREE_COMMANDS, THREE_COMMANDS_HELD_CLOCK] {
+        for case in STOPS.into_iter().chain([Stop::Never]) {
+            grant_after_the_first_handoff(case, false, shape);
+        }
     }
 }
 
-/// Runs the read under `case`; when `rewind` holds, the serving clock reads `SAMPLED` from after the stop on.
-fn grant_after_the_first_handoff(case: Stop, rewind: bool) {
+/// Runs the read of `shape` under `case`; when `rewind` holds, the serving clock reads `SAMPLED` from after the stop on.
+fn grant_after_the_first_handoff(case: Stop, rewind: bool, shape: Shape) {
     use std::cell::Cell;
     use std::rc::Rc;
 
     use super::super::volume_tests::{
-        CHUNK, SESSION, TICK, arena, attach, place, record, storage, submits,
+        SESSION, TICK, arena, attach, place, record, storage, submits,
     };
-    let storage = storage(1);
+    use crate::failover::serving::Operation;
+    let commands = shape.commands;
+    let storage = storage(shape.slots);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let time = Rc::new(Cell::new(SAMPLED));
+    let time = Rc::new(Cell::new(if shape.sampled_after_handoff {
+        0
+    } else {
+        SAMPLED
+    }));
     volume.authority.clock = Box::new(Clock(Rc::clone(&time)));
-    let record = record(3, 100, 2 * CHUNK + 5, SESSION, 1);
+    let (start, metadata, body, seed) = shape.record;
+    let record = record(start, metadata, body, SESSION, seed);
     place(&storage, &control, &record);
     let before = submits(&control);
     let op = volume.read_raw(&record.read, u64::MAX).unwrap();
@@ -1592,12 +1650,31 @@ fn grant_after_the_first_handoff(case: Stop, rewind: bool) {
         (1, None),
         "the first command hands off one chunk and the read waits for a grant at {case:?}"
     );
+    if shape.sampled_after_handoff {
+        time.set(SAMPLED);
+        volume.authority_deadlines();
+    }
+    assert!(
+        volume
+            .admit_authority(Operation::Read, volume.serving_token())
+            .is_ok(),
+        "the authority admits a read at its sample, before the stop at {case:?}"
+    );
     stop(&mut volume, &time, case);
+    if matches!(case, Stop::Never) {
+        assert!(
+            volume
+                .admit_authority(Operation::Read, volume.serving_token())
+                .is_ok(),
+            "the control's authority keeps admitting"
+        );
+    }
     if rewind {
         time.set(SAMPLED);
     }
     assert_eq!(volume.grant_read(op), Ok(Grant::Added));
-    let second = usize::from(matches!(case, Stop::Never));
+    let admitted = matches!(case, Stop::Never);
+    let second = usize::from(admitted);
     assert_eq!(
         submits(&control),
         before + 1 + second,
@@ -1608,18 +1685,48 @@ fn grant_after_the_first_handoff(case: Stop, rewind: bool) {
         1 + second as u64,
         "at {case:?}"
     );
-    control.tick(64);
-    volume.poll_storage(0, &mut out);
-    assert_eq!(
-        submits(&control),
-        before + 1 + second,
-        "FRESH-AT-EFFECT: a later tick submitted the refused command at {case:?}"
-    );
-    let expected = match case {
-        Stop::Never => (2, Some(ReadStatus::Complete)),
-        _ => (1, Some(ReadStatus::Quiesced)),
-    };
-    assert_eq!(delivered(&out), expected, "at {case:?}");
+    // The chunks' bytes in order, their count and the read's outcome, over sixteen ticks after the grant.
+    let mut bytes = Vec::new();
+    let (mut chunks, mut done) = (0, None);
+    for ticks in 0..=16 {
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { chunk, .. } => {
+                    chunks += 1;
+                    bytes.extend_from_slice(chunk.bytes());
+                    // Each command of the control's read after the second needs its own grant.
+                    if admitted && chunks > 1 {
+                        let _ = volume.grant_read(op);
+                    }
+                }
+                ReadEvent::Done { status, .. } => done = Some(status),
+            }
+        }
+        if ticks == 16 {
+            break;
+        }
+        control.tick(64);
+        volume.poll_storage(0, &mut out);
+        assert!(
+            admitted || submits(&control) == before + 1,
+            "FRESH-AT-EFFECT: a later tick submitted the refused command at {case:?}"
+        );
+    }
+    if admitted {
+        assert_eq!(submits(&control), before + commands, "at {case:?}");
+        assert_eq!((chunks, done), (commands, Some(ReadStatus::Complete)));
+        assert_eq!(bytes, record.payload, "exactly the record's payload");
+    } else {
+        assert_eq!(
+            (chunks, done),
+            (1, Some(ReadStatus::Quiesced)),
+            "at {case:?}"
+        );
+        assert!(
+            !bytes.is_empty() && record.payload.starts_with(&bytes),
+            "the one chunk is the start of the record's payload at {case:?}"
+        );
+    }
     drop(out);
     assert_eq!(volume.reads.live(), 0);
     assert_eq!(volume.table_report().pending, 0);
@@ -1630,7 +1737,7 @@ fn grant_after_the_first_handoff(case: Stop, rewind: bool) {
 #[test]
 #[should_panic(expected = "FRESH-AT-EFFECT: the device accepted a read command")]
 fn negative_control_a_grant_admitted_on_the_deadline_sample_fails_fresh_at_effect() {
-    grant_after_the_first_handoff(Stop::ClockBackward, true);
+    grant_after_the_first_handoff(Stop::ClockBackward, true, TWO_COMMANDS);
 }
 
 /// On a volume that reads ahead, a grant arriving while the first command is outstanding submits the second command ahead of it.

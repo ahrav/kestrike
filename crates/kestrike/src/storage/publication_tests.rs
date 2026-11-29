@@ -150,7 +150,7 @@ pub(super) fn drain(storage: &Storage<TestPlatform>) {
     }
 }
 
-fn missing(storage: &Storage<TestPlatform>, key: &Key) {
+pub(super) fn missing(storage: &Storage<TestPlatform>, key: &Key) {
     let mut reader = storage.register().unwrap();
     assert_eq!(
         lookup(&mut reader, key, RETRIES).err(),
@@ -568,7 +568,7 @@ fn a_full_lease_limit_and_a_terminal_shard_refuse_at_reservation_before_any_uplo
 }
 
 /// The shard's free-stack entries below its top, read under no writer.
-fn free_stack(storage: &Storage<TestPlatform>) -> Vec<usize> {
+pub(super) fn free_stack(storage: &Storage<TestPlatform>) -> Vec<usize> {
     let index = storage.index.as_ref().unwrap();
     let shard = index.image.shard(SHARD).unwrap();
     let top = report(storage, 0).free_overflow;
@@ -578,9 +578,24 @@ fn free_stack(storage: &Storage<TestPlatform>) -> Vec<usize> {
     stack[..top].to_vec()
 }
 
+/// The link word of the chain's base bucket and the control word of overflow
+/// bucket zero, the bucket a pop takes first.
+pub(super) fn chain_words(storage: &Storage<TestPlatform>) -> (Option<usize>, u64) {
+    let geometry = storage.index.as_ref().unwrap().geometry.shards()[0];
+    let index = storage.index.as_ref().unwrap();
+    // SAFETY: the index mapping is live and no publisher runs.
+    let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
+    (
+        OverflowLink::decode(buckets[1].next()),
+        buckets[geometry.base].control(),
+    )
+}
+
 /// A reservation whose chain needs an overflow bucket and that the lease
-/// limit refuses leaves the stack, its top and the shard report as they
-/// were. Once the held lease ends, the same key pops overflow bucket zero.
+/// limit refuses at the fill's second credit leaves the stack, its top, the
+/// shard report, the chain's link and control words and the held credits as
+/// they were, so the refused second credit returned the first. Once the held
+/// lease ends, the same key pops overflow bucket zero.
 #[test]
 fn a_lease_limit_refusal_where_a_pop_is_needed_leaves_the_stack_untouched() {
     // Room for a full base bucket and one key beyond it.
@@ -609,24 +624,35 @@ fn a_lease_limit_refusal_where_a_pop_is_needed_leaves_the_stack_untouched() {
     // second credit refuses.
     let held = publish(&storage, &mut dev, &keys[13], &[13; 20]).unwrap();
     drain(&storage);
-    let before = (report(&storage, 0), free_stack(&storage));
-    assert_eq!(before.0.visible, 14);
+    let state = || {
+        (
+            report(&storage, 0),
+            free_stack(&storage),
+            chain_words(&storage),
+            credits(&storage),
+        )
+    };
+    let before = state();
+    assert_eq!((before.0.visible, before.0.reserved), (14, 0));
     assert_eq!(before.0.free_overflow, geometry.overflow);
+    assert_eq!(before.2, (None, 0), "no overflow bucket is linked");
+    assert_eq!(before.3, 1, "one credit held under a limit of two");
     assert_eq!(
         reserved(&storage, &keys[14], &[14; 20]).err(),
         Some(super::writable::FillReserveError::LeaseLimit)
     );
-    assert_eq!((report(&storage, 0), free_stack(&storage)), before);
+    assert_eq!(
+        state(),
+        before,
+        "a LeaseLimit refusal changes no stack, report, chain or credit"
+    );
     missing(&storage, &keys[14]);
     drop(held);
     drain(&storage);
     let lease = publish(&storage, &mut dev, &keys[14], &[14; 20]).unwrap();
     assert_eq!(report(&storage, 0).free_overflow, geometry.overflow - 1);
-    let index = storage.index.as_ref().unwrap();
-    // SAFETY: the index mapping is live and no publisher runs.
-    let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
-    assert_eq!(OverflowLink::decode(buckets[1].next()), Some(0));
-    assert_eq!(buckets[geometry.base].control(), 1);
+    assert_eq!(report(&storage, 0).visible, 15);
+    assert_eq!(chain_words(&storage), (Some(0), 1));
     assert!(candidates(&storage, &keys[14]).contains(&lease.id()));
 }
 

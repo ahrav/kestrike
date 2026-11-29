@@ -703,10 +703,14 @@ mod first_pass_refusal_tests;
 mod fragmented_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod free;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod funded_interval_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod gate;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod header_mismatch_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hit_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -724,17 +728,29 @@ mod keyops_replay_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lease;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lease_deadline_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease_fault_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lease_limit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod lenses;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod locator_start_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lookup;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lookup_missing_tests;
 #[cfg(all(test, loom))]
 mod lookup_model;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lookup_shared_tag_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lookup_short_budget_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lookup_stale_candidate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

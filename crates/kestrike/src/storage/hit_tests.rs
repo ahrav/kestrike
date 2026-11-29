@@ -457,64 +457,136 @@ fn every_refused_key_read_releases(entry: Entry) {
     unchanged(&dev);
 }
 
-/// R18, `s4n-integrity-failure-typed`, `s4n-chunk-exposure-prefix` (lease
-/// path): a resident record whose third chunk is corrupted on the device
-/// hands off the first two chunks, then ends `ChunkMismatch`; a corrupted
-/// header ends `HeaderMismatch` with nothing exposed. Neither changes the
-/// shard report or the slot's state, and a following invalidation by key
-/// removes the object.
+/// On the lease path a resident record whose third chunk is corrupted on
+/// the device hands off the first two chunks, then ends `ChunkMismatch`; a
+/// corrupted header ends `HeaderMismatch` with nothing exposed, on a record
+/// that is otherwise intact and on one whose third chunk is corrupted too.
+/// The record as written reads `Complete` with every byte, so the failures
+/// are the corruption's. Each is the first read of a freshly published
+/// object. No read changes the shard report, the slot's state or its
+/// rights, a fresh lookup after it still leases the object, and a following
+/// invalidation by key removes it.
 #[test]
 fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_index_state() {
-    let storage = wide(2, 8);
-    let buffers = arena();
-    let mut dev = Device::new(&storage, &buffers);
-    let payload = bytes(3 * 8192 + 100, 7);
-    let k = key(1);
-    let lease = published(&storage, &mut dev, &k, 0, &payload);
-    let slot = lease.id().slot_index();
-    let locator = storage.live_pool().unwrap().records()[slot].locator();
-    let layout = storage.record.layout(0, payload.len() as u32);
-    let mut record = extent(&storage, &dev.control, locator);
-    let third = layout.chunk(2).unwrap();
-    record[layout.header_bytes() + third.start as usize + 5] ^= 0x10;
-    place(&storage, &dev.control, locator, &record);
-    let shard = report(&storage, 0);
-    let state = storage.slot_state(SlotIndex(slot));
-    let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-    let delivered = drive(&mut dev.volume, &dev.control, op);
-    assert_eq!(delivered.status, ReadStatus::ChunkMismatch { index: 2 });
-    assert_eq!(delivered.bytes, payload[..third.start as usize]);
-    assert_eq!(refs(&storage, slot), 2, "the failed read's right ended");
-    assert_eq!(report(&storage, 0), shard);
-    assert_eq!(storage.slot_state(SlotIndex(slot)), state);
+    /// What a run does to the record on the device before the object's first read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Damage {
+        None,
+        Header,
+        ThirdChunk,
+    }
+    for damage in [Damage::None, Damage::Header, Damage::ThirdChunk] {
+        let storage = wide(2, 8);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let payload = bytes(3 * 8192 + 100, 7);
+        let k = key(1);
+        let lease = published(&storage, &mut dev, &k, 0, &payload);
+        let slot = lease.id().slot_index();
+        let locator = storage.live_pool().unwrap().records()[slot].locator();
+        let layout = storage.record.layout(0, payload.len() as u32);
+        let written = extent(&storage, &dev.control, locator);
+        let third = layout.chunk(2).unwrap();
+        assert!(
+            layout.chunk(3).is_some() && layout.chunk(4).is_none(),
+            "the record has four chunks"
+        );
+        assert_eq!(
+            layout.header_bytes() + third.start as usize,
+            2 * 8192,
+            "the header and the payload before the third chunk fill two chunks"
+        );
+        let mut record = written.clone();
+        match damage {
+            Damage::None => {}
+            Damage::Header => record[20] ^= 0x01,
+            Damage::ThirdChunk => record[layout.header_bytes() + third.start as usize + 5] ^= 0x10,
+        }
+        place(&storage, &dev.control, locator, &record);
+        assert_eq!(
+            extent(&storage, &dev.control, locator) != written,
+            damage != Damage::None,
+            "the device holds the record as {damage:?} left it"
+        );
+        let shard = report(&storage, 0);
+        let state = storage.slot_state(SlotIndex(slot));
+        let rights = refs(&storage, slot);
+        let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let delivered = drive(&mut dev.volume, &dev.control, op);
+        match damage {
+            Damage::None => {
+                assert_eq!(delivered.status, ReadStatus::Complete);
+                assert_eq!(delivered.bytes, payload);
+            }
+            Damage::Header => {
+                assert!(
+                    matches!(
+                        delivered.status,
+                        ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
+                    ),
+                    "{:?}",
+                    delivered.status
+                );
+                assert!(delivered.bytes.is_empty());
+            }
+            Damage::ThirdChunk => {
+                assert_eq!(delivered.status, ReadStatus::ChunkMismatch { index: 2 });
+                assert_eq!(delivered.bytes, payload[..third.start as usize]);
+            }
+        }
+        assert_eq!(
+            (refs(&storage, slot), rights),
+            (2, 2),
+            "the read's right ended at {damage:?}"
+        );
+        assert_eq!(report(&storage, 0), shard, "{damage:?}");
+        assert_eq!(storage.slot_state(SlotIndex(slot)), state, "{damage:?}");
 
-    record[20] ^= 0x01;
-    place(&storage, &dev.control, locator, &record);
-    let mut reader = storage.register().unwrap();
-    let hit = lookup(&mut reader, &k, RETRIES).unwrap();
-    let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
-    let delivered = drive(&mut dev.volume, &dev.control, op);
-    assert!(
-        matches!(
-            delivered.status,
-            ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
-        ),
-        "{:?}",
-        delivered.status
-    );
-    assert!(delivered.bytes.is_empty());
-    assert_eq!(refs(&storage, slot), 3, "the failed read's right ended");
-    assert_eq!(report(&storage, 0), shard);
-    assert_eq!(storage.slot_state(SlotIndex(slot)), state);
-    drop((hit, lease));
+        if damage == Damage::ThirdChunk {
+            record[20] ^= 0x01;
+            place(&storage, &dev.control, locator, &record);
+        }
+        let mut reader = storage.register().unwrap();
+        let hit = lookup(&mut reader, &k, RETRIES).unwrap();
+        assert_eq!(
+            hit.id().slot_index(),
+            slot,
+            "the key still maps to the object at {damage:?}"
+        );
+        if damage == Damage::ThirdChunk {
+            // The header bit flipped on the record whose third chunk is corrupt, read through
+            // the lookup's lease.
+            let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
+            let delivered = drive(&mut dev.volume, &dev.control, op);
+            assert!(
+                matches!(
+                    delivered.status,
+                    ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc { .. })
+                ),
+                "{:?}",
+                delivered.status
+            );
+            assert!(delivered.bytes.is_empty());
+            assert_eq!(refs(&storage, slot), 3, "the failed read's right ended");
+            assert_eq!(report(&storage, 0), shard);
+            assert_eq!(storage.slot_state(SlotIndex(slot)), state);
+        }
+        drop(hit);
+        assert_eq!(
+            refs(&storage, slot),
+            rights,
+            "the lookup's right ended at {damage:?}"
+        );
+        drop(lease);
 
-    let removed = invalidate(&storage, &k).unwrap();
-    assert_eq!(removed.removed.map(|(id, _)| id.slot_index()), Some(slot));
-    assert_eq!(
-        lookup(&mut reader, &k, RETRIES).err(),
-        Some(LookupError::Missing)
-    );
-    settle(&mut dev.volume, &dev.control);
+        let removed = invalidate(&storage, &k).unwrap();
+        assert_eq!(removed.removed.map(|(id, _)| id.slot_index()), Some(slot));
+        assert_eq!(
+            lookup(&mut reader, &k, RETRIES).err(),
+            Some(LookupError::Missing)
+        );
+        settle(&mut dev.volume, &dev.control);
+    }
 }
 
 /// Releasing a quiesced volume ends every right its operations held: with a

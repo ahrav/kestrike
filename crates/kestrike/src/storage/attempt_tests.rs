@@ -370,17 +370,30 @@ fn invalidate_reports_resident_and_attempt_flags_exactly_and_repeats_end_nothing
     assert!(candidates(&storage, &k1).is_empty());
     drop(lease);
 
-    // Attempt only.
+    // Attempt only: one sequence step revokes the attempt, and the key, which mapped to nothing, still does.
     let a2 = begin(&storage, &k2).unwrap();
+    assert_eq!(records(&storage), [live(1), Record::Free]);
+    assert_eq!(report(&storage, 0).visible, 0);
+    assert!(candidates(&storage, &k2).is_empty());
+    let before = report(&storage, 0).sequence;
     let ended = invalidate(&storage, &k2).unwrap();
     assert_eq!((ended.removed, ended.revoked), (None, Some(1)));
+    assert_eq!(
+        (ended.sequence, report(&storage, 0).sequence),
+        (before + 2, before + 2)
+    );
+    assert_eq!(report(&storage, 0).visible, 0);
+    assert!(candidates(&storage, &k2).is_empty());
     assert_eq!(records(&storage), [revoked(1), Record::Free]);
 
-    // Both, atomically under one sequence step.
+    // Both, atomically under one sequence step: the mapping ends and the attempt is revoked.
     let r3 = completed(&storage, k3)
         .publish(TRIES, &mut budget())
         .unwrap();
     let a3 = begin(&storage, &k3).unwrap();
+    assert_eq!(report(&storage, 0).visible, 1);
+    assert_eq!(candidates(&storage, &k3), [r3]);
+    assert_eq!(records(&storage), [revoked(1), live(2)]);
     let before = report(&storage, 0).sequence;
     let ended = invalidate(&storage, &k3).unwrap();
     assert_eq!(ended.removed.map(|(id, _)| id), Some(r3));
@@ -389,6 +402,8 @@ fn invalidate_reports_resident_and_attempt_flags_exactly_and_repeats_end_nothing
         (ended.sequence, report(&storage, 0).sequence),
         (before + 2, before + 2)
     );
+    assert_eq!(report(&storage, 0).visible, 0);
+    assert!(candidates(&storage, &k3).is_empty());
     assert_eq!(records(&storage), [revoked(1), revoked(2)]);
 
     // Neither, and a repeat: both absent, the ordering point still moves,
@@ -418,6 +433,38 @@ fn invalidate_reports_resident_and_attempt_flags_exactly_and_repeats_end_nothing
     assert_eq!(records(&storage), [departed(1, true), departed(2, true)]);
     assert_eq!(service(&storage).released, 2);
     assert_eq!(begin(&storage, &k2).unwrap().serial(), 3);
+
+    // The same two calls each as a fresh shard's first invalidation, where the
+    // attempt holds the first serial and the other fill record is free: with
+    // a resident and without one, one step leaves the mapping empty and the
+    // attempt's record revoked.
+    for with_resident in [true, false] {
+        let storage = ready(2);
+        let resident = with_resident.then(|| {
+            completed(&storage, k1)
+                .publish(TRIES, &mut budget())
+                .unwrap()
+        });
+        let attempt = begin(&storage, &k1).unwrap();
+        assert_eq!(report(&storage, 0).visible, usize::from(with_resident));
+        assert_eq!(candidates(&storage, &k1), Vec::from_iter(resident));
+        assert_eq!(records(&storage), [live(1), Record::Free]);
+        let before = report(&storage, 0).sequence;
+        let ended = invalidate(&storage, &k1).unwrap();
+        assert_eq!(
+            (ended.removed.map(|(id, _)| id), ended.revoked),
+            (resident, Some(1)),
+            "resident {with_resident}"
+        );
+        assert_eq!(
+            (ended.sequence, report(&storage, 0).sequence),
+            (before + 2, before + 2)
+        );
+        assert_eq!(report(&storage, 0).visible, 0);
+        assert!(candidates(&storage, &k1).is_empty());
+        assert_eq!(records(&storage), [revoked(1), Record::Free]);
+        attempt.abort();
+    }
 }
 
 /// A revoked attempt's late abort, drop or service reaches only its own

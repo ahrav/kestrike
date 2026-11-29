@@ -54,8 +54,8 @@ const C: Label = Label(3);
 const SMALL: usize = 3000;
 /// Payload of the damaged object: three chunk lengths plus 100 bytes,
 /// spanning four chunks.
-const PAYLOAD: usize = 3 * CHUNK_LEN as usize + 100;
-const RECORD: Geometry = Geometry {
+pub(super) const PAYLOAD: usize = 3 * CHUNK_LEN as usize + 100;
+pub(super) const RECORD: Geometry = Geometry {
     chunk: CHUNK_LEN as usize,
     header: 108 + (PAYLOAD.div_ceil(CHUNK_LEN as usize) + 1) * 4,
 };
@@ -342,21 +342,35 @@ fn reads_since(control: &SimControl, mark: usize) -> Vec<CommandToken> {
         .collect()
 }
 
-/// Reads `lease`'s object for the lookup `op` and records the delivery
-/// under the lengths and allocation the verified header carried, the
-/// publication's when no header verified. Every read command and response
-/// buffer the read held is recorded taken; once the read ended, each
-/// command no longer pending in production's table is recorded at its terminal
-/// and each buffer production freed is recorded returned. When the volume
-/// refuses the read nothing is recorded; when no `Done` arrives within
-/// [`TICKS`], only the duplicate's take is.
-fn delivered<'s>(
+/// How a read that reached its `Done` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ended {
+    /// The ticks the read took to its `Done`.
+    pub(super) ticks: u32,
+    pub(super) status: ReadStatus,
+    /// The bytes the `Chunk` events before the `Done` handed out.
+    pub(super) bytes: usize,
+}
+
+/// Reads `lease`'s object for the lookup `op` and records the delivery,
+/// with the bytes its `Chunk` events carried, under the lengths and
+/// allocation the verified header carried, the publication's when no
+/// header verified. Every read command and response buffer the read held
+/// is recorded taken. A read of several commands reuses a command slot and
+/// a response buffer under a later incarnation; production ended the
+/// earlier incarnation before it took the later one, so the earlier one is
+/// recorded ended before the later one's take. Once the read ended, each
+/// other command no longer pending in production's table is recorded at
+/// its terminal and each other buffer production freed is recorded
+/// returned. When the volume refuses the read nothing is recorded; when no
+/// `Done` arrives within [`TICKS`], only the duplicate's take is.
+pub(super) fn delivered<'s>(
     w: &mut Watch,
     (device, arena): (&mut Device<'s, '_>, &BufferArena<TestPlatform>),
     lease: &ExtentLease<'s, TestPlatform>,
     (op, (key, label), len): (OpId, (KeyId, Label), usize),
     beside: Option<&mut Device<'_, '_>>,
-) -> Option<u32> {
+) -> Option<Ended> {
     let (metadata, body) = lengths(len);
     let at = held(lease);
     let (before, mark) = (in_use(arena), device.control.events().len());
@@ -369,11 +383,24 @@ fn delivered<'s>(
         .into_iter()
         .map(command)
         .collect();
-    for &token in &commands {
+    let mut held_commands = Vec::with_capacity(commands.len());
+    for (nth, &token) in commands.iter().enumerate() {
         w.rec.take(token, Custodian::Storage, None);
+        if commands[nth + 1..].iter().any(|later| later.1 == token.1) {
+            w.rec.terminal(token, Outcome::Complete);
+        } else {
+            held_commands.push(token);
+        }
     }
-    for &taken in &done.buffers {
+    let buffers: Vec<_> = done.buffers.iter().copied().collect();
+    let mut held_buffers = Vec::with_capacity(buffers.len());
+    for (nth, &taken) in buffers.iter().enumerate() {
         w.rec.take(buffer(taken), Custodian::Storage, None);
+        if buffers[nth + 1..].iter().any(|later| later.0 == taken.0) {
+            w.rec.release(buffer(taken), Custodian::Storage);
+        } else {
+            held_buffers.push(taken);
+        }
     }
     let (lengths, identity) = done.info.map_or(
         ((metadata, body), (device.volume.session(), allocation(at))),
@@ -384,6 +411,11 @@ fn delivered<'s>(
             )
         },
     );
+    let ended = Ended {
+        ticks: done.ticks,
+        status: done.status,
+        bytes: done.bytes.len(),
+    };
     w.rec.delivered(
         op,
         (key, label),
@@ -399,7 +431,10 @@ fn delivered<'s>(
         .filter_map(|(token, pending)| pending.then_some(command(token)))
         .collect();
     let last = commands.last().copied();
-    for &token in commands.iter().filter(|token| !pending.contains(token)) {
+    for &token in held_commands
+        .iter()
+        .filter(|token| !pending.contains(token))
+    {
         let result = if Some(token) == last {
             device_result(done.status)
         } else {
@@ -408,11 +443,11 @@ fn delivered<'s>(
         w.rec.terminal(token, result);
     }
     let still_held = in_use(arena);
-    for &taken in done.buffers.iter().filter(|b| !still_held.contains(b)) {
+    for &taken in held_buffers.iter().filter(|b| !still_held.contains(b)) {
         w.rec.release(buffer(taken), Custodian::Storage);
     }
     w.duplicate_returned(at);
-    Some(done.ticks)
+    Some(ended)
 }
 
 /// Publishes `payload` under `object` and records the publication with
@@ -725,7 +760,7 @@ fn failed_owner_beside_healthy(id: u16) -> Vec<Row> {
             (op, (KEEP, B), SMALL),
             Some(&mut failed),
         );
-        turns = ended.unwrap_or(turns);
+        turns = ended.map_or(turns, |ended| ended.ticks);
         w.returned(lease);
     }
     // The integrator's release step: an unproven stop must refuse it and
