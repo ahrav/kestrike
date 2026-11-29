@@ -825,8 +825,10 @@ fn two_brackets_further_from_terminal_both_commits_land_and_only_the_third_is_re
 /// The index mapping is placed after every pool mapping, its extent is the
 /// inventory's shard bytes plus the scratch, `E_used` includes it with the
 /// geometry tables and hash state by independent arithmetic, every
-/// construction cut releases the acquired mappings exactly once, a refused
-/// release stays retained, and teardown refuses while a registration exists.
+/// construction cut releases the acquired mappings exactly once and
+/// allocates nothing while it rolls back, an owner dropped without
+/// finalization releases none, a refused release stays retained, and
+/// teardown refuses while a registration exists.
 #[test]
 fn index_placement_is_charged_and_rolled_back_exactly() {
     let slot_count = 8;
@@ -980,14 +982,30 @@ fn index_placement_is_charged_and_rolled_back_exactly() {
         let failure = Storage::initialize_indexed(&validated, index, &placement, platform)
             .err()
             .unwrap();
+        let allocations = crate::instrument::allocations();
         assert_eq!(failure.error, expected, "{fail:?}");
         assert!(matches!(failure.cleanup, Cleanup::Complete));
         let ranges = log.ranges(Op::Map);
         assert_eq!(ranges.len(), mapped, "{fail:?}");
+        // The acquired mappings are distinct ranges, so the release order
+        // below tells them apart.
+        for (at, range) in ranges.iter().enumerate() {
+            assert!(range.1 > 0 && !ranges[..at].contains(range), "{fail:?}");
+        }
         let mut expected_unmaps = ranges;
         expected_unmaps.reverse();
         assert_eq!(log.ranges(Op::Unmap), expected_unmaps, "{fail:?}");
+        // Nothing allocated from the refusal to the returned failure.
+        assert_eq!(log.allocations_at_fail(), Some(allocations), "{fail:?}");
     }
+
+    // An indexed owner dropped without finalization releases none of its
+    // three mappings: they are abandoned.
+    let platform = TestPlatform::heap(PAGE);
+    let log = platform.log();
+    drop(storage_with(slot_count, &config, platform));
+    assert_eq!(log.ranges(Op::Map).len(), 3);
+    assert!(log.ranges(Op::Unmap).is_empty());
 
     // A refused release of the index mapping stays retained and charged.
     let platform = TestPlatform::heap(PAGE);

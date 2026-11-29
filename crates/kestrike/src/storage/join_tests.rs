@@ -1378,12 +1378,22 @@ fn a_refused_search_hashes_nothing_and_a_served_one_hashes_once() {
 }
 
 /// A successful joined read sets the visited bit of the exact incarnation
-/// it read and no other; a failed, an expired and a detached join set none.
+/// it read and no other; a failed, a missing, a pending, an expired and a
+/// detached join set none.
 #[test]
 fn only_a_successful_join_records_a_hit_on_the_incarnation_it_read() {
     let storage = ready();
     let buffers = arena_with(4, 5);
     let mut dev = Device::new(&storage, &buffers);
+    // A bystander under another key, whose bit no ending below sets. Its
+    // lease is held through the eviction steps so that none takes it.
+    let held = publish(&storage, &mut dev, &key(9), &[9; 20]).unwrap();
+    let bystander = held.id();
+    // Whether `id`'s slot word is on `id`'s full 32-bit incarnation.
+    let on_incarnation = |id: AllocationId| {
+        super::word::incarnation(storage.live_pool().unwrap().word(id.slot_index()))
+            == id.incarnation()
+    };
     let k = key(1);
 
     // Read through an immediate replacement: the hit lands on the replaced
@@ -1395,25 +1405,35 @@ fn only_a_successful_join_records_a_hit_on_the_incarnation_it_read() {
         .unwrap()
         .id();
     let successor = publish(&storage, &mut dev, &k, &[2; 20]).unwrap();
+    assert_ne!(read, successor.id());
     assert!(!visited(&storage, read) && !visited(&storage, successor.id()));
+    assert!(!visited(&storage, bystander));
     // SIEVE steps between the publication and the read choose no victim
-    // while the successor is held, and clear no bit the read later sets.
+    // while the successor and the bystander are held, and clear no bit the
+    // read later sets.
     for _ in 0..3 {
         let report = storage
             .evict_step(&mut super::evict_tests::generous(), |_, _| true)
             .unwrap();
         assert!(report.commit.is_none(), "{report:?}");
     }
-    drop(acquire(follower));
+    let lease = acquire(follower);
+    assert_eq!(lease.id(), read, "the lease is on the replaced version");
+    assert!(on_incarnation(read));
     assert!(visited(&storage, read), "the hit is the read incarnation's");
     assert!(
         !visited(&storage, successor.id()),
         "the successor earns none"
     );
+    assert!(!visited(&storage, bystander), "the bystander earns none");
+    drop(lease);
+    assert!(visited(&storage, read), "the hit outlives the lease");
     drop(successor);
+    drop(held);
     drain(&storage);
 
-    // Failed, expired and timed-out joins.
+    // Failed, missing and pending joins: no version exists, and the
+    // bystander's bit stays clear.
     let k = key(2);
     let fill = reserved(&storage, &k, &[1; 20]).unwrap();
     let failed = join(&storage, &k);
@@ -1422,7 +1442,41 @@ fn only_a_successful_join_records_a_hit_on_the_incarnation_it_read() {
         refused(failed).1,
         JoinedReadError::Failed(FillFailure::DeviceError)
     );
+    assert!(!visited(&storage, bystander));
     service(&storage);
+    // The producer drops its fill unpublished.
+    let fill = reserved(&storage, &k, &[1; 20]).unwrap();
+    let missing = join(&storage, &k);
+    drop(fill);
+    assert_eq!(refused(missing).1, JoinedReadError::Missing);
+    assert!(!visited(&storage, bystander));
+    service(&storage);
+    // The producer still holds its fill.
+    let fill = reserved(&storage, &k, &[1; 20]).unwrap();
+    let pending = join(&storage, &k);
+    assert_eq!(refused(pending).1, JoinedReadError::Pending);
+    assert!(!visited(&storage, bystander));
+    drop(fill);
+    service(&storage);
+
+    // A plain granted read: the hit lands on the version the follower
+    // joined, on that version's full incarnation.
+    let fill = filled(&storage, &mut dev, &k, &[1; 20]);
+    let follower = join(&storage, &k);
+    let version = fill
+        .publish(&mut dev.volume, 5 * SECOND, TRIES, &mut budget())
+        .unwrap()
+        .id();
+    assert_ne!(version, bystander);
+    assert!(!visited(&storage, version) && !visited(&storage, bystander));
+    let lease = acquire(follower);
+    assert_eq!(lease.id(), version);
+    assert!(on_incarnation(version));
+    assert!(visited(&storage, version) && !visited(&storage, bystander));
+    drop(lease);
+    service(&storage);
+
+    // Expired and detached joins of a published version.
     for expired in [true, false] {
         let fill = filled(&storage, &mut dev, &k, &[3; 20]);
         let follower = join(&storage, &k);
@@ -1431,6 +1485,7 @@ fn only_a_successful_join_records_a_hit_on_the_incarnation_it_read() {
             .unwrap();
         let id = lease.id();
         drop(lease);
+        assert!(!visited(&storage, id), "expired={expired}");
         if expired {
             storage.platform.ticks(&[Some(5 * SECOND)]);
             assert_eq!(refused(follower).1, JoinedReadError::Expired);
@@ -1439,6 +1494,7 @@ fn only_a_successful_join_records_a_hit_on_the_incarnation_it_read() {
             follower.detach();
         }
         assert!(!visited(&storage, id), "expired={expired}");
+        assert!(!visited(&storage, bystander), "expired={expired}");
         service(&storage);
     }
 }

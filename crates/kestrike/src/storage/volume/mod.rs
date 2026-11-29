@@ -91,6 +91,8 @@ mod grant_tests;
 mod handoff_span_tests;
 mod helpers;
 #[cfg(test)]
+mod helpers_adoption_tests;
+#[cfg(test)]
 mod helpers_cancel_tests;
 #[cfg(all(test, loom))]
 mod helpers_model;

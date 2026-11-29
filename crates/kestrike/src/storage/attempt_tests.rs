@@ -33,7 +33,8 @@ use super::remove::{INTERPOSE_BEFORE_CUTOFF, RemoveError};
 use super::test_platform::{Fail, Op, TestPlatform, blocked, finalize};
 use super::{
     AllocationId, CacheVersion, EraReport, InvalidateError, Invalidation, JoinError, LeaseReport,
-    LookupError, PoolReport, RegistrationIndex, RegistrationReport, ShardReport, WorkCounters,
+    LookupError, PoolReport, RegistrationIndex, RegistrationReport, RetireOutcome, ShardReport,
+    WorkCounters,
 };
 use crate::index::{
     HASH_CHARGE, IndexConfig, Key, KeyHasher, Prefetch, RouteError, ShardIndex, TERMINAL,
@@ -596,8 +597,29 @@ fn invalidate_refusals_before_inhibition_change_nothing() {
 /// A cutoff read closed inside the inhibition commits a fresh even value and
 /// ends nothing; a near-terminal shard writes the terminal value first; an
 /// already terminal shard still clears and revokes under the held cutoff.
+/// With the cutoff open through its read, the same steps acknowledge, end
+/// the mapping and revoke the attempt.
 #[test]
 fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
+    // The shard's sequence, terminal flag, visible count and lost capacity.
+    let shard = |storage: &Storage<TestPlatform>| {
+        let report = report(storage, 0);
+        (
+            report.sequence,
+            report.terminal,
+            report.visible,
+            report.lost_capacity,
+        )
+    };
+    let close_inside = || {
+        INTERPOSE_BEFORE_CUTOFF.with(|hook| {
+            hook.set(Some(|flag| flag.store(true, Ordering::SeqCst)));
+        });
+    };
+    // Whether an invalidation took the armed hook and so ran it before its
+    // cutoff read.
+    let hook_ran = || INTERPOSE_BEFORE_CUTOFF.with(|hook| hook.take().is_none());
+
     let storage = ready(2);
     let k = key(5);
     let resident = completed(&storage, k)
@@ -605,18 +627,21 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
         .unwrap();
     let _attempt = begin(&storage, &k).unwrap();
     let before = report(&storage, 0).sequence;
-    INTERPOSE_BEFORE_CUTOFF.with(|hook| {
-        hook.set(Some(|flag| flag.store(true, Ordering::SeqCst)));
-    });
+    // A serving shard: an even sequence short of its end, one mapped key and
+    // its current attempt.
+    assert!(before.is_multiple_of(2) && before < TERMINAL - 2);
+    assert_eq!(shard(&storage), (before, false, 1, 0));
+    assert_eq!(records(&storage), [live(1), Record::Free]);
+    close_inside();
     assert_eq!(
         invalidate(&storage, &k).err(),
         Some(InvalidateError::Closed)
     );
+    assert!(hook_ran());
     assert!(storage.is_closed());
     // The sequence moved by one full step with nothing else stored: the
     // mapping is still counted and the association still current.
-    assert_eq!(report(&storage, 0).sequence, before + 2);
-    assert_eq!(report(&storage, 0).visible, 1);
+    assert_eq!(shard(&storage), (before + 2, false, 1, 0));
     assert_eq!(records(&storage), [live(1), Record::Free]);
     assert_eq!(begin(&storage, &k).err(), Some(BeginError::Closed));
     // Closed before the gate: nothing moves at all.
@@ -627,8 +652,38 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
     assert_eq!(report(&storage, 0).sequence, before + 2);
     // The resident is still mapped: exact removal, permitted after close,
     // finds it and commits its own step.
-    assert!(storage.remove(&k, resident, TRIES, &mut budget()).is_ok());
-    assert_eq!(report(&storage, 0).sequence, before + 4);
+    assert_eq!(
+        storage.remove(&k, resident, TRIES, &mut budget()),
+        Ok(RetireOutcome::Recorded)
+    );
+    assert_eq!(shard(&storage), (before + 4, false, 0, 0));
+    assert_eq!(records(&storage), [live(1), Record::Free]);
+
+    // Serving, open through the cutoff read: the same steps acknowledge at
+    // the fresh even, end the mapping and revoke the attempt.
+    let storage = ready(2);
+    let resident = completed(&storage, k)
+        .publish(TRIES, &mut budget())
+        .unwrap();
+    let _attempt = begin(&storage, &k).unwrap();
+    let before = report(&storage, 0).sequence;
+    assert!(before.is_multiple_of(2) && before < TERMINAL - 2);
+    assert_eq!(shard(&storage), (before, false, 1, 0));
+    assert_eq!(records(&storage), [live(1), Record::Free]);
+    let ended = invalidate(&storage, &k).unwrap();
+    assert_eq!(ended.sequence, before + 2);
+    assert_eq!(ended.removed.map(|(id, _)| id), Some(resident));
+    assert_eq!(ended.revoked, Some(1));
+    assert!(!storage.is_closed());
+    assert_eq!(shard(&storage), (before + 2, false, 0, 0));
+    assert_eq!(records(&storage), [revoked(1), Record::Free]);
+    // The mapping ended, so the exact removal finds nothing.
+    assert_eq!(
+        storage.remove(&k, resident, TRIES, &mut budget()),
+        Err(RemoveError::Absent)
+    );
+    assert_eq!(report(&storage, 0).visible, 0);
+    assert_eq!(records(&storage), [revoked(1), Record::Free]);
 
     // Near-terminal, open: the terminal store precedes the cutoff read, then
     // the mapping ends and the attempt is revoked without a bracket.
@@ -640,12 +695,20 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
     shard_control(&storage)
         .sequence
         .store(TERMINAL - 2, Ordering::SeqCst);
+    // The next commit would exhaust the sequence.
+    assert_eq!(shard(&storage), (TERMINAL - 2, false, 1, 0));
+    assert_eq!(records(&storage), [live(1), Record::Free]);
     let ended = invalidate(&storage, &k).unwrap();
     assert_eq!(ended.sequence, TERMINAL);
     assert_eq!(ended.removed.map(|(id, _)| id), Some(resident));
     assert_eq!(ended.revoked, Some(1));
-    assert!(report(&storage, 0).terminal);
-    assert_eq!(report(&storage, 0).lost_capacity, 8);
+    assert!(!storage.is_closed());
+    assert_eq!(shard(&storage), (TERMINAL, true, 0, 8));
+    assert_eq!(records(&storage), [revoked(1), Record::Free]);
+    assert_eq!(
+        storage.remove(&k, resident, TRIES, &mut budget()),
+        Err(RemoveError::Absent)
+    );
     // Already terminal: the held cutoff is read, the value is shared.
     let again = begin(&storage, &key(6)).unwrap();
     assert_eq!(again.serial(), 2);
@@ -665,18 +728,28 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
     shard_control(&storage)
         .sequence
         .store(TERMINAL - 2, Ordering::SeqCst);
-    INTERPOSE_BEFORE_CUTOFF.with(|hook| {
-        hook.set(Some(|flag| flag.store(true, Ordering::SeqCst)));
-    });
+    assert_eq!(shard(&storage), (TERMINAL - 2, false, 1, 0));
+    assert_eq!(records(&storage), [live(1), Record::Free]);
+    close_inside();
     assert_eq!(
         invalidate(&storage, &k).err(),
         Some(InvalidateError::Closed)
     );
-    assert!(report(&storage, 0).terminal);
-    // The resident stays counted, so the lost capacity is `N - V` with it.
+    assert!(hook_ran());
+    assert!(storage.is_closed());
+    // The shard became terminal before the cutoff read. The resident stays
+    // counted, so the lost capacity is `N - V` with it.
+    assert_eq!(shard(&storage), (TERMINAL, true, 1, 8 - 1));
+    assert_eq!(records(&storage), [live(1), Record::Free]);
+    assert_eq!(
+        storage.remove(&k, resident, TRIES, &mut budget()),
+        Ok(RetireOutcome::Recorded)
+    );
     let after = report(&storage, 0);
-    assert_eq!((after.visible, after.lost_capacity), (1, 8 - 1));
-    assert!(storage.remove(&k, resident, TRIES, &mut budget()).is_ok());
+    assert_eq!(
+        (after.sequence, after.terminal, after.visible),
+        (TERMINAL, true, 0)
+    );
     assert_eq!(records(&storage), [live(1), Record::Free]);
 }
 
@@ -1774,7 +1847,8 @@ fn invalidation_stays_within_its_charge_and_the_hit_path_ignores_the_table() {
 }
 
 /// Every cut on the enlarged root and after it: the exact error, complete
-/// rollback and each mapped range unmapped once, most recent first.
+/// rollback, no allocation from the refusal to the returned failure, and
+/// each mapped range unmapped once, most recent first.
 #[test]
 fn every_initialization_cut_with_fill_tables_reports_its_step_and_rolls_back() {
     let slot_count = 8;
@@ -1869,8 +1943,11 @@ fn every_initialization_cut_with_fill_tables_reports_its_step_and_rolls_back() {
         )
         .err()
         .unwrap();
+        let allocations = crate::instrument::allocations();
         assert_eq!(failure.error, expected, "{fail:?}");
         assert!(matches!(failure.cleanup, Cleanup::Complete), "{fail:?}");
+        // Nothing allocated from the refusal to the returned failure.
+        assert_eq!(log.allocations_at_fail(), Some(allocations), "{fail:?}");
         let ranges = log.ranges(Op::Map);
         assert_eq!(ranges.len(), mapped, "{fail:?}");
         if mapped > 0 {
