@@ -6442,6 +6442,20 @@ enum Step {
     RetireSpare,
 }
 
+impl Step {
+    fn run(
+        self,
+        reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
+        id: VolumeId,
+        target: Target,
+    ) -> Result<Retired, ReconcileError> {
+        match self {
+            Self::Retire => reconciler.retire(sid(), id),
+            Self::RetireSpare => reconciler.retire_spare(sid(), &drop_request(id, target)),
+        }
+    }
+}
+
 /// [`world`] after another writer recorded its active volume in `state`; the shard record still names that volume
 /// active.
 fn active_volume_recorded(state: VolumeState) -> Shared {
@@ -6471,14 +6485,7 @@ fn settling_refuses_the_active_volume(step: Step, state: VolumeState) {
         commits(&store, Key::Volume(active)),
     );
 
-    let mut reconciler = reconciler(&store);
-    let result = match step {
-        Step::Retire => reconciler.retire(sid(), active),
-        Step::RetireSpare => {
-            let request = drop_request(active, Target::of(&before.1));
-            reconciler.retire_spare(sid(), &request)
-        }
-    };
+    let result = step.run(&mut reconciler(&store), active, Target::of(&before.1));
     assert_eq!(
         result.map(drop),
         Err(ReconcileError::Named),
@@ -6532,6 +6539,64 @@ fn retire_spare_refuses_a_retired_volume_the_shard_record_names_active() {
 #[test]
 fn retire_spare_refuses_a_deleted_volume_the_shard_record_names_active() {
     settling_refuses_the_active_volume(Step::RetireSpare, VolumeState::Deleted);
+}
+
+/// For an unnamed volume in `Retired` or `Deleted`, `retire` and `retire_spare` obtain the [`Retired`] witness by
+/// recommitting the same shard value. The volume record retains its commit count and state.
+#[test]
+fn each_step_returns_its_witness_for_a_volume_the_shard_record_does_not_name() {
+    let unnamed = vol("vol-0c");
+    for step in [Step::Retire, Step::RetireSpare] {
+        for state in [VolumeState::Retired, VolumeState::Deleted] {
+            let case = format!("{step:?} of an unnamed volume recorded {state:?}");
+            let store = world();
+            attach(&mut reconciler(&store), unnamed, SPARE);
+            edit_volume(&store, unnamed, |held| VolumeRecord {
+                state,
+                ..held.clone()
+            });
+            assert_eq!(
+                stored_volume(&store, unnamed).state,
+                state,
+                "{case}: the volume record"
+            );
+            let before = stored(&store);
+            assert_eq!(
+                before.1,
+                empty(),
+                "{case}: the shard record names the volume in no role"
+            );
+            let (shard, volume) = (
+                commits(&store, Key::Shard(sid())),
+                commits(&store, Key::Volume(unnamed)),
+            );
+
+            let result = step.run(&mut reconciler(&store), unnamed, Target::of(&before.1));
+            assert_eq!(
+                result.map(drop),
+                Ok(()),
+                "{case}: the step returns its Retired witness"
+            );
+            assert_eq!(
+                commits(&store, Key::Shard(sid())),
+                shard + 1,
+                "{case}: one shard write"
+            );
+            let after = stored(&store);
+            assert_ne!(after.0, before.0, "{case}: the shard write is committed");
+            assert_eq!(after.1, before.1, "{case}: the shard record's value stands");
+            assert_eq!(
+                commits(&store, Key::Volume(unnamed)),
+                volume,
+                "{case}: no volume write"
+            );
+            assert_eq!(
+                stored_volume(&store, unnamed).state,
+                state,
+                "{case}: the volume record stands"
+            );
+        }
+    }
 }
 
 /// The owner's verified instance in these tests.

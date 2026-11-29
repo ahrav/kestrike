@@ -242,10 +242,7 @@ pub(super) fn distinct<'a>(
         if matches!(value, Value::Array(_) | Value::Object(_)) {
             return Err(Fault::Hashed(kind(value)));
         }
-        if !kept
-            .iter()
-            .any(|other| python::same_set_member(other, value))
-        {
+        if !kept.iter().any(|other| python::same(other, value)) {
             kept.push(value);
         }
     }

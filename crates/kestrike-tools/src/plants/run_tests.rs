@@ -1,9 +1,10 @@
 //! `listed` splits the listing at a form feed as at a line feed, so a worktree path that holds a form
-//! feed matches no line of `git worktree list --porcelain`.
+//! feed matches no line of `git worktree list --porcelain`. A progress line waits for room in its
+//! stream and a recorded signal ends that wait.
 
 use std::path::Path;
 
-use super::{listed, lock_bytes, open_lock};
+use super::{Halt, Progress, listed, lock_bytes, open_lock, progress};
 use crate::plants::tests::Opens;
 
 /// The listing is split at each of Python's line breaks, a form feed included, so a worktree whose path
@@ -87,4 +88,170 @@ fn a_signal_recorded_before_a_git_step_starts_no_git() {
         "{called:?}"
     );
     assert!(!opens.any(), "no Git started");
+}
+
+/// A FIFO of the scratch directory as a progress stream: `held` keeps both ends open and waits for
+/// nothing, and `stream` is the descriptor a progress line is written through.
+struct Pipe {
+    held: std::fs::File,
+    stream: Sink,
+}
+
+/// A progress stream over one open file.
+struct Sink(std::fs::File);
+
+impl std::io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Progress for Sink {
+    fn descriptor(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(std::os::fd::AsFd::as_fd(&self.0))
+    }
+}
+
+impl Pipe {
+    /// `at` makes a FIFO in `scratch` and opens `stream` on it with `flags`, a blocking descriptor
+    /// for writing or for reading.
+    fn at(
+        scratch: &crate::paths::tests::Scratch,
+        flags: libc::c_int,
+    ) -> (Self, std::path::PathBuf) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = scratch.0.join("pipe");
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a name");
+        // SAFETY: `name` is a NUL-terminated path that outlives the call.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .expect("a FIFO opens for both ends at once");
+        let stream = std::fs::OpenOptions::new()
+            .read(flags == libc::O_RDONLY)
+            .write(flags == libc::O_WRONLY)
+            .open(&path)
+            .expect("the FIFO opens for the stream");
+        (
+            Self {
+                held,
+                stream: Sink(stream),
+            },
+            path,
+        )
+    }
+
+    /// `filled` fills the pipe to its last byte through a descriptor of its own that waits for no
+    /// room, and returns the count.
+    fn filled(path: &Path) -> usize {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .expect("the FIFO opens for a writer that does not wait");
+        let mut count = 0;
+        for size in [4096, 1] {
+            loop {
+                match writer.write(&[b'x'; 4096][..size]) {
+                    Ok(written) => count += written,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("the pipe is filled: {error}"),
+                }
+            }
+        }
+        count
+    }
+
+    /// `drained` reads what the pipe holds.
+    fn drained(&mut self) -> Vec<u8> {
+        use std::io::Read;
+        let mut read = Vec::new();
+        match self.held.read_to_end(&mut read) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => read,
+            other => panic!("the pipe is read until it is empty: {other:?}"),
+        }
+    }
+
+    /// `said` writes the progress line `line` to the stream on a thread of its own and returns its
+    /// result, or `None` once 20 s pass; it then drains the pipe and records a signal, so a thread
+    /// held in a write or in the wait for room ends.
+    fn said(
+        &mut self,
+        line: &str,
+        interrupt: &crate::process::Interrupt,
+    ) -> Option<Result<(), Halt>> {
+        let (sent, received) = std::sync::mpsc::channel();
+        let line = crate::text::Text::from(line);
+        let stream = &mut self.stream;
+        let held = &mut self.held;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _ = sent.send(progress(stream, &line, interrupt));
+            });
+            let said = received
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .ok();
+            if said.is_none() {
+                use std::io::Read;
+                let _ = held.read_to_end(&mut Vec::new());
+                interrupt.record(libc::SIGTERM);
+            }
+            said
+        })
+    }
+}
+
+/// A progress line whose stream is a pipe full to its last byte, with its reader open and unread,
+/// ends on a recorded signal with no byte of the line written; a line whose stream has room is
+/// written whole with a signal recorded, since the record is read only while the stream reports no
+/// room.
+#[test]
+fn a_progress_line_waits_for_room_until_a_signal_is_recorded() {
+    let scratch = crate::paths::tests::Scratch::new("progress-full");
+    let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
+    let interrupt = crate::process::Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    assert_eq!(
+        pipe.said("p-first: missed", &interrupt),
+        Some(Ok(())),
+        "a stream with room takes the line"
+    );
+    assert_eq!(pipe.drained(), b"p-first: missed\n");
+    let fill = Pipe::filled(&path);
+    assert_eq!(
+        pipe.said("p-second: missed", &interrupt),
+        Some(Err(Halt::Interrupted(libc::SIGTERM))),
+        "the wait for room ends on the recorded signal"
+    );
+    assert_eq!(
+        pipe.drained(),
+        vec![b'x'; fill],
+        "the pipe holds the fill alone"
+    );
+}
+
+/// A progress line whose stream is the read end of a pipe, which reports no room however long it is
+/// polled, reaches its write at once and fails with the write's error, while the pipe's writer stays
+/// open.
+#[test]
+fn a_progress_line_on_a_stream_opened_for_reading_fails_with_the_write_s_error() {
+    let scratch = crate::paths::tests::Scratch::new("progress-read-only");
+    let (mut pipe, _) = Pipe::at(&scratch, libc::O_RDONLY);
+    let said = pipe.said("p-first: missed", &crate::process::Interrupt::new());
+    assert_eq!(
+        said,
+        Some(Err(Halt::Failed(crate::text::Text::from(
+            "a progress line cannot be written: Bad file descriptor"
+        ))))
+    );
 }

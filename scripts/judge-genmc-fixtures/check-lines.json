@@ -1,0 +1,137 @@
+{
+  "kernel": "fn f() {\n    check!(a, c\"first\");\n    // c\"first\"\n    \f\n    check!(b, c\"second\");\r\n    check!(\n        // check!(\n        x,\n        c\"third\"\n    );\n    \u2028check!(d, c\"fourth\");\n    let m = c\"detached\";\n    check! (e, c\"spaced\");\n    // check!(g, c\"commented\");\n    check!(h, c\"twice\");\r    check!(i, c\"twice\");\n    check!(c\"leading\", j);\n    let s = \"check!(k, c\\\"quoted\\\")\";\n    check!(l, c\"trailing\",);\n    /* check!(m,\n    */ check!(n, c\"after a comment\");\n    xcheck!(o, c\"another macro\");\n    check!(p, bc\"another prefix\");\n    check!                                        (q, c\"padded\");\n    xcheck!                                  (r, c\"another padded macro\");\n    \u00e9check!(s, c\"a letter before the name\");\n    check!(t, \u00b2c\"a number before the prefix\");\n    check!\n    (u, c\"split\");\n    check![v, c\"square\"];\n    check!{w, c\"curly\"};\n    check!(c\"cond\" == c\"hidden\", \"z\");\n    check!(y, c\"before a char\", 'x');\n    check!(c\"long\"                                                                                                                                                                                                        == z, c\"after long trivia\");\n    check! /* a comment */ (aa, c\"after a comment in the call\");\n    check!(ab, c\"commented tail\" /* \"x\" */);\n    \ud807\udf04check!(ac, c\"a later letter before the name\");\n    \u200echeck!(ad, c\"after a left-to-right mark\");\n    check!(ae, \u200fc\"a prefix after a right-to-left mark\");\n    check\u200e!\u200f(af, c\"marks inside the call\"\u200e);\n    macro_rules! m { (check \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" ! ($a:tt c\"in a matcher\")) => {}; }\n    check! 'x' (ag, c\"a char before the bracket\");\n    check /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ ! /* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */ (ah, c\"after long comments\");\n    x\u0301check!(ai, c\"a mark before the name\");\n    check!(aj, x\u0301c\"a mark before the prefix\");\n    check![ak, c\"two forms\"];\n    check!{al, c\"two forms\"};\n    check!(am, c\"a closer of another form\"];\n    check!(an, c\"one alone\");\n    check!(ao, c\"another alone\");\n    check!(ap, c\"first of two\"); check!(aq, c\"second of two\");\n    stringify!(check!(ar, c\"cataloged\")); check!(as_, c\"beside a macro\");\n    check!(state == c\"wanted\"); check!(at, c\"beside a condition\");\n}\n",
+  "lines": {
+    "first": 2,
+    "second": 5,
+    "third": 6,
+    "fourth": 11,
+    "spaced": 13,
+    "trailing": 18,
+    "after a comment": 20,
+    "padded": 23,
+    "split": 27,
+    "after long trivia": 33,
+    "after a comment in the call": 34,
+    "commented tail": 35,
+    "after a left-to-right mark": 37,
+    "a prefix after a right-to-left mark": 38,
+    "marks inside the call": 39,
+    "after long comments": 42,
+    "one alone": 48,
+    "another alone": 49,
+    "square": 29,
+    "curly": 30
+  },
+  "counts": {
+    "detached": 0,
+    "commented": 0,
+    "twice": 2,
+    "leading": 0,
+    "quoted": 0,
+    "another macro": 0,
+    "another prefix": 0,
+    "another padded macro": 0,
+    "a letter before the name": 0,
+    "a number before the prefix": 0,
+    "cond": 0,
+    "hidden": 0,
+    "before a char": 0,
+    "long": 0,
+    "a later letter before the name": 0,
+    "in a matcher": 0,
+    "a char before the bracket": 0,
+    "a mark before the name": 0,
+    "a mark before the prefix": 0,
+    "two forms": 2,
+    "a closer of another form": 0
+  },
+  "shared": {
+    "first of two": 50,
+    "second of two": 50,
+    "cataloged": 51,
+    "beside a macro": 51,
+    "wanted": 52,
+    "beside a condition": 52
+  },
+  "first_lines": [
+    {
+      "kernel": "#!/*\nfn early() { check!(a(), c\"m\"); }\n// */\nfn late() { check!(b(), c\"m\"); }\n",
+      "message": "m",
+      "line": null
+    },
+    {
+      "kernel": "\ufeff#!/usr/bin/env run\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": null
+    },
+    {
+      "kernel": "#![allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": 2
+    },
+    {
+      "kernel": "\ufeff#![allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": 2
+    },
+    {
+      "kernel": "#! [allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": null
+    },
+    {
+      "kernel": "#!/*c*/[allow(unused)]\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "m",
+      "line": null
+    },
+    {
+      "kernel": "#!/usr/bin/env run\nfn k() { check!(a, c\"m\"); }\n",
+      "message": "\ud800",
+      "line": null
+    }
+  ],
+  "renamed": [
+    {
+      "kernel": "use crate::check::check as verify;\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "declared",
+      "line": null,
+      "renamed": 1
+    },
+    {
+      "kernel": "use crate::check::{check as verify};\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "declared",
+      "line": null,
+      "renamed": 1
+    },
+    {
+      "kernel": "use crate::check::check as verify;\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "absent",
+      "line": null,
+      "renamed": 1
+    },
+    {
+      "kernel": "\nuse crate::check::check // the macro\n    as verify;\nfn k() { check!(a(), c\"declared\"); verify!(b(), c\"other\"); }\n",
+      "message": "declared",
+      "line": null,
+      "renamed": 2
+    },
+    {
+      "kernel": "// use crate::check::check as verify;\nconst NOTE: &str = \"check as verify\";\nfn k() { check!(a(), c\"declared\"); }\n",
+      "message": "declared",
+      "line": 3,
+      "renamed": null
+    },
+    {
+      "kernel": "use crate::check::check as _;\nfn k() { check!(a(), c\"declared\"); }\n",
+      "message": "declared",
+      "line": 2,
+      "renamed": null
+    },
+    {
+      "kernel": "fn k() { let recheck = 1u8; let _ = recheck as u16; check!(a(), c\"declared\"); }\n",
+      "message": "declared",
+      "line": 1,
+      "renamed": null
+    }
+  ]
+}

@@ -7,9 +7,13 @@
 //! The cases of the FIS controller's library: the section's rules, the whole-file write, the custody
 //! marker, the marks, the deadline rules, the fakes of the seam, and the named cases of the write's
 //! and the poll's rules. Each expected value is the rule's on the row's input.
+//!
+//! The cases of the call and what it reads: the real call in [`aws`], the reply readers in
+//! [`replies`], the target check in [`targets`], and the template and the binding in [`template`].
 
 #![cfg(target_os = "linux")]
 
+mod aws;
 mod bounds;
 mod budget;
 mod close;
@@ -19,9 +23,12 @@ mod marker;
 mod marks;
 mod reads;
 mod rejections;
+mod replies;
 mod section;
 mod self_test;
 mod source;
+mod targets;
+mod template;
 mod whole;
 
 use std::path::Path;

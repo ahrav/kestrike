@@ -8,7 +8,12 @@ use crate::text::{Text, text};
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// `parse` decodes `data` as one JSON value. A byte offset in a reason counts from the first byte of
-/// `data`, the byte order mark included.
+/// `data`, the byte order mark included. A number with a fraction or an exponent stands as the float
+/// nearest its exact decimal value, whatever the count of its digits and the size of its exponent.
+///
+/// The reader recurses once for each level of nesting, so the stack the parse uses grows with the
+/// input's nesting, and a thread with a small stack can run out of it before the refusal past
+/// [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
