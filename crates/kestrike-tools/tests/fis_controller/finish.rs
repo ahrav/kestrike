@@ -479,16 +479,21 @@ fn an_experiment_or_a_case_that_outlives_its_time_is_stopped_and_earns_no_credit
             seconds: 40.0,
             ..LanePlan::default()
         };
-        let close = |closing: &mut Closing| closing.ignore_abandon = ignore;
-        let told = told(
-            "end-past-seconds",
-            LATENCY,
-            &sets,
-            Plan::default(),
-            lane,
-            close,
-            vec![],
-        );
+        let mut scene = Scene::new("end-past-seconds", LATENCY);
+        scene.aws_seconds = 1.0;
+        for (key, new) in sets {
+            scene.profile_set(key, new);
+        }
+        let closing = Closing {
+            ignore_abandon: ignore,
+            ..Closing::of(&lane)
+        };
+        let mut fis = scene.fis(Plan::default(), lane);
+        let ended = scene.complete(&mut fis, closing);
+        assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+        let deadline = ended.deadline.expect("the run holds its deadline");
+        assert!(ended.at as f64 / 1e9 > deadline + 40.0, "{deadline}");
+        let told = Told { ended, scene, fis };
         assert_ne!(told.ended.verdict(), "HELD");
         assert!(
             told.ended.took >= Duration::from_secs(58),
@@ -1277,5 +1282,499 @@ fn a_restored_event_ahead_of_the_fault_end_mark_is_no_proof() {
             assert!(told.ended.failure().contains("no restored bytes"));
         }
         told.credited();
+    }
+}
+
+#[test]
+fn a_case_whose_seconds_are_nan_is_waited_for_with_no_bound() {
+    for (seconds, signals) in [("NaN", vec![]), ("3", vec!["SIGTERM"])] {
+        let (mut scene, mut fis) = quick("end-nan-seconds");
+        scene.profile_set("case_seconds", seconds);
+        let handle = scene.case();
+        let clock = scene.plane.clock.clone();
+        let abandoned = scene.mark("abandoned");
+        let marked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let saw = std::rc::Rc::clone(&marked);
+        handle.beside(move |_, _| {
+            saw.set(saw.get() || abandoned.exists());
+            None
+        });
+        let how = How::Finish { abandon: false };
+        let ended = scene.end(&mut fis, None, how, None, || {
+            handle.end_at(clock.now() as f64 / 1e9 + 5.0, 0);
+        });
+        assert_eq!(ended.result, Ok(()), "{seconds}");
+        assert_eq!(ended.exit(), Some(whole(0)), "{seconds}");
+        assert_eq!(ended.signals, signals, "{seconds}");
+        assert!(ended.took >= Duration::from_secs(5), "{seconds}");
+        assert_eq!(marked.get(), !signals.is_empty(), "{seconds}");
+    }
+}
+
+#[test]
+fn a_case_that_ends_past_the_run_s_deadline_within_its_seconds_is_judged_with_the_whole_limit() {
+    let mut scene = Scene::new("end-past-run-deadline", LATENCY);
+    scene.aws_seconds = 1.0;
+    scene.profile_set("ready_seconds", "1");
+    scene.profile_set("case_seconds", "58");
+    let lane = LanePlan::default();
+    let closing = Closing {
+        seconds: 15.0,
+        ..Closing::of(&lane)
+    };
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.reasons(&[]);
+    let ended = scene.complete(&mut fis, closing);
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    let deadline = ended.deadline.expect("the run holds its deadline");
+    assert!(
+        ended.at as f64 / 1e9 > deadline + 5.0,
+        "the case ended {} s past the run's deadline",
+        ended.at as f64 / 1e9 - deadline
+    );
+    assert!(ended.took < Duration::from_secs(58), "{:?}", ended.took);
+    let told = Told { ended, scene, fis };
+    assert_eq!(told.outcome(), ("HELD".into(), "COMPLETED".into()));
+    assert!(told.ended.proof());
+    assert_eq!(
+        told.ended.judged[0].limit,
+        Duration::from_secs(1),
+        "no deadline of the run cuts the judge's limit"
+    );
+    told.credited();
+}
+
+#[test]
+fn a_restored_event_between_the_first_timeout_and_the_fault_end_mark_is_no_proof() {
+    for under_fault in [true, false] {
+        let lane = LanePlan {
+            restored_under_fault: under_fault,
+            ..LanePlan::default()
+        };
+        let plan = Plan::default();
+        let told = told(
+            "end-restored-under-fault",
+            LATENCY,
+            &[],
+            plan,
+            lane,
+            |_| {},
+            credit(),
+        );
+        let ordinal = |event: &Value| match event {
+            Value::Object(event) => match event.get("ordinal").or(event.get("end_ordinal")) {
+                Some(Value::Integer(ordinal)) => ordinal.to_string().parse::<u64>().expect("u64"),
+                other => panic!("an ordinal, not {other:?}"),
+            },
+            other => panic!("an object, not {other:?}"),
+        };
+        let named = |name: &str| -> Vec<u64> {
+            let events = told.scene.events();
+            let owned = events.iter().filter(|event| {
+                matches!(event, Value::Object(event)
+                    if event.get("role") == Some(&string("owner"))
+                        && event.get("name") == Some(&string(name)))
+            });
+            owned.map(ordinal).collect()
+        };
+        let Some(Value::Object(window)) = told.ended.get("effect_window") else {
+            panic!("the fault ran: {:?}", told.ended.section);
+        };
+        let end = ordinal(&Value::Object(window.clone()));
+        let (timeouts, restored) = (named("timeout"), named("restored"));
+        assert_eq!((timeouts.len(), restored.len()), (1, 1));
+        assert!(timeouts[0] < restored[0]);
+        assert_eq!(restored[0] < end, under_fault, "{restored:?} against {end}");
+        assert_eq!(told.ended.proof(), !under_fault);
+        if under_fault {
+            assert_eq!(told.ended.verdict(), "INCONCLUSIVE");
+            assert!(told.ended.failure().contains("no restored bytes"));
+        } else {
+            assert_eq!(told.ended.verdict(), "HELD");
+        }
+        told.credited();
+    }
+}
+
+#[test]
+fn the_case_s_waits_run_whole_across_the_run_s_deadline() {
+    let mut scene = Scene::new("end-waits-past-deadline", LATENCY);
+    scene.aws_seconds = 1.0;
+    scene.profile_set("ready_seconds", "1");
+    scene.profile_set("case_seconds", "58");
+    scene.contract = crate::fis_support::operator("1");
+    let mut fis = scene.fis(Plan::default(), LanePlan::default());
+    let close = close_seconds(&scene);
+    let how = How::Finish { abandon: false };
+    let ended = scene.end(&mut fis, None, how, None, || {});
+    assert_eq!(ended.result, Ok(()));
+    let deadline = ended.deadline.expect("the run holds its deadline");
+    assert!(ended.at as f64 / 1e9 - ended.took.as_secs_f64() + 58.0 > deadline);
+    assert_eq!(ended.took, Duration::from_secs_f64(58.0 + 1.0 + close));
+    assert_eq!(ended.signals, ["SIGTERM", "SIGKILL"]);
+}
+
+#[test]
+fn the_judge_is_asked_with_the_launch_s_identity_whatever_episode_the_receipt_names() {
+    let named = "the receipt names episode 'e9', not the launched episode";
+    for (episode, answer) in [
+        ("e9", Judged::Reasons(vec![Text::from(named)])),
+        (
+            crate::fis_support::episode::EPISODE,
+            Judged::Reasons(Vec::new()),
+        ),
+    ] {
+        let rejected = episode == "e9";
+        let close = |closing: &mut Closing| closing.episode = episode;
+        let lane = LanePlan::default();
+        let plan = Plan::default();
+        let told = told(
+            "end-other-episode",
+            LATENCY,
+            &[],
+            plan,
+            lane,
+            close,
+            vec![answer],
+        );
+        let asked = &told.ended.judged[0];
+        let launched = string(crate::fis_support::episode::EPISODE);
+        assert_eq!(member(&asked.identity, &["episode"]), &launched);
+        assert_eq!(
+            asked.receipt,
+            fs::read(&told.ended.receipt).expect("it reads")
+        );
+        let names = format!(r#""episode": "{episode}""#);
+        assert!(String::from_utf8_lossy(&asked.receipt).contains(&names));
+        assert_eq!(told.ended.proof(), !rejected);
+        if rejected {
+            assert_eq!(told.ended.verdict(), "INCONCLUSIVE");
+            assert!(told.ended.failure().ends_with(named));
+            told.uncredited(1);
+        } else {
+            assert_eq!(told.ended.verdict(), "HELD");
+            told.credited();
+        }
+    }
+}
+
+#[test]
+fn custody_comes_before_a_failed_test_and_a_death_by_a_signal_moves_an_earlier_failure() {
+    let close = |closing: &mut Closing| {
+        failed_case(closing);
+        closing.exit = 4;
+    };
+    let lane = observing(&["timeout"]);
+    let plan = Plan::default();
+    let told1 = told(
+        "end-custody-failed",
+        LATENCY,
+        &[],
+        plan,
+        lane,
+        close,
+        vec![],
+    );
+    assert_eq!(told1.ended.verdict(), "INCONCLUSIVE");
+    assert_eq!(told1.ended.failure(), "the case left custody held");
+    told1.uncredited(0);
+
+    let plan = Plan {
+        run_seconds: Some(100.0),
+        ..Plan::default()
+    };
+    let close = |closing: &mut Closing| {
+        closing.credited = "false";
+        closing.aborted = true;
+        closing.exit = 1;
+    };
+    let lane = observing(&[]);
+    let told2 = told("end-died-early", LATENCY, &[], plan, lane, close, vec![]);
+    assert!(told2.ended.get("effect_window").is_some());
+    assert_eq!(told2.ended.verdict(), "DISPROVEN");
+    assert_eq!(
+        told2.ended.failure(),
+        "the case's lane receipt is uncredited and its case died by signal 6"
+    );
+    let diagnostic = told2.ended.text("diagnostic");
+    assert!(
+        diagnostic.contains("before the case observed a timeout")
+            || diagnostic.contains("without an observed timeout"),
+        "{diagnostic}"
+    );
+    told2.uncredited(0);
+}
+
+#[test]
+fn a_signal_stored_as_the_case_exits_ends_each_uncredited_end_with_no_verdict() {
+    type Change = fn(&mut Closing);
+    let ends: [(&str, Change, &str); 5] = [
+        ("custody", |closing| closing.exit = 4, "custody held"),
+        ("unread", |closing| closing.no_receipt = true, "no readable"),
+        ("failed", failed_case, "its test failed"),
+        (
+            "died",
+            |closing| {
+                closing.credited = "false";
+                closing.aborted = true;
+            },
+            "died by signal 6",
+        ),
+        (
+            "passing",
+            |closing| closing.credited = "false",
+            "its test passing",
+        ),
+    ];
+    for (name, change, reason) in ends {
+        for signalled in [true, false] {
+            let mut scene = Scene::new(&format!("end-signal-{name}"), LATENCY);
+            let lane = LanePlan::default();
+            let mut closing = Closing::of(&lane);
+            change(&mut closing);
+            let exit = closing.exit;
+            let store = delivered();
+            closing.signal = signalled.then_some(store);
+            let mut fis = scene.fis(Plan::default(), lane);
+            let ended = scene.end(&mut fis, Some(closing), How::Complete, Some(store), || {});
+            assert_eq!(ended.exit(), Some(whole(exit.into())), "{name}");
+            assert!(ended.get("lane_receipt").is_some(), "{name}");
+            assert!(ended.judged.is_empty() && ended.digests().is_empty());
+            if signalled {
+                let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+                assert_eq!(ended.result, Err(raised), "{name}");
+                assert_eq!(ended.failure(), "", "{name}");
+                assert!(!ended.proof(), "{name}");
+            } else {
+                assert_eq!(ended.result, Ok(()), "{name}");
+                assert!(ended.failure().contains(reason), "{name}");
+                assert!(ended.proof(), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_signal_stored_before_the_abandon_writes_no_mark_and_sends_no_signal() {
+    for signalled in [true, false] {
+        let (mut scene, mut fis) = quick("end-abandon-signal");
+        let store = delivered();
+        let how = How::Finish { abandon: true };
+        let ended = scene.end(&mut fis, None, how, Some(store), || {
+            if signalled {
+                store.deliver(Signal::Terminate);
+            }
+        });
+        if signalled {
+            let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+            assert_eq!(ended.result, Err(raised));
+            assert!(!ended.abandoned_mark && ended.signals.is_empty());
+            assert_eq!(ended.exit(), None);
+            assert_eq!(ended.took, Duration::ZERO);
+        } else {
+            assert_eq!(ended.result, Ok(()));
+            assert!(ended.abandoned_mark);
+            assert_eq!(ended.signals, ["SIGTERM", "SIGKILL"]);
+        }
+    }
+}
+
+#[test]
+fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_to_a_later_end() {
+    let close = close_seconds(&quick("end-wait-close").0);
+    assert!(
+        close > 1.0,
+        "the rows place a signal inside the close: {close}"
+    );
+    let rows: [(&str, f64, f64, &[&str], f64); 3] = [
+        (
+            "effect",
+            3.5,
+            0.0,
+            &["SIGTERM", "SIGKILL"],
+            3.5 + 1.0 + close,
+        ),
+        (
+            "close",
+            4.5,
+            0.0,
+            &["SIGTERM", "SIGTERM", "SIGKILL"],
+            4.5 + 1.0 + close,
+        ),
+        (
+            "kill",
+            4.0 + close + 1.0,
+            2.5,
+            &["SIGTERM", "SIGKILL", "SIGTERM"],
+            4.0 + close + 2.5,
+        ),
+    ];
+    for (name, at, dies, signals, took) in rows {
+        let (mut scene, mut fis) = quick(&format!("end-signal-in-{name}"));
+        let handle = scene.case();
+        handle.die_after_sigkill(dies);
+        let clock = scene.plane.clock.clone();
+        let store = delivered();
+        let ended = scene.end(&mut fis, None, How::Twice, Some(store), || {
+            clock.signal_at(clock.now() as f64 / 1e9 + at, Signal::Terminate, store);
+        });
+        assert_eq!(ended.result, Ok(()), "{name}");
+        assert_eq!(ended.signals, signals, "{name}");
+        assert_eq!(ended.took, Duration::from_secs_f64(took), "{name}");
+        assert_eq!(ended.exit(), Some(whole(-9)), "{name}");
+        let custody = if name == "kill" {
+            "the lane's supervisor died by signal 9; its case group may still hold the devices"
+        } else {
+            KILLED
+        };
+        assert_eq!(
+            ended.get("custody_unknown"),
+            Some(&string(custody)),
+            "{name}"
+        );
+        assert!(ended.abandoned_mark, "{name}");
+    }
+}
+
+#[test]
+fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as_given() {
+    let mut scene = Scene::new("end-manifest-link", LATENCY);
+    let link = scene.path("manifest-link.json");
+    std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
+    scene.manifest = link.clone();
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.reasons(&[]);
+    let ended = scene.complete(&mut fis, closing);
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    assert_eq!(ended.judged[0].hardware_manifest, link);
+    let resolved = hardware_manifest().canonicalize().expect("it resolves");
+    assert_ne!(resolved, link);
+    let Some(named) = ended.get("hardware_manifest") else {
+        panic!(
+            "the credited section names its manifest: {:?}",
+            ended.section
+        );
+    };
+    let path = resolved.display().to_string();
+    assert_eq!(member(named, &["path"]), &string(&path));
+}
+
+#[test]
+fn a_receipt_announced_with_a_trailing_slash_is_read_judged_and_recorded_as_announced() {
+    let close = |closing: &mut Closing| closing.line_suffix = "/";
+    let lane = LanePlan::default();
+    let plan = Plan::default();
+    let told = told("end-slash", LATENCY, &[], plan, lane, close, credit());
+    assert_eq!(told.outcome(), ("HELD".into(), "COMPLETED".into()));
+    let announced = format!("{}/", told.ended.receipt.display());
+    assert_eq!(told.ended.get("lane_receipt"), Some(&string(&announced)));
+    told.credited();
+}
+
+#[test]
+fn a_reason_that_is_a_list_is_written_with_an_unassigned_code_point_as_it_stands() {
+    let close = |closing: &mut Closing| {
+        closing.credited = "false";
+        closing.first_failure = "[\"a\u{378}\", 1.5, null]";
+        closing.exit = 1;
+    };
+    let lane = LanePlan::default();
+    let plan = Plan::default();
+    let told = told("end-list-reason", LATENCY, &[], plan, lane, close, vec![]);
+    assert_eq!(
+        told.ended.failure(),
+        "the case's lane receipt is uncredited with its test passing: ['a\u{378}', 1.5, None]"
+    );
+}
+
+#[test]
+fn the_closing_case_s_state_is_freed_with_its_owners() {
+    for run in [true, false] {
+        let mut scene = Scene::new("end-freed", LATENCY);
+        let lane = LanePlan::default();
+        let closing = Closing::of(&lane);
+        let handle = if run {
+            let handle = scene.case();
+            let mut fis = scene.fis(Plan::default(), lane);
+            scene.plane.judges.reasons(&[]);
+            let ended = scene.complete(&mut fis, closing);
+            assert_eq!(ended.result, Ok(()));
+            handle
+        } else {
+            scene.close(closing)
+        };
+        assert!(handle.owners() > 1, "the scene holds the case");
+        drop(scene);
+        assert_eq!(handle.owners(), 1, "run to its end: {run}");
+    }
+}
+
+#[test]
+fn the_fake_case_runs_its_hook_only_while_it_runs_and_once_more_at_a_wait_s_bound() {
+    use kestrike_tools::fis_controller::Case as _;
+    use kestrike_tools::host_stop::Record;
+
+    use crate::fis_support::case::Case;
+    use crate::fis_support::clock::{Clock, nanoseconds};
+
+    let mut record = Record::new(delivered());
+    let counted = |handle: &crate::fis_support::case::Handle| {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = std::rc::Rc::clone(&calls);
+        handle.beside(move |case, _| {
+            count.set(count.get() + 1);
+            case.end(0);
+            None
+        });
+        calls
+    };
+    for dead in [true, false] {
+        let clock = Clock::at(100.0);
+        let (mut case, handle) = Case::new(clock.clone());
+        let calls = counted(&handle);
+        if dead {
+            handle.end(-9);
+        }
+        let code = if dead { -9 } else { 0 };
+        assert_eq!(case.ended().expect("the look"), Some(code));
+        assert_eq!(
+            case.wait(&mut record, Duration::from_secs(1)),
+            Ok(Some(code))
+        );
+        assert_eq!(calls.get(), if dead { 0 } else { 1 }, "dead: {dead}");
+        assert_eq!(clock.now(), nanoseconds(100.0));
+    }
+
+    let clock = Clock::at(100.0);
+    let (mut case, handle) = Case::new(clock.clone());
+    handle.die_after_sigkill(2.0);
+    let calls = counted(&handle);
+    assert_eq!(case.kill(&mut record), Ok(-9));
+    assert_eq!(calls.get(), 0, "a case SIGKILL reached does nothing more");
+    assert_eq!(clock.now(), nanoseconds(102.0));
+
+    for (due, code, took) in [
+        (100.9, Some(7), 0.9),
+        (101.0, Some(7), 1.0),
+        (101.1, None, 1.0),
+    ] {
+        let clock = Clock::at(100.0);
+        let (mut case, handle) = Case::new(clock.clone());
+        let reads = clock.clone();
+        handle.beside(move |case, _| {
+            if reads.now() < nanoseconds(due) {
+                return Some(nanoseconds(due));
+            }
+            case.end(7);
+            None
+        });
+        assert_eq!(
+            case.wait(&mut record, Duration::from_secs(1)),
+            Ok(code),
+            "{due}"
+        );
+        assert_eq!(clock.now(), nanoseconds(100.0 + took), "{due}");
     }
 }

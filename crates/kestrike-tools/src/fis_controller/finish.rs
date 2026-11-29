@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
+use std::time::Duration;
 
 use super::deadline::duration;
 use super::episode::{Episode, field};
@@ -14,12 +15,13 @@ use super::run::remove_mark;
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float};
 use super::section::Verdict;
+use super::whole::pure;
 use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
-use crate::python::{hexdigest, iterated, str_of, truthy};
-use crate::text::{Text, newlines, text};
+use crate::python::{hexdigest, str_of, truthy};
+use crate::text::{Text, text};
 
 const RECEIPT_LINE: &str = "receipt: ";
 
@@ -28,15 +30,16 @@ const FAILED_LINE: &str = "test result: FAILED";
 struct Reading {
     /// `lane_receipt_sha256` and the judge's input both come from these bytes.
     data: Vec<u8>,
-    hardware: Object,
-    credited: Value,
+    credited: bool,
     failed: bool,
     died: Option<Integer>,
+    first_failure: Option<Value>,
+    manifest_sha256: Option<Value>,
 }
 
-enum Judgment {
-    Settled,
-    Rejected,
+enum Proof {
+    Due,
+    Withheld,
 }
 
 impl<C: Case> Episode<'_, C> {
@@ -73,15 +76,9 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         abandon: bool,
     ) -> Result<(), Failure> {
-        if self.case.is_none() {
+        let Some(code) = self.end_case(files, record, abandon)? else {
             return Ok(());
-        }
-        if self.section.contains("case_exit") {
-            return Err(Failure::Refused(Text::from(
-                "the episode's case has already been ended",
-            )));
-        }
-        let code = self.end_case(files, record, abandon)?;
+        };
         self.insert("case_exit", Value::Integer(whole(i64::from(code))));
         if code < 0 && !self.section.contains("custody_unknown") {
             let reason = text!(
@@ -102,8 +99,8 @@ impl<C: Case> Episode<'_, C> {
         );
         let reading = read_receipt(receipt.as_ref());
         match self.credit(seam, record, code, reading)? {
-            Judgment::Rejected => Ok(()),
-            Judgment::Settled => self.witness(seam, record),
+            Proof::Withheld => Ok(()),
+            Proof::Due => self.witness(seam, record),
         }
     }
 
@@ -112,12 +109,17 @@ impl<C: Case> Episode<'_, C> {
         files: &impl Files,
         record: &mut Record<'_>,
         abandon_first: bool,
-    ) -> Result<i32, Failure> {
+    ) -> Result<Option<i32>, Failure> {
         let close = duration(self.close_seconds);
         let effect = self.operator.effect_timeout_seconds();
         let Some(case) = self.case.as_mut() else {
-            return Err(Failure::Refused(Text::from("the episode started no case")));
+            return Ok(None);
         };
+        if self.section.contains("case_exit") {
+            return Err(Failure::Refused(Text::from(
+                "the episode's case has already been ended",
+            )));
+        }
         if abandon_first {
             if case.ended().map_err(system)?.is_none() {
                 abandon(case, &self.marks, files, record, effect)?;
@@ -129,18 +131,23 @@ impl<C: Case> Episode<'_, C> {
                 })?
                 .float()
                 .map_err(past)?;
-            if let Some(code) = case.wait(record, duration(seconds))? {
-                return Ok(code);
+            let bound = if seconds.is_nan() {
+                Duration::MAX
+            } else {
+                duration(seconds)
+            };
+            if let Some(code) = case.wait(record, bound)? {
+                return Ok(Some(code));
             }
             abandon(case, &self.marks, files, record, effect)?;
         }
         if let Some(code) = case.wait(record, close)? {
-            return Ok(code);
+            return Ok(Some(code));
         }
         let code = case.kill(record)?;
         let reason = "the lane was killed; its case may still hold the devices";
         self.insert("custody_unknown", Value::String(Text::from(reason)));
-        Ok(code)
+        Ok(Some(code))
     }
 
     fn credit<S: Seam<Case = C>>(
@@ -149,7 +156,7 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         code: i32,
         reading: Option<Reading>,
-    ) -> Result<Judgment, Failure> {
+    ) -> Result<Proof, Failure> {
         let inconclusive = Verdict::Inconclusive;
         if code == i32::from(HELD) || self.section.contains("custody_unknown") {
             self.fail(
@@ -158,14 +165,14 @@ impl<C: Case> Episode<'_, C> {
                 Text::from("the case left custody held"),
                 None,
             )?;
-            return Ok(Judgment::Settled);
+            return Ok(Proof::Due);
         }
-        let Some(reading) = reading.filter(|reading| reading.credited != Value::Null) else {
+        let Some(reading) = reading else {
             let reason = "the case wrote no readable lane receipt";
             self.fail(record, inconclusive, Text::from(reason), None)?;
-            return Ok(Judgment::Settled);
+            return Ok(Proof::Due);
         };
-        if !truthy(&reading.credited) {
+        if !reading.credited {
             record.read()?;
             if reading.failed {
                 let reason = "the case's lane receipt is uncredited and its test failed";
@@ -177,14 +184,14 @@ impl<C: Case> Episode<'_, C> {
                     signal.trim_start_matches('-')
                 ));
             } else {
-                let first = reading.hardware.get("first_failure");
+                let first = reading.first_failure.as_ref();
                 let reason = text!(
                     "the case's lane receipt is uncredited with its test passing: ",
                     str_of(first.unwrap_or(&Value::Null))
                 );
                 self.section.fail(inconclusive, reason, None);
             }
-            return Ok(Judgment::Settled);
+            return Ok(Proof::Due);
         }
         let manifest = self.invocation.hardware_manifest;
         let judgment = judge::Judgment {
@@ -212,9 +219,9 @@ impl<C: Case> Episode<'_, C> {
                 defect
             );
             self.section.fail(inconclusive, reason, None);
-            return Ok(Judgment::Rejected);
+            return Ok(Proof::Withheld);
         }
-        let Some(digest) = reading.hardware.get("manifest_sha256") else {
+        let Some(digest) = reading.manifest_sha256 else {
             return Err(Failure::Unreadable(Text::from(
                 "the credited lane receipt holds no manifest_sha256",
             )));
@@ -222,14 +229,14 @@ impl<C: Case> Episode<'_, C> {
         let resolved = paths::resolve(manifest).map_err(system)?;
         let mut named = Object::new();
         named.insert("path", Value::String(Text::from_os(resolved.as_os_str())));
-        named.insert("sha256", digest.clone());
+        named.insert("sha256", digest);
         self.insert("hardware_manifest", Value::Object(named));
         self.insert("lane_receipt_sha256", string(&hexdigest(&reading.data)));
         let profiles = self.invocation.profiles_sha256;
         self.insert("fis_profiles_sha256", profiles.map_or(Value::Null, string));
         let row = json::text_sorted(self.profile);
         self.insert("profile_sha256", string(&hexdigest(row.as_bytes())));
-        Ok(Judgment::Settled)
+        Ok(Proof::Due)
     }
 
     fn witness<S: Seam<Case = C>>(
@@ -247,9 +254,7 @@ impl<C: Case> Episode<'_, C> {
         .cloned();
         let proven = self.section.contains("stop_under_fault")
             || match &ended {
-                Some(ended) => self
-                    .case_event(seam, record, "restored", ended)?
-                    .is_some_and(|event| !event.is_empty()),
+                Some(ended) => self.case_event(seam, record, "restored", ended)?.is_some(),
                 None => false,
             };
         if proven {
@@ -283,58 +288,86 @@ fn past(_: super::error::Error) -> Failure {
 }
 
 fn receipt_line(log: &Path) -> Option<Text> {
-    let mut lines = BufReader::new(File::open(log).ok()?);
+    let mut line = Vec::new();
+    last_receipt(BufReader::new(File::open(log).ok()?), &mut line).ok()?
+}
+
+/// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time.
+fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Text>> {
     let mut receipt = None;
-    let mut chunk = Vec::new();
     loop {
-        chunk.clear();
-        if lines.read_until(b'\n', &mut chunk).ok()? == 0 {
-            return receipt;
-        }
-        let decoded = newlines(String::from_utf8_lossy(&chunk).into_owned());
-        for line in decoded.split('\n') {
-            if let Some(path) = line.strip_prefix(RECEIPT_LINE) {
-                receipt = Some(Text::from(path));
+        let filled = match log.fill_buf() {
+            Ok(filled) => filled,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let ended = filled.is_empty();
+        let cut = filled.iter().position(|byte| matches!(byte, b'\n' | b'\r'));
+        let taken = cut.unwrap_or(filled.len());
+        line.extend_from_slice(&filled[..taken]);
+        log.consume(cut.map_or(taken, |cut| cut + 1));
+        if cut.is_some() || ended {
+            if let Some(path) = line.strip_prefix(RECEIPT_LINE.as_bytes()) {
+                receipt = Some(Text::from(String::from_utf8_lossy(path).into_owned()));
             }
+            line.clear();
+        }
+        if ended {
+            return Ok(receipt);
         }
     }
 }
 
 fn read_receipt(receipt: Option<&Text>) -> Option<Reading> {
-    let data = fs::read(receipt.filter(|receipt| !receipt.is_empty())?.to_os()?).ok()?;
-    let Value::Object(document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
+    let named = receipt.filter(|receipt| !receipt.is_empty())?.to_os()?;
+    let data = fs::read(pure(Path::new(&named))).ok()?;
+    let Value::Object(mut document) = json::parse(std::str::from_utf8(&data).ok()?).ok()? else {
         return None;
     };
-    let Some(Value::Object(hardware)) = document.get("hardware") else {
+    let Some(Value::Object(mut hardware)) = document.remove("hardware") else {
         return None;
     };
-    let credited = hardware.get("credited")?.clone();
-    let cases = match hardware.get("cases").filter(|cases| truthy(cases)) {
-        Some(cases) => iterated(cases)?,
-        None => Default::default(),
+    let credited = truthy(
+        hardware
+            .get("credited")
+            .filter(|flag| **flag != Value::Null)?,
+    );
+    let cases: &[Value] = match hardware.get("cases").filter(|cases| truthy(cases)) {
+        Some(Value::Array(cases)) => cases,
+        Some(_) => return None,
+        None => &[],
     };
     let prefix = Text::from(FAILED_LINE);
     let mut failed = false;
-    'cases: for entry in cases.iter() {
+    'cases: for entry in cases {
         let Value::Object(entry) = entry else {
             return None;
         };
-        let Some(summary) = entry.get("summary").filter(|summary| truthy(summary)) else {
-            continue;
-        };
-        for line in iterated(summary)?.iter() {
-            let Value::String(line) = line else {
-                return None;
-            };
-            if line.starts_with(&prefix) {
-                failed = true;
-                break 'cases;
+        match entry.get("summary").filter(|summary| truthy(summary)) {
+            None | Some(Value::String(_)) => {}
+            Some(Value::Array(lines)) => {
+                for line in lines {
+                    let Value::String(line) = line else {
+                        return None;
+                    };
+                    if line.starts_with(&prefix) {
+                        failed = true;
+                        break 'cases;
+                    }
+                }
             }
+            Some(Value::Object(lines)) => {
+                if lines.iter().any(|(key, _)| key.starts_with(&prefix)) {
+                    failed = true;
+                    break 'cases;
+                }
+            }
+            Some(_) => return None,
         }
     }
     let zero = Integer::from(0u64);
     let mut died = None;
-    for entry in cases.iter() {
+    for entry in cases {
         let Value::Object(entry) = entry else {
             return None;
         };
@@ -345,13 +378,15 @@ fn read_receipt(receipt: Option<&Text>) -> Option<Reading> {
             break;
         }
     }
-    let hardware = hardware.clone();
+    let first_failure = hardware.remove("first_failure");
+    let manifest_sha256 = hardware.remove("manifest_sha256");
     Some(Reading {
         data,
-        hardware,
         credited,
         failed,
         died,
+        first_failure,
+        manifest_sha256,
     })
 }
 

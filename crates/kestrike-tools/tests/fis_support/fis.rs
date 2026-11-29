@@ -133,6 +133,7 @@ pub(crate) struct LanePlan {
     pub(crate) linger_seconds: f64,
     /// Each observation's `monotonic_ns`, in place of the clock's reading, by name.
     pub(crate) readings: Vec<(&'static str, u64)>,
+    pub(crate) restored_under_fault: bool,
 }
 
 impl Default for LanePlan {
@@ -147,6 +148,7 @@ impl Default for LanePlan {
             observe_on_started: false,
             linger_seconds: 0.0,
             readings: Vec::new(),
+            restored_under_fault: false,
         }
     }
 }
@@ -242,7 +244,8 @@ impl Lane {
             self.due = begun + nanoseconds(self.plan.linger_seconds);
         }
         while let Some(&name) = self.plan.observe.get(self.next) {
-            if name == "restored" && !self.ended.exists() {
+            let held = name == "restored" && !self.plan.restored_under_fault;
+            if held && !self.ended.exists() {
                 return;
             }
             let waits = self

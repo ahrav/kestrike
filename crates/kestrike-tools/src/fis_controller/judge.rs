@@ -14,7 +14,7 @@ use crate::host_stop::{self, Ended, Interrupted, Record};
 use crate::json::{self, Value};
 use crate::text::{Text, text};
 
-pub const PYTHON: &str = "python3";
+const PYTHON: &str = "python3";
 
 const LANE: &str = "scripts/hardware-lane.py";
 
@@ -30,7 +30,7 @@ except (*lane.FAULTS, RecursionError, lane.Stop) as error:
 json.dump(answer, sys.stdout)
 "#;
 
-const NAMED: [&str; 2] = ["the hardware", "judge"];
+const NAMED: [&str; 1] = ["the hardware judge"];
 
 /// `WRITER_GRACE` bounds the wait for the writer thread's result after `host_stop::output` returns.
 const WRITER_GRACE: Duration = Duration::from_secs(2);
@@ -80,9 +80,8 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
     let (done, written) = mpsc::channel();
     let spawned = thread::Builder::new().spawn(move || {
         let mut writer = writer;
-        let ended = writer.write_all(&bytes);
-        drop(writer);
-        let _ = done.send(ended);
+        // `writer` closes when this closure returns, after the send of the `write_all` result.
+        let _ = done.send(writer.write_all(&bytes));
     });
     if let Err(error) = spawned {
         return Ok(unjudged(format_args!(
@@ -92,7 +91,11 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
     // `output` takes `command`, which owns this process's copy of `reader`. Once `output` drops it
     // and all other read handles close, a pending `write_all` in the writer thread fails with a
     // broken pipe.
-    let answered = host_stop::output(record, command, &NAMED, judgment.limit);
+    let answered = match host_stop::output(record, command, &NAMED, judgment.limit) {
+        Err(Ended::Interrupted(signal)) => return Err(signal),
+        Err(Ended::Failed(failed)) => Err(failed),
+        Ok(answer) => Ok(answer),
+    };
     let wrote = written.recv_timeout(WRITER_GRACE);
     let unwritten = match wrote {
         Ok(Ok(())) => None,
@@ -100,9 +103,8 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
         Err(_) => Some("did not end".to_owned()),
     };
     match (answered, unwritten) {
-        (Err(Ended::Interrupted(signal)), _) => Err(signal),
-        (Err(Ended::Failed(failed)), None) => Ok(unjudged(failed)),
-        (Err(Ended::Failed(failed)), Some(write)) => Ok(unjudged(format_args!(
+        (Err(failed), None) => Ok(unjudged(failed)),
+        (Err(failed), Some(write)) => Ok(unjudged(format_args!(
             "{failed}; the receipt's write {write}"
         ))),
         (Ok(_), Some(write)) => Ok(unjudged(format_args!(
