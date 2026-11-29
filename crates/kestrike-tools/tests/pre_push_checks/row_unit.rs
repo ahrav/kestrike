@@ -438,20 +438,56 @@ fn a_tool_that_ends_unlocks_once_the_row_s_group_has_ended_and_not_before() {
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let inside = process_id(&fx.logged(".left"));
+    // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
+    let group = unsafe { libc::getpgid(inside) };
     let probe = opened(&fx);
     let taken = locked(&probe);
     let lived = running(inside);
+    let left = format!(
+        "pre-push: {}: a process of the row's process group {group} still holds the lock {}; the \
+         next push of this checkout waits for it\n",
+        &head[..12],
+        lock(&fx).display()
+    );
+    fx.unset("STUB_LEAVE");
+    let (second, errors) = start(&fx, &fx.top, &Fixture::input(&[(&head, &held)]));
+    let waits = waited(|| errors.text().contains(WAITING));
+    let early = fx.ran();
     fs::write(fx.logged(".release"), "").expect("the process in the group is released");
     let ended = waited(|| !running(inside));
+    let second = finished(second);
     assert!(lived, "the process in the row's group outlives the tool");
     assert!(
         !taken,
         "the lock stays held while a process of the row's group runs"
     );
+    assert!(run.stderr.ends_with(&left), "{}", run.stderr);
+    assert!(
+        waits,
+        "a second push waits for the process: {}",
+        errors.text()
+    );
+    assert_eq!(early, [HOST_STOP_RUN], "the second push starts no cargo");
     assert!(ended, "the process in the group ends");
+    assert_eq!(second.code, Some(0), "{}", errors.whole());
+    assert_eq!(fx.ran(), [HOST_STOP_RUN, HOST_STOP_RUN]);
     assert!(
         waited(|| locked(&probe)),
         "the lock is free once the row's group has ended"
+    );
+    drop(released(probe));
+    fx.clear();
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        !run.stderr.contains("still holds the lock"),
+        "{}",
+        run.stderr
+    );
+    let probe = opened(&fx);
+    assert!(
+        locked(&probe),
+        "the lock of a row whose cargo left no process is free at once"
     );
 }
 

@@ -159,17 +159,23 @@ pub(super) fn run_checks(
         .map_err(refused)
         .and_then(|tree| checks_at(environ, top, &tree, tip, checks, Some(&mut unit)));
     let Unit { target, group, .. } = unit;
-    let released = match lock {
-        Ok(held) if group.is_none_or(cancel::gone) => held.release(),
-        _ => Ok(()),
-    };
-    match (ran, released) {
-        (Ok(_), Err(error)) => Err(fail(
-            &format!("{NAME}: {}: {error}", shown(&target.join(LOCK))),
-            1,
+    let path = target.join(LOCK);
+    let left = group.filter(|group| !cancel::gone(*group));
+    let closed = match (lock, left) {
+        (Ok(held), None) => held
+            .release()
+            .map_err(|error| fail(&format!("{NAME}: {}: {error}", shown(&path)), 1)),
+        (Ok(_), Some(group)) => say(&format!(
+            "pre-push: {}: a process of the row's process group {group} still holds the lock {}; \
+             the next push of this checkout waits for it",
+            short(tip),
+            shown(&path)
         )),
-        (ran, _) => ran,
-    }
+        (Err(_), _) => Ok(()),
+    };
+    let failures = ran?;
+    cancel::check()?;
+    closed.map(|()| failures)
 }
 
 struct Unit<'a> {

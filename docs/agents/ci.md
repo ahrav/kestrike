@@ -1659,8 +1659,12 @@ require:
   group of its `cargo` holds no process any more; the tool probes the group
   for at most one second. Where a process of that group still runs then, or
   an ended one has not been reaped, the tool closes its own descriptor
-  without an unlock, and the lock is free once the last process that holds
-  the descriptor has ended. A tool that SIGKILL ends does the same by its
+  without an unlock, prints
+  `pre-push: TIP: a process of the row's process group PGID still holds the lock PATH; the next push of this checkout waits for it`
+  and exits as the checks' results ask; the lock is free once the last
+  process that holds the descriptor has ended, and a later push waits for
+  such a process up to the lock's 600 seconds and then fails the row with
+  the line below. A tool that SIGKILL ends does the same by its
   death: the lock stays held while its `cargo` or what that started runs, a
   test executable that outlives a killed `cargo` included, and a process
   that left the group and kept the descriptor, such as a compiler cache's

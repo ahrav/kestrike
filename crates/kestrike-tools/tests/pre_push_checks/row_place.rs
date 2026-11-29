@@ -724,3 +724,72 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
         before
     );
 }
+
+#[test]
+fn a_cargo_entry_at_the_top_is_judged_by_the_top() {
+    let mut fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let cargo = fx.top.join(".cargo");
+    let config = cargo.join("config.toml");
+    directory(&cargo, 0o755);
+    put(&config, "[alias]\nown = \"version\"\n");
+    set_mode(&fx.top, 0o755);
+    set_mode(&config, 0o664);
+    refused(&fx, &head, &held, &wider(&config, &fx.top));
+    set_mode(&cargo, 0o775);
+    set_mode(&config, 0o644);
+    let both = format!(
+        "its group or other users can write {}, {}, and the checkout's top {} gives them no such \
+         access; clear the write bits that the top lacks from each named path",
+        cargo.display(),
+        config.display(),
+        fx.top.display()
+    );
+    refused(&fx, &head, &held, &both);
+    set_mode(&fx.top, 0o775);
+    fx.umask = 0o002;
+    set_mode(&config, 0o664);
+    runs(&fx, &head, &held);
+    set_mode(&config, 0o666);
+    refused(&fx, &head, &held, &wider(&config, &fx.top));
+    set_mode(&config, 0o664);
+    match second_group() {
+        Some(other) => {
+            let own = fs::metadata(&fx.top).expect("the top reads").gid();
+            std::os::unix::fs::chown(&config, None, Some(other)).expect("the group is set");
+            let reason = format!(
+                "another group than that of the checkout's top {} holds {}; give each named path \
+                 the top's group",
+                fx.top.display(),
+                config.display()
+            );
+            refused(&fx, &head, &held, &reason);
+            set_mode(&config, 0o644);
+            runs(&fx, &head, &held);
+            std::os::unix::fs::chown(&config, None, Some(own)).expect("the group is set");
+            set_mode(&config, 0o664);
+        }
+        None => eprintln!(
+            "skipped: the test's user is in one group, so no entry can get another group than \
+             the top's"
+        ),
+    }
+    if fs::metadata(&fx.top).expect("the top reads").uid() == 0 {
+        std::os::unix::fs::chown(&config, Some(1), None).expect("the owner is set");
+        let reason = format!(
+            "another user owns {}, each the checkout's top {} or an entry below it; push from a \
+             checkout whose top, target directories and Cargo and rustup entries are your own",
+            config.display(),
+            fx.top.display()
+        );
+        refused(&fx, &head, &held, &reason);
+    } else {
+        eprintln!("skipped: the test's user cannot give an entry to another user");
+    }
+    runs_after(&fx, &head, &held, &config);
+}
+
+fn runs_after(fx: &Fixture, head: &str, held: &str, config: &Path) {
+    fs::remove_file(config).expect("the entry is removed");
+    runs(fx, head, held);
+}
