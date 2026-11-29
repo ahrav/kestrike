@@ -164,13 +164,13 @@ pub fn executable(path: &Path, text: &str) {
         .stderr(Stdio::null())
         .spawn()
         .expect("the program's writer starts");
-    writer
+    let fed = writer
         .stdin
         .take()
         .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the program's text reaches the writer");
+        .write_all(text.as_bytes());
     let status = writer.wait().expect("the program's writer is reaped");
+    fed.expect("the program's text reaches the writer");
     assert!(status.success(), "the program is written: {status}");
 }
 
@@ -311,13 +311,8 @@ impl Fixture {
 
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
     pub fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
+        let stdout = git_passes(&|| self.command("git"), args);
+        String::from_utf8(stdout)
             .expect("git writes UTF-8")
             .trim()
             .to_owned()
@@ -486,7 +481,8 @@ impl Fixture {
     /// `worktrees` counts the worktrees `git worktree list` names, the repository's own included.
     pub fn worktrees(&self) -> usize {
         self.git(&["worktree", "list", "--porcelain"])
-            .matches("worktree ")
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
             .count()
     }
 
@@ -746,11 +742,8 @@ pub fn cases() -> String {
         .collect()
 }
 
-/// Each pair is a repository-relative path and its file contents.
-pub struct Hunks {
-    pub staged: [(&'static str, String); 2],
-    pub worktree: [(&'static str, String); 2],
-}
+/// Each entry holds a repository-relative path, its worktree text and its staged text, in that order.
+pub struct Hunks([(&'static str, String, String); 2]);
 
 /// `staged_line` opens the staged hunk of the test file. Each worktree text differs from its staged text
 /// at the file's end alone, so the staged and the unstaged diff are both non-empty and touch different
@@ -758,19 +751,18 @@ pub struct Hunks {
 pub fn hunks(staged_line: &str) -> Hunks {
     let records = records().replacen("[\n", "[\n  {\"id\": \"staged\"},\n", 1);
     let cases = format!("{staged_line}\n{}", cases());
-    Hunks {
-        worktree: [
-            (
-                "obligations.json",
-                records.replace("{\"id\": \"last\"}", "{\"id\": \"unstaged\"}"),
-            ),
-            (
-                "test_cases.py",
-                format!("{cases}def test_unstaged():\n    pass\n"),
-            ),
-        ],
-        staged: [("obligations.json", records), ("test_cases.py", cases)],
-    }
+    Hunks([
+        (
+            "obligations.json",
+            records.replace("{\"id\": \"last\"}", "{\"id\": \"unstaged\"}"),
+            records,
+        ),
+        (
+            "test_cases.py",
+            format!("{cases}def test_unstaged():\n    pass\n"),
+            cases,
+        ),
+    ])
 }
 
 fn git_passes(git: &dyn Fn() -> Command, args: &[&str]) -> Vec<u8> {
@@ -786,12 +778,14 @@ fn git_passes(git: &dyn Fn() -> Command, args: &[&str]) -> Vec<u8> {
 /// `git` prepares a Git command in the repository at `top`. Besides the two hunks, the untracked file and
 /// both index flags of `flagged.txt` are parts of the state a refused hook leaves as it found them.
 pub fn split_hunks(top: &Path, git: &dyn Fn() -> Command, hunks: &Hunks) {
-    for (name, text) in &hunks.staged {
-        fs::write(top.join(name), text).expect("the staged text is written");
-        git_passes(git, &["add", "--", name]);
+    for (name, _, staged) in &hunks.0 {
+        fs::write(top.join(name), staged).expect("the staged text is written");
     }
-    for (name, text) in &hunks.worktree {
-        fs::write(top.join(name), text).expect("the worktree text is written");
+    let mut add = vec!["add", "--"];
+    add.extend(hunks.0.iter().map(|(name, _, _)| *name));
+    git_passes(git, &add);
+    for (name, worktree, _) in &hunks.0 {
+        fs::write(top.join(name), worktree).expect("the worktree text is written");
     }
     fs::write(top.join("untracked.txt"), "untracked\n").expect("the untracked file is written");
     for flag in ["--assume-unchanged", "--skip-worktree"] {
@@ -799,6 +793,7 @@ pub fn split_hunks(top: &Path, git: &dyn Fn() -> Command, hunks: &Hunks) {
     }
 }
 
+/// Each part's name maps to its bytes in one reading.
 pub type State = BTreeMap<String, Vec<u8>>;
 
 pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
@@ -824,6 +819,11 @@ pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
     ] {
         state.insert(part.to_owned(), git_passes(git, args));
     }
+    entries(top, ".", &mut state);
+    state
+}
+
+pub fn entries(top: &Path, label: &str, state: &mut State) {
     let mut dirs = vec![top.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         let listed =
@@ -849,10 +849,9 @@ pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
                 .strip_prefix(top)
                 .expect("the walk stays below the top");
             let name = name.to_str().expect("each path is UTF-8");
-            state.insert(format!("./{name}"), value);
+            state.insert(format!("{label}/{name}"), value);
         }
     }
-    state
 }
 
 pub fn changed(before: &State, after: &State) -> Vec<String> {
