@@ -12,7 +12,8 @@ use crate::json::{Integer, Object, Value};
 use crate::python::repr;
 use crate::text::Text;
 
-fn time(row: &Value) -> Decimal {
+/// The exact time of `row`'s `time` member.
+pub(super) fn time(row: &Value) -> Decimal {
     number(checked_field(row, "time"))
 }
 
@@ -30,11 +31,16 @@ pub fn ordered(rows: &[Value]) -> bool {
 ///
 /// `later` panics if `t` or `mark` is no finite JSON number.
 pub fn later(t: &Value, mark: &Value, error: &Decimal) -> Option<bool> {
-    let (t, mark) = (number(t), number(mark));
+    later_exact(&number(t), &number(mark), error)
+}
+
+/// `later_exact` is [`later`] over two exact values, such as a stamp and a sum of a stamp and a span:
+/// whether `t` is at or after `mark`, or `None` for a gap of at most a nonzero `error` either way.
+pub(super) fn later_exact(t: &Decimal, mark: &Decimal, error: &Decimal) -> Option<bool> {
     if error.is_zero() {
         return Some(t >= mark);
     }
-    let (ahead, behind) = (&t - &mark, &mark - &t);
+    let (ahead, behind) = (t - mark, mark - t);
     (ahead > *error || behind > *error).then(|| ahead > behind)
 }
 

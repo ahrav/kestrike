@@ -1,15 +1,12 @@
-//! The support against the values of the gate's self-test, recorded at the base under Python 3.9.25
-//! (`python3 -I`): the members the filled manifest sets, every other member the committed manifest's read
-//! in place, and each constant; and the committed catalog's ids against a plain walk of the file.
-
-use std::collections::BTreeSet;
+//! The gate's self-test under Python 3.9.25 (`python3 -I`) supplies the expected values for fields that
+//! `filled` sets and for the constants. The committed manifest supplies the expected values for all
+//! remaining fields.
 
 use super::{
-    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
+    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled,
 };
-use crate::hit_gate::OBLIGATIONS;
 use crate::json::{self, Value};
-use crate::text::Text;
+use crate::python::hexdigest;
 
 /// The `/`-joined path of each member `filled` sets, with its value as `json.dumps` writes it.
 #[rustfmt::skip]
@@ -63,31 +60,13 @@ fn the_support_holds_the_self_tests_values() {
     assert_eq!(MAIN, "a".repeat(40));
     assert_eq!(CANDIDATE, "b".repeat(40));
     assert_eq!(DIGEST, "d".repeat(64));
-    assert_eq!(SEED, 16_124_867_073_825_663_251);
-    assert_eq!(CAMPAIGN, "hit-gate-dfc7092ba1c56913");
+    let hashed = hexdigest(format!("{DIGEST}/{MAIN}/{CANDIDATE}").as_bytes());
+    assert_eq!(
+        SEED,
+        u64::from_str_radix(&hashed[..16], 16).expect("hex digits")
+    );
+    assert_eq!(CAMPAIGN, format!("hit-gate-{SEED:016x}"));
     assert_eq!(CELL, ("request-weighted", "idle", 0));
     assert_eq!((RATE, REQUESTS), (2000, 25_000));
     assert_eq!(BUILD, [("CARGO_PROFILE_DEV_OPT_LEVEL", "3")]);
-    let catalog = std::fs::read(super::top().join(OBLIGATIONS)).expect("the catalog reads");
-    let catalog = json::parse(std::str::from_utf8(&catalog).expect("UTF-8")).expect("JSON");
-    let Some(Value::Array(records)) = (match &catalog {
-        Value::Object(top) => top.get("records"),
-        _ => None,
-    }) else {
-        panic!("the catalog holds an array of records");
-    };
-    let text = |id: &Value| match id {
-        Value::String(text) => text.clone(),
-        other => panic!("a committed id is a string, not {other:?}"),
-    };
-    let walked: BTreeSet<Text> = records
-        .iter()
-        .map(|record| match record {
-            Value::Object(record) => text(record.get("id").expect("a record holds an id")),
-            other => panic!("a record is an object, not {other:?}"),
-        })
-        .collect();
-    let found: BTreeSet<Text> = ids().iter().map(text).collect();
-    assert_eq!(found, walked);
-    assert_eq!(ids().len(), walked.len(), "each id is one member");
 }

@@ -1184,6 +1184,89 @@ PROVISION_STUBS = {
 }
 
 
+class CheckLine(unittest.TestCase):
+    """`check_line` over the recorded inputs that the tools crate's `genmc::case` tests read too."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-genmc-line-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        recorded = ROOT / "scripts/judge-genmc-fixtures/check-lines.json"
+        try:
+            self.recorded = json.loads(recorded.read_text())
+        except (OSError, ValueError) as error:
+            self.fail(f"the recorded inputs {recorded} cannot be read: {error}")
+        package = self.root / "package"
+        (package / "src").mkdir(parents=True)
+        (package / "src/k.rs").write_bytes(self.recorded["kernel"].encode())
+        (self.root / "expected.json").write_text(json.dumps({"package": "package"}))
+
+    def line(self, message, file="src/k.rs", kernel=None):
+        if kernel is not None:
+            (self.root / "package/src/k.rs").write_bytes(kernel.encode())
+        with unittest.mock.patch.object(JUDGE, "ROOT", self.root), \
+                unittest.mock.patch.object(JUDGE, "EXPECTED", self.root / "expected.json"):
+            return JUDGE.check_line({"file": file}, message)
+
+    def test_a_check_line_is_its_one_live_invocation_counted_by_line_feeds(self):
+        sizes = [len(self.recorded[key]) for key in ("lines", "counts", "shared", "first_lines", "renamed")]
+        self.assertEqual(sizes, [20, 21, 6, 7, 7])
+        for message, line in self.recorded["lines"].items():
+            with self.subTest(message=message):
+                self.assertEqual(self.line(message), line)
+        for message, count in [*self.recorded["counts"].items(), ("\ud800", 0), (7, 0)]:
+            with self.subTest(message=message):
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(message)
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE, f"the check {message!r} is the message of {count} check! invocations in src/k.rs"),
+                )
+        for message, shared in self.recorded["shared"].items():
+            with self.subTest(message=message):
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(message)
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE,
+                     f"the check {message!r} stands on line {shared} of src/k.rs with another check! invocation"),
+                )
+        for row in self.recorded["first_lines"]:
+            with self.subTest(kernel=row["kernel"]):
+                if row["line"] is not None:
+                    self.assertEqual(self.line(row["message"], kernel=row["kernel"]), row["line"])
+                    continue
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(row["message"], kernel=row["kernel"])
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE,
+                     "src/k.rs starts with #! and not with #![, a line the scan of check! invocations does not read"),
+                )
+        for row in self.recorded["renamed"]:
+            with self.subTest(kernel=row["kernel"], message=row["message"]):
+                if row["line"] is not None:
+                    self.assertEqual(self.line(row["message"], kernel=row["kernel"]), row["line"])
+                    continue
+                with self.assertRaises(JUDGE.Refusal) as refused:
+                    self.line(row["message"], kernel=row["kernel"])
+                self.assertEqual(
+                    (refused.exception.code, str(refused.exception)),
+                    (JUDGE.TOOL_FAILURE,
+                     f"src/k.rs gives check another name with as on line {row['renamed']}, "
+                     "a name whose calls the scan of check! invocations does not read"),
+                )
+
+    def test_every_declared_check_is_one_live_invocation_of_its_kernel(self):
+        visited = 0
+        for name, declared in EXPECTED["cases"].items():
+            for index, message in enumerate(declared.get("checks", [])):
+                visited += 1
+                with self.subTest(case=name, message=message):
+                    self.assertEqual(JUDGE.check_line(declared, message), falsifier_line(name, index))
+        self.assertGreater(visited, 0)
+
+
 class ProvisionRecipe(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-provision-")

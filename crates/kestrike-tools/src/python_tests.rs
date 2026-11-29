@@ -286,27 +286,134 @@ fn repr_and_str_write_values_as_python_writes_the_loaded_objects() {
     }
 }
 
+/// Each row is `json.loads(left) == json.loads(right)` and holds in both directions: numbers and
+/// booleans compare by exact value across the three kinds, an integer past 2⁵³ against a float included,
+/// objects by their members in any key order, and a `NaN` equals itself only as a member, where both are
+/// the one object the reader gives.
 #[test]
-fn equal_compares_objects_by_members_and_scalars_of_one_type_by_value() {
+fn equal_is_the_equality_of_the_python_values() {
     let value = |text: &str| parse(text).expect("the value parses");
+    let googol_4 = format!("1{}", "0".repeat(400));
     #[rustfmt::skip]
-    let rows: [(&str, &str, bool); 9] = [
+    let rows: [(&str, &str, bool); 42] = [
         (r#"{"a": 1, "b": [2, "c"]}"#, r#"{"b": [2, "c"], "a": 1}"#, true),
         (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false),
         ("[1, 2]", "[2, 1]", false),
         ("1", "1", true),
         ("1.5", "1.5", true),
-        ("1", "1.0", false),
-        ("1", "true", false),
-        ("0", "false", false),
+        ("1", "1.0", true),
+        ("1", "true", true),
+        ("0", "false", true),
         (r#""1""#, "1", false),
+        ("2", "2.0", true),
+        ("1.0", "true", true),
+        ("0.0", "false", true),
+        ("-0.0", "0", true),
+        ("2", "true", false),
+        ("null", "null", true),
+        ("null", "false", false),
+        ("null", "0", false),
+        ("9007199254740993", "9007199254740992.0", false),
+        ("9007199254740992", "9007199254740992.0", true),
+        ("9007199254740993", "9007199254740993.0", false),
+        (&googol_4, "1e400", false),
+        ("10000000000000000000000", "1e22", true),
+        ("100000000000000000000000", "1e23", false),
+        ("-3", "-3.0", true),
+        ("-3", "-3.5", false),
+        ("NaN", "NaN", false),
+        ("[NaN]", "[NaN]", true),
+        (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true),
+        ("[[NaN, 1]]", "[[NaN, 1.0]]", true),
+        ("Infinity", "1e400", true),
+        ("-Infinity", "Infinity", false),
+        (r#"[1, [true, {"k": 2.0}]]"#, r#"[true, [1.0, {"k": 2}]]"#, true),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 2, "b": 1}"#, false),
+        (r#"{"a": 1}"#, r#"{"b": 1}"#, false),
+        (r#""a""#, r#""a""#, true),
+        (r#""\ud800""#, r#""\ud800""#, true),
+        (r#""\ud800""#, r#""\udfff""#, false),
+        ("[]", "{}", false),
+        ("[]", r#""""#, false),
+        (r#""""#, "false", false),
+        ("[1]", "[1, 2]", false),
+        (r#""\ud83d\ude00""#, "\"\u{1f600}\"", true),
     ];
     for (left, right, equal) in rows {
-        assert_eq!(
-            python::equal(&value(left), &value(right)),
-            equal,
-            "{left} == {right}"
-        );
+        let (left, right) = (value(left), value(right));
+        assert_eq!(python::equal(&left, &right), equal, "{left:?} == {right:?}");
+        assert_eq!(python::equal(&right, &left), equal, "{right:?} == {left:?}");
+    }
+    let nan = value("NaN");
+    assert!(python::same(&nan, &nan) && !python::same(&nan, &value("1")));
+    assert!(python::same(&value("[1]"), &value("[true]")));
+}
+
+/// Each row is `json.loads(left) < json.loads(right)`, `None` where Python raises its type error: an
+/// integer against a float by exact value, texts by code point with a lone surrogate below U+E000,
+/// arrays by their first members that differ under Python's equality, and no order for an object, null
+/// or two kinds.
+#[test]
+fn less_is_the_order_of_the_python_values() {
+    let value = |text: &str| parse(text).expect("the value parses");
+    let googol_4 = format!("1{}", "0".repeat(400));
+    let below = format!("-{googol_4}");
+    #[rustfmt::skip]
+    let rows: [(&str, &str, Option<bool>); 50] = [
+        ("1", "2", Some(true)),
+        ("2", "1", Some(false)),
+        ("1", "1.0", Some(false)),
+        ("1", "1.5", Some(true)),
+        ("true", "2", Some(true)),
+        ("false", "true", Some(true)),
+        ("-0.0", "0", Some(false)),
+        ("1", "NaN", Some(false)),
+        ("NaN", "1", Some(false)),
+        ("NaN", "NaN", Some(false)),
+        ("9007199254740992.0", "9007199254740993", Some(true)),
+        ("9007199254740993", "9007199254740992.0", Some(false)),
+        ("9007199254740993", "9007199254740994.0", Some(true)),
+        ("-9007199254740993", "-9007199254740992.0", Some(true)),
+        ("-2.5", "-2", Some(true)),
+        ("-2", "-2.5", Some(false)),
+        ("2", "2.5", Some(true)),
+        ("3", "2.5", Some(false)),
+        (&googol_4, "Infinity", Some(true)),
+        ("-Infinity", &below, Some(true)),
+        ("Infinity", &googol_4, Some(false)),
+        (r#""a""#, r#""b""#, Some(true)),
+        (r#""b""#, r#""a""#, Some(false)),
+        (r#""a""#, r#""a""#, Some(false)),
+        (r#""\ud800""#, r#""\ue000""#, Some(true)),
+        (r#""\ue000""#, r#""\ud83d\ude00""#, Some(true)),
+        (r#""\uffff""#, r#""\ud83d\ude00""#, Some(true)),
+        (r#""""#, r#""a""#, Some(true)),
+        ("[1, 2]", "[1, 3]", Some(true)),
+        ("[1, 2]", "[1]", Some(false)),
+        ("[1]", "[1, 2]", Some(true)),
+        ("[]", "[]", Some(false)),
+        (r#"[1.0, "b"]"#, r#"[1, "a"]"#, Some(false)),
+        (r#"[1, "a"]"#, r#"[true, "b"]"#, Some(true)),
+        ("[NaN, 1]", "[NaN, 2]", Some(true)),
+        ("[NaN]", "[1]", Some(false)),
+        ("[[1, 2]]", "[[1.0, 3]]", Some(true)),
+        (r#"[{"a": 1, "b": 2}, 1]"#, r#"[{"b": 2, "a": 1}, 2]"#, Some(true)),
+        ("[null, 1]", "[null, 2]", Some(true)),
+        ("1", r#""a""#, None),
+        (r#""a""#, "1", None),
+        ("null", "null", None),
+        ("{}", "{}", None),
+        ("[1]", r#"["a"]"#, None),
+        (r#"[1, "a"]"#, "[1, 2]", None),
+        ("[]", "1", None),
+        ("NaN", r#""a""#, None),
+        (r#"[{"a": 1}]"#, r#"[{"a": 2}]"#, None),
+        ("[null]", "[1]", None),
+        ("true", r#""a""#, None),
+    ];
+    for (left, right, less) in rows {
+        let (left, right) = (value(left), value(right));
+        assert_eq!(python::less(&left, &right), less, "{left:?} < {right:?}");
     }
 }
 
@@ -476,45 +583,105 @@ fn format_g_writes_six_significant_digits_as_python_formats_g() {
     }
 }
 
-/// Each pair's `==` and whether the two are one member of a set, each recorded from Python 3.9.25
-/// (`python3 -I`) for the values `json.loads` gives for the two texts; a pair holding an array or an object
-/// has no set row. Two NaN operands are unequal and one set member, and inside arrays and objects a NaN
-/// equals a NaN at the same place.
+/// Each pair's `==` and `left in [right]`, each recorded from Python 3.9.25 (`python3 -I`) for the values
+/// `json.loads` gives for the two texts. For two scalars `in [right]` is set membership; for an array or an
+/// object, which a Python set refuses, it is the answer [`python::same`] gives. Two NaN operands
+/// are unequal and one set member, inside arrays and objects a NaN equals a NaN at the same place, and a
+/// NaN equals no other float in either order.
 #[test]
-fn equal_by_value_and_set_membership_follow_python_for_decoded_values() {
+fn equal_and_same_follow_python_for_decoded_values() {
     #[rustfmt::skip]
-    let rows: &[(&str, &str, bool, Option<bool>)] = &[
-        ("1", "1.0", true, Some(true)), ("1", "true", true, Some(true)), ("1.0", "true", true, Some(true)),
-        ("0", "false", true, Some(true)), ("0", "-0.0", true, Some(true)), ("2", "true", false, Some(false)),
-        ("9007199254740993", "9007199254740992.0", false, Some(false)),
-        ("9007199254740992", "9007199254740992.0", true, Some(true)),
-        ("NaN", "NaN", false, Some(true)), ("[NaN]", "[NaN]", true, None), (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true, None),
-        ("[[NaN]]", "[[NaN]]", true, None), ("[1]", "[1.0]", true, None),
-        (r#"{"a": 1, "b": 2}"#, r#"{"b": 2.0, "a": true}"#, true, None), (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, None),
-        ("[1, 2]", "[2, 1]", false, None), (r#""1""#, "1", false, Some(false)), ("null", "null", true, Some(true)),
-        ("null", "0", false, Some(false)), (r#""a""#, r#""a""#, true, Some(true)), ("[]", "{}", false, None),
-        ("Infinity", "Infinity", true, Some(true)), ("Infinity", "1e400", true, Some(true)), ("1.5", "1.5", true, Some(true)),
-        ("1", "1.5", false, Some(false)), ("[NaN]", "[1]", false, None), (r#""\ud800""#, r#""\ud800""#, true, Some(true)),
-        ("false", "false", true, Some(true)), ("true", "false", false, Some(false)),
+    let rows: &[(&str, &str, bool, bool)] = &[
+        ("1", "1.0", true, true), ("1", "true", true, true), ("1.0", "true", true, true),
+        ("0", "false", true, true), ("0", "-0.0", true, true), ("2", "true", false, false),
+        ("9007199254740993", "9007199254740992.0", false, false),
+        ("9007199254740992", "9007199254740992.0", true, true),
+        ("NaN", "NaN", false, true), ("[NaN]", "[NaN]", true, true), (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true, true),
+        ("[[NaN]]", "[[NaN]]", true, true), ("[1]", "[1.0]", true, true),
+        (r#"{"a": 1, "b": 2}"#, r#"{"b": 2.0, "a": true}"#, true, true), (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, false),
+        ("[1, 2]", "[2, 1]", false, false), (r#""1""#, "1", false, false), ("null", "null", true, true),
+        ("null", "0", false, false), (r#""a""#, r#""a""#, true, true), ("[]", "{}", false, false),
+        ("Infinity", "Infinity", true, true), ("Infinity", "1e400", true, true), ("1.5", "1.5", true, true),
+        ("1", "1.5", false, false), ("[NaN]", "[1]", false, false), (r#""\ud800""#, r#""\ud800""#, true, true),
+        ("false", "false", true, true), ("true", "false", false, false),
+        ("[1]", "[1, 2]", false, false), ("[[1]]", "[[1, 2]]", false, false), ("[1, 2]", "[1, 3]", false, false),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "b": 3}"#, false, false),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "c": 2}"#, false, false), ("1.5", "2.5", false, false),
+        (r#""a""#, r#""b""#, false, false), ("1", "[1]", false, false),
+        ("1.5", "NaN", false, false), ("0.0", "NaN", false, false), ("Infinity", "NaN", false, false),
+        ("[1.5]", "[NaN]", false, false), (r#"{"a": 0.5}"#, r#"{"a": NaN}"#, false, false),
     ];
     for &(left, right, equal, member) in rows {
         let (left_value, right_value) = (parse(left).expect("JSON"), parse(right).expect("JSON"));
         assert_eq!(
-            python::equal_by_value(&left_value, &right_value),
+            python::equal(&left_value, &right_value),
             equal,
             "{left} == {right}"
         );
         assert_eq!(
-            python::equal_by_value(&right_value, &left_value),
+            python::equal(&right_value, &left_value),
             equal,
             "{right} == {left}"
         );
-        if let Some(member) = member {
-            assert_eq!(
-                python::same_set_member(&left_value, &right_value),
-                member,
-                "len({{{left}, {right}}}) == 1"
+        assert_eq!(
+            python::same(&left_value, &right_value),
+            member,
+            "{left} in [{right}]"
+        );
+        assert_eq!(
+            python::same(&right_value, &left_value),
+            member,
+            "{right} in [{left}]"
+        );
+    }
+}
+
+/// The classes [`python::DIGIT`] and [`python::WORD`] leave out each range of later digits from its
+/// first code point to its last and nothing beside it: both ends of a range are outside both classes,
+/// and the code point on either side of a range is in a class exactly where the crate's own class
+/// holds it.
+#[test]
+fn the_digit_and_word_classes_leave_out_each_range_of_later_digits_to_its_ends() {
+    use crate::classes::{compiled, is_digit, is_word};
+    let digit = compiled(&format!("^{}$", *python::DIGIT));
+    let word = compiled(&format!("^{}$", *python::WORD));
+    for (low, high) in super::LATER_DIGITS {
+        for end in [low, high] {
+            let c = char::from_u32(end).expect("a code point");
+            assert!(
+                is_digit(c) && is_word(c),
+                "U+{end:X} is a digit of the crate"
+            );
+            assert!(python::is_later_digit(end), "U+{end:X}");
+            assert!(!digit.is_match(&c.to_string()), "U+{end:X} as a digit");
+            assert!(
+                !word.is_match(&c.to_string()),
+                "U+{end:X} as a word character"
             );
         }
+        for beside in [low - 1, high + 1] {
+            let c = char::from_u32(beside).expect("a code point");
+            assert!(!python::is_later_digit(beside), "U+{beside:X}");
+            assert_eq!(
+                digit.is_match(&c.to_string()),
+                is_digit(c),
+                "U+{beside:X} as a digit"
+            );
+            assert_eq!(
+                word.is_match(&c.to_string()),
+                is_word(c),
+                "U+{beside:X} as a word character"
+            );
+        }
+    }
+    for (c, in_digit, in_word) in [
+        ('7', true, true),
+        ('\u{663}', true, true),
+        ('a', false, true),
+        ('_', false, true),
+        ('-', false, false),
+    ] {
+        assert_eq!(digit.is_match(&c.to_string()), in_digit, "{c}");
+        assert_eq!(word.is_match(&c.to_string()), in_word, "{c}");
     }
 }

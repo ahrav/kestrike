@@ -68,11 +68,15 @@ mod cpus;
 mod cursor_tests;
 mod fence;
 #[cfg(test)]
+mod fenced_invalidation_tests;
+#[cfg(test)]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]
 mod grant_tests;
+#[cfg(test)]
+mod handoff_span_tests;
 mod helpers;
 #[cfg(all(test, loom))]
 mod helpers_model;
@@ -115,6 +119,8 @@ mod ready;
 mod ready_kani;
 #[cfg(test)]
 mod removed_slot_tests;
+#[cfg(test)]
+mod replay_subscription_tests;
 mod report;
 #[cfg(test)]
 mod report_tests;
@@ -122,6 +128,8 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod suffix_remove_tests;
 #[cfg(test)]
 mod suffix_retry_tests;
 #[cfg(test)]
@@ -139,8 +147,14 @@ pub use warm::WarmSource;
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
+#[cfg(test)]
+mod warm_helper_panic_tests;
+#[cfg(test)]
+mod warm_intact_unit_tests;
 #[cfg(all(test, loom))]
 mod warm_model;
+#[cfg(test)]
+mod warm_named_capture_tests;
 #[cfg(test)]
 mod withheld_report_gate_tests;
 mod write;

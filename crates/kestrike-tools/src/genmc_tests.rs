@@ -156,7 +156,7 @@ fn the_package_sources_are_its_files_then_their_includes() {
     }
     symlink("../linked", package.join("src/dir")).expect("the link is made");
     symlink("b.rs", package.join("src/link.rs")).expect("the link is made");
-    let found: Vec<PathBuf> = package_sources(&package).expect("the package reads");
+    let found: Vec<PathBuf> = package_sources(&package, &scratch.0).expect("the package reads");
     let resolved = scratch.0.canonicalize().expect("the scratch root resolves");
     let expected: Vec<PathBuf> = [
         "linked/l.rs",
@@ -291,7 +291,7 @@ fn an_include_path_with_a_nul_byte_is_an_error() {
         "#[path = \"bad\0/../a.rs\"]\nmod a;\n",
     )
     .expect("the source is written");
-    let error = package_sources(&scratch.0).expect_err("the include holds a NUL byte");
+    let error = package_sources(&scratch.0, &scratch.0).expect_err("the include holds a NUL byte");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 

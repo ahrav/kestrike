@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use super::{MANIFEST, OBLIGATIONS, ObligationIds, obligation_ids};
+use crate::hit_gate::Form;
 use crate::json::{self, Integer, Object, Value};
 use crate::text::Text;
 
@@ -39,7 +40,8 @@ pub(crate) fn document() -> Value {
 
 /// The committed catalog's ids.
 pub(crate) fn ids() -> ObligationIds {
-    obligation_ids(&top().join(OBLIGATIONS)).expect("the committed catalog gives its ids")
+    obligation_ids(&top().join(OBLIGATIONS), Form::Text)
+        .expect("the committed catalog gives its ids")
 }
 
 fn member<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {

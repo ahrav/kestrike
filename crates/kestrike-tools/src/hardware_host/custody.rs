@@ -319,29 +319,9 @@ fn still_held(
     Ok(recorded_leader == Some(&leader))
 }
 
-/// The digits that Unicode assigned after 13.0, the version of Python 3.9's `str.isdigit()`, which the
-/// crate's Unicode 16.0 tables hold among their digits.
-const LATER_DIGITS: [(u32, u32); 10] = [
-    (0x10d40, 0x10d49),
-    (0x116d0, 0x116e3),
-    (0x11bf0, 0x11bf9),
-    (0x11f50, 0x11f59),
-    (0x16130, 0x16139),
-    (0x16ac0, 0x16ac9),
-    (0x16d70, 0x16d79),
-    (0x1ccf0, 0x1ccf9),
-    (0x1e4f0, 0x1e4f9),
-    (0x1e5f1, 0x1e5fa),
-];
-
 /// Whether an entry name of the process table is one or more digits of Unicode 13.0.
 fn is_pid_name(name: &Text) -> bool {
-    isdigit(name.code_points())
-        && name.code_points().all(|code| {
-            !LATER_DIGITS
-                .iter()
-                .any(|&(low, high)| (low..=high).contains(&code))
-        })
+    isdigit(name.code_points()) && !name.code_points().any(python::is_later_digit)
 }
 
 /// What one listing of the process table shows of the processes of a group that are no zombie.
