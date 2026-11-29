@@ -955,7 +955,7 @@ mod tests {
     use super::super::config::StorageConfig;
     use super::super::extent::{ExtentLocator, RawPartition};
     use super::super::gate::GateError;
-    use super::super::layout::{AllocationLayout, IO_UNIT, LayoutError};
+    use super::super::layout::{AllocationLayout, IO_UNIT, LayoutError, ObjectGeometry};
     use super::super::ledger::SlotPartition;
     use super::super::owner::Storage;
     use super::super::placement::PlacementConfig;
@@ -1132,6 +1132,64 @@ mod tests {
             Ok((UNITS + crate::storage::TEST_METADATA_UNITS as usize) * IO_UNIT)
         );
         assert_eq!(after_slots.total(), Ok(SLOTS));
+    }
+
+    /// An empty allocation still carries its header and spans one unit, and
+    /// a one-byte allocation spans the same one unit: on a fresh storage
+    /// each reservation's layout is one unit behind its header, 112 bytes
+    /// for the empty record and one chunk-table entry more for the byte, and
+    /// while it is held the free bytes are lower by exactly one unit.
+    #[test]
+    fn an_empty_and_a_one_byte_reservation_each_charge_one_unit() {
+        for (body, header) in [(0, 112), (1, 116)] {
+            let storage = storage();
+            let (before, _) = partition(&storage);
+            let held = storage.reserve(Some(0), Some(body), &mut budget()).unwrap();
+            let layout = held.layout();
+            assert_eq!(
+                (
+                    held.locator().len_units(),
+                    layout.units(),
+                    layout.record().header_bytes(),
+                    layout.payload()
+                ),
+                (1, 1, header, body),
+                "a body of {body} bytes"
+            );
+            // The object geometry and the one-extent layout of the same
+            // lengths under the storage's record format: one extent that
+            // covers the payload, one unit, and the same header.
+            let geometry = ObjectGeometry::new(body as u64, &storage.record).unwrap();
+            assert_eq!(
+                (
+                    geometry.extents(),
+                    geometry.coverage(0),
+                    geometry.header_bytes(0),
+                    geometry.units(0),
+                    geometry.total_units()
+                ),
+                (1, 0..body as u64, header as u64, 1, 1),
+                "a body of {body} bytes"
+            );
+            let direct =
+                AllocationLayout::new(Some(0), Some(body), usize::MAX, usize::MAX, &storage.record)
+                    .unwrap();
+            assert_eq!(
+                (
+                    direct.units(),
+                    direct.record().header_bytes(),
+                    direct.payload()
+                ),
+                (1, header, body),
+                "a body of {body} bytes"
+            );
+            let (while_held, _) = partition(&storage);
+            assert_eq!(
+                before.free.checked_sub(while_held.free),
+                Some(IO_UNIT),
+                "a body of {body} bytes charges one unit of the free bytes"
+            );
+        }
     }
 
     /// `reserve_minimum` funds exactly one reservation: a success and a

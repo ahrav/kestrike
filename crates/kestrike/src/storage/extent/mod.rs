@@ -21,12 +21,18 @@
 mod allocator;
 #[cfg(test)]
 mod allocator_tests;
+#[cfg(test)]
+mod best_fit_tests;
 mod bitmap;
 #[cfg(test)]
 mod bitmap_tests;
 #[cfg(test)]
+mod chunk_split_tests;
+#[cfg(test)]
 mod free_runs;
 mod index;
+#[cfg(test)]
+mod index_drop_tests;
 #[cfg(test)]
 mod index_tests;
 mod locator;
@@ -38,9 +44,13 @@ mod placeable_join_tests;
 mod plan;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod return_refusal_tests;
 mod summary;
 #[cfg(test)]
 mod summary_tests;
+#[cfg(test)]
+mod work_limit_tests;
 
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, empty_placeable, index_capacity, index_table_nodes,

@@ -660,6 +660,8 @@ mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod departed_attempt_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod departed_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod depth_bound_tests;
@@ -691,6 +693,8 @@ mod extent;
 mod extent_payload_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod held_extents_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -959,6 +963,8 @@ mod retry_unwind_tests;
 mod return_phase_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reused_victim_slot_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod revoked_producer_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod run_bound_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

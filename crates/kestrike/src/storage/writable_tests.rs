@@ -2208,6 +2208,21 @@ fn publication_refuses_incomplete_while_a_write_is_outstanding_or_failed() {
             fill.receive(&mut dev.volume, &bytes(len, 3), &mut ample_io()),
             Ok(len)
         );
+        // The submits counted every command and its units outstanding.
+        let commands = write_tokens(&dev.control).len() - tokens;
+        assert!(
+            commands >= 2,
+            "{fault:?}: the fill submits several commands"
+        );
+        let progress = fill.progress(&dev.volume);
+        assert_eq!(
+            (
+                progress.outstanding_commands as usize,
+                progress.outstanding_units
+            ),
+            (commands, progress.len_units),
+            "{fault:?}"
+        );
         dev.control.fault(write_tokens(&dev.control)[tokens], fault);
         settle(&mut dev.volume, &dev.control);
         let slot = fill.id().slot_index();
@@ -2218,6 +2233,7 @@ fn publication_refuses_incomplete_while_a_write_is_outstanding_or_failed() {
         );
         let progress = fill.progress(&dev.volume);
         assert!(progress.failed, "{fault:?}");
+        assert_eq!(progress.outstanding_commands, 0, "{fault:?}");
         assert_eq!(progress.outstanding_units, 0, "{fault:?}");
         assert_eq!(progress.submitted_units, progress.len_units, "{fault:?}");
         // The faulted command's four units never count as complete.
@@ -2235,6 +2251,45 @@ fn publication_refuses_incomplete_while_a_write_is_outstanding_or_failed() {
         );
         unchanged(&storage, &k, sequence);
     }
+}
+
+/// The sibling of the failed payload commands: the same fill of two write
+/// buffers and 1000 bytes with no fault. The submits count every command
+/// and its units outstanding, and once every command is written the set is
+/// not failed, no command or unit is outstanding and every unit is complete.
+#[test]
+fn a_fill_of_several_written_commands_ends_with_no_unit_outstanding() {
+    let storage = wide(8, 8);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 1000;
+    let mut fill = reserve(&storage, &key(3), 0, len).unwrap();
+    let tokens = write_tokens(&dev.control).len();
+    assert_eq!(
+        fill.receive(&mut dev.volume, &bytes(len, 3), &mut ample_io()),
+        Ok(len)
+    );
+    let commands = write_tokens(&dev.control).len() - tokens;
+    assert!(commands >= 2, "the fill submits several commands");
+    let progress = fill.progress(&dev.volume);
+    assert_eq!(
+        (
+            progress.outstanding_commands as usize,
+            progress.outstanding_units
+        ),
+        (commands, progress.len_units)
+    );
+    settle(&mut dev.volume, &dev.control);
+    let progress = fill.progress(&dev.volume);
+    assert!(!progress.failed);
+    assert_eq!(
+        (progress.outstanding_commands, progress.outstanding_units),
+        (0, 0)
+    );
+    assert_eq!(
+        (progress.submitted_units, progress.completed_units),
+        (progress.len_units, progress.len_units)
+    );
 }
 
 /// `s4n-padding-zeroed`: with the receive-write buffers reused from an
