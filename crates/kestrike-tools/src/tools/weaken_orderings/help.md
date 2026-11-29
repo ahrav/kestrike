@@ -200,7 +200,9 @@ nothing. A module name may be a raw identifier.
   keyword, whether it declares a file or opens an inline module (the raw
   identifier `r#mod` is a name); the
   report lists the files declared only in test-only items under
-  `excluded`;
+  `excluded`; a refused model source ends the failure check of its
+  entry, and the entry's other refusals show on the run after the file
+  reads;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
   bound in another file, holding no call or scope or a call that is empty
   once comments and white space are normalized, or whose call the row's
