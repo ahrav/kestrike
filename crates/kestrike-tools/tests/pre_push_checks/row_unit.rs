@@ -580,11 +580,9 @@ fn a_configuration_entry_planted_while_the_push_waits_fails_the_row_once_it_hold
     assert_eq!(run.code, Some(1), "{}", errors.text());
     assert!(
         errors.whole().contains(&format!(
-            "failed: {HOST_STOP_RUN}: its group or other users can write {}, and the checkout's top \
-             {} gives them no such access; clear the write bits that the top lacks from each named \
-             path\n",
-            planted.display(),
-            fx.top.display()
+            "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
+             or rustup in the tip's worktree",
+            planted.display()
         )),
         "{}",
         errors.whole()

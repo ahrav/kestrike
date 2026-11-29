@@ -16,6 +16,8 @@ mod tests;
 
 const OTHERS: u32 = 0o002;
 const GROUP: u32 = 0o020;
+const SEARCH: u32 = 0o010;
+const STICKY: u32 = 0o1000;
 
 /// Why [`Place::faults`] names a path. Each variant has its own clause in [`sentence`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +31,11 @@ pub(super) enum Fault {
     Others,
     /// Below the checkout's top: the path has a [`SHARED`] bit that the top's mode lacks.
     Wider,
-    /// Below the checkout's top: a directory whose group differs from the top's, or an entry with the
-    /// group write bit whose group differs from the top's.
+    /// Below the checkout's top: the directory's group differs from the top's.
     Grouped,
+    /// An entry at or below the top has the group write bit and [`allowed`] is false for it.
+    Unallowed,
+    Barred,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +71,10 @@ pub(super) enum Stand {
 pub(super) fn directory(stand: Stand, found: Facts, top: Facts, user: u32) -> Option<Fault> {
     match stand {
         Stand::Top if found.owner != user => Some(Fault::Owned),
-        Stand::Top => (found.mode & OTHERS != 0).then_some(Fault::Others),
+        Stand::Top if found.mode & OTHERS != 0 => Some(Fault::Others),
+        Stand::Top => (found.mode & GROUP != 0
+            && (found.mode & SEARCH == 0 || found.mode & STICKY != 0))
+            .then_some(Fault::Barred),
         Stand::Own => (found.owner != user || found.mode & SHARED != 0).then_some(Fault::Foreign),
         Stand::Below if found.owner != user => Some(Fault::Owned),
         Stand::Below if found.mode & SHARED & !top.mode != 0 => Some(Fault::Wider),
@@ -77,28 +84,99 @@ pub(super) fn directory(stand: Stand, found: Facts, top: Facts, user: u32) -> Op
     }
 }
 
-/// `link` holds the facts of the entry's `lstat` and `target` those of its `stat`; `stand` classifies
-/// the entry's parent directory. At [`Stand::Outside`], the pushing user must own both the link and its
-/// target, and the target's [`SHARED`] bits must be clear. At or below the top, the target's [`SHARED`]
-/// bits must be a subset of the top's.
-pub(super) fn entry(
-    stand: Stand,
-    link: Facts,
-    target: Facts,
-    top: Facts,
-    user: u32,
-) -> Option<Fault> {
-    let owned = link.owner == user && target.owner == user;
-    if stand == Stand::Outside {
-        return (!owned || target.mode & SHARED != 0).then_some(Fault::Foreign);
+pub(super) fn entry(link: Facts, target: Facts, user: u32) -> Option<Fault> {
+    (link.owner != user || target.owner != user || target.mode & SHARED != 0)
+        .then_some(Fault::Foreign)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Directory,
+    File { links: u64 },
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) facts: Facts,
+    pub(super) kind: Kind,
+    pub(super) device: u64,
+    pub(super) listed: Option<bool>,
+}
+
+impl Seen {
+    fn read(path: &Path) -> Option<Self> {
+        let found = fs::symlink_metadata(path).ok()?;
+        let kind = if found.is_dir() {
+            Kind::Directory
+        } else if found.is_file() {
+            Kind::File {
+                links: found.nlink(),
+            }
+        } else {
+            Kind::Other
+        };
+        Some(Self {
+            facts: Facts::from(&found),
+            kind,
+            device: found.dev(),
+            listed: listed(path),
+        })
     }
-    if !owned {
-        Some(Fault::Owned)
-    } else if target.mode & SHARED & !top.mode != 0 {
-        Some(Fault::Wider)
-    } else {
-        (target.mode & GROUP != 0 && target.group != top.group).then_some(Fault::Grouped)
+}
+
+/// `listed` reads whether `path` carries an extended access list, whose mask shows as the group's mode
+/// bits, so owner, group and mode alone can name fewer writers than the list admits. `ENODATA` and
+/// `ENOTSUP` mean no list; any other failed read is `None`.
+#[cfg(target_os = "linux")]
+fn listed(path: &Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `lgetxattr` reads two NUL-terminated strings that outlive the call, and with a null
+    // buffer of size 0 it writes nothing and returns the attribute's size.
+    let size = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size >= 0 {
+        return Some(true);
     }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ENODATA | libc::ENOTSUP) => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn listed(_path: &Path) -> Option<bool> {
+    None
+}
+
+pub(super) fn allowed(top: Seen, way: &[Seen], user: u32) -> bool {
+    let open = top.facts.owner == user
+        && top.kind == Kind::Directory
+        && top.facts.mode & (GROUP | SEARCH) == GROUP | SEARCH
+        && top.facts.mode & STICKY == 0
+        && top.listed == Some(false);
+    let Some((object, between)) = way.split_last() else {
+        return false;
+    };
+    let plain = |seen: &Seen| {
+        seen.facts.owner == user
+            && seen.facts.mode & OTHERS == 0
+            && seen.facts.group == top.facts.group
+            && seen.device == top.device
+            && seen.listed == Some(false)
+    };
+    open && between
+        .iter()
+        .all(|seen| plain(seen) && seen.kind == Kind::Directory)
+        && plain(object)
+        && matches!(object.kind, Kind::Directory | Kind::File { links: 1 })
 }
 
 fn absent(error: &io::Error) -> bool {
@@ -182,17 +260,25 @@ impl Place {
             for name in TOOLCHAIN_FILES {
                 let entry = at.join(name);
                 let link = match fs::symlink_metadata(&entry) {
-                    Ok(link) => Facts::from(&link),
+                    Ok(link) => link,
                     Err(error) if absent(&error) => continue,
                     Err(error) => return Err(PathError::new(&entry, error)),
                 };
-                let fault = match fs::metadata(&entry) {
-                    Err(_) => Some(Fault::Foreign),
-                    Ok(target) => {
-                        match self::entry(self.stand(at), link, (&target).into(), top, user) {
+                let facts = Facts::from(&link);
+                let fault = if self.stand(at) != Stand::Outside && !link.is_symlink() {
+                    if facts.owner != user || facts.mode & OTHERS != 0 {
+                        Some(Fault::Foreign)
+                    } else {
+                        (facts.mode & GROUP != 0 && !self.allows(&entry, user))
+                            .then_some(Fault::Unallowed)
+                    }
+                } else {
+                    match fs::metadata(&entry) {
+                        Err(_) => Some(Fault::Foreign),
+                        Ok(target) => match self::entry(facts, (&target).into(), user) {
                             Some(fault) => Some(fault),
                             None => self.reached(&entry, top, user)?,
-                        }
+                        },
                     }
                 };
                 if let Some(fault) = fault {
@@ -201,6 +287,25 @@ impl Place {
             }
         }
         Ok(found)
+    }
+
+    fn allows(&self, entry: &Path, user: u32) -> bool {
+        let Some(top) = Seen::read(&self.top) else {
+            return false;
+        };
+        let Ok(below) = entry.strip_prefix(&self.top) else {
+            return false;
+        };
+        let mut at = self.top.clone();
+        let mut way = Vec::new();
+        for name in below.components() {
+            at.push(name);
+            match Seen::read(&at) {
+                Some(seen) => way.push(seen),
+                None => return false,
+            }
+        }
+        allowed(top, &way, user)
     }
 
     fn judged(&self, at: &Path, top: Facts, user: u32) -> Result<Option<Fault>, PathError> {
@@ -213,8 +318,13 @@ impl Place {
 
     fn reached(&self, entry: &Path, top: Facts, user: u32) -> Result<Option<Fault>, PathError> {
         for at in traversed(entry)? {
-            if let Some(fault) = self.judged(&at, top, user)? {
-                return Ok(Some(fault));
+            let outside = match fs::metadata(&at) {
+                Ok(found) => directory(Stand::Outside, (&found).into(), top, user),
+                Err(error) if absent(&error) => None,
+                Err(error) => return Err(PathError::new(&at, error)),
+            };
+            if outside.is_some() {
+                return Ok(Some(Fault::Foreign));
             }
         }
         Ok(None)
@@ -253,6 +363,13 @@ pub(super) fn sentence(top: &Path, faults: &[(PathBuf, Fault)]) -> Option<String
                  users"
             )
         }),
+        named(Fault::Barred).map(|paths| {
+            format!(
+                "the checkout's top {paths} gives its group write access and is sticky or gives \
+                 that group no search access; clear the sticky bit and give the group search \
+                 access, or clear the group's write bit"
+            )
+        }),
         named(Fault::Wider).map(|paths| {
             format!(
                 "its group or other users can write {paths}, and the checkout's top {top} gives \
@@ -263,6 +380,16 @@ pub(super) fn sentence(top: &Path, faults: &[(PathBuf, Fault)]) -> Option<String
             format!(
                 "another group than that of the checkout's top {top} holds {paths}; give each \
                  named path the top's group"
+            )
+        }),
+        named(Fault::Unallowed).map(|paths| {
+            format!(
+                "its group can write {paths}, and the row passes a group's write bit on a Cargo or \
+                 rustup entry only where the entry is your own file with one link or your own \
+                 directory, has the group of the checkout's top {top} and no access list, and is \
+                 reached from the top through no link and no mount point, under a top that gives \
+                 that group write and search access, is not sticky and has no access list; clear \
+                 the group write bit of each named path"
             )
         }),
     ];

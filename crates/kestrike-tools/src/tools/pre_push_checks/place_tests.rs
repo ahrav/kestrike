@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{Facts, Fault, Place, Stand, directory, entry, sentence};
+use super::{Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence};
 use crate::ownership::real_uid;
 use crate::paths::tests::Scratch;
 
@@ -33,6 +33,27 @@ fn a_directory_is_judged_by_the_rule_of_where_it_stands() {
             top,
             Some(Fault::Others),
         ),
+        (
+            Stand::Top,
+            facts(USER, GROUP, 0o041_775),
+            top,
+            Some(Fault::Barred),
+        ),
+        (
+            Stand::Top,
+            facts(USER, GROUP, 0o040_765),
+            top,
+            Some(Fault::Barred),
+        ),
+        (
+            Stand::Top,
+            facts(USER, GROUP, 0o040_720),
+            top,
+            Some(Fault::Barred),
+        ),
+        (Stand::Top, facts(USER, GROUP, 0o041_755), top, None),
+        (Stand::Top, facts(USER, GROUP, 0o040_745), top, None),
+        (Stand::Top, facts(USER, GROUP, 0o040_770), top, None),
         (
             Stand::Top,
             facts(USER, GROUP, 0o040_702),
@@ -156,106 +177,106 @@ fn a_directory_is_judged_by_the_rule_of_where_it_stands() {
 }
 
 #[test]
-fn an_entry_is_judged_by_the_rule_of_the_directory_that_holds_it() {
-    let top = facts(USER, GROUP, 0o040_775);
-    let closed = facts(USER, GROUP, 0o040_755);
+fn a_link_or_an_entry_outside_the_checkout_is_the_user_s_own_with_no_shared_write_bit() {
     let link = facts(USER, GROUP, 0o120_777);
-    for (stand, link, target, top, expected) in [
+    for (link, target, expected) in [
+        (link, facts(USER, GROUP, 0o100_644), None),
+        (link, facts(USER, 7, 0o100_600), None),
+        (link, facts(USER, GROUP, 0o100_664), Some(Fault::Foreign)),
+        (link, facts(USER, GROUP, 0o100_602), Some(Fault::Foreign)),
+        (link, facts(1001, GROUP, 0o100_644), Some(Fault::Foreign)),
+        (link, facts(0, 0, 0o100_644), Some(Fault::Foreign)),
         (
-            Stand::Top,
-            link,
-            facts(USER, GROUP, 0o100_644),
-            closed,
-            None,
-        ),
-        (Stand::Top, link, facts(USER, GROUP, 0o100_664), top, None),
-        (
-            Stand::Top,
-            link,
-            facts(USER, GROUP, 0o100_664),
-            closed,
-            Some(Fault::Wider),
-        ),
-        (
-            Stand::Top,
-            link,
-            facts(USER, GROUP, 0o100_666),
-            top,
-            Some(Fault::Wider),
-        ),
-        (
-            Stand::Top,
-            link,
-            facts(USER, 7, 0o100_664),
-            top,
-            Some(Fault::Grouped),
-        ),
-        (Stand::Top, link, facts(USER, 7, 0o100_644), top, None),
-        (Stand::Below, link, facts(USER, GROUP, 0o040_775), top, None),
-        (
-            Stand::Own,
-            link,
-            facts(USER, 7, 0o100_664),
-            top,
-            Some(Fault::Grouped),
-        ),
-        (
-            Stand::Top,
-            link,
-            facts(1001, GROUP, 0o100_644),
-            top,
-            Some(Fault::Owned),
-        ),
-        (
-            Stand::Top,
-            link,
-            facts(0, GROUP, 0o100_644),
-            top,
-            Some(Fault::Owned),
-        ),
-        (
-            Stand::Top,
-            facts(1001, GROUP, 0o120_777),
-            facts(USER, GROUP, 0o100_644),
-            top,
-            Some(Fault::Owned),
-        ),
-        (
-            Stand::Outside,
-            link,
-            facts(USER, GROUP, 0o100_644),
-            top,
-            None,
-        ),
-        (Stand::Outside, link, facts(USER, 7, 0o100_644), top, None),
-        (
-            Stand::Outside,
-            link,
-            facts(USER, GROUP, 0o100_664),
-            top,
-            Some(Fault::Foreign),
-        ),
-        (
-            Stand::Outside,
-            link,
-            facts(0, 0, 0o100_644),
-            top,
-            Some(Fault::Foreign),
-        ),
-        (
-            Stand::Outside,
             facts(0, 0, 0o120_777),
             facts(USER, GROUP, 0o100_644),
-            top,
             Some(Fault::Foreign),
         ),
     ] {
-        assert_eq!(
-            entry(stand, link, target, top, USER),
-            expected,
-            "{stand:?} {link:?} {target:?} under {top:?}"
-        );
+        assert_eq!(entry(link, target, USER), expected, "{link:?} {target:?}");
     }
+}
+
+fn seen(owner: u32, group: u32, mode: u32, kind: Kind) -> Seen {
+    Seen {
+        facts: facts(owner, group, mode),
+        kind,
+        device: 1,
+        listed: Some(false),
+    }
+}
+
+#[test]
+fn a_group_write_bit_on_an_entry_passes_only_where_every_condition_of_the_allowance_holds() {
+    let top = seen(USER, GROUP, 0o040_775, Kind::Directory);
+    let cargo = seen(USER, GROUP, 0o040_775, Kind::Directory);
+    let config = seen(USER, GROUP, 0o100_664, Kind::File { links: 1 });
+    assert!(allowed(top, &[cargo, config], USER));
+    assert!(allowed(top, &[config], USER));
+    assert!(allowed(top, &[cargo], USER));
+    let setgid = Seen {
+        facts: facts(USER, GROUP, 0o042_775),
+        ..top
+    };
+    assert!(allowed(setgid, &[cargo, config], USER));
+    assert!(!allowed(top, &[], USER));
+    let with = |change: fn(&mut Seen)| {
+        let mut changed = top;
+        change(&mut changed);
+        changed
+    };
+    for (name, changed) in [
+        ("another owner", with(|top| top.facts.owner = 1001)),
+        ("no group write", with(|top| top.facts.mode = 0o040_755)),
+        ("no group search", with(|top| top.facts.mode = 0o040_765)),
+        ("sticky", with(|top| top.facts.mode = 0o041_775)),
+        ("an access list", with(|top| top.listed = Some(true))),
+        ("an unread list", with(|top| top.listed = None)),
+        ("no directory", with(|top| top.kind = Kind::Other)),
+    ] {
+        assert!(!allowed(changed, &[cargo, config], USER), "the top: {name}");
+    }
+    let object = |change: fn(&mut Seen)| {
+        let mut changed = config;
+        change(&mut changed);
+        changed
+    };
+    for (name, changed) in [
+        ("another owner", object(|seen| seen.facts.owner = 1001)),
+        ("root's", object(|seen| seen.facts.owner = 0)),
+        (
+            "others can write",
+            object(|seen| seen.facts.mode = 0o100_666),
+        ),
+        ("another group", object(|seen| seen.facts.group = 7)),
+        (
+            "two links",
+            object(|seen| seen.kind = Kind::File { links: 2 }),
+        ),
+        ("no file", object(|seen| seen.kind = Kind::Other)),
+        ("another device", object(|seen| seen.device = 2)),
+        ("an access list", object(|seen| seen.listed = Some(true))),
+        ("an unread list", object(|seen| seen.listed = None)),
+    ] {
+        assert!(!allowed(top, &[cargo, changed], USER), "the object: {name}");
+        if name != "two links" && name != "no file" {
+            let mut between = cargo;
+            between.facts = Facts {
+                mode: cargo.facts.mode,
+                ..changed.facts
+            };
+            between.device = changed.device;
+            between.listed = changed.listed;
+            if changed.facts.mode & 0o002 != 0 {
+                between.facts.mode |= 0o002;
+            }
+            assert!(
+                !allowed(top, &[between, config], USER),
+                "the directory on the way: {name}"
+            );
+        }
+    }
+    let file_on_the_way = seen(USER, GROUP, 0o100_664, Kind::File { links: 1 });
+    assert!(!allowed(top, &[file_on_the_way, config], USER));
 }
 
 struct Layout {
@@ -342,6 +363,8 @@ fn the_checkout_s_own_directories_are_judged_by_the_top() {
         named("top/target/pre-push.d", Fault::Foreign)
     );
     layout.mode("top/target/pre-push.d", 0o700);
+    layout.mode("top", 0o1775);
+    assert_eq!(layout.faults(), named("top", Fault::Barred));
     layout.mode("top", 0o777);
     assert_eq!(layout.faults(), named("top", Fault::Others));
     layout.mode("top", 0o775);
@@ -361,23 +384,63 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
     layout.mode("top/.cargo/config.toml", 0o664);
     assert_eq!(
         layout.faults(),
-        named("top/.cargo/config.toml", Fault::Wider)
+        named("top/.cargo/config.toml", Fault::Unallowed)
     );
     layout.mode("top", 0o775);
     assert_eq!(layout.faults(), []);
+    layout.mode("top/.cargo", 0o775);
+    layout.mode("top/target", 0o775);
+    layout.mode("top/target/rust-toolchain.toml", 0o664);
+    assert_eq!(layout.faults(), []);
+    layout.mode("top/target/rust-toolchain.toml", 0o644);
+    layout.mode("top/target", 0o755);
     layout.mode("top/.cargo", 0o777);
     assert_eq!(
         layout.faults(),
         [
-            ("top/.cargo".to_owned(), Fault::Wider),
-            ("top/.cargo/config.toml".to_owned(), Fault::Wider)
+            ("top/.cargo".to_owned(), Fault::Foreign),
+            ("top/.cargo/config.toml".to_owned(), Fault::Unallowed)
         ]
     );
     layout.mode("top/.cargo", 0o775);
+    for barred in [0o1775, 0o765] {
+        layout.mode("top", barred);
+        assert_eq!(
+            layout.faults(),
+            [
+                ("top".to_owned(), Fault::Barred),
+                ("top/.cargo".to_owned(), Fault::Unallowed),
+                ("top/.cargo/config.toml".to_owned(), Fault::Unallowed)
+            ],
+            "{barred:o}"
+        );
+    }
+    layout.mode("top", 0o2775);
+    assert_eq!(layout.faults(), []);
+    layout.mode("top", 0o775);
+    fs::hard_link(
+        layout.at("top/.cargo/config.toml"),
+        layout.at("top/second-name"),
+    )
+    .expect("the second link is made");
+    assert_eq!(
+        layout.faults(),
+        named("top/.cargo/config.toml", Fault::Unallowed)
+    );
+    fs::remove_file(layout.at("top/second-name")).expect("the second link is removed");
+    assert_eq!(layout.faults(), []);
+    let strict = crate::ownership::foreign_toolchain_paths(&layout.at("top/target/pre-push.d"))
+        .expect("the layout reads");
+    for accepted in ["top", "top/.cargo", "top/.cargo/config.toml"] {
+        assert!(
+            strict.contains(&layout.at(accepted)),
+            "the shared test still names {accepted}: {strict:?}"
+        );
+    }
     layout.mode("top/target/pre-push.d/rust-toolchain", 0o666);
     assert_eq!(
         layout.faults(),
-        named("top/target/pre-push.d/rust-toolchain", Fault::Wider)
+        named("top/target/pre-push.d/rust-toolchain", Fault::Foreign)
     );
     layout.mode("top/target/pre-push.d/rust-toolchain", 0o600);
     layout.mode("rust-toolchain.toml", 0o664);
@@ -388,6 +451,13 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
     layout.mode("rust-toolchain.toml", 0o644);
     symlink("absent", layout.at("top/rust-toolchain")).expect("the link is made");
     assert_eq!(layout.faults(), named("top/rust-toolchain", Fault::Foreign));
+    fs::remove_file(layout.at("top/rust-toolchain")).expect("the link is removed");
+    symlink(".cargo/config.toml", layout.at("top/rust-toolchain")).expect("the link is made");
+    assert_eq!(layout.faults(), named("top/rust-toolchain", Fault::Foreign));
+    layout.mode("top", 0o755);
+    layout.mode("top/.cargo", 0o755);
+    layout.mode("top/.cargo/config.toml", 0o644);
+    assert_eq!(layout.faults(), []);
 }
 
 #[test]

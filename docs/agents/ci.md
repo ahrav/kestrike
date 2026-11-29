@@ -1715,8 +1715,10 @@ require:
   where STATE is `is a link`, `is no directory`, `is owned by another user`
   or `is writable by its group or by other users`. Before `cargo`
   starts, and with the lock held, the row judges the directories it trusts
-  by owner, group and mode; it reads no access list, so a directory that an
-  ACL opens to another user passes. The directories are the worktree's
+  by owner, group and mode; it reads no access list of a directory, so a
+  directory that an ACL opens to another user passes. The row reads each
+  status once, as a snapshot: it protects against no later change and no
+  descriptor that is already open. The directories are the worktree's
   parent and the build directory with each directory above them, by their
   physical paths, since Cargo and rustup walk the physical working
   directory, and each directory in which a name is looked up on the way to
@@ -1724,7 +1726,9 @@ require:
   holds it and by the directories of its target. Each is judged by where it
   stands. The checkout's top is the pushing user's own and has no write bit
   for other users; its group's write bit passes, as the launcher that builds
-  and starts the tool trusts the checkout. A directory below the top,
+  and starts the tool trusts the checkout, where the top also gives that
+  group search access and is not sticky, and a setgid top passes as a plain
+  one does. A directory below the top,
   `target` and `target/tools` among them, is the pushing user's own, has no
   group or other write bit that the top lacks and has the top's group id;
   the tool changes no mode. `pre-push.d` is the pushing user's own with no
@@ -1736,16 +1740,29 @@ require:
   and the remedy is a checkout below directories that read as the pushing
   user's. A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
   `.cargo/config`, `rust-toolchain`, `rust-toolchain.toml`) in a directory
-  above the worktree is judged too: in a directory at or below the top it is
-  the pushing user's own, has no write bit that the top lacks, and has the
-  top's group where its group can write it; in another directory it is the
-  pushing user's own with no group or other write bit; and the directories
-  its own path leads through, behind a link included, pass the rule of their
-  place. So a checkout made under a umask of 002, whose top, `target`,
-  `.cargo` and tracked configuration files carry the group's write bit and
-  one group, runs the row. The row fails, and names each path with what is
+  above the worktree is judged too, by the full test: the pushing user owns
+  it, and it has no group or other write bit. An entry that is a link, its
+  target and each directory of its route take that test, inside the checkout
+  as outside it, and a dangling link is refused. One allowance holds for
+  this row alone: an entry in a directory at or below the top, and each
+  directory walked to it from the top (`.cargo`), may carry its group's
+  write bit where the pushing user owns it, it has no write bit for other
+  users, its group id is the top's, the top passed with its group's write
+  bit, it is an ordinary directory or a regular file with one link, reached
+  through no link, on the top's device, and neither it nor the top carries
+  an extended access list (the attribute `system.posix_acl_access`, whose
+  mask shows as the group's mode bits; where the attribute cannot be read,
+  the full test applies). The allowance has three limits. A mount of the
+  same device between the top and an entry is not seen. Group ids are
+  compared as the user namespace shows them, so two groups of the host that
+  both read as the overflow id compare equal (Refs #557). And the snapshot
+  limit above holds for it. So a checkout made under a umask of 002, whose
+  top, `target`, `.cargo` and tracked configuration files carry the group's
+  write bit and one group, runs the row. The row fails, and names each path with what is
   wrong and the remedy, for a top that other users can write
-  (`chmod o-w`), for a `target` or `target/tools` with a write bit the top
+  (`chmod o-w`), for a top its group can write that is sticky or gives the
+  group no search access, for a group-writable Cargo or rustup entry that
+  misses a condition of the allowance (`chmod g-w`), for a `target` or `target/tools` with a write bit the top
   lacks, as Cargo makes under a umask of 002 in a checkout whose top is
   closed to its group (`chmod g-w`, again after each `cargo clean`, or give
   the top the group's write bit), for one of another group than the top's

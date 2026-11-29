@@ -725,45 +725,156 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
     );
 }
 
-#[test]
-fn a_cargo_entry_at_the_top_is_judged_by_the_top() {
-    let mut fx = Fixture::new();
-    let (held, head) = row(&fx);
+fn unallowed(paths: &[&Path], top: &Path) -> String {
+    let named: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    format!(
+        "its group can write {}, and the row passes a group's write bit on a Cargo or rustup entry \
+         only where the entry is your own file with one link or your own directory, has the group \
+         of the checkout's top {} and no access list, and is reached from the top through no link \
+         and no mount point, under a top that gives that group write and search access, is not \
+         sticky and has no access list; clear the group write bit of each named path",
+        named.join(", "),
+        top.display()
+    )
+}
+
+fn barred(top: &Path) -> String {
+    format!(
+        "the checkout's top {} gives its group write access and is sticky or gives that group no \
+         search access; clear the sticky bit and give the group search access, or clear the \
+         group's write bit",
+        top.display()
+    )
+}
+
+/// `entries_layout` gives the checkout's top a `.cargo` of mode 0775 that holds a `config.toml` of
+/// mode 0664, as a clone under a umask of 002 holds them, and returns the two paths.
+fn entries_layout(fx: &Fixture) -> (PathBuf, PathBuf) {
     let cargo = fx.top.join(".cargo");
     let config = cargo.join("config.toml");
-    directory(&cargo, 0o755);
+    directory(&cargo, 0o775);
     put(&config, "[alias]\nown = \"version\"\n");
+    set_mode(&config, 0o664);
+    (cargo, config)
+}
+
+#[test]
+fn a_group_writable_cargo_entry_passes_only_under_a_top_that_gives_its_group_write_and_search() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (cargo, config) = entries_layout(&fx);
     set_mode(&fx.top, 0o755);
-    set_mode(&config, 0o664);
-    refused(&fx, &head, &held, &wider(&config, &fx.top));
-    set_mode(&cargo, 0o775);
-    set_mode(&config, 0o644);
-    let both = format!(
-        "its group or other users can write {}, {}, and the checkout's top {} gives them no such \
-         access; clear the write bits that the top lacks from each named path",
-        cargo.display(),
-        config.display(),
-        fx.top.display()
-    );
-    refused(&fx, &head, &held, &both);
+    refused(&fx, &head, &held, &unallowed(&[&cargo, &config], &fx.top));
     set_mode(&fx.top, 0o775);
-    fx.umask = 0o002;
-    set_mode(&config, 0o664);
+    runs(&fx, &head, &held);
+    set_mode(&fx.top, 0o2775);
+    runs(&fx, &head, &held);
+    for mode in [0o1775, 0o765] {
+        set_mode(&fx.top, mode);
+        let reason = format!(
+            "{}; also, {}",
+            barred(&fx.top),
+            unallowed(&[&cargo, &config], &fx.top)
+        );
+        refused(&fx, &head, &held, &reason);
+    }
+    set_mode(&cargo, 0o755);
+    set_mode(&config, 0o644);
+    refused(&fx, &head, &held, &barred(&fx.top));
+    set_mode(&fx.top, 0o755);
+    runs(&fx, &head, &held);
+    set_mode(&fx.top, 0o775);
+    set_mode(&own(&fx), 0o770);
+    fx.clear();
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr.ends_with(&format!(
+            "pre-push: the worktree directory {} is writable by its group or by other users; \
+             remove it with no push of this checkout running, and the next push makes it\n",
+            own(&fx).display()
+        )),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), Vec::<String>::new());
+    set_mode(&own(&fx), 0o700);
+    runs(&fx, &head, &held);
+}
+
+#[test]
+fn a_group_writable_cargo_entry_gets_no_allowance_where_one_of_its_conditions_fails() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let (_, config) = entries_layout(&fx);
+    set_mode(&fx.top, 0o775);
     runs(&fx, &head, &held);
     set_mode(&config, 0o666);
-    refused(&fx, &head, &held, &wider(&config, &fx.top));
+    refused(&fx, &head, &held, &foreign(&[&config]));
     set_mode(&config, 0o664);
+    runs(&fx, &head, &held);
+    let second = fx.top.join("second-name");
+    fs::hard_link(&config, &second).expect("the second link is made");
+    refused(&fx, &head, &held, &unallowed(&[&config], &fx.top));
+    fs::remove_file(&second).expect("the second link is removed");
+    runs(&fx, &head, &held);
+    let above = fx.temp.join("rust-toolchain.toml");
+    put(&above, "[toolchain]\n");
+    set_mode(&above, 0o664);
+    refused(&fx, &head, &held, &foreign(&[&above]));
+    set_mode(&above, 0o644);
+    runs(&fx, &head, &held);
+    fs::remove_file(&above).expect("the entry above the top is removed");
+    let outside = fx.temp.join("outside.toml");
+    put(&outside, "[toolchain]\n");
+    let linked = fx.top.join("rust-toolchain.toml");
+    symlink(&outside, &linked).expect("the link is made");
+    refused(&fx, &head, &held, &foreign(&[&linked]));
+    fs::remove_file(&linked).expect("the link is removed");
+    put(&linked, "[toolchain]\n");
+    set_mode(&linked, 0o664);
+    runs(&fx, &head, &held);
+    fs::remove_file(&linked).expect("the plain file is removed");
+    let listed = std::process::Command::new("setfacl")
+        .args(["-m", "u:0:rw"])
+        .arg(&config)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    match listed {
+        Ok(done) if done.status.success() => {
+            refused(&fx, &head, &held, &unallowed(&[&config], &fx.top));
+            let cleared = std::process::Command::new("setfacl")
+                .arg("-b")
+                .arg(&config)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .expect("setfacl starts");
+            assert!(
+                cleared.status.success(),
+                "{}",
+                String::from_utf8_lossy(&cleared.stderr)
+            );
+            set_mode(&config, 0o664);
+            runs(&fx, &head, &held);
+        }
+        Ok(done) => eprintln!(
+            "skipped: the file system takes no access list: {}",
+            String::from_utf8_lossy(&done.stderr).trim()
+        ),
+        Err(error) => eprintln!("skipped: setfacl does not start: {error}"),
+    }
     match second_group() {
         Some(other) => {
             let own = fs::metadata(&fx.top).expect("the top reads").gid();
             std::os::unix::fs::chown(&config, None, Some(other)).expect("the group is set");
-            let reason = format!(
-                "another group than that of the checkout's top {} holds {}; give each named path \
-                 the top's group",
-                fx.top.display(),
-                config.display()
-            );
-            refused(&fx, &head, &held, &reason);
+            refused(&fx, &head, &held, &unallowed(&[&config], &fx.top));
             set_mode(&config, 0o644);
             runs(&fx, &head, &held);
             std::os::unix::fs::chown(&config, None, Some(own)).expect("the group is set");
@@ -776,20 +887,8 @@ fn a_cargo_entry_at_the_top_is_judged_by_the_top() {
     }
     if fs::metadata(&fx.top).expect("the top reads").uid() == 0 {
         std::os::unix::fs::chown(&config, Some(1), None).expect("the owner is set");
-        let reason = format!(
-            "another user owns {}, each the checkout's top {} or an entry below it; push from a \
-             checkout whose top, target directories and Cargo and rustup entries are your own",
-            config.display(),
-            fx.top.display()
-        );
-        refused(&fx, &head, &held, &reason);
+        refused(&fx, &head, &held, &foreign(&[&config]));
     } else {
         eprintln!("skipped: the test's user cannot give an entry to another user");
     }
-    runs_after(&fx, &head, &held, &config);
-}
-
-fn runs_after(fx: &Fixture, head: &str, held: &str, config: &Path) {
-    fs::remove_file(config).expect("the entry is removed");
-    runs(fx, head, held);
 }
