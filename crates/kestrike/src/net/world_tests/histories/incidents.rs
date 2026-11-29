@@ -4166,7 +4166,7 @@ fn i10_judge(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u
 
 /// The owner closes without unwinding.
 fn i10_close(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let unwound = i10_closed(world, now);
+    let unwound = i10_closed(world, now).is_none();
     i10_judge_close(world, unwound)
 }
 
@@ -4176,14 +4176,14 @@ fn i10_close_unwound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     i10_judge_close(world, true)
 }
 
-/// Closes the owner under `catch_unwind` and reports whether the close
-/// unwound.
-fn i10_closed(world: &mut Mixed<'_, '_, '_>, now: u64) -> bool {
+/// Closes the owner under `catch_unwind`. Returns the close's progress, or
+/// `None` when the close unwound.
+fn i10_closed(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<crate::storage::QuiesceProgress> {
     let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = world.scene.owner.close(now);
+        world.scene.owner.close(now)
     }));
     world.closed = true;
-    closed.is_err()
+    closed.ok()
 }
 
 fn i10_judge_close(world: &mut Mixed<'_, '_, '_>, unwound: bool) -> u64 {
@@ -4195,6 +4195,63 @@ fn i10_judge_close(world: &mut Mixed<'_, '_, '_>, unwound: bool) -> u64 {
         );
     }
     mark(world, "the owner closed")
+}
+
+/// Sets the device to prove its stop, where it drops every command and
+/// reports `Stopped`, then closes the owner through [`i10_closed`].
+fn i10_closed_on_a_proven_stop(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+) -> Option<crate::storage::QuiesceProgress> {
+    world.scene.control.set_quiesce(QuiesceMode::Reset);
+    i10_closed(world, now)
+}
+
+/// The owner's close returns on a device that proves its stop after the
+/// upload's write submit unwound. A close that returns forms its witnesses
+/// only when its progress shows the proven stop, so the stopped drain ran
+/// inside the close; any other progress leaves the history unsuccessful.
+fn i10_close_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    use crate::storage::{QuiesceProgress, Quiesced};
+    match i10_closed_on_a_proven_stop(world, now) {
+        None => i10_judge_close(world, true),
+        Some(
+            QuiesceProgress::Delivering { .. } | QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        ) => {
+            mark(world, "the device proved its stop to the owner's close");
+            i10_judge_close(world, false)
+        }
+        Some(_) => {
+            world.first.record(Failure::Unsuccessful(
+                "the device proved its stop to the owner's close",
+            ));
+            0
+        }
+    }
+}
+
+/// The premise of the close after a write that submitted: the close's
+/// progress shows every command returned.
+const I10_ALL_RETURNED: &str = "the close found every command returned";
+
+/// The same close on the same device mode after a write that submitted.
+/// That write returned before the close, so the close finds every command
+/// returned and does not ask the device for its stop. A close that returns
+/// forms its witnesses only on that progress; any other progress leaves the
+/// history unsuccessful.
+fn i10_close_proven_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    use crate::storage::{QuiesceProgress, Quiesced};
+    match i10_closed_on_a_proven_stop(world, now) {
+        None => i10_judge_close(world, true),
+        Some(QuiesceProgress::Quiesced(Quiesced::AllReturned)) => {
+            mark(world, I10_ALL_RETURNED);
+            i10_judge_close(world, false)
+        }
+        Some(_) => {
+            world.first.record(Failure::Unsuccessful(I10_ALL_RETURNED));
+            0
+        }
+    }
 }
 
 const I10_UNWOUND: [Step; 6] = [
@@ -4251,6 +4308,43 @@ const I10_CLOSE_UNWOUND: [Step; 6] = replaced(
     "close",
     step("close-unwound", always, i10_close_unwound),
 );
+
+/// I10 on a device that proves its stop: the close after the unwound write
+/// submit meets `QuiesceMode::Reset`, so the stopped drain runs inside the
+/// close. `I10_UNWOUND` closes under the device's default quiesce mode,
+/// where the close's quiesce reports the stop pending and drains no
+/// record. `i10-proven-stop-close-submitted` runs the same turns with no
+/// unwind armed, and the same close: its write returned, so its close
+/// finds every command returned and the device is not asked for its stop.
+const I10_CLOSE_PROVEN: [Step; 6] = replaced(
+    I10_UNWOUND,
+    "close",
+    step("close-proven-stop", always, i10_close_proven),
+);
+
+const I10_SUBMITTED_CLOSE_PROVEN: [Step; 6] = replaced(
+    I10_SUBMITTED,
+    "close",
+    step("close-proven-stop", always, i10_close_proven_submitted),
+);
+
+const I10_CLOSE_PROVEN_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn unwound in the upload's write submit",
+    "the owner's next turn returned",
+    "the upload whose write unwound ended unpublished",
+    "the device proved its stop to the owner's close",
+    "the owner closed",
+];
+
+const I10_SUBMITTED_CLOSE_PROVEN_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn submitted the upload's write",
+    "the owner's next turn returned",
+    "upload published",
+    I10_ALL_RETURNED,
+    "the owner closed",
+];
 
 const I10_UNWOUND_WITNESSES: &[&str] = &[
     "upload prepared",
@@ -4895,7 +4989,7 @@ fn i10_collect_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// Closes the owner under `catch_unwind`; a close that unwinds leaves its
 /// witness unformed.
 fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if i10_closed(world, now) {
+    if i10_closed(world, now).is_none() {
         world
             .first
             .record(Failure::Unsuccessful("the owner closed"));
@@ -7196,6 +7290,32 @@ pub(crate) const INCIDENTS: [History; 107] = [
     ),
 ];
 
+/// The I10 histories whose close meets a device set to prove its stop.
+/// They stand apart from `INCIDENTS`, whose const array is at the size
+/// clippy's `large_const_arrays` admits.
+pub(crate) const PROVEN_STOP_CLOSES: [History; 2] = [
+    uploading(
+        history(
+            "i10-proven-stop-close-unwound",
+            &I10_CLOSE_PROVEN,
+            I10_CLOSE_PROVEN_WITNESSES,
+            I10,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i10-proven-stop-close-submitted",
+            &I10_SUBMITTED_CLOSE_PROVEN,
+            I10_SUBMITTED_CLOSE_PROVEN_WITNESSES,
+            I10,
+            Expect::Pass,
+        ),
+        1,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use crate::oracle::Obligation;
@@ -7206,7 +7326,7 @@ mod tests {
     use super::super::super::bundle::{Site, admit, failure_code, traced};
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
-    use super::INCIDENTS;
+    use super::{INCIDENTS, PROVEN_STOP_CLOSES};
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
 
@@ -7537,6 +7657,22 @@ mod tests {
         }
     }
 
+    /// The owner's close returns on a device set to prove its stop, under
+    /// each sampled root: after an upload's write submit unwound, where the
+    /// device proves its stop to the close, and after a write that
+    /// submitted, where the close finds every command returned.
+    #[test]
+    fn a_close_on_a_proven_stop_returns_after_an_unwound_upload_write() {
+        for name in [
+            "i10-proven-stop-close-submitted",
+            "i10-proven-stop-close-unwound",
+        ] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
+    }
+
     /// A GET refused on a wire slot a cancelled GET still binds is never
     /// admitted, under each sampled root: with the one ERROR lost and the
     /// slot then freed, the owner drops the client's retransmissions and
@@ -7608,9 +7744,17 @@ mod tests {
         );
     }
 
+    /// The passing histories of `INCIDENTS` and of `PROVEN_STOP_CLOSES`.
+    fn passing() -> impl Iterator<Item = &'static super::History> {
+        INCIDENTS
+            .iter()
+            .chain(PROVEN_STOP_CLOSES.iter())
+            .filter(|i| i.expect == Expect::Pass)
+    }
+
     #[test]
     fn every_passing_incident_passes_and_replays_equal() {
-        for incident in INCIDENTS.iter().filter(|i| i.expect == Expect::Pass) {
+        for incident in passing() {
             let (outcome, violation, bytes) = ran(incident.name);
             assert_eq!(outcome, Outcome::Pass, "{}: {violation:?}", incident.name);
             assert_eq!(
@@ -7624,7 +7768,7 @@ mod tests {
 
     #[test]
     fn every_passing_incident_activates_the_obligations_it_declares() {
-        for incident in INCIDENTS.iter().filter(|i| i.expect == Expect::Pass) {
+        for incident in passing() {
             let activated = super::super::activated(incident.witnesses);
             for obligation in incident.obligations {
                 let activated = activated.contains(obligation);
