@@ -1,4 +1,6 @@
-use super::binding::{got, item, listed, member, members, object, read_named};
+use std::borrow::Cow;
+
+use super::binding::{got, item, listed, member, object, read_named, under, within};
 use super::statistics::{fault, shown};
 use super::{DIGEST, Refusal, Sample, bound_samples, parse};
 use crate::json::{Object, Value};
@@ -66,16 +68,40 @@ impl Admitted {
 }
 
 struct Role<'a> {
-    key: Value,
+    key: &'a Value,
     section: &'a Object,
+    at: usize,
 }
 
-struct Placed {
+struct Placed<'a> {
+    key: &'a Value,
     instance: Text,
     functions: Vec<Value>,
     volumes: Vec<Value>,
     address: Text,
-    peers: Vec<Value>,
+    peers: Vec<&'a Value>,
+}
+
+type Named<'a> = Box<dyn Iterator<Item = Cow<'a, Value>> + 'a>;
+
+fn named(receipts: &Value) -> Result<Named<'_>, Refusal> {
+    match receipts {
+        Value::Array(paths) => Ok(Box::new(paths.iter().map(Cow::Borrowed))),
+        Value::Object(paths) => Ok(Box::new(
+            paths
+                .iter()
+                .map(|(path, _)| Cow::Owned(Value::String(path.clone()))),
+        )),
+        Value::String(paths) => Ok(Box::new(paths.code_points().map(|code| {
+            Cow::Owned(Value::String(
+                Text::from_code_points([code]).expect("a code point of a text"),
+            ))
+        }))),
+        other => Err(fault(format!(
+            "run.receipts cannot be iterated: {}",
+            shown(other)
+        ))),
+    }
 }
 
 fn keyed<'a>(receipts: &'a [Value]) -> Result<Vec<Role<'a>>, Refusal> {
@@ -90,12 +116,9 @@ fn keyed<'a>(receipts: &'a [Value]) -> Result<Vec<Role<'a>>, Refusal> {
         if matches!(key, Value::Array(_) | Value::Object(_)) {
             return Err(fault(format!("{path}.role is no key: {}", shown(key))));
         }
-        match roles.iter_mut().find(|role| python::same(&role.key, key)) {
-            Some(role) => role.section = section,
-            None => roles.push(Role {
-                key: key.clone(),
-                section,
-            }),
+        match roles.iter_mut().find(|role| python::same(role.key, key)) {
+            Some(role) => (role.section, role.at) = (section, at),
+            None => roles.push(Role { key, section, at }),
         }
     }
     Ok(roles)
@@ -138,32 +161,34 @@ fn client_role(q: &Object) -> Result<Text, Refusal> {
     ))
 }
 
-fn placed(id: &Text, role: &Role<'_>) -> Result<Placed, Refusal> {
-    let named =
-        |rest: &str| Refusal::refused(text!("run ", id, " role ", python::str_of(&role.key), rest));
-    let host = got(role.section, "host");
-    let instance = if python::truthy(host) {
-        got(object(host, "a section's host")?, "instance")
-    } else {
-        &Value::Null
-    };
-    let instance = match instance {
+fn role_refusal(id: &Text, key: &Value, rest: &str) -> Refusal {
+    Refusal::refused(text!("run ", id, " role ", python::str_of(key), rest))
+}
+
+fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
+    let named = |rest: &str| role_refusal(id, role.key, rest);
+    let path = format!("receipt {}.hardware", role.at);
+    let host = under(got(role.section, "host"), &format!("{path}.host"))?;
+    let instance = match within(host, "instance") {
         Value::String(instance) if !instance.is_empty() => instance.clone(),
         _ => return Err(named(" records no host instance")),
     };
-    const CASES: &str = "a section's cases";
+    let path = format!("{path}.cases");
     let mut cases = Vec::new();
-    for (at, case) in listed(role.section.get("cases"), CASES)?.iter().enumerate() {
-        cases.push(item(case, CASES, at)?);
+    for (at, case) in listed(role.section.get("cases"), &path)?.iter().enumerate() {
+        cases.push(item(case, &path, at)?);
     }
-    let empty = Value::Object(Object::new());
     let mut mappings = Vec::new();
-    for (at, case) in cases.iter().enumerate() {
-        let found = got(case, "mappings");
-        let found = if python::truthy(found) { found } else { &empty };
-        mappings.push(object(found, &format!("{CASES}[{at}].mappings"))?);
+    for (at, &case) in cases.iter().enumerate() {
+        mappings.push(under(
+            got(case, "mappings"),
+            &format!("{path}[{at}].mappings"),
+        )?);
     }
-    let volumes: Vec<Value> = mappings.iter().map(|m| got(m, "volume").clone()).collect();
+    let volumes: Vec<Value> = mappings
+        .iter()
+        .map(|&m| within(m, "volume").clone())
+        .collect();
     if !volumes.iter().all(|volume| match volume {
         Value::Null => true,
         Value::String(volume) => !volume.is_empty(),
@@ -174,8 +199,8 @@ fn placed(id: &Text, role: &Role<'_>) -> Result<Placed, Refusal> {
             python::repr(&Value::Array(volumes))
         )));
     }
-    for (case, mapping) in cases.iter().zip(&mappings) {
-        let before = got(mapping, "sha256");
+    for (&case, &mapping) in cases.iter().zip(&mappings) {
+        let before = within(mapping, "sha256");
         let kept = match before {
             Value::String(digest) => {
                 DIGEST.fullmatch(digest) && python::equal(got(case, "mappings_after"), before)
@@ -188,7 +213,7 @@ fn placed(id: &Text, role: &Role<'_>) -> Result<Placed, Refusal> {
             ));
         }
     }
-    let addresses: Vec<&Value> = mappings.iter().map(|m| got(m, "address")).collect();
+    let addresses: Vec<&Value> = mappings.iter().map(|&m| within(m, "address")).collect();
     let address = match addresses.first() {
         Some(Value::String(first))
             if addresses.iter().all(|address| {
@@ -201,22 +226,15 @@ fn placed(id: &Text, role: &Role<'_>) -> Result<Placed, Refusal> {
     };
     let functions = mappings
         .iter()
-        .map(|m| got(m, "functions").clone())
+        .map(|&m| within(m, "functions").clone())
         .collect();
     let mut peers = Vec::new();
-    for (at, case) in cases.iter().enumerate() {
-        let inputs = got(case, "inputs");
-        peers.push(if python::truthy(inputs) {
-            got(
-                object(inputs, &format!("{CASES}[{at}].inputs"))?,
-                "KESTRIKE_PEER",
-            )
-            .clone()
-        } else {
-            Value::Null
-        });
+    for (at, &case) in cases.iter().enumerate() {
+        let inputs = under(got(case, "inputs"), &format!("{path}[{at}].inputs"))?;
+        peers.push(within(inputs, "KESTRIKE_PEER"));
     }
     Ok(Placed {
+        key: role.key,
         instance,
         functions,
         volumes,
@@ -225,7 +243,7 @@ fn placed(id: &Text, role: &Role<'_>) -> Result<Placed, Refusal> {
     })
 }
 
-fn commas(peer: &Text) -> Vec<Text> {
+fn commas(peer: &Text) -> Vec<Value> {
     let mut parts = Vec::new();
     let mut part = Vec::new();
     for code in peer.code_points() {
@@ -238,8 +256,27 @@ fn commas(peer: &Text) -> Vec<Text> {
     parts.push(part);
     parts
         .into_iter()
-        .map(|codes| Text::from_code_points(codes).unwrap_or_default().strip())
+        .map(|codes| Value::String(Text::from_code_points(codes).unwrap_or_default().strip()))
         .collect()
+}
+
+fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, Value)> {
+    let mut identity = vec![(Value::String(Text::from("toolchain")), toolchain.clone())];
+    for place in places {
+        let mut entry = Object::new();
+        entry.insert("instance", Value::String(place.instance));
+        entry.insert("functions", Value::Array(place.functions));
+        entry.insert("volumes", Value::Array(place.volumes));
+        entry.insert("address", Value::String(place.address));
+        match identity
+            .iter_mut()
+            .find(|(key, _)| python::same(key, place.key))
+        {
+            Some((_, slot)) => *slot = Value::Object(entry),
+            None => identity.push((place.key.clone(), Value::Object(entry))),
+        }
+    }
+    identity
 }
 
 pub fn admit(
@@ -253,11 +290,10 @@ pub fn admit(
 ) -> Result<Admitted, Refusal> {
     let document = object(document, "the manifest")?;
     let q = member(document, "qualification", "the manifest")?;
-    let paths = members(member(run, "receipts", "run")?, "run.receipts")?;
     let mut receipts = Vec::new();
-    for path in paths.iter() {
-        let data = read_named(path, "receipt")?;
-        receipts.push(parse(&data, &text!("receipt ", python::str_of(path)))?);
+    for path in named(member(run, "receipts", "run")?)? {
+        let data = read_named(&path, "receipt")?;
+        receipts.push(parse(&data, &text!("receipt ", python::str_of(&path)))?);
     }
     let platforms = member(document, "platforms", "the manifest")?;
     let q = object(q, "qualification")?;
@@ -300,7 +336,7 @@ pub fn admit(
     let client = Value::String(client_role(q)?);
     let Some(client_at) = roles
         .iter()
-        .position(|role| python::same(&role.key, &client))
+        .position(|role| python::same(role.key, &client))
     else {
         return Err(fault(
             "the receipts hold no section of the client's role".to_owned(),
@@ -322,27 +358,9 @@ pub fn admit(
     for role in &roles {
         places.push(placed(id, role)?);
     }
-    checked_routes(id, &roles, &places, client_at)?;
+    checked_routes(id, &places, client_at)?;
     let (slots, source) = (bound.slots(), bound.source());
     let (header, samples, file, lines) = bound.into_parts();
-    let mut identity = vec![(
-        Value::String(Text::from("toolchain")),
-        got(section, "toolchain").clone(),
-    )];
-    for (role, place) in roles.iter().zip(places) {
-        let mut entry = Object::new();
-        entry.insert("instance", Value::String(place.instance));
-        entry.insert("functions", Value::Array(place.functions));
-        entry.insert("volumes", Value::Array(place.volumes));
-        entry.insert("address", Value::String(place.address));
-        match identity
-            .iter_mut()
-            .find(|(key, _)| python::same(key, &role.key))
-        {
-            Some((_, slot)) => *slot = Value::Object(entry),
-            None => identity.push((role.key.clone(), Value::Object(entry))),
-        }
-    }
     Ok(Admitted {
         source,
         previous: got(&header, "previous").clone(),
@@ -350,31 +368,22 @@ pub fn admit(
         samples,
         file,
         lines,
-        identity,
+        identity: hardware_identity(got(section, "toolchain"), places),
         dependencies: got(section, "dependencies").clone(),
     })
 }
 
-fn checked_routes(
-    id: &Text,
-    roles: &[Role<'_>],
-    places: &[Placed],
-    client_at: usize,
-) -> Result<(), Refusal> {
-    let role_named = |at: usize, rest: &str| {
-        Refusal::refused(text!(
-            "run ",
-            id,
-            " role ",
-            python::str_of(&roles[at].key),
-            rest
-        ))
+fn checked_routes(id: &Text, places: &[Placed<'_>], client_at: usize) -> Result<(), Refusal> {
+    let others = || {
+        places
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != client_at)
+            .map(|(_, place)| place)
     };
-    let others: Vec<usize> = (0..roles.len()).filter(|&at| at != client_at).collect();
-    for &at in &others {
-        let volumes = &places[at].volumes;
-        if volumes.is_empty() || !volumes.iter().all(python::truthy) {
-            return Err(role_named(at, " records no bound volume"));
+    for place in others() {
+        if place.volumes.is_empty() || !place.volumes.iter().all(python::truthy) {
+            return Err(role_refusal(id, place.key, " records no bound volume"));
         }
     }
     let instances: Vec<&Text> = places.iter().map(|place| &place.instance).collect();
@@ -397,9 +406,9 @@ fn checked_routes(
         }
     }
     let own = &places[client_at];
-    for &at in &others {
-        let address = &places[at].address;
-        let wanted = Value::String(address.clone());
+    let client = Value::Array(vec![Value::String(own.address.clone())]);
+    for place in others() {
+        let wanted = Value::String(place.address.clone());
         if let Some(stray) = own.peers.iter().find(|peer| !python::equal(peer, &wanted)) {
             return Err(Refusal::refused(text!(
                 "run ",
@@ -407,29 +416,23 @@ fn checked_routes(
                 "'s client routes to ",
                 python::repr(stray),
                 ", not role ",
-                python::str_of(&roles[at].key),
+                python::str_of(place.key),
                 "'s address ",
-                address.repr()
+                place.address.repr()
             )));
         }
-        for peer in &places[at].peers {
+        for peer in &place.peers {
             let listed = match peer {
-                Value::String(peer) => Some(commas(peer)),
-                _ => None,
+                Value::String(peer) => Value::Array(commas(peer)),
+                _ => Value::Null,
             };
-            if !matches!(&listed, Some(listed) if listed.len() == 1 && listed[0] == own.address) {
-                let written = listed.map_or_else(
-                    || "None".to_owned(),
-                    |listed| {
-                        python::repr(&Value::Array(
-                            listed.into_iter().map(Value::String).collect(),
-                        ))
-                    },
-                );
-                return Err(role_named(
-                    at,
+            if !python::equal(&listed, &client) {
+                return Err(role_refusal(
+                    id,
+                    place.key,
                     &format!(
-                        " lists peers {written}, not the one client {}",
+                        " lists peers {}, not the one client {}",
+                        python::repr(&listed),
                         own.address.repr()
                     ),
                 ));

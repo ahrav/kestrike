@@ -639,7 +639,7 @@ fn a_case_or_an_observed_entry_that_is_no_object_is_a_fault() {
         (
             "owner case",
             &owner_case,
-            "a section's cases[1] is no object: str",
+            "receipt 0.hardware.cases[1] is no object: str",
         ),
     ];
     for (name, edit, sentence) in rows {

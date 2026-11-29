@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::path::Path;
 
 use super::statistics::{fault, room, shown};
@@ -9,15 +8,6 @@ use super::{
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::{Text, text};
-
-const COUNTED: [&str; 6] = [
-    "rate",
-    "requests",
-    "seed",
-    "slots",
-    "source",
-    "started_unix_ms",
-];
 
 #[derive(Debug)]
 pub struct Bound {
@@ -76,12 +66,19 @@ pub(super) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Object, Ref
     }
 }
 
-pub(super) fn members<'a>(value: &'a Value, path: &str) -> Result<Cow<'a, [Value]>, Refusal> {
-    python::iterated(value)
-        .ok_or_else(|| fault(format!("{path} cannot be iterated: {}", shown(value))))
+pub(super) fn under<'a>(value: &'a Value, path: &str) -> Result<Option<&'a Object>, Refusal> {
+    if python::truthy(value) {
+        object(value, path).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
-pub(super) fn whole(value: &Value) -> Option<u64> {
+pub(super) fn within<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
+    object.map_or(&Value::Null, |object| got(object, key))
+}
+
+fn whole(value: &Value) -> Option<u64> {
     match value {
         Value::Integer(number) => number.to_string().parse().ok(),
         _ => None,
@@ -151,14 +148,20 @@ pub fn bound_samples(
                 count.len()
             ))
         })?;
-    let feeds = data.iter().filter(|&&byte| byte == b'\n').count();
-    let lines = feeds.checked_sub(1).map(Integer::from);
-    if printed != requests || lines.as_ref() != Some(&requests) || !data.ends_with(b"\n") {
-        return Err(Refusal::refused(text!(
+    let another_count = || {
+        Refusal::refused(text!(
             "the samples file holds another count than the protocol's ",
             requests,
             " requests"
-        )));
+        ))
+    };
+    if printed != requests {
+        return Err(another_count());
+    }
+    let feeds = data.iter().filter(|&&byte| byte == b'\n').count();
+    let lines = feeds.checked_sub(1).map(Integer::from);
+    if lines.as_ref() != Some(&requests) || !data.ends_with(b"\n") {
+        return Err(another_count());
     }
     let end = data
         .iter()
@@ -166,8 +169,8 @@ pub fn bound_samples(
         .expect("the count check holds the bytes to end in a line feed");
     let (head, body) = (&data[..end], &data[end + 1..]);
     let header = parse(head, &Text::from("the samples header"))?;
-    let spec = workload(q, run)?;
-    let (header, plan) = checked_header(header, run, spec, q, &requests, seed)?;
+    let (name, spec) = workload(q, run)?;
+    let (header, plan) = checked_header(header, name, spec, q, &requests, seed)?;
     let samples = checked_samples(body, feeds - 1, &plan, seed)?;
     Ok(Bound {
         slots: plan.slots,
@@ -183,10 +186,15 @@ pub(super) fn listed<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a [Va
     match value {
         None => Ok(&[]),
         Some(Value::Array(items)) => Ok(items),
-        Some(other) => match members(other, path)?.first() {
-            Some(first) => Err(fault(format!("{path}[0] is no object: {}", shown(first)))),
-            None => Ok(&[]),
-        },
+        Some(Value::String(text)) if text.is_empty() => Ok(&[]),
+        Some(Value::Object(object)) if object.is_empty() => Ok(&[]),
+        Some(Value::String(_) | Value::Object(_)) => {
+            Err(fault(format!("{path}[0] is no object: str")))
+        }
+        Some(other) => Err(fault(format!(
+            "{path} cannot be iterated: {}",
+            shown(other)
+        ))),
     }
 }
 
@@ -235,12 +243,8 @@ fn samples_path(run: &Object, entry: &Object) -> Result<Value, Refusal> {
     if python::truthy(given) {
         return Ok(given.clone());
     }
-    let inputs = got(entry, "inputs");
-    if !python::truthy(inputs) {
-        return Ok(Value::Null);
-    }
-    let inputs = object(inputs, "the cell case's inputs")?;
-    Ok(got(inputs, "KESTRIKE_HIT_SAMPLES").clone())
+    let inputs = under(got(entry, "inputs"), "the cell case's inputs")?;
+    Ok(within(inputs, "KESTRIKE_HIT_SAMPLES").clone())
 }
 
 fn counted(object: &Object, key: &str, path: &str) -> Result<Integer, Refusal> {
@@ -253,14 +257,17 @@ fn counted(object: &Object, key: &str, path: &str) -> Result<Integer, Refusal> {
     }
 }
 
-fn workload<'a>(q: &'a Object, run: &Object) -> Result<&'a Value, Refusal> {
+fn workload<'a, 'r>(q: &'a Object, run: &'r Object) -> Result<(&'r Value, &'a Value), Refusal> {
     let workloads = member(q, "workloads", "qualification")?;
     let name = member(run, "workload", "run")?;
     let workloads = object(workloads, "qualification.workloads")?;
     match name {
-        Value::String(name) => workloads.get_text(name).ok_or_else(|| {
-            fault("qualification.workloads holds no workload of the run's name".to_owned())
-        }),
+        Value::String(text) => workloads
+            .get_text(text)
+            .map(|spec| (name, spec))
+            .ok_or_else(|| {
+                fault("qualification.workloads holds no workload of the run's name".to_owned())
+            }),
         other => Err(fault(format!("run.workload is no text: {}", shown(other)))),
     }
 }
@@ -289,7 +296,7 @@ fn malformed() -> Refusal {
 
 fn checked_header<'a>(
     header: Value,
-    run: &Object,
+    name: &Value,
     spec: &'a Value,
     q: &Object,
     requests: &Integer,
@@ -312,16 +319,15 @@ fn checked_header<'a>(
         }
     };
     let previous = got(&header, "previous");
-    let counts = COUNTED.map(|key| whole(got(&header, key)));
-    let [
-        Some(rate),
-        Some(_),
-        Some(_),
-        Some(slots),
-        Some(source),
-        Some(_),
-    ] = counts
-    else {
+    let count = |key: &str| whole(got(&header, key));
+    let (Some(rate), Some(_), Some(_), Some(slots), Some(source), Some(_)) = (
+        count("rate"),
+        count("requests"),
+        count("seed"),
+        count("slots"),
+        count("source"),
+        count("started_unix_ms"),
+    ) else {
         return Err(malformed());
     };
     if !(python::equal(previous, &Value::String(Text::from("none")))
@@ -329,7 +335,6 @@ fn checked_header<'a>(
     {
         return Err(malformed());
     }
-    let name = member(run, "workload", "run")?;
     let spec = object(spec, "the run's workload")?;
     let records = member(spec, "records", "the run's workload")?;
     let weights = member(spec, "weights", "the run's workload")?;
@@ -365,7 +370,11 @@ fn checked_header<'a>(
     ))
 }
 
-fn typed(value: &Value, records: &Value) -> Result<Option<Sample>, Refusal> {
+fn typed(
+    value: &Value,
+    records: &Value,
+    length: &mut Option<usize>,
+) -> Result<Option<Sample>, Refusal> {
     let Value::Array(fields) = value else {
         return Ok(None);
     };
@@ -382,12 +391,15 @@ fn typed(value: &Value, records: &Value) -> Result<Option<Sample>, Refusal> {
     else {
         return Ok(None);
     };
-    let length = python::len(records).ok_or_else(|| {
-        fault(format!(
-            "the run's workload's records have no length: {}",
-            shown(records)
-        ))
-    })?;
+    let length = match *length {
+        Some(length) => length,
+        None => *length.insert(python::len(records).ok_or_else(|| {
+            fault(format!(
+                "the run's workload's records have no length: {}",
+                shown(records)
+            ))
+        })?),
+    };
     let record = match whole(&fields[RECORD]) {
         Some(record) if u128::from(record) < length as u128 => record,
         _ => return Ok(None),
@@ -440,6 +452,7 @@ fn checked_samples(
     let mut samples = Vec::new();
     room(&mut samples, count, "the samples of a run")?;
     let mut weights = None;
+    let mut length = None;
     for (i, line) in lines().enumerate() {
         let shape = || {
             Refusal::refused(text!(
@@ -448,7 +461,7 @@ fn checked_samples(
                 " is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]"
             ))
         };
-        let sample = typed(&parse(line, &what)?, plan.records)?.ok_or_else(shape)?;
+        let sample = typed(&parse(line, &what)?, plan.records, &mut length)?.ok_or_else(shape)?;
         let first = samples.first().map_or(sample.intended(), Sample::intended);
         if plan.rate == 0 {
             return Err(fault(
