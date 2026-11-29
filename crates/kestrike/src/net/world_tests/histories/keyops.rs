@@ -6,7 +6,7 @@
 //! refused history, a sibling that runs its steps without the fault, and a
 //! control.
 //!
-//! K1 refuses a local fill's publication four ways. `k1-publish-revoked`
+//! K1 refuses a local fill's publication five ways. `k1-publish-revoked`
 //! starts from REVOKE (`storage` module documentation; obligation record
 //! `fill-end-disposes-then-departs-under-revocation-and-loss`): an
 //! acknowledged invalidation revokes the written fill beside the resident it
@@ -21,6 +21,13 @@
 //! exact. `k1-publish-admitted` runs the fill and its publication with no
 //! fault and reads the replacement exactly. Each of these faulted histories
 //! then fills, publishes and reads a second replacement exactly.
+//! `k1-publish-partial` starts from PUBLISH-COMPLETE as well: a fill that
+//! holds a prefix of its payload, with no write command outstanding and no
+//! unit failed, is refused `Incomplete` at its publication, and a GET reads
+//! the incumbent exactly. Its judgment's control is
+//! `k1-publish-partial-judged-leased`, which reads the refusal as a lease;
+//! `k1-publish-incomplete-written` is the control of the rule's other
+//! judgment.
 //! `k1-publish-failed-write` starts from the oracle's rule for a publication
 //! before every write of its attempt delivered success: it holds the owner's
 //! write commands, fails the fill's first held write at the device with an
@@ -194,6 +201,9 @@ use super::*;
 const REVOKED_REFUSED: &str = "the revoked fill's publication was refused";
 const LATE_REFUSED: &str = "the publication past its deadline was refused";
 const EARLY_REFUSED: &str = "the publication before its write's terminal was refused";
+const PREFIX_TAKEN: &str = "the owner took a prefix of the replacement";
+const PARTIAL_IDLE: &str = "the fill held fewer bytes than its length and no outstanding command";
+const PARTIAL_REFUSED: &str = "the partial fill's publication refused Incomplete";
 const WRITES_ARMED: &str = "owner write commands held";
 const WRITES_HELD: &str = "the fill's write commands held at the device";
 const WRITE_FAULTED: &str = "the device accepted an I/O error for the fill's write";
@@ -235,7 +245,7 @@ const PLACEMENT_REFUSED: &str = "the closed owner refused the placement";
 const PROMISE_REFUSED: &str = "the closed owner refused the promise";
 
 /// The obligation each key-operation check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 21] = [
+pub(super) const CHECKS: [(&str, Obligation); 22] = [
     (INVALIDATE_REFUSED, Obligation::History),
     (INVALIDATE_ACKNOWLEDGED, Obligation::History),
     (LIMIT_REFUSED, Obligation::History),
@@ -248,6 +258,7 @@ pub(super) const CHECKS: [(&str, Obligation); 21] = [
     (REVOKED_REFUSED, Obligation::History),
     (LATE_REFUSED, Obligation::History),
     (EARLY_REFUSED, Obligation::History),
+    (PARTIAL_REFUSED, Obligation::History),
     (FAILED_REFUSED, Obligation::History),
     (EVICTION_REFUSED, Obligation::History),
     (WRITTEN_REFUSED, Obligation::History),
@@ -396,6 +407,101 @@ fn publish_written_as_incomplete(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64
     }
 }
 
+/// Bytes of the replacement `k1-publish-partial` streams, fewer than the 1200
+/// its fill reserves.
+const PREFIX: usize = 500;
+
+/// Reserves the local fill of the replacement and streams its first `len`
+/// bytes through the owner in one call. Returns the bytes the fill then
+/// holds, or `None` when storage refused the reservation.
+fn stream(world: &mut Mixed<'_, '_, '_>, len: usize) -> Option<u64> {
+    let object = version_b();
+    let mut fill = fill(world.storage(), &key(1), object.len())?;
+    world
+        .registry
+        .borrow_mut()
+        .register(key(1), LABEL_B, 0, object.clone());
+    let io = &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX);
+    let taken = world
+        .scene
+        .owner
+        .receive_fill(&mut fill, &object[..len], io);
+    let held = fill.received();
+    world.history.fill = Some(fill);
+    Some(if taken.is_ok() { held } else { u64::MAX })
+}
+
+/// The fault of `k1-publish-partial`: the fill receives a prefix of its
+/// payload and nothing more.
+fn fill_prefix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(held) = stream(world, PREFIX) else {
+        return STAY;
+    };
+    premised(world, held == PREFIX as u64, PREFIX_TAKEN)
+}
+
+/// The bytes the kept fill holds and its write progress on the owner's
+/// volume.
+fn held(world: &Mixed<'_, '_, '_>) -> Option<(u64, crate::storage::WriteProgress)> {
+    let fill = world.history.fill.as_ref()?;
+    Some((fill.received(), world.scene.owner.fill_progress(fill)))
+}
+
+/// The kept fill has no write command outstanding.
+fn no_write_outstanding(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    held(world).is_some_and(|(_, progress)| progress.outstanding_commands == 0)
+}
+
+/// Judges the publication of a fill that holds part of its payload, with no
+/// write outstanding and none failed: a lease is the violation, `Incomplete`
+/// marks the check, and any other refusal leaves the premise unformed. With
+/// no command outstanding the write set holds no in-flight right, so the
+/// readiness precheck alone stands between the fill and the index. A
+/// control passes `planted`, the answer its judgment reads in place of the
+/// owner's; the publication and the premise are the owner's own.
+fn publish_partial_judged(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    planted: Option<Result<(), FillPublishError>>,
+) -> u64 {
+    let len = version_b().len() as u64;
+    let partial = held(world).is_some_and(|(received, progress)| {
+        received < len
+            && !progress.failed
+            && progress.completed_units < progress.len_units
+            && progress.outstanding_commands == 0
+    });
+    if premised(world, partial, PARTIAL_IDLE) == 0 {
+        return 0;
+    }
+    let fill = world.history.fill.take().expect("a fill");
+    let answer = world
+        .scene
+        .owner
+        .publish_fill(fill, live_deadline(now), 2, &mut budget());
+    world.owner_due = now;
+    match planted.unwrap_or(answer.map(|_| ())) {
+        Ok(()) => fail(
+            world,
+            Obligation::History,
+            "a publication before its writes completed",
+        ),
+        Err(FillPublishError::Incomplete) => mark(world, PARTIAL_REFUSED),
+        Err(_) => unformed(world, PARTIAL_REFUSED),
+    }
+}
+
+fn publish_partial(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    publish_partial_judged(world, now, None)
+}
+
+/// A control: the owner's answer to the partial fill's publication is read
+/// as a lease, as an owner that publishes a fill short of its payload
+/// would answer.
+fn publish_partial_leased(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    publish_partial_judged(world, now, Some(Ok(())))
+}
+
 /// Fills the second replacement. A refused fill that departed unrevoked
 /// stays the key's attempt until the owner's fill service frees its record,
 /// so a refused grant, admission or reservation repeats the step after
@@ -499,6 +605,32 @@ const K1_INCOMPLETE_WRITTEN: [Step; 9] = joined(
         step("incumbent-read", fresh_decided, incumbent_kept),
     ],
     HEALED,
+);
+
+/// The fill holds a prefix of its payload; its publication is refused and
+/// the incumbent stays.
+const K1_PARTIAL: [Step; 5] = [
+    step("fill-prefix", always, fill_prefix),
+    step(
+        "publish-partial-fill",
+        no_write_outstanding,
+        publish_partial,
+    ),
+    step("qualified-get", active_put, fresh_get),
+    step("incumbent-read", fresh_decided, incumbent_exact),
+    JUDGE,
+];
+
+/// The control of the partial fill's publication: the same steps, with the
+/// owner's refusal judged as a lease.
+const K1_PARTIAL_LEASED: [Step; 5] = replaced(
+    K1_PARTIAL,
+    "publish-partial-fill",
+    step(
+        "publish-partial-fill-leased",
+        no_write_outstanding,
+        publish_partial_leased,
+    ),
 );
 
 /// Holds every write command the owner's device accepts from here on.
@@ -2008,6 +2140,14 @@ const INCOMPLETE_WITNESSES: &[&str] = &[
     "replacement published",
     "qualified exact read",
 ];
+const PARTIAL_WITNESSES: &[&str] = &[
+    PREFIX_TAKEN,
+    PARTIAL_IDLE,
+    PARTIAL_REFUSED,
+    "qualified exact read",
+];
+/// The marks the publication's step holds before it judges the answer.
+const PARTIAL_PREMISE: &[&str] = &[PREFIX_TAKEN, PARTIAL_IDLE];
 const FAILED_WRITE_WITNESSES: &[&str] = &[
     WRITES_ARMED,
     WRITES_HELD,
@@ -2093,7 +2233,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 48] = [
+pub(super) const KEYOPS: [History; 50] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -2150,6 +2290,26 @@ pub(super) const KEYOPS: [History; 48] = [
             ),
         ),
         FILLED,
+    ),
+    history(
+        "k1-publish-partial",
+        &K1_PARTIAL,
+        PARTIAL_WITNESSES,
+        KEYED,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "k1-publish-partial-judged-leased",
+            &K1_PARTIAL_LEASED,
+            PARTIAL_WITNESSES,
+            KEYED,
+            Expect::Violation(
+                Obligation::History,
+                "a publication before its writes completed",
+            ),
+        ),
+        PARTIAL_PREMISE,
     ),
     control(
         history(
@@ -2548,6 +2708,11 @@ mod tests {
                 "a publication before its writes completed",
             ),
             (
+                "k1-publish-partial-judged-leased",
+                History,
+                "a publication before its writes completed",
+            ),
+            (
                 "k2-evict-after-abort",
                 History,
                 "an eviction while a fill is current",
@@ -2651,24 +2816,70 @@ mod tests {
     fn every_passing_key_operation_history_passes_under_pinned_roots() {
         for history in KEYOPS.iter().filter(|h| h.expect == Expect::Pass) {
             for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
-                let (terminal, bytes) = ran_at(history.name, root);
-                assert_eq!(
-                    replay(&bytes).expect("a replay").0,
-                    Replayed::Reproduced,
-                    "{} at {root}",
-                    history.name
-                );
-                assert!(
-                    matches!(
-                        terminal,
-                        Terminal::Complete {
-                            outcome: Outcome::Pass,
-                            ..
-                        }
-                    ),
-                    "{} at {root}: {terminal:?}",
-                    history.name
-                );
+                passes_at(history.name, root);
+            }
+        }
+    }
+
+    /// History `name` under `root` replays to an equal digest and ends
+    /// complete with a pass.
+    fn passes_at(name: &str, root: u64) {
+        let (terminal, bytes) = ran_at(name, root);
+        assert_eq!(
+            replay(&bytes).expect("a replay").0,
+            Replayed::Reproduced,
+            "{name} at {root}"
+        );
+        assert!(
+            matches!(
+                terminal,
+                Terminal::Complete {
+                    outcome: Outcome::Pass,
+                    ..
+                }
+            ),
+            "{name} at {root}: {terminal:?}"
+        );
+    }
+
+    /// The pinned roots of `k1-publish-partial` and of its sibling,
+    /// `k1-publish-admitted`.
+    mod partial_publication {
+        use super::super::super::tests::{ends_as_declared_at, first_failure};
+        use super::super::{Expect, KEYOPS};
+
+        /// The control of the partial fill's publication ends in its
+        /// violation and replays equal at the same three roots.
+        #[test]
+        fn the_control_fails_through_its_rule_at_pinned_roots() {
+            let name = "k1-publish-partial-judged-leased";
+            let control = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            assert!(matches!(control.expect, Expect::Violation(..)), "{name}");
+            for root in [1, 250, 500] {
+                ends_as_declared_at(control, root);
+            }
+        }
+
+        /// The history and its sibling record no failure at three pinned
+        /// roots.
+        /// A run that a limit stops before its script ends records none
+        /// either, so each run must also end complete with a pass and replay
+        /// to an equal digest.
+        #[test]
+        fn both_histories_pass_at_pinned_roots() {
+            let mut endings = Vec::new();
+            for name in ["k1-publish-partial", "k1-publish-admitted"] {
+                for root in [1, 250, 500] {
+                    endings.push((name, root, first_failure(name, root)));
+                }
+            }
+            let failed: Vec<_> = endings
+                .iter()
+                .filter(|(_, _, failure)| failure.is_some())
+                .collect();
+            assert!(failed.is_empty(), "{failed:?}");
+            for (name, root, _) in endings {
+                super::passes_at(name, root);
             }
         }
     }

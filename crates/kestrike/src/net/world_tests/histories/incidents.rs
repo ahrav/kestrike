@@ -368,6 +368,128 @@ const I1_PUT_WITNESSES: &[&str] = &[
 
 const I1_PUT_PREMISE: &[&str] = &["upload DATA held by the device", "owner write held"];
 
+const BY_DEADLINE: &str = "the deadline decided the upload unknown";
+const LINKS_HOLD: &str = "the links still withheld the DATA";
+const WRITE_PENDING: &str = "the owner's write was still held";
+
+/// A link withholds the upload's DATA reference: records the references
+/// the links withhold.
+fn count_sources(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.history.refs = withheld(world);
+    mark(world, "upload DATA held by the device")
+}
+
+/// Judges the client's source slots once its deadline decided the upload,
+/// while the links withhold the DATA references and the device holds the
+/// owner's write. Three premises must form, each read from the links, the
+/// device or the client's reported outcome, none of which the client's
+/// source table changes: the outcome is `Unknown`, which only the deadline
+/// can produce while no RESULT can reach the client; the links withhold no
+/// fewer references than before the deadline; and every held write is
+/// still pending. A control passes `planted`, the reading of the source
+/// slots its judgment takes in place of the client's; the premises are
+/// the world's own.
+fn judge_kept_past_deadline(world: &mut Mixed<'_, '_, '_>, planted: Option<bool>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let Some(outcome) = world.collect_put(id) else {
+        return STAY;
+    };
+    if premised(world, outcome == UploadOutcome::Unknown, BY_DEADLINE) == 0 {
+        return 0;
+    }
+    let links_hold = withheld(world) >= world.history.refs;
+    if premised(world, links_hold, LINKS_HOLD) == 0 {
+        return 0;
+    }
+    let pending = writes_pending(world);
+    if premised(world, pending, WRITE_PENDING) == 0 {
+        return 0;
+    }
+    let kept = source_kept(&world.scene.clients[0], &version_b());
+    if !planted.unwrap_or(kept) {
+        return fail(
+            world,
+            Obligation::Custody,
+            "a deadline recycled sources the device still held",
+        );
+    }
+    mark(world, "the client deadline passed with the write held")
+}
+
+fn kept_past_deadline(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_kept_past_deadline(world, None)
+}
+
+/// A control: the client's source slots are read as recycled at the
+/// deadline's judgment, as a client that recycles them at its deadline
+/// would show.
+fn recycled_past_deadline(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_kept_past_deadline(world, Some(false))
+}
+
+/// I1 for PUT, judged at the deadline alone and with each premise of the
+/// judgment named: the upload's deadline passes with every hold in place,
+/// the client's source slots are read, and the holds are then released.
+const I1_PUT_KEPT: [Step; 9] = [
+    step("arm", always, arm_nic_writes),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("source-held", sources_withheld, count_sources),
+    step("write-held", write_held, note_write),
+    step("deadline-passed", put_deadline_passed, kept_past_deadline),
+    step("release", always, release_everything),
+    JUDGE,
+];
+
+/// The control of the judgment at the deadline: the steps of `i1-put-kept`,
+/// with the source slots judged as recycled.
+const I1_PUT_KEPT_RECYCLED: [Step; 9] = replaced(
+    I1_PUT_KEPT,
+    "deadline-passed",
+    step(
+        "deadline-judged-recycled",
+        put_deadline_passed,
+        recycled_past_deadline,
+    ),
+);
+
+/// The marks the deadline's step holds before it judges the source slots.
+const I1_PUT_KEPT_PREMISE: &[&str] = &[BY_DEADLINE, LINKS_HOLD, WRITE_PENDING];
+
+/// The same upload, held the same way, with the holds released before the
+/// deadline: the upload publishes.
+const I1_PUT_RELEASED: [Step; 9] = [
+    step("arm", always, arm_nic_writes),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("source-held", sources_withheld, count_sources),
+    step("write-held", write_held, mark_write_held),
+    step("release", always, release_everything),
+    step("put-result", put_decided, put_published),
+    JUDGE,
+];
+
+const I1_PUT_KEPT_WITNESSES: &[&str] = &[
+    "upload DATA supplied",
+    "upload DATA held by the device",
+    "owner write held",
+    BY_DEADLINE,
+    LINKS_HOLD,
+    WRITE_PENDING,
+    "the client deadline passed with the write held",
+    "holds released",
+];
+
+const I1_PUT_RELEASED_WITNESSES: &[&str] = &[
+    "upload DATA supplied",
+    "upload DATA held by the device",
+    "owner write held",
+    "holds released",
+    "upload published",
+];
+
 pub(super) const CLIENT: usize = 0;
 const OWNER_SIDE: usize = 1;
 
@@ -2884,6 +3006,171 @@ const I4_SOURCE_WITNESSES: &[&str] = &[
     "the upload stayed within its granted credit",
     "the upload waited on its source slots",
     "unrelated work progressed",
+    "upload published",
+    "qualified exact read",
+];
+
+/// Sets the link to drop the first send of PUT DATA 1 toward the owner.
+/// The owner then holds fragments 2 and 3 above the hole, so its ACK
+/// reports fragment 0 at a grant that stays 4: the client frees fragment
+/// 0's slot and the supplier fills it with fragment 4, the fragment whose
+/// index equals the grant.
+fn i4_drop_first_send(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    set_rules(world, vec![lost_middle()]);
+    mark(world, "the first send of PUT DATA 1 set to drop")
+}
+
+/// The link with the tap alone, so no send is lost.
+fn i4_tap_link(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    set_rules(world, Vec::new());
+    mark(world, "the link tapped with no rule")
+}
+
+/// Starts the upload of `many_fragments()` under key 1.
+fn i4_begin_keyed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    put_begin_with(world, CacheVersion(0), many_fragments(), LABEL_B, now)
+}
+
+/// Supplies each fragment of `many_fragments()` as soon as the client
+/// takes it, resuming at the first it refused. A refusal for want of a
+/// source slot, once every slot was filled, marks the wait.
+fn i4_supply_each(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if many_supply(world, now) == STAY {
+        return STAY;
+    }
+    mark(world, "upload DATA supplied")
+}
+
+/// A PUT DATA at or above its grant is on the link, or the client decided
+/// the upload.
+fn i4_credit_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    overran(world, 0) || put_decided(world, now)
+}
+
+/// Marks `witness` when `formed`, and otherwise ends the run unsuccessful
+/// under it. `Err` carries the ended step's outcome.
+fn i4_premise(
+    world: &mut Mixed<'_, '_, '_>,
+    formed: bool,
+    witness: &'static str,
+) -> Result<(), u64> {
+    match premised(world, formed, witness) {
+        0 => Err(0),
+        _ => Ok(()),
+    }
+}
+
+/// Forms the premises, with the drop when `lossy`, then judges every PUT
+/// DATA so far: the rule when one left at or above its grant. The step
+/// runs as soon as such a frame is on the link, and otherwise once the
+/// client decided the upload. A PUT DATA the link dropped is judged like
+/// one it carried: the client sent both. A control passes `shrink`, by
+/// which its judgment lowers every grant; the premises are the link's own.
+fn i4_judge_sent(world: &mut Mixed<'_, '_, '_>, lossy: bool, shrink: u32) -> Result<(), u64> {
+    if lossy {
+        let dropped = captured(world, Kind::PutData, true);
+        i4_premise(world, dropped == 1, "the link dropped one PUT DATA")?;
+    }
+    let carried = captured(world, Kind::PutData, false);
+    i4_premise(world, carried > 0, "the tap captured a carried PUT DATA")?;
+    if overran(world, shrink) {
+        return Err(fail(
+            world,
+            Obligation::Resources,
+            "an upload passed its granted credit",
+        ));
+    }
+    Ok(())
+}
+
+fn i4_within_grant_past_a_drop(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match i4_judge_sent(world, true, 0) {
+        Ok(()) => mark(world, "the upload stayed within its granted credit"),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A control: the lossy run judged with every grant lowered by one, as
+/// `grant_shrunk` judges `i4-put-source-over-grant`.
+fn i4_grant_shrunk_past_a_drop(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match i4_judge_sent(world, true, 1) {
+        Ok(()) => mark(world, "the upload stayed within its granted credit"),
+        Err(outcome) => outcome,
+    }
+}
+
+fn i4_within_grant_tapped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match i4_judge_sent(world, false, 0) {
+        Ok(()) => mark(world, "the upload stayed within its granted credit"),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A GET of key 1 from the uploading client, with nothing taken yet.
+fn i4_get_keyed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.taken.clear();
+    fresh_get(world, now)
+}
+
+/// I4 PUT source past a hole: the six-fragment upload of `i4-put-source`
+/// under key 1, over a link that loses the first send of PUT DATA 1, with
+/// a tap that captures every frame. The credit step reads the captures in
+/// link order. Its premises end the run unsuccessful under their names
+/// when they do not form: the link dropped exactly one PUT DATA, and the
+/// tap captured a PUT DATA the link carried to the owner.
+const I4_PUT_SOURCE_LOST: [Step; 9] = [
+    step("arm", always, i4_drop_first_send),
+    step("put-begin", active_put, i4_begin_keyed),
+    step("put-prepare", always, many_prepare),
+    step("put-supply", always, i4_supply_each),
+    step("credit", i4_credit_due, i4_within_grant_past_a_drop),
+    step("put-result", put_decided, put_published),
+    step("qualified-get", uploader_idle, i4_get_keyed),
+    step("qualified-read", always, many_exact),
+    JUDGE,
+];
+
+/// The same steps with the tap and no rule, so no send is lost.
+const I4_PUT_SOURCE_KEPT: [Step; 9] = replaced(
+    replaced(I4_PUT_SOURCE_LOST, "arm", step("arm", always, i4_tap_link)),
+    "credit",
+    step("credit", i4_credit_due, i4_within_grant_tapped),
+);
+
+/// The control of the credit past a lost send: the steps of
+/// `i4-put-source-first-send-lost`, judged with every grant lowered by one.
+const I4_PUT_SOURCE_LOST_SHRUNK: [Step; 9] = replaced(
+    I4_PUT_SOURCE_LOST,
+    "credit",
+    step("credit-shrunk", i4_credit_due, i4_grant_shrunk_past_a_drop),
+);
+
+/// The marks the credit step holds before it judges the sends.
+const I4_SOURCE_LOST_PREMISE: &[&str] = &[
+    "the link dropped one PUT DATA",
+    "the tap captured a carried PUT DATA",
+];
+
+const I4_SOURCE_LOST_WITNESSES: &[&str] = &[
+    "the first send of PUT DATA 1 set to drop",
+    "upload prepared",
+    "the upload waited on its source slots",
+    "upload DATA supplied",
+    "the link dropped one PUT DATA",
+    "the tap captured a carried PUT DATA",
+    "the upload stayed within its granted credit",
+    "upload published",
+    "qualified exact read",
+];
+
+const I4_SOURCE_KEPT_WITNESSES: &[&str] = &[
+    "the link tapped with no rule",
+    "upload prepared",
+    "the upload waited on its source slots",
+    "upload DATA supplied",
+    "the tap captured a carried PUT DATA",
+    "the upload stayed within its granted credit",
     "upload published",
     "qualified exact read",
 ];
@@ -6086,6 +6373,280 @@ const I10_READING_RETURNED_PREMISE: &[&str] = &[
     I10_READING_RETURNED,
 ];
 
+/// I31: no attempt validates one fragment twice. The owner validates and
+/// retains each fragment of an upload once; a resend of a fragment it
+/// already consumed is compared with what it holds of the first copy and is
+/// not retained again. Both histories run one upload of the three-fragment
+/// long object while the owner records every fragment it validates. The
+/// client supplies the first two fragments and keeps the last back, so the
+/// owner consumes both while the upload cannot publish. Each history waits
+/// for the link to carry the DATA its premise names toward the owner, waits
+/// [`I31_SETTLE_TURNS`] link turns more so the owner has polled what the
+/// link carried, and reads the owner's record while the upload is open: a
+/// fill of the key whose record names one fragment index twice is the rule.
+/// The history then lets the client's receipts through, supplies the last
+/// fragment, requires the upload published and reads the key back as the
+/// uploaded object. `i31-put-consumed-fragments-resent` drops every PUT ACK
+/// toward the client, so the client's retry resends both fragments under
+/// new sequences; its premise is that the link carried each of the two
+/// indexes toward the owner at least twice and dropped at least one ACK.
+/// `i31-put-fragments-carried-once` drops nothing; its premise is that the
+/// link carried each of the two indexes toward the owner. A premise that
+/// does not form, an incomplete validation record included, ends the run
+/// unsuccessful under its name.
+const I31_DROP_ARMED: &str = "an ACK drop armed";
+const I31_TAP_ARMED: &str = "the link records its frames";
+const I31_PREPARED: &str = "upload prepared";
+const I31_SUPPLIED: &str = "two of three fragments supplied";
+const I31_RESENT: &str =
+    "the link carried each supplied fragment twice toward the owner with its ACKs dropped";
+const I31_CARRIED: &str = "the link carried each supplied fragment toward the owner";
+const I31_ONCE: &str = "the owner validated each supplied fragment once";
+const I31_HEALED: &str = "the link carries ACKs again and the last fragment is supplied";
+const I31_PUBLISHED: &str = "upload published";
+const I31_EXACT: &str = "qualified exact read";
+
+/// Link turns the history waits after the link carried the DATA its premise
+/// names, so the owner has polled it.
+const I31_SETTLE_TURNS: u64 = 100;
+
+/// Fragments the client supplies before the record is read; the long object
+/// has one more.
+const I31_SUPPLIED_FRAGMENTS: u32 = 2;
+
+/// The link drops every PUT ACK toward the client, and the owner records
+/// the fragments it validates.
+fn i31_drop_acks(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    let acks = Selector::All(vec![Selector::Kind(Kind::PutAck), Selector::Toward(CLIENT)]);
+    set_rules(world, vec![Rule::new(acks, Effect::Drop)]);
+    mark(world, I31_DROP_ARMED)
+}
+
+/// The link changes no frame and records each one it carries.
+fn i31_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    set_rules(world, Vec::new());
+    mark(world, I31_TAP_ARMED)
+}
+
+/// Begins the upload of the long object. The history's deadline is the
+/// client's own for the request.
+fn i31_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.deadline = now + super::super::WAIT_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+}
+
+/// Supplies the first two fragments and keeps the last back.
+fn i31_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    while world.history.fragment < I31_SUPPLIED_FRAGMENTS {
+        let at = (world.history.fragment * FRAGMENT_LEN) as usize;
+        let end = at + FRAGMENT_LEN as usize;
+        if world.scene.clients[0]
+            .supply(id, world.history.fragment, &object[at..end])
+            .is_err()
+        {
+            return STAY;
+        }
+        world.history.fragment += 1;
+    }
+    let short = object.len().div_ceil(FRAGMENT_LEN as usize) as u32 == I31_SUPPLIED_FRAGMENTS + 1;
+    premised(world, short, I31_SUPPLIED)
+}
+
+/// What the link has taken so far: the least number of PUT DATA frames it
+/// carried toward the owner over the supplied fragment indexes, and the PUT
+/// ACKs toward the client it dropped.
+fn i31_taken(world: &Mixed<'_, '_, '_>) -> (usize, usize) {
+    let net = world.scene.nets[0].borrow();
+    let captures = net.rules().captures();
+    let carried = |index: u32| {
+        captures
+            .iter()
+            .filter(|capture| {
+                capture.kind == Some(Kind::PutData)
+                    && capture.toward == OWNER_SIDE
+                    && capture.index == Some(index)
+                    && capture.decision.drop.is_none()
+            })
+            .count()
+    };
+    let least = (0..I31_SUPPLIED_FRAGMENTS).map(carried).min().unwrap_or(0);
+    let dropped = captures
+        .iter()
+        .filter(|capture| {
+            capture.kind == Some(Kind::PutAck)
+                && capture.toward == CLIENT
+                && capture.decision.drop.is_some()
+        })
+        .count();
+    (least, dropped)
+}
+
+fn i31_each_resent(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i31_taken(world).0 >= 2 || now > world.history.deadline
+}
+
+fn i31_each_carried(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i31_taken(world).0 >= 1 || now > world.history.deadline
+}
+
+/// Sets the wait that lets the owner poll what the link carried.
+fn i31_settle_from(world: &mut Mixed<'_, '_, '_>, now: u64) {
+    world.history.arrival = now + I31_SETTLE_TURNS * super::super::LINK_TURN_US;
+    world.history.wake = Some(world.history.arrival + 1);
+}
+
+/// The premise of the resending history: the client resent both fragments
+/// toward the owner while its ACKs were dropped, and the upload is still
+/// undecided.
+fn i31_note_resent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (least, dropped) = i31_taken(world);
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    i31_settle_from(world, now);
+    premised(world, least >= 2 && dropped >= 1 && undecided, I31_RESENT)
+}
+
+/// The premise of the prompt history: the link carried both fragments
+/// toward the owner and the upload is still undecided.
+fn i31_note_carried(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (least, _) = i31_taken(world);
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    i31_settle_from(world, now);
+    premised(world, least >= 1 && undecided, I31_CARRIED)
+}
+
+fn i31_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.arrival
+}
+
+/// Reads the owner's validation record: no fill of the key names one
+/// fragment index twice. The premise is a complete record that names each
+/// supplied index of one fill. A control passes `repeated`: its judgment
+/// then reads the record with its first validation named a second time;
+/// the premise is read from the owner's own record.
+fn i31_judge_record(world: &mut Mixed<'_, '_, '_>, repeated: bool) -> u64 {
+    let (validations, overflow) = world.scene.owner.put_validated();
+    let mut ours: Vec<(u64, u32)> = validations
+        .iter()
+        .filter(|validation| validation.key == key(1))
+        .map(|validation| (validation.serial, validation.index))
+        .collect();
+    let each = ours.first().is_some_and(|&(serial, _)| {
+        (0..I31_SUPPLIED_FRAGMENTS).all(|index| ours.contains(&(serial, index)))
+    });
+    if overflow || !each {
+        return premised(world, false, I31_ONCE);
+    }
+    if repeated {
+        ours.extend(ours.first().copied());
+    }
+    let twice = ours
+        .iter()
+        .enumerate()
+        .any(|(at, named)| ours[..at].contains(named));
+    if twice {
+        return fail(
+            world,
+            Obligation::History,
+            "an attempt validated one fragment twice",
+        );
+    }
+    mark(world, I31_ONCE)
+}
+
+fn i31_read_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i31_judge_record(world, false)
+}
+
+/// A control: the owner's record is read with one validation named twice,
+/// as an owner that validated a resent fragment again would record.
+fn i31_read_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i31_judge_record(world, true)
+}
+
+/// Lets every frame through again and supplies the last fragment.
+fn i31_heal_and_finish(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    let at = (I31_SUPPLIED_FRAGMENTS * FRAGMENT_LEN) as usize;
+    if world.history.fragment == I31_SUPPLIED_FRAGMENTS {
+        set_rules(world, Vec::new());
+        world.history.wake = Some(world.history.deadline + 1);
+        world.history.fragment += 1;
+    }
+    match world.scene.clients[0].supply(id, I31_SUPPLIED_FRAGMENTS, &object[at..]) {
+        Ok(_) => mark(world, I31_HEALED),
+        Err(_) => STAY,
+    }
+}
+
+fn i31_read_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &long_b())
+}
+
+const I31_RESENDING: [Step; 11] = [
+    step("arm", always, i31_drop_acks),
+    step("put-begin", active_put, i31_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, i31_supply),
+    step("carried", i31_each_resent, i31_note_resent),
+    step("validated-once", i31_settled, i31_read_once),
+    step("heal", always, i31_heal_and_finish),
+    step("put-result", put_decided, put_published),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, i31_read_exact),
+    JUDGE,
+];
+
+const I31_PROMPT: [Step; 11] = replaced(
+    replaced(I31_RESENDING, "arm", step("arm", always, i31_tap_only)),
+    "carried",
+    step("carried", i31_each_carried, i31_note_carried),
+);
+
+/// The control of the owner's record: the steps of
+/// `i31-put-consumed-fragments-resent`, with the record judged as naming
+/// one validation twice.
+const I31_RESENDING_TWICE: [Step; 11] = replaced(
+    I31_RESENDING,
+    "validated-once",
+    step("validated-judged-twice", i31_settled, i31_read_twice),
+);
+
+/// The mark the resending history holds before it reads the owner's record.
+const I31_RESENDING_PREMISE: &[&str] = &[I31_RESENT];
+
+const I31_RESENDING_WITNESSES: &[&str] = &[
+    I31_DROP_ARMED,
+    I31_PREPARED,
+    I31_SUPPLIED,
+    I31_RESENT,
+    I31_ONCE,
+    I31_HEALED,
+    I31_PUBLISHED,
+    I31_EXACT,
+];
+
+const I31_PROMPT_WITNESSES: &[&str] = &[
+    I31_TAP_ARMED,
+    I31_PREPARED,
+    I31_SUPPLIED,
+    I31_CARRIED,
+    I31_ONCE,
+    I31_HEALED,
+    I31_PUBLISHED,
+    I31_EXACT,
+];
+
+const I31_OBLIGATIONS: &[Obligation] = &[Obligation::History];
+
 const BYTES_HISTORY: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const I2: &[Obligation] = &[
     Obligation::Contain,
@@ -6118,6 +6679,7 @@ const I3_RESULT: &[Obligation] = &[Obligation::Bytes, Obligation::History, Oblig
 const I3_UNTIL_RESULT: &[Obligation] = &[Obligation::History];
 const I4_SHARE: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
 const I4_GET_SPACE_OBLIGATIONS: &[Obligation] = &[Obligation::History, Obligation::Progress];
+const I4_SOURCE_LOST_OBLIGATIONS: &[Obligation] = &[Obligation::Resources, Obligation::History];
 const I2_PUT_OBLIGATIONS: &[Obligation] = &[
     Obligation::Contain,
     Obligation::Custody,
@@ -6904,6 +7466,211 @@ const I16_UNSAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_REFUSED, "qualified 
 const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified exact read"];
 
 const I16: &[Obligation] = &[Obligation::History];
+
+const I1_SWEEP_EARLY_END: &str = "a visibility end by expiry before the deadline";
+
+const I1_SWEEP_PUBLISHED: &str = "replacement published with a deadline at a whole second";
+const I1_SWEEP_HELD_BELOW: &str =
+    "owner clock held one tick below the deadline, world time a second below it";
+const I1_SWEEP_SWEPT_BELOW: &str = "the sweep one tick below the deadline ran to its end";
+const I1_SWEEP_KEPT_BELOW: &str = "the sweep one tick below the deadline kept the version";
+const I1_SWEEP_HELD_AT: &str = "owner clock held at the deadline";
+const I1_SWEEP_EARLY: &str = "world time was more than a second below the deadline at the hold";
+const I1_SWEEP_REMOVED_AT: &str = "the sweep at the deadline removed the version";
+
+/// Whole seconds between the publication's second and the deadline.
+const I1_SWEEP_EXPIRY_S: u64 = 3;
+/// The expiry steps one step of a history makes at most.
+const I1_SWEEPS: usize = 64;
+
+/// Publishes the written fill with a deadline at a whole second, more than
+/// two seconds ahead.
+fn i1_sweep_publish(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let fill = world.history.fill.take().expect("a written fill");
+    let deadline = (ticks(now) / NANOS + I1_SWEEP_EXPIRY_S) * NANOS;
+    world.history.deadline = deadline;
+    let published = world
+        .scene
+        .owner
+        .publish_fill(fill, deadline, 2, &mut budget())
+        .is_ok();
+    world.owner_due = now;
+    let whole = deadline.is_multiple_of(NANOS) && ticks(now) < deadline;
+    premised(world, published && whole, I1_SWEEP_PUBLISHED)
+}
+
+/// Whether world time is more than a second below the deadline, so that no
+/// turn so far sampled the deadline's last second.
+fn i1_sweep_early(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    ticks(now) + NANOS < world.history.deadline
+}
+
+/// Holds the clock at the deadline while world time is more than a second
+/// below it.
+fn i1_sweep_hold_early(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let formed = i1_sweep_early(world, now) && i1_sweep_bound(world);
+    if premised(world, formed, I1_SWEEP_EARLY) == 0 {
+        return 0;
+    }
+    hold_clock_deadline(world, now)
+}
+
+/// What the expiry sweep did under the sample its step set.
+#[derive(PartialEq, Eq)]
+enum I1Swept {
+    /// A call removed a resident.
+    Removed,
+    /// A call found nothing to visit: no resident's deadline second is at
+    /// or below the sample's.
+    Passed,
+    /// A call was refused, found no clock, or `I1_SWEEPS` calls each
+    /// visited slots and removed none.
+    Unsettled,
+}
+
+/// Runs the owner's expiry step until a call reports a removal or finds
+/// nothing to visit.
+fn i1_sweep(world: &Mixed<'_, '_, '_>) -> I1Swept {
+    for _ in 0..I1_SWEEPS {
+        let Some((gone, no_clock, visited)) = world.expire_once() else {
+            return I1Swept::Unsettled;
+        };
+        if gone {
+            return I1Swept::Removed;
+        }
+        if no_clock {
+            return I1Swept::Unsettled;
+        }
+        if visited == 0 {
+            return I1Swept::Passed;
+        }
+    }
+    I1Swept::Unsettled
+}
+
+fn i1_sweep_bound(world: &Mixed<'_, '_, '_>) -> bool {
+    crate::net::adapters::bound(&world.scene, 1)
+}
+
+/// Holds the clock one tick below the deadline for every later owner-side
+/// turn, sets the storage's sample to that tick for this step, and checks
+/// the sweep under it: no call removes a resident and key 1 stays bound.
+/// A control passes `planted`, what its judgment reads the sweep as having
+/// done; the sweep and the premises are the storage's own.
+fn i1_sweep_judge_below(world: &mut Mixed<'_, '_, '_>, now: u64, planted: Option<I1Swept>) -> u64 {
+    let held = world.history.deadline - 1;
+    let formed = i1_sweep_early(world, now) && i1_sweep_bound(world);
+    if premised(world, formed, I1_SWEEP_HELD_BELOW) == 0 {
+        return 0;
+    }
+    world.history.clock = Some(held);
+    crate::storage::owner_fixture::set_clock(world.storage(), &[Some(held)]);
+    let swept = i1_sweep(world);
+    let swept = planted.unwrap_or(swept);
+    if swept == I1Swept::Removed || !i1_sweep_bound(world) {
+        return fail(world, Obligation::History, I1_SWEEP_EARLY_END);
+    }
+    if premised(world, swept == I1Swept::Passed, I1_SWEEP_SWEPT_BELOW) == 0 {
+        return 0;
+    }
+    mark(world, I1_SWEEP_KEPT_BELOW)
+}
+
+fn i1_sweep_kept_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i1_sweep_judge_below(world, now, None)
+}
+
+/// A control: the sweep one tick below the deadline is read as having
+/// removed a resident, as a sweep that expires a version a tick early
+/// would report.
+fn i1_sweep_removed_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i1_sweep_judge_below(world, now, Some(I1Swept::Removed))
+}
+
+/// Under the clock held at the deadline the version goes, by this step's
+/// sweep or by the owner's own maintenance before it. The step stays until
+/// then.
+fn i1_sweep_removed_at(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if world.history.clock != Some(world.history.deadline) {
+        world.first.record(Failure::Unsuccessful(I1_SWEEP_HELD_AT));
+        return 0;
+    }
+    if i1_sweep(world) == I1Swept::Removed || !i1_sweep_bound(world) {
+        return mark(world, I1_SWEEP_REMOVED_AT);
+    }
+    STAY
+}
+
+/// I1 for the expiry sweep: the sweep ends no version's visibility at a
+/// clock sample below the version's deadline second. No world records a
+/// visibility end row, so the history checks `Storage::expire_step` itself
+/// and fails through the oracle's rule for an end by expiry before the
+/// deadline. The replacement is published through a local fill with a
+/// deadline at a whole second, more than two seconds ahead of world time.
+/// While world time is still more than a second below the deadline, one
+/// step holds the clock one tick below the deadline, sets the storage's
+/// sample to that tick itself and sweeps until a call reports a removal or
+/// finds nothing to visit. No other turn runs between the hold and the
+/// sweep, so this sweep is the first that samples the deadline's last
+/// second. The step fails when a call removed a resident or key 1 is no
+/// longer bound. A GET under the held clock then reads the version exactly,
+/// and under the clock held at the deadline the sweep removes it.
+const I1_SWEEP_BELOW: [Step; 8] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, i1_sweep_publish),
+    step("sweep-below-deadline", always, i1_sweep_kept_below),
+    step("held-get", active_put, fresh_get),
+    step("held-read", fresh_decided, fresh_exact_b),
+    step("hold-at-deadline", always, hold_clock_deadline),
+    step("sweep-at-deadline", always, i1_sweep_removed_at),
+    JUDGE,
+];
+
+/// The control of the sweep below the deadline: the steps of
+/// `i1-sweep-below-deadline`, with the sweep judged as a removal.
+const I1_SWEEP_BELOW_REMOVED: [Step; 8] = replaced(
+    I1_SWEEP_BELOW,
+    "sweep-below-deadline",
+    step("sweep-below-judged-removed", always, i1_sweep_removed_below),
+);
+
+/// The marks the sweep's step holds before it judges the sweep.
+const I1_SWEEP_BELOW_PREMISE: &[&str] = &[I1_SWEEP_PUBLISHED, I1_SWEEP_HELD_BELOW];
+
+/// The same publication with no sample in the deadline's last second: the
+/// clock goes from world time straight to the deadline, the sweep removes
+/// the version there, and a GET then misses.
+const I1_SWEEP_AT: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, i1_sweep_publish),
+    step("hold-at-deadline", always, i1_sweep_hold_early),
+    step("sweep-at-deadline", always, i1_sweep_removed_at),
+    step("deadline-get", active_put, fresh_get),
+    step("deadline-read", fresh_decided, fresh_missed),
+    JUDGE,
+];
+
+/// "qualified exact read" is a check of `Obligation::History`.
+const I1_SWEEP_BELOW_WITNESSES: &[&str] = &[
+    I1_SWEEP_PUBLISHED,
+    I1_SWEEP_HELD_BELOW,
+    I1_SWEEP_SWEPT_BELOW,
+    I1_SWEEP_KEPT_BELOW,
+    "qualified exact read",
+    I1_SWEEP_HELD_AT,
+    I1_SWEEP_REMOVED_AT,
+];
+
+/// "fresh GET missed" is a check of `Obligation::History`.
+const I1_SWEEP_AT_WITNESSES: &[&str] = &[
+    I1_SWEEP_PUBLISHED,
+    I1_SWEEP_EARLY,
+    I1_SWEEP_HELD_AT,
+    I1_SWEEP_REMOVED_AT,
+    "fresh GET missed",
+];
+
+const I1_SWEEP: &[Obligation] = &[Obligation::History];
 
 const I17_DELAY_ARMED: &str = "a DATA delay armed";
 const I17_TAP_ARMED: &str = "the link records its frames";
@@ -8860,6 +9627,166 @@ pub(crate) const PROVEN_STOP_CLOSES: [History; 2] = [
     ),
 ];
 
+/// The histories of an upload fragment resent after the owner consumed it.
+/// They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
+pub(crate) const CONSUMED_FRAGMENTS_RESENT: [History; 3] = [
+    uploading(
+        history(
+            "i31-put-consumed-fragments-resent",
+            &I31_RESENDING,
+            I31_RESENDING_WITNESSES,
+            I31_OBLIGATIONS,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i31-put-fragments-carried-once",
+            &I31_PROMPT,
+            I31_PROMPT_WITNESSES,
+            I31_OBLIGATIONS,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "i31-put-resent-judged-validated-twice",
+                &I31_RESENDING_TWICE,
+                I31_RESENDING_WITNESSES,
+                I31_OBLIGATIONS,
+                Expect::Violation(
+                    Obligation::History,
+                    "an attempt validated one fragment twice",
+                ),
+            ),
+            1,
+        ),
+        I31_RESENDING_PREMISE,
+    ),
+];
+
+/// The histories that judge an upload's source slots at its deadline and
+/// before it. They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES`
+/// does.
+pub(crate) const DEADLINE_HELD_SOURCES: [History; 3] = [
+    uploading(
+        history(
+            "i1-put-kept",
+            &I1_PUT_KEPT,
+            I1_PUT_KEPT_WITNESSES,
+            &[Obligation::Custody],
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i1-put-released",
+            &I1_PUT_RELEASED,
+            I1_PUT_RELEASED_WITNESSES,
+            &[Obligation::History],
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "i1-put-kept-judged-recycled",
+                &I1_PUT_KEPT_RECYCLED,
+                I1_PUT_KEPT_WITNESSES,
+                &[Obligation::Custody],
+                Expect::Violation(
+                    Obligation::Custody,
+                    "a deadline recycled sources the device still held",
+                ),
+            ),
+            1,
+        ),
+        I1_PUT_KEPT_PREMISE,
+    ),
+];
+
+/// The histories that judge an upload's credit past a lost first send of
+/// PUT DATA 1. They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES`
+/// does.
+pub(crate) const SOURCES_PAST_A_LOST_SEND: [History; 3] = [
+    sourcing(
+        uploading(
+            history(
+                "i4-put-source-first-send-lost",
+                &I4_PUT_SOURCE_LOST,
+                I4_SOURCE_LOST_WITNESSES,
+                I4_SOURCE_LOST_OBLIGATIONS,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    sourcing(
+        uploading(
+            history(
+                "i4-put-source-no-send-lost",
+                &I4_PUT_SOURCE_KEPT,
+                I4_SOURCE_KEPT_WITNESSES,
+                I4_SOURCE_LOST_OBLIGATIONS,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "i4-put-source-first-send-lost-over-grant",
+                    &I4_PUT_SOURCE_LOST_SHRUNK,
+                    I4_SOURCE_LOST_WITNESSES,
+                    I4_SOURCE_LOST_OBLIGATIONS,
+                    Expect::Violation(Obligation::Resources, "an upload passed its granted credit"),
+                ),
+                1,
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        I4_SOURCE_LOST_PREMISE,
+    ),
+];
+
+/// The histories of an expiry sweep one tick below a version's deadline and
+/// at it. They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
+pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 3] = [
+    history(
+        "i1-sweep-below-deadline",
+        &I1_SWEEP_BELOW,
+        I1_SWEEP_BELOW_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    history(
+        "i1-sweep-at-deadline",
+        &I1_SWEEP_AT,
+        I1_SWEEP_AT_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "i1-sweep-below-judged-removed",
+            &I1_SWEEP_BELOW_REMOVED,
+            I1_SWEEP_BELOW_WITNESSES,
+            I1_SWEEP,
+            Expect::Violation(Obligation::History, I1_SWEEP_EARLY_END),
+        ),
+        I1_SWEEP_BELOW_PREMISE,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use crate::oracle::Obligation;
@@ -8870,7 +9797,10 @@ mod tests {
     use super::super::super::bundle::{Site, admit, failure_code, traced};
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
-    use super::{INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS};
+    use super::{
+        CONSUMED_FRAGMENTS_RESENT, DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES,
+        RESENT_FRAGMENTS, SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
+    };
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
 
@@ -8931,6 +9861,35 @@ mod tests {
             ) && violation.is_none(),
             "{name} at {root}: {terminal:?} {violation:?}"
         );
+    }
+
+    /// Roots 1, 2 and 3 of the upload judged at its deadline with every hold
+    /// in place, and of the same upload released before its deadline: each
+    /// run records no failure.
+    /// A run that a limit stops before its script ends records none either,
+    /// so each run must also end complete with a pass and replay to an
+    /// equal digest.
+    #[test]
+    fn the_pinned_roots_of_both_histories_record_no_failure() {
+        use super::super::tests::first_failure;
+        for name in ["i1-put-kept", "i1-put-released"] {
+            for root in [1, 2, 3] {
+                assert_eq!(first_failure(name, root), None, "{name} under root {root}");
+                passes_at(name, root);
+            }
+        }
+    }
+
+    /// The expiry sweep one tick below a version's deadline keeps the
+    /// version, and the sweep at the deadline removes it, under each
+    /// sampled root.
+    #[test]
+    fn the_expiry_sweep_keeps_a_version_below_its_deadline_second() {
+        for name in ["i1-sweep-below-deadline", "i1-sweep-at-deadline"] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
     }
 
     fn violates_at(name: &str, root: u64, rule: &Failure) {
@@ -9679,16 +10638,20 @@ mod tests {
         );
     }
 
-    /// The incident histories of `INCIDENTS`, of `RESENT_FRAGMENTS` and of
-    /// `PROVEN_STOP_CLOSES`.
+    /// The incident histories of `INCIDENTS` and of the arrays that stand
+    /// beside it.
     fn incidents() -> impl Iterator<Item = &'static super::History> {
         INCIDENTS
             .iter()
             .chain(RESENT_FRAGMENTS.iter())
             .chain(PROVEN_STOP_CLOSES.iter())
+            .chain(CONSUMED_FRAGMENTS_RESENT.iter())
+            .chain(DEADLINE_HELD_SOURCES.iter())
+            .chain(SOURCES_PAST_A_LOST_SEND.iter())
+            .chain(SWEEPS_BELOW_A_DEADLINE.iter())
     }
 
-    /// The passing histories of the three arrays.
+    /// The passing histories of those arrays.
     fn passing() -> impl Iterator<Item = &'static super::History> {
         incidents().filter(|i| i.expect == Expect::Pass)
     }
@@ -9751,6 +10714,21 @@ mod tests {
         }
     }
 
+    /// Under each pinned root the owner compares a resent fragment it
+    /// already consumed and retains none again, and the same upload with
+    /// each fragment carried once publishes.
+    #[test]
+    fn a_consumed_fragment_resent_is_validated_once_under_pinned_roots() {
+        let passing = CONSUMED_FRAGMENTS_RESENT
+            .iter()
+            .filter(|i| i.expect == Expect::Pass);
+        for incident in passing {
+            for root in [1, 2, 3] {
+                passes_at(incident.name, root);
+            }
+        }
+    }
+
     /// Under each sampled root the owner has refused a displaced boot's
     /// frame by the time it fell due, and a displaced boot that stays
     /// silent draws no refusal over the same wait.
@@ -9761,6 +10739,28 @@ mod tests {
                 passes_at(name, root);
             }
         }
+    }
+
+    /// Each control of an array that stands apart from `INCIDENTS` ends in
+    /// its violation and replays equal under three pinned roots.
+    #[test]
+    fn each_control_apart_from_incidents_fails_through_its_check_under_pinned_roots() {
+        let apart = CONSUMED_FRAGMENTS_RESENT
+            .iter()
+            .chain(DEADLINE_HELD_SOURCES.iter())
+            .chain(SOURCES_PAST_A_LOST_SEND.iter())
+            .chain(SWEEPS_BELOW_A_DEADLINE.iter());
+        let mut controls = 0;
+        for control in apart {
+            let Expect::Violation(obligation, rule) = control.expect else {
+                continue;
+            };
+            controls += 1;
+            for root in [1, 250, 500] {
+                violates_at(control.name, root, &Failure::Violation(obligation, rule));
+            }
+        }
+        assert_eq!(controls, 4);
     }
 
     #[test]
@@ -10082,6 +11082,26 @@ mod tests {
                 History,
                 "attempt activity after a known result",
             ),
+            (
+                "i31-put-resent-judged-validated-twice",
+                History,
+                "an attempt validated one fragment twice",
+            ),
+            (
+                "i1-put-kept-judged-recycled",
+                Custody,
+                "a deadline recycled sources the device still held",
+            ),
+            (
+                "i4-put-source-first-send-lost-over-grant",
+                Resources,
+                "an upload passed its granted credit",
+            ),
+            (
+                "i1-sweep-below-judged-removed",
+                History,
+                "a visibility end by expiry before the deadline",
+            ),
         ];
         for (name, obligation, rule) in killed {
             let declared = incidents().find(|i| i.name == name).expect(name);
@@ -10105,6 +11125,45 @@ mod tests {
         assert_eq!((outcome, violation), (Outcome::Unsuccessful, None));
         let controls = incidents().filter(|i| i.expect != Expect::Pass).count();
         assert_eq!(controls, killed.len() + 1);
+    }
+
+    mod source_past_a_lost_send {
+        use super::super::super::tests::first_failure;
+
+        const NAMES: [&str; 2] = [
+            "i4-put-source-first-send-lost",
+            "i4-put-source-no-send-lost",
+        ];
+
+        /// Both histories record no failure at three pinned roots. Roots 21
+        /// and 38 are two of those at which the schedule has the client
+        /// holding the fragment whose index equals its grant: a client that
+        /// sends at its grant fails the history with the lost send there.
+        /// The planted client admits a due fragment at `index <= grant` in
+        /// `next_data` and in the due check of `net/upload.rs`. Under it
+        /// the history with the lost send ends in "an upload passed its
+        /// granted credit" at roots 21 and 38, and this test's first
+        /// assertion fails.
+        /// A run that a limit stops before its script ends records no
+        /// failure either, so each run must also end complete with a pass
+        /// and replay to an equal digest.
+        #[test]
+        fn both_histories_pass_at_pinned_roots() {
+            let mut endings = Vec::new();
+            for name in NAMES {
+                for root in [1, 21, 38] {
+                    endings.push((name, root, first_failure(name, root)));
+                }
+            }
+            let failed: Vec<_> = endings
+                .iter()
+                .filter(|(_, _, failure)| failure.is_some())
+                .collect();
+            assert!(failed.is_empty(), "{failed:?}");
+            for (name, root, _) in endings {
+                super::passes_at(name, root);
+            }
+        }
     }
 
     fn result_admitting_both(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {

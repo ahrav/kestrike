@@ -2216,6 +2216,7 @@
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a cancelled upload whose DATA was accepted claimed no effect"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a source slot was taken after the attempt's result or cancel"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a source slot named a fragment beyond the attempt's manifest"},
+        {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "the attempt's phases are out of order"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a closed owner settled an upload from its receipt"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a peer's charge left its live requests or its share"},
         {"test": "net::world_tests::histories::tests::every_history_ends_as_declared_and_replays_equal", "violation": "a custody domain kept a reference after its proof"},

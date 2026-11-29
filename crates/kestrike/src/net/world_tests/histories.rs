@@ -719,7 +719,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 59] = [
+const CHECKS: [(&str, Obligation); 60] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -853,6 +853,7 @@ const CHECKS: [(&str, Obligation); 59] = [
         "the upload whose write unwound ended unpublished",
         Obligation::History,
     ),
+    (BEFORE_READY_GRANTED, Obligation::History),
     (
         "the owner validated no fragment after the known result",
         Obligation::History,
@@ -1081,6 +1082,113 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, live: u64, now: u64) -> u64 {
         );
     }
     mark(world, "cancel kept custody")
+}
+
+const BEFORE_READY_UNGRANTED: &str = "upload prepared, undecided, with no grant and no source slot";
+const BEFORE_READY_ANSWERED: &str = "the early fragment answered by the upload's phase";
+const BEFORE_READY_REFUSED: &str = "the ungranted upload refused fragment 0";
+const BEFORE_READY_GRANTED: &str = "fragment 0 taken under the owner's grant";
+
+/// The grant the uploading client holds for upload `id`.
+fn before_ready_grant(world: &Mixed<'_, '_, '_>, id: RequestId) -> Option<u32> {
+    world.scene.clients[0]
+        .put_receipt(id)
+        .map(|(_, _, grant)| grant)
+}
+
+/// Fixes the manifest and reads the premise in the same call: the upload
+/// is undecided, holds a grant of 0 and no source slot. No turn of the
+/// world ran since the PREPARE was handed over, so the owner's READY cannot
+/// have arrived. With `early`, supplies fragment 0 in the same step: the
+/// client must refuse it `NotReady` and take no slot for it. An accepted
+/// fragment, or a slot holding a fragment after the supply, is a source
+/// slot's take before READY. A control passes `planted`, the answer its
+/// judgment reads in place of the client's; the supply and the premise are
+/// the client's own.
+fn before_ready_prepare(
+    world: &mut Mixed<'_, '_, '_>,
+    early: bool,
+    planted: Option<Result<(), SupplyRefused>>,
+) -> u64 {
+    use super::super::upload::SupplyRefused;
+    let id = world.history.put.expect("a PUT");
+    let object = version_b();
+    if world.scene.clients[0]
+        .prepare(id, 0, object.len() as u32, super::TTL_MS)
+        .is_err()
+    {
+        return STAY;
+    }
+    let ungranted = put_undecided(world, id)
+        && before_ready_grant(world, id) == Some(0)
+        && sources_held(world) == 0;
+    let marked = premised(world, ungranted, BEFORE_READY_UNGRANTED);
+    if marked == 0 || !early {
+        return marked;
+    }
+    let answer = world.scene.clients[0].supply(id, 0, &object).map(|_| ());
+    let after = sources_held(world);
+    match planted.unwrap_or(answer) {
+        Ok(()) => fail(
+            world,
+            Obligation::History,
+            "the attempt's phases are out of order",
+        ),
+        Err(SupplyRefused::NotReady) if after > 0 => fail(
+            world,
+            Obligation::History,
+            "the attempt's phases are out of order",
+        ),
+        Err(SupplyRefused::NotReady) => mark(world, BEFORE_READY_REFUSED),
+        Err(_) => premised(world, false, BEFORE_READY_ANSWERED),
+    }
+}
+
+fn before_ready_prepare_and_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_prepare(world, true, None)
+}
+
+/// A control: the client's answer to the fragment supplied before READY is
+/// read as an acceptance, as a client that takes a fragment with no grant
+/// would answer.
+fn before_ready_prepare_and_supply_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_prepare(world, true, Some(Ok(())))
+}
+
+fn before_ready_prepare_alone(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_prepare(world, false, None)
+}
+
+/// Supplies fragment 0 once the client takes it. The client took it under
+/// a grant when the upload holds one at that point; a take with the grant
+/// still 0 is the rule. A control passes `planted`, the grant its judgment
+/// reads in place of the client's; the supply is the client's own.
+fn before_ready_supply_judged(world: &mut Mixed<'_, '_, '_>, planted: Option<u32>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = version_b();
+    match world.scene.clients[0].supply(id, 0, &object) {
+        Ok(_) => {}
+        Err(_) => return STAY,
+    }
+    let grant = before_ready_grant(world, id);
+    if planted.or(grant).is_none_or(|grant| grant == 0) {
+        return fail(
+            world,
+            Obligation::History,
+            "the attempt's phases are out of order",
+        );
+    }
+    mark(world, BEFORE_READY_GRANTED)
+}
+
+fn before_ready_supply_granted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_supply_judged(world, None)
+}
+
+/// A control: the grant at the take is read as 0, as it would be had the
+/// client taken the fragment before the owner's READY.
+fn before_ready_supply_ungranted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    before_ready_supply_judged(world, Some(0))
 }
 
 /// Free source slots the history requires before the second supply. The
@@ -2636,6 +2744,51 @@ const H1_PUT_JUDGED_UNSUPPLIED: [Step; 14] = replaced(
     step("put-result-unsupplied", put_decided, put_published),
 );
 
+/// A supply before READY: one upload of the one-fragment replacement. The
+/// step that fixes the upload's manifest supplies fragment 0 in the same
+/// call, before any turn of the world could bring the owner's READY. The
+/// client must refuse it with `SupplyRefused::NotReady` and take no slot
+/// for it; anything else is a source slot's take before READY, which the
+/// rule "the attempt's phases are out of order" states. Both histories then
+/// supply fragment 0 once the client takes it, require a grant at that
+/// point and end with the upload published. `h1-put-after-ready` takes the
+/// same steps without the early supply.
+const H1_PUT_BEFORE_READY: [Step; 5] = [
+    step("put-begin", active_put, put_begin),
+    step("prepare-supply", always, before_ready_prepare_and_supply),
+    step("supply", always, before_ready_supply_granted),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
+const H1_PUT_AFTER_READY: [Step; 5] = [
+    step("put-begin", active_put, put_begin),
+    step("prepare", always, before_ready_prepare_alone),
+    step("supply", always, before_ready_supply_granted),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
+/// The control of the supply before READY: the same steps, with the
+/// client's answer to the early fragment judged as an acceptance.
+const H1_PUT_BEFORE_READY_ACCEPTED: [Step; 5] = replaced(
+    H1_PUT_BEFORE_READY,
+    "prepare-supply",
+    step(
+        "prepare-supply-accepted",
+        always,
+        before_ready_prepare_and_supply_accepted,
+    ),
+);
+
+/// The control of the take under the owner's grant: the steps of
+/// `h1-put-after-ready`, with the grant at the take judged as 0.
+const H1_PUT_AFTER_READY_UNGRANTED: [Step; 5] = replaced(
+    H1_PUT_AFTER_READY,
+    "supply",
+    step("supply-ungranted", always, before_ready_supply_ungranted),
+);
+
 /// A supply below the receipt base: one upload of the three-fragment
 /// object. The client supplies fragment 0 alone, and the history waits
 /// until the upload's receipt base passed it and no source slot holds a
@@ -3501,6 +3654,21 @@ const H1_PUT_WITNESSES: &[&str] = &[
     "DATA references held past the old GET",
     "qualified exact read",
 ];
+const H1_BEFORE_READY_WITNESSES: &[&str] = &[
+    "upload begun",
+    BEFORE_READY_UNGRANTED,
+    BEFORE_READY_REFUSED,
+    BEFORE_READY_GRANTED,
+    "upload published",
+];
+const H1_AFTER_READY_WITNESSES: &[&str] = &[
+    "upload begun",
+    BEFORE_READY_UNGRANTED,
+    BEFORE_READY_GRANTED,
+    "upload published",
+];
+/// The mark both judging steps hold before they judge.
+const H1_BEFORE_READY_PREMISE: &[&str] = &[BEFORE_READY_UNGRANTED];
 const H1_BELOW_BASE_WITNESSES: &[&str] = &[
     "upload prepared",
     BELOW_BASE_FIRST,
@@ -3850,7 +4018,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 68] = [
+pub(crate) const HISTORIES: [History; 72] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3950,6 +4118,52 @@ pub(crate) const HISTORIES: [History; 68] = [
             "invalidation acknowledged",
             "upload published",
         ],
+    ),
+    uploading(
+        history(
+            "h1-put-before-ready",
+            &H1_PUT_BEFORE_READY,
+            H1_BEFORE_READY_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-after-ready",
+            &H1_PUT_AFTER_READY,
+            H1_AFTER_READY_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "h1-put-before-ready-judged-accepted",
+                &H1_PUT_BEFORE_READY_ACCEPTED,
+                H1_BEFORE_READY_WITNESSES,
+                HISTORY,
+                Expect::Violation(Obligation::History, "the attempt's phases are out of order"),
+            ),
+            1,
+        ),
+        H1_BEFORE_READY_PREMISE,
+    ),
+    control(
+        uploading(
+            history(
+                "h1-put-after-ready-judged-ungranted",
+                &H1_PUT_AFTER_READY_UNGRANTED,
+                H1_AFTER_READY_WITNESSES,
+                HISTORY,
+                Expect::Violation(Obligation::History, "the attempt's phases are out of order"),
+            ),
+            1,
+        ),
+        H1_BEFORE_READY_PREMISE,
     ),
     uploading(
         history(
@@ -4695,6 +4909,10 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::RETRIED_PREPARES.iter())
         .chain(incidents::RESENT_FRAGMENTS.iter())
         .chain(incidents::PROVEN_STOP_CLOSES.iter())
+        .chain(incidents::CONSUMED_FRAGMENTS_RESENT.iter())
+        .chain(incidents::DEADLINE_HELD_SOURCES.iter())
+        .chain(incidents::SOURCES_PAST_A_LOST_SEND.iter())
+        .chain(incidents::SWEEPS_BELOW_A_DEADLINE.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
         .chain(copies::COPIES.iter())
@@ -5085,6 +5303,24 @@ mod tests {
         }
     }
 
+    /// A fragment supplied before the owner's READY is refused under three
+    /// pinned roots, and the fragment is taken under the owner's grant with
+    /// and without the early supply.
+    /// Passing requires completion: a run that a limit stops before its
+    /// script ends records no failure either, so each run must also end as
+    /// its history declares and replay to an equal digest.
+    #[test]
+    fn a_supply_before_ready_is_refused_at_pinned_roots() {
+        for name in ["h1-put-before-ready", "h1-put-after-ready"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
     /// A supply of a fragment the receipt base passed is refused by its index
     /// under three pinned roots, and the upload publishes with and without
     /// that supply. Each run ends as its history declares and replays
@@ -5116,6 +5352,29 @@ mod tests {
             assert_eq!(history.expect, Expect::Pass, "{name}");
             for root in [1, 250, 500] {
                 assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The two controls of the supply before READY end in their violation
+    /// and replay equal under the same three roots.
+    #[test]
+    fn a_supply_before_ready_judged_out_of_order_fails_history_under_pinned_roots() {
+        for name in [
+            "h1-put-before-ready-judged-accepted",
+            "h1-put-after-ready-judged-ungranted",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(
+                history.expect,
+                Expect::Violation(
+                    crate::oracle::Obligation::History,
+                    "the attempt's phases are out of order",
+                ),
+                "{name}"
+            );
+            for root in [1, 250, 500] {
                 ends_as_declared_at(history, root);
             }
         }
@@ -5394,6 +5653,16 @@ mod tests {
                 "h1-put-past-manifest-judged-accepted",
                 History,
                 "a source slot named a fragment beyond the attempt's manifest",
+            ),
+            (
+                "h1-put-before-ready-judged-accepted",
+                History,
+                "the attempt's phases are out of order",
+            ),
+            (
+                "h1-put-after-ready-judged-ungranted",
+                History,
+                "the attempt's phases are out of order",
             ),
             (
                 "h3-get-releasing",
