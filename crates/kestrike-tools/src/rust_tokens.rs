@@ -100,6 +100,7 @@ pub enum Kind {
         open: usize,
         close: usize,
     },
+    /// A line or block doc comment, outer or inner.
     DocComment,
 }
 
@@ -140,6 +141,7 @@ impl Refusal {
     }
 }
 
+/// Each `Reason` names the cause of a [`Refusal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Lex,
@@ -202,6 +204,7 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
         view(&text[start..])
             .parse()
             .map_err(|error: proc_macro2::LexError| {
+                // The error's span counts from the start of the parsed slice, which is `start`.
                 refusal(text, start + error.span().byte_range().start, Reason::Lex)
             })?;
     let mut walk = Walk {
@@ -350,6 +353,7 @@ impl Walk<'_> {
     }
 
     fn doc_comment(&mut self, frame: &mut Frame, range: Range<usize>) {
+        // Each tree behind the `#` whose range equals the `#`'s is part of the same doc comment.
         while frame
             .trees
             .peek()
@@ -445,6 +449,8 @@ impl Walk<'_> {
         self.entries.len() - 1
     }
 
+    /// Callers pass leaves in ascending byte order, so the bytes from `self.end` to `range.start`
+    /// are the ones no token covers.
     fn leaf(&mut self, range: Range<usize>, check: Check) {
         if self.refused.is_some() {
             return;
