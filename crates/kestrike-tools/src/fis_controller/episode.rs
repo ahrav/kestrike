@@ -26,6 +26,7 @@ use super::operator::Operator;
 use super::profiles::Manifest;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
 use super::targets::least_latency;
+use super::template::Binding;
 use super::whole::{episode_file, is_symlink};
 use crate::environ::Environ;
 use crate::hardware_host::{BOOT_ID, Observer, Reservation};
@@ -61,6 +62,7 @@ pub struct Invocation<'a> {
     pub environ: &'a Environ,
     /// The host reservation, where the controller holds one; the case starts holding it.
     pub reservation: Option<&'a Reservation>,
+    pub profiles_sha256: Option<&'a str>,
 }
 
 /// The environment's count of variables in place of its values, which can hold credentials.
@@ -78,6 +80,7 @@ impl fmt::Debug for Invocation<'_> {
             .field("top", &self.top)
             .field("variables", &self.environ.len())
             .field("reservation", &self.reservation)
+            .field("profiles_sha256", &self.profiles_sha256)
             .finish()
     }
 }
@@ -165,6 +168,9 @@ pub struct Episode<'a, C> {
     pub(super) restoration: Option<bool>,
     /// Whether [`Episode::run`] has been called.
     pub(super) ran: bool,
+    pub(super) watched: bool,
+    pub(super) stop_requested: bool,
+    pub(super) binding: Binding,
 }
 
 impl<'a, C> Episode<'a, C> {
@@ -278,6 +284,9 @@ impl<'a, C> Episode<'a, C> {
             terminal: false,
             restoration: None,
             ran: false,
+            watched: false,
+            stop_requested: false,
+            binding: Binding::new(),
         })
     }
 
@@ -339,6 +348,25 @@ impl<'a, C> Episode<'a, C> {
             requested: self.requested_ns.is_some(),
             restoration: self.restoration,
         }
+    }
+}
+
+impl<C> Episode<'_, C> {
+    /// Whether the episode observed its experiment's end.
+    pub fn terminal(&self) -> bool {
+        self.terminal
+    }
+
+    /// The restoration poll's result, once a poll completed behind the experiment's observed end;
+    /// none before that, and none behind a poll that failed or was interrupted.
+    pub fn restoration(&self) -> Option<bool> {
+        self.restoration
+    }
+
+    /// The binding of the episode's experiment to its template, which every phase that reads the
+    /// experiment shares.
+    pub fn binding(&self) -> &Binding {
+        &self.binding
     }
 }
 

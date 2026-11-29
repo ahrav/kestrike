@@ -34,16 +34,23 @@ use kestrike_tools::plants::{Creation, Staging, publish_staged};
 use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
+use crate::restart::{
+    role_needs_its_token, shell_token, shell_word, started_by_shell, wrapper_starts_its_role,
+};
+
 pub const ROLE: &str = "WEAKEN_STANDIN";
+const STARTS: &str = "WEAKEN_STANDIN_STARTS";
 const ROLE_TEST: &str = "weaken_orderings::standins::role";
 pub const GENMC_BINARY: &str = "/genmc/build/bin/genmc";
 
-pub fn wrapper(role: &str) -> String {
+pub fn wrapper(role: &str, starts: &Path) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
-        "#!/bin/sh\n{ROLE}={role}\nexport {ROLE}\nexec '{}' --exact {ROLE_TEST} --nocapture \
-         --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
-        exe.display()
+        "#!/bin/sh\n{ROLE}={role}\n{STARTS}={}\nexport {ROLE} {STARTS}\n{}exec {} --exact \
+         {ROLE_TEST} --nocapture --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
+        shell_word(starts),
+        shell_token(STARTS),
+        shell_word(&exe)
     )
 }
 
@@ -55,9 +62,10 @@ pub fn suffixed(plan: &Path, suffix: &str) -> PathBuf {
 
 #[test]
 fn role() {
-    let Some(role) = std::env::var_os(ROLE) else {
+    if started_by_shell(STARTS).is_none() {
         return;
-    };
+    }
+    let role = std::env::var_os(ROLE).expect("the wrapper names its role");
     let args: Vec<String> = std::env::args()
         .skip_while(|arg| arg != "--")
         .skip(1)
@@ -728,4 +736,19 @@ fn the_lane_stand_in_acts_on_the_one_directory_it_holds_under_the_base() {
     assert!(left.is_err(), "a directory outside the base is refused");
     assert_eq!(names(&outside.join("kept")), ["held"]);
     assert_eq!(names(&beside), ["held"]);
+}
+
+#[test]
+fn the_role_variables_start_a_stand_in_only_with_the_token_of_its_start() {
+    role_needs_its_token(
+        ROLE_TEST,
+        &[ROLE, STARTS],
+        STARTS,
+        "the stand-in has a plan",
+    );
+}
+
+#[test]
+fn a_wrapper_in_a_directory_with_an_apostrophe_starts_its_role() {
+    wrapper_starts_its_role(|starts| wrapper("cargo", starts), "the stand-in has a plan");
 }

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use kestrike_tools::host_stop::{Disk, LockError, ProbeError, lock, probe, stands};
 
-use super::{Fault, Observed, PLACE, ROLE, Scratch, listing, passed, start_window};
+use super::{Fault, Observed, Scratch, listing, passed, start_window, window};
 
 /// `held_twice` takes the lock of a new directory under `place`, is refused twice, drops the lock and
 /// takes it again.
@@ -37,8 +37,8 @@ fn held_twice(place: &Path) {
 /// shares the lock's open file description until its `exec`, which would hold the lock past the drop.
 #[test]
 fn a_second_holder_is_refused_and_the_lock_frees_on_drop() {
-    if let (Some(_), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
-        held_twice(Path::new(&place));
+    if let Some((_, place)) = window() {
+        held_twice(&place);
         return;
     }
     let scratch = Scratch::new("lock");

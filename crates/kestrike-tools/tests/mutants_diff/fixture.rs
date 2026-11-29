@@ -70,7 +70,8 @@ fn prepare_host() -> PathBuf {
         // SAFETY: `umask` takes and returns a mode and touches no memory of the caller.
         unsafe { libc::umask(0o022) };
         // SAFETY: `prctl` with `PR_SET_CHILD_SUBREAPER` reads its integer arguments alone.
-        if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+        if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, unused, unused, unused) } != 0 {
             return Err(format!("prctl(PR_SET_CHILD_SUBREAPER) failed: {}", std::io::Error::last_os_error()));
         }
         for program in HOST_PROGRAMS {

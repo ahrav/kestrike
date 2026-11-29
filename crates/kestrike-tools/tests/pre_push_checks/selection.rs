@@ -235,7 +235,6 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let (repository, _) = fixture("no-base-held");
     let base = contract(&repository);
     let full = repository.commit(&[
-        ("scripts/chaos-receipt-replay.py", STUB),
         ("scripts/test-gameday-judge.py", STUB),
         (
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
@@ -261,6 +260,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         Check::Links,
         Check::LinksSelfTest,
         Check::Contract,
+        Check::Replay,
         Check::Judges,
     ]);
     assert_plan(
@@ -330,6 +330,30 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
         ),
         &[(&unheld, &base), (&python_head, &python), (&head, &held)],
         &[(&head, &[Check::HostStop])],
+    );
+}
+
+/// A change under the directory of the helper the host stop cases start a test executable through runs
+/// them, with no other path changed and at a tip that lacks the cases; the same file in a directory
+/// whose name only starts like the helper's runs nothing.
+#[test]
+fn a_change_to_the_start_helper_alone_runs_the_host_stop_cases() {
+    if child().is_some() {
+        return plan_row();
+    }
+    let (repository, base) = fixture("host-stop-helper");
+    let helper =
+        repository.commit(&[("crates/kestrike-tools/tests/restart/run.rs", "fn t() {}\n")]);
+    let beside =
+        repository.commit(&[("crates/kestrike-tools/tests/restarts/run.rs", "fn t() {}\n")]);
+    assert_plan(
+        &repository,
+        &id(
+            module_path!(),
+            "a_change_to_the_start_helper_alone_runs_the_host_stop_cases",
+        ),
+        &[(&helper, &base), (&beside, &helper)],
+        &[(&helper, &[Check::HostStop])],
     );
 }
 
@@ -416,12 +440,11 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     }
     let (repository, _) = fixture("replay");
     let base = repository.commit(&[
-        ("chaos/ledger.json", "r\n"),
         ("chaos/READINESS.md", "r\n"),
         ("chaos/tools/validate_contract.py", STUB),
     ]);
     let before = repository.commit(&[("chaos/READINESS.md", "r\n\n")]);
-    let held = repository.commit(&[("scripts/chaos-receipt-replay.py", STUB)]);
+    let held = repository.commit(&[("chaos/ledger.json", "r\n")]);
     let head = repository.commit(&[("chaos/READINESS.md", "r\n\n\n")]);
     assert_plan(
         &repository,

@@ -1,9 +1,13 @@
-use std::ffi::OsString;
-use std::fs::{self, File};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::environ;
@@ -107,7 +111,7 @@ fn get<'a>(value: &'a Value, name: &str) -> Result<Option<&'a Value>, Text> {
 }
 
 pub(super) struct Judging<'a> {
-    pub(super) scratch: &'a Path,
+    pub(super) top: &'a Top,
     pub(super) environ: &'a [(OsString, OsString)],
     pub(super) interrupt: &'a Interrupt,
     pub(super) limit: Duration,
@@ -124,6 +128,226 @@ thread_local! {
 pub(super) enum Failed {
     Reason(Text),
     Interrupted(Interrupted),
+    Scratch(String),
+}
+
+/// `Top` holds the scratch directory the replay made open, which keeps that directory's device and
+/// inode pair from a later entry while `Top::held` retains the handle. A judge can remove the top, and
+/// in a sticky shared parent another user can then take the freed name, so `Top::stands` makes the top
+/// again only by an exclusive `mkdir`, and `Top::found` accepts the name only while it holds the open
+/// directory or no entry.
+pub(super) struct Top {
+    path: PathBuf,
+    held: RefCell<File>,
+}
+
+#[derive(Debug)]
+pub(super) enum Unheld {
+    /// The I/O error from creating, opening, or reading metadata for the scratch directory.
+    Unopened(io::Error),
+    /// The opened directory's owner UID differs from the process's effective UID, or its mode holds
+    /// a group or other bit.
+    Foreign,
+}
+
+pub(super) fn taken(path: &Path) -> String {
+    format!(
+        "the scratch tree {} holds another entry than the directory the replay made",
+        Text::from_os(path.as_os_str())
+    )
+}
+
+pub(super) fn foreign(path: &Path) -> String {
+    format!(
+        "the scratch tree {} is not a directory owned by the effective user with no group or other \
+         bits, or its name was replaced",
+        Text::from_os(path.as_os_str())
+    )
+}
+
+/// A user who can rename the entries of the scratch parent can put another directory of the caller's
+/// under the scratch tree's name. The parent's owner can rename entries. Group and other writers can
+/// rename them when the sticky bit is clear.
+pub(super) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> {
+    if parent.uid() != user && parent.uid() != 0 {
+        Some("it belongs to another account than the effective user and root")
+    } else if parent.mode() & 0o022 != 0 && parent.mode() & 0o1000 == 0 {
+        Some("group or others can write it and it has no sticky bit")
+    } else {
+        None
+    }
+}
+
+pub(super) fn effective_user() -> u32 {
+    // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+    unsafe { libc::geteuid() }
+}
+
+pub(super) fn own(status: &fs::Metadata) -> bool {
+    owned_by(status, effective_user())
+}
+
+pub(super) fn owned_by(status: &fs::Metadata, user: u32) -> bool {
+    status.is_dir() && status.uid() == user && status.mode() & 0o077 == 0
+}
+
+/// `O_PATH` opens the directory without a read bit, which a restrictive umask withholds from a
+/// directory the replay made.
+fn directory(path: &Path) -> Result<File, Unheld> {
+    let held = File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(Unheld::Unopened)?;
+    if !own(&held.metadata().map_err(Unheld::Unopened)?) {
+        return Err(Unheld::Foreign);
+    }
+    Ok(held)
+}
+
+impl Top {
+    pub(super) fn made(path: &Path) -> Result<Self, Unheld> {
+        Ok(Self {
+            path: path.to_path_buf(),
+            held: RefCell::new(directory(path)?),
+        })
+    }
+
+    /// `Top::found` treats a symlink to the open directory as a different entry.
+    pub(super) fn found(&self) -> Result<bool, String> {
+        let shown = Text::from_os(self.path.as_os_str());
+        let unread = |error: io::Error| format!("the scratch tree {shown} cannot be read: {error}");
+        let named = match fs::symlink_metadata(&self.path) {
+            Ok(named) => named,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(unread(error)),
+        };
+        let held = self.held.borrow().metadata().map_err(unread)?;
+        if named.is_dir() && (named.dev(), named.ino()) == (held.dev(), held.ino()) {
+            Ok(true)
+        } else {
+            Err(taken(&self.path))
+        }
+    }
+
+    /// # Errors
+    ///
+    /// `Top::stands` returns an error naming the scratch path if it finds a different entry, if the
+    /// metadata read fails for a reason other than `NotFound`, or if the re-creation or its metadata read
+    /// fails.
+    pub(super) fn stands(&self) -> Result<(), String> {
+        if self.found()? {
+            return Ok(());
+        }
+        let shown = Text::from_os(self.path.as_os_str());
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&self.path)
+            .map_err(Unheld::Unopened)
+            .and_then(|()| directory(&self.path))
+            .map(|made| drop(self.held.replace(made)))
+            .map_err(|unheld| match unheld {
+                Unheld::Unopened(error) => {
+                    format!("the scratch tree {shown} cannot be made again: {error}")
+                }
+                Unheld::Foreign => foreign(&self.path),
+            })
+    }
+
+    pub(super) fn below(&self, below: &Path) -> Result<(), Failed> {
+        let whole = self.path.join(below);
+        let refused =
+            |error: io::Error| Failed::from(Text::from(PathError::new(&whole, error).to_string()));
+        let held = self.held.borrow();
+        let mut inner: Option<OwnedFd> = None;
+        for part in below.components() {
+            let Component::Normal(name) = part else {
+                return Err(refused(io::ErrorKind::InvalidInput.into()));
+            };
+            let parent = inner.as_ref().map_or(held.as_fd(), |inner| inner.as_fd());
+            match entered(parent, name) {
+                Ok(directory) => inner = Some(directory),
+                Err(error) if self.found().map_err(Failed::Scratch)? => return Err(refused(error)),
+                Err(_) => {
+                    return Err(Failed::Scratch(format!(
+                        "the scratch tree {} was removed while a receipt's directories were made",
+                        Text::from_os(self.path.as_os_str())
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `Top::written` starts `receipt` lookup at the held directory descriptor.
+    pub(super) fn written(&self, receipt: &Path) -> Result<Value, String> {
+        let plain = receipt
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        let opened = CString::new(receipt.as_os_str().as_bytes())
+            .map_err(io::Error::from)
+            .and_then(|path| {
+                if !plain {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+                opened_at(self.held.borrow().as_fd(), &path, flags)
+            });
+        parsed(opened.map(File::from).and_then(record))
+    }
+}
+
+/// `O_DIRECTORY` with `O_NOFOLLOW` opens `name` only where the entry itself is a directory. Each
+/// relative lookup starts at the directory descriptor opened by the preceding step.
+fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
+    let name = CString::new(name.as_bytes())?;
+    // SAFETY: `name` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    opened_at(parent, name.as_c_str(), flags)
+}
+
+fn opened_at(parent: BorrowedFd<'_>, path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+    let flags = flags | libc::O_CLOEXEC;
+    // SAFETY: `path` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
+    // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
+    let opened = unsafe { libc::openat(parent.as_raw_fd(), path.as_ptr(), flags) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+}
+
+/// `spawned_in` starts `command` with the directory open at `top` as the child's working directory,
+/// whatever entry the directory's name holds at the start.
+fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
+    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer and reads no memory of
+    // the caller.
+    let copy = unsafe { libc::fcntl(top.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+    let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+    // SAFETY: between fork and exec, the child calls `fchdir`, which is async-signal-safe and
+    // allocates nothing. The closure owns `copy`, keeping the descriptor open through `fchdir`.
+    // `F_DUPFD_CLOEXEC` placed it at 3 or above, and the child's standard-stream redirections
+    // target descriptors 0 through 2 before the closure runs.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(copy.as_raw_fd()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
 }
 
 impl From<Text> for Failed {
@@ -154,11 +378,10 @@ pub(super) fn replay(
     let [file, word] = words.as_slice() else {
         return Err(text!("the judge ", judge.repr(), " is not two words").into());
     };
-    let directory = judging
-        .scratch
-        .join(receipt.parent().unwrap_or(Path::new("")));
-    fs::create_dir_all(&directory)
-        .map_err(|error| Text::from(PathError::new(&directory, error).to_string()))?;
+    judging.top.stands().map_err(Failed::Scratch)?;
+    judging
+        .top
+        .below(receipt.parent().unwrap_or(Path::new("")))?;
     let words = [
         &Text::from("-I"),
         &Text::from("-B"),
@@ -182,7 +405,8 @@ pub(super) fn replay(
     let stdout = decoded(output.stdout, "standard output")?;
     let stderr = decoded(output.stderr, "standard error")?;
     let mut lines = build(&where_, key)?;
-    let written = match read_json(&judging.scratch.join(receipt)) {
+    judging.top.found().map_err(Failed::Scratch)?;
+    let written = match judging.top.written(receipt) {
         Ok(written) => written,
         Err(reason) => {
             lines.push(text!(
@@ -245,7 +469,7 @@ pub(super) fn replay(
     Ok(lines)
 }
 
-fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
+pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
     #[cfg(test)]
     LIMITS.with_borrow_mut(|limits| limits.push(judging.limit));
     let null = File::options()
@@ -258,14 +482,12 @@ fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Fail
     let mut command = Command::new("python3");
     command
         .args(arguments)
-        .current_dir(judging.scratch)
         .env_clear()
         .stdin(null)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     environ::give(&mut command, judging.environ);
-    let child = command
-        .spawn()
+    let child = spawned_in(command, &judging.top.held.borrow())
         .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
     match process::captured_within(child, judging.limit, judging.interrupt) {
         Err(stop) => Err(Failed::Interrupted(stop)),
@@ -300,7 +522,11 @@ fn tail(text: &Text, count: usize) -> Text {
 ///
 /// `read_json` returns the reason the read, the UTF-8 decoding or the parse fails.
 pub(super) fn read_json(path: &Path) -> Result<Value, String> {
-    let bytes = read_record(path).map_err(|error| error.to_string())?;
+    parsed(read_record(path))
+}
+
+fn parsed(bytes: io::Result<Vec<u8>>) -> Result<Value, String> {
+    let bytes = bytes.map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     json::parse(&text).map_err(|error| error.to_string())
 }
@@ -311,10 +537,15 @@ pub(super) fn read_json(path: &Path) -> Result<Value, String> {
 ///
 /// `read_record` returns the open, status or read error, and refuses a FIFO, a socket or a device.
 pub(super) fn read_record(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
+    record(
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)?,
+    )
+}
+
+fn record(mut file: File) -> io::Result<Vec<u8>> {
     let kind = file.metadata()?.file_type();
     if kind.is_fifo() || kind.is_socket() || kind.is_block_device() || kind.is_char_device() {
         return Err(io::Error::new(
