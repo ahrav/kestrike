@@ -282,6 +282,52 @@ fn a_push_that_waits_for_the_lock_ends_on_a_signal_or_runs_the_row_once_the_lock
 }
 
 #[test]
+fn a_second_push_waits_until_the_first_push_s_worktree_is_removed() {
+    let fx = Fixture::new();
+    let (held, head) = row(&fx);
+    let input = Fixture::input(&[(&head, &held)]);
+    fx.wrap_git_around(
+        "if [ \"$1 $2\" = 'worktree remove' ] && [ ! -e \"$STUB_LOG.git\" ]; then\n\
+         \x20 printf 'remove\\n' >> \"$STUB_LOG.git\"\n\
+         \x20 n=0\n\
+         \x20 while [ ! -e \"$STUB_LOG.release\" ] && [ \"$n\" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done\n\
+         fi",
+    );
+    let (first, first_errors) = start(&fx, &fx.top, &input);
+    assert!(
+        waited(|| fx.logged(".git").exists()),
+        "the first push's removal starts: {}",
+        first_errors.text()
+    );
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    let (second, second_errors) = start(&fx, &fx.top, &input);
+    assert!(
+        waited(|| second_errors.text().contains(WAITING)),
+        "the second push waits while the first push's removal runs: {}",
+        second_errors.text()
+    );
+    let standing = entries(&own(&fx));
+    assert_eq!(
+        standing.len(),
+        1,
+        "the first push's worktree alone: {standing:?}"
+    );
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    fs::write(fx.logged(".release"), "").expect("the first push's removal is released");
+    let codes = [finished(first).code, finished(second).code];
+    assert_eq!(
+        codes,
+        [Some(0), Some(0)],
+        "{} {}",
+        first_errors.whole(),
+        second_errors.whole()
+    );
+    assert_eq!(fx.ran(), [HOST_STOP_RUN, HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
 fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_frees_the_lock() {
     let mut fx = Fixture::new();
     fx.set("STUB_HOLD", "1");
