@@ -934,8 +934,9 @@ fn a_fake_case_s_loss_holds_against_a_later_end_and_an_earlier_end_holds_against
     let (mut case, handle) = Case::new(clock.clone());
     handle.end_at(101.0, 4);
     handle.lose_at(102.0);
-    clock.advance(Duration::from_secs(5));
+    clock.advance(Duration::from_millis(1500));
     assert_eq!(case.ended().expect("the end came first"), Some(4));
+    clock.advance(Duration::from_secs(5));
     assert_eq!(case.wait(&mut record, Duration::from_secs(1)), Ok(Some(4)));
 
     let clock = Clock::at(100.0);
