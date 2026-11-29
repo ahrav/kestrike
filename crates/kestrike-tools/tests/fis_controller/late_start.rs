@@ -163,7 +163,7 @@ const ROWS: [Row; 13] = [
         bound: Some("EXP\u{0}1"),
         status: "HALTED",
         abort: Some("refused"),
-        stops: &["EXP\u{0}1"],
+        stops: &[],
     },
 ];
 
@@ -173,8 +173,8 @@ const ROWS: [Row; 13] = [
 /// unconfirmed. A listed status that is no string names no ended state, so the start counts as
 /// live and is asked to stop. No match, two matches and one start listed twice bind nothing and
 /// send nothing; another principal's experiment beside the start gets no stop while the start gets
-/// its own. A start whose ID holds a NUL is bound, and its stop, whose words no argument can carry,
-/// gets no reply and is refused; the fake plane answers no call whose words hold a NUL.
+/// its own. The controller binds the start whose ID contains U+0000 and records the stop as
+/// `refused` when `words` returns `None` for that ID.
 #[test]
 fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
     for row in ROWS {

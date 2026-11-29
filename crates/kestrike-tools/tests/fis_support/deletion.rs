@@ -103,7 +103,7 @@ impl Scene {
             &Behind,
         ) -> Result<T, Failure>,
     ) -> Ended<T> {
-        if self.plane.starts.left() == 0 && self.handle.is_none() {
+        if self.plane.starts.left() == 0 && !self.held {
             self.case();
         }
         self.with_episode(|episode, plane, record| {

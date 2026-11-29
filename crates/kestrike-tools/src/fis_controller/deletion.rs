@@ -106,7 +106,7 @@ impl<C: Case> Episode<'_, C> {
         };
         self.template_gone = false;
         let gone = loop {
-            let reply = self.ask(
+            let reply = self.template_call(
                 seam,
                 record,
                 &["fis", "delete-experiment-template", "--id"],
@@ -199,7 +199,7 @@ impl<C: Case> Episode<'_, C> {
             if let Some((flag, token)) = &resume {
                 rest.extend([flag, token]);
             }
-            let reply = self.ask(
+            let reply = self.template_call(
                 seam,
                 record,
                 &["fis", "list-experiments", "--experiment-template-id"],
@@ -338,7 +338,7 @@ impl<C: Case> Episode<'_, C> {
             });
         }
         if !state.as_ref().is_some_and(terminal) {
-            let accepted = self.ask(
+            let accepted = self.template_call(
                 seam,
                 record,
                 &["fis", "stop-experiment", "--id"],
@@ -442,7 +442,7 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         deadline: f64,
     ) -> Result<Option<Value>, Failure> {
-        let reply = self.ask(
+        let reply = self.template_call(
             seam,
             record,
             &["fis", "list-experiment-templates"],
@@ -533,7 +533,7 @@ impl<C: Case> Episode<'_, C> {
 
     /// One call of `fixed` and then `rest`, with the contract's region, under `deadline`, through
     /// [`ask`].
-    fn ask<S: Seam>(
+    fn template_call<S: Seam>(
         &self,
         seam: &mut S,
         record: &mut Record<'_>,
@@ -585,7 +585,7 @@ fn listable(experiments: &[Value]) -> bool {
 }
 
 /// The string `id` of a listed entry.
-fn identity(entry: &Value) -> &Text {
+pub(super) fn identity(entry: &Value) -> &Text {
     match object(entry).and_then(|fields| fields.get("id")) {
         Some(Value::String(id)) => id,
         _ => unreachable!("a listed entry holds a string id"),
@@ -593,7 +593,7 @@ fn identity(entry: &Value) -> &Text {
 }
 
 /// The member `key` of the object `outer` of a listed entry, none where either is absent.
-fn member<'v>(entry: &'v Value, outer: &str, key: &str) -> Option<&'v Value> {
+pub(super) fn member<'v>(entry: &'v Value, outer: &str, key: &str) -> Option<&'v Value> {
     object(entry)?.get(outer).and_then(object)?.get(key)
 }
 
