@@ -10,8 +10,8 @@ use kestrike_tools::json::{Object, Text, Value};
 use super::case::Case;
 use super::clock::Clock;
 use super::ending::{Closing, section};
-use super::episode::Scene;
-use super::fis::{LanePlan, Plan, Stage};
+use super::episode::{CREATED, STARTED, Scene};
+use super::fis::{LanePlan, Plan, Stage, shown};
 use super::value;
 
 #[derive(Clone, Debug, Default)]
@@ -152,8 +152,7 @@ impl Aws {
                 seen.creates += 1;
                 let document = value(&after("--cli-input-json").expect("a document"));
                 seen.template_tags = Some(super::member(&document, &["tags"]).clone());
-                (seen.creates > self.create_lost)
-                    .then(|| value(r#"{"experimentTemplate": {"id": "EXT1"}}"#))
+                (seen.creates > self.create_lost).then(|| value(CREATED))
             }
             "start-experiment" => {
                 if !self.start {
@@ -168,7 +167,7 @@ impl Aws {
                     own.insert(key, Value::String(Text::from(tag)));
                     seen.tags = Some(own);
                 }
-                (seen.starts > self.start_lost).then(|| value(r#"{"experiment": {"id": "EXP1"}}"#))
+                (seen.starts > self.start_lost).then(|| value(STARTED))
             }
             "list-experiments" => {
                 assert_eq!(
@@ -207,7 +206,7 @@ impl Aws {
                     return Some(None);
                 }
                 seen.deleted = true;
-                Some(value(r#"{"experimentTemplate": {"id": "EXT1"}}"#))
+                Some(value(CREATED))
             }
             "get-experiment" if after("--id").as_deref() == Some("EXP0") => Some(value(
                 r#"{"experiment": {"id": "EXP0", "state": {"status": "running"},
@@ -343,10 +342,6 @@ impl Aws {
     }
 }
 
-fn shown(word: &OsString) -> String {
-    word.to_string_lossy().into_owned()
-}
-
 #[derive(Debug)]
 pub(crate) struct Cleaned {
     pub(crate) section: Object,
@@ -464,6 +459,7 @@ impl Cleaned {
 pub(crate) enum Phase {
     Complete,
     Finish,
+    Abandoned,
     Neither,
 }
 
@@ -507,6 +503,7 @@ impl Scene {
         run: Run,
         between: impl FnOnce(&Episode<'_, Case>, &Clock),
     ) -> Cleaned {
+        let mut between = Some(between);
         let _ = self.plane.clock.clone().patient();
         let closing = run.closing.unwrap_or_else(|| Closing::of(&run.lane));
         let handle = self.close(closing);
@@ -550,10 +547,19 @@ impl Scene {
                 Phase::Finish if acknowledged => {
                     Some(episode.finish(&mut stage, &Disk, record, false))
                 }
+                Phase::Abandoned if acknowledged => {
+                    let watched = episode.watch(&mut stage, &Disk, record);
+                    if let Some(between) = between.take() {
+                        between(episode, &clock);
+                    }
+                    Some(watched.and_then(|()| episode.finish(&mut stage, &Disk, record, true)))
+                }
                 _ => None,
             };
             interrupted |= matches!(completed, Some(Err(Failure::Interrupted(_))));
-            between(episode, &clock);
+            if let Some(between) = between.take() {
+                between(episode, &clock);
+            }
             if run.lose {
                 handle.lose_at(seconds(clock.now()));
             }

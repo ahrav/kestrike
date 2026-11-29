@@ -153,10 +153,38 @@ fn a_run_its_deadline_cut_gets_one_stop_request_in_cleanup_and_leaves_the_fault_
 #[test]
 fn a_run_deadline_that_passes_during_the_abandon_wait_still_cuts_cleanup_to_one_stop_request() {
     let mut scene = Scene::new("clean-abandon-cut", LATENCY);
-    let cleaned = scene.cleaned_with(accepted_unseen(), |episode, clock| {
-        past_deadline(episode.deadlines().run(), clock)
-    });
+    let lane = observing(&["restored"]);
+    let closing = Closing {
+        stays: true,
+        ignore_abandon: true,
+        ..Closing::of(&lane)
+    };
+    let mut crossed = (0.0, 0.0);
+    let cleaned = scene.cleaned_with(
+        Run {
+            phase: Phase::Abandoned,
+            lane,
+            closing: Some(closing),
+            ..accepted_unseen()
+        },
+        |episode, clock| {
+            let deadline = run_deadline(clock, episode.deadlines().run());
+            let left = deadline - seconds(clock.now()) - 0.5;
+            clock.advance(Duration::from_secs_f64(left));
+            crossed = (seconds(clock.now()), deadline);
+        },
+    );
     settled(&cleaned);
+    let (abandoned, deadline) = crossed;
+    assert!(
+        abandoned < deadline,
+        "the abandon wait starts ahead of the deadline"
+    );
+    let first = cleaned.times(DELETE)[0];
+    assert!(
+        first > deadline,
+        "cleanup begins past the deadline the abandon wait crossed"
+    );
     assert_eq!(cleaned.completed, Some(Ok(())));
     assert!(
         cleaned.get("case_exit").is_some(),
@@ -2033,5 +2061,49 @@ fn a_signal_stored_during_the_sync_publishes_no_mark_and_leaves_no_partial_file(
             [name],
             "{mark:?}: the mark is published without a signal"
         );
+    }
+}
+
+#[test]
+fn a_template_with_no_start_request_gets_no_discovery_and_no_stop() {
+    let foreign = value(
+        r#"{"experiments": [{"id": "EXP0", "state": {"status": "running"}, "tags": {"request": "another"}}]}"#,
+    );
+    for refused in [true, false] {
+        let mut scene = Scene::new("clean-no-start", LATENCY);
+        let cleaned = scene.cleaned(Run {
+            aws: Aws {
+                volumes_later: refused.then(|| (3, vec![volume(&[("Tags", "[]")])])),
+                listed_raw: Some(foreign.clone()),
+                ..lost_start()
+            },
+            ..Run::default()
+        });
+        settled(&cleaned);
+        if refused {
+            assert_eq!(
+                cleaned.count("fis start-experiment"),
+                0,
+                "no start was requested"
+            );
+            assert_eq!(
+                cleaned.before(LIST, DELETE),
+                0,
+                "no discovery without a start request"
+            );
+            assert_eq!(cleaned.count(STOP), 0, "no start request, no stop");
+            assert!(
+                cleaned.get("start_unconfirmed").is_none(),
+                "{:?}",
+                cleaned.section
+            );
+        } else {
+            assert!(cleaned.count("fis start-experiment") > 0);
+            assert!(
+                cleaned.before(LIST, DELETE) > 0,
+                "the control arm discovers the start"
+            );
+            assert_eq!(cleaned.stopped.first().map(String::as_str), Some("EXP0"));
+        }
     }
 }

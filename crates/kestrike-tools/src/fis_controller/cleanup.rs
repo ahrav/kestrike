@@ -149,7 +149,7 @@ impl<C: Case> Episode<'_, C> {
         self.stop_listed(seam, record, &merged)
     }
 
-    fn stop_listed<S: Seam>(
+    pub(super) fn stop_listed<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
