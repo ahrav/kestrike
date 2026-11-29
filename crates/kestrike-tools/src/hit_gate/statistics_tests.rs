@@ -1,0 +1,433 @@
+//! The cases of one arm's statistics, and the builders of samples, runs and a campaign's runs that the
+//! cases of a cell's judgment share. Each recorded value is what the gate gives on the same input, read
+//! from `statistics_recorded.json`, whose first member names the commit and the interpreter's release.
+
+use std::sync::LazyLock;
+
+use super::{
+    Arm, Run, Sample, Stratum, arm_stats, lag_us, latency_us, microseconds, ms, quantile, wait_us,
+};
+use crate::decimal::Decimal;
+use crate::hit_gate::{Kind, QUANTILES};
+use crate::json::{self, Integer, Value};
+use crate::text::Text;
+
+/// How [`shaped`] times and tags each sample: the first attempt `lag` us after the intended send, the
+/// admission `wait` us after that, and one stratum and source for all.
+#[derive(Clone, Copy)]
+pub(crate) struct Shape {
+    pub(crate) lag: u64,
+    pub(crate) wait: u64,
+    pub(crate) stratum: Stratum,
+    pub(crate) source: u64,
+}
+
+/// Hits of source 0, attempted and admitted at their intended send.
+pub(crate) const HIT: Shape = Shape {
+    lag: 0,
+    wait: 0,
+    stratum: Stratum::Hit,
+    source: 0,
+};
+
+/// The latency of sample `i` is `latency + i % 100` us.
+pub(crate) fn spread(latency: u64) -> impl Fn(u64) -> u64 {
+    move |i| latency + i % 100
+}
+
+/// `n` samples 10 us apart, sample `i` of record `i % 4` with the latency `latency(i)`.
+pub(crate) fn shaped(n: u64, latency: impl Fn(u64) -> u64, shape: Shape) -> Vec<Sample> {
+    (0..n)
+        .map(|i| {
+            let intended = 10 * i;
+            Sample::new(
+                intended,
+                intended + shape.lag,
+                intended + shape.lag + shape.wait,
+                intended + latency(i),
+                i % 4,
+                shape.stratum,
+                shape.source,
+            )
+            .expect("a case's latency covers its lag and wait")
+        })
+        .collect()
+}
+
+/// `n` hits of source 0, sample `i` with the latency `latency + i % 100` us.
+pub(crate) fn samples(n: u64, latency: u64) -> Vec<Sample> {
+    shaped(n, spread(latency), HIT)
+}
+
+/// A run of source 0 whose id is `r` and its block and slot.
+pub(crate) fn run(block: u64, slot: u64, arm: Arm, samples: Vec<Sample>, null: bool) -> Run {
+    Run {
+        id: Text::from(format!("r{block}{slot}")),
+        block,
+        slot,
+        arm,
+        null,
+        samples,
+        source: 0,
+    }
+}
+
+/// The block orders of [`campaign_runs`] when a case names none.
+pub(crate) const TEMPLATES: [&str; 4] = ["ABBA", "BAAB", "ABBA", "BAAB"];
+
+/// Two null blocks of the main revision at `a_us`, then two candidate blocks whose `B` runs are at
+/// `b_us`, one run of `n` samples per position, in the block orders `templates`.
+pub(crate) fn campaign_runs(a_us: u64, b_us: u64, n: u64, templates: [&str; 4]) -> Vec<Run> {
+    let mut runs = Vec::new();
+    for (block, pattern) in (0_u64..).zip(templates) {
+        for (slot, letter) in (0_u64..).zip(pattern.chars()) {
+            let arm = if letter == 'A' { Arm::A } else { Arm::B };
+            let latency = if block < 2 || arm == Arm::A {
+                a_us
+            } else {
+                b_us
+            };
+            runs.push(run(block, slot, arm, samples(n, latency), block < 2));
+        }
+    }
+    runs
+}
+
+/// The recorded value of the case `name` in the recorded file `fixture`.
+pub(crate) fn case<'a>(fixture: &'a Value, name: &str) -> &'a Value {
+    let Value::Object(top) = fixture else {
+        panic!("a recorded file is an object");
+    };
+    match top.get("cases") {
+        Some(Value::Object(cases)) => cases
+            .get(name)
+            .unwrap_or_else(|| panic!("the case {name} is recorded")),
+        _ => panic!("a recorded file holds its cases"),
+    }
+}
+
+static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    json::parse(include_str!("statistics_recorded.json")).expect("the recorded file is JSON")
+});
+
+fn recorded(name: &str) -> &'static Value {
+    case(&RECORDED, name)
+}
+
+fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .unwrap_or_else(|| panic!("the object holds {key}")),
+        other => panic!("{key} is read from an object, not {other:?}"),
+    }
+}
+
+fn figure(value: &Value, key: &str) -> f64 {
+    match member(value, key) {
+        Value::Float(figure) => *figure,
+        other => panic!("{key} is a float, not {other:?}"),
+    }
+}
+
+fn number(value: &Value) -> u64 {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse().expect("a u64"),
+        other => panic!("an integer, not {other:?}"),
+    }
+}
+
+fn items(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("a list, not {other:?}"),
+    }
+}
+
+fn numbers(value: &Value) -> Vec<u64> {
+    items(value).iter().map(number).collect()
+}
+
+fn parsed(text: &str) -> Value {
+    json::parse(text).expect("a case's JSON parses")
+}
+
+/// Four records of size 1, as the cases of one arm declare them.
+fn sizes() -> Vec<Value> {
+    items(&parsed("[[1, 0], [1, 0], [1, 0], [1, 0]]")).to_vec()
+}
+
+fn stats(runs: &[Run], records: &[Value]) -> (Value, Vec<u64>) {
+    let members: Vec<&Run> = runs.iter().collect();
+    let (stats, hits) = arm_stats(&members, records).expect("the records cover every sample");
+    (Value::Object(stats), hits)
+}
+
+fn raises(name: &str) -> &'static Value {
+    member(recorded(name), "raises")
+}
+
+#[test]
+fn quantiles_are_nearest_rank() {
+    let values: Vec<u64> = (1..=100).collect();
+    let found: Vec<u64> = QUANTILES
+        .iter()
+        .map(|(_, q)| quantile(&values, *q).expect("100 values hold every rank"))
+        .collect();
+    assert_eq!(found, [50, 90, 99, 100]);
+    assert_eq!(found, numbers(recorded("quantiles_are_nearest_rank")));
+}
+
+#[test]
+fn latency_runs_from_the_intended_send_through_a_late_admission() {
+    let late = Shape {
+        lag: 20,
+        wait: 480,
+        ..HIT
+    };
+    let runs = [run(0, 0, Arm::B, shaped(100, spread(600), late), false)];
+    let first = runs[0].samples[0];
+    assert_eq!(
+        (latency_us(&first), lag_us(&first), wait_us(&first)),
+        (600, 20, 480)
+    );
+    let (stats, hits) = stats(&runs, &sizes());
+    assert_eq!(
+        hits[0], 600,
+        "a GET admitted 500 us late counts its wait from the intended send"
+    );
+    assert_eq!(
+        (figure(&stats, "pooled_lag_p99"), figure(&stats, "lag_max")),
+        (0.02, 0.02)
+    );
+    assert_eq!(
+        (
+            figure(&stats, "pooled_wait_p99"),
+            figure(&stats, "wait_max")
+        ),
+        (0.48, 0.48)
+    );
+    let recorded = recorded("latency_runs_from_the_intended_send_through_a_late_admission");
+    assert_eq!(&stats, member(recorded, "stats"));
+    assert_eq!(hits, numbers(member(recorded, "hits")));
+}
+
+#[test]
+fn residual_owner_traffic_is_counted_apart_by_stratum_and_never_pooled() {
+    let other = Shape { source: 1, ..HIT };
+    let missed = Shape {
+        stratum: Stratum::Miss,
+        source: 1,
+        ..HIT
+    };
+    let mut values = samples(1_000, 100);
+    values.extend(shaped(500, spread(9_000), other));
+    values.extend(shaped(7, spread(100), missed));
+    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], &sizes());
+    assert_eq!(number(member(&stats, "hits")), 1_000);
+    assert_eq!(
+        *member(&stats, "residual"),
+        parsed(r#"{"hit": 500, "miss": 7, "refused": 0, "error": 0}"#)
+    );
+    assert!(figure(&stats, "p99") < 1.0);
+    assert!(figure(&stats, "residual_p99") > 9.0);
+    assert_eq!(
+        &stats,
+        recorded("residual_owner_traffic_is_counted_apart_by_stratum_and_never_pooled")
+    );
+}
+
+#[test]
+fn misses_refusals_and_errors_are_counted_beside_the_hits() {
+    let mut values = samples(90, 100);
+    for stratum in [Stratum::Miss, Stratum::Refused] {
+        values.extend(shaped(5, spread(100), Shape { stratum, ..HIT }));
+    }
+    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], &sizes());
+    assert_eq!(
+        (member(&stats, "strata"), number(member(&stats, "hits"))),
+        (
+            &parsed(r#"{"hit": 90, "miss": 5, "refused": 5, "error": 0}"#),
+            90
+        )
+    );
+    assert_eq!(
+        &stats,
+        recorded("misses_refusals_and_errors_are_counted_beside_the_hits")
+    );
+}
+
+#[test]
+fn an_arm_with_no_routed_sample_has_no_figure() {
+    let values = shaped(10, spread(100), Shape { source: 1, ..HIT });
+    let (stats, hits) = stats(&[run(0, 0, Arm::B, values, false)], &sizes());
+    assert!(hits.is_empty());
+    for key in [
+        "pooled_lag_p99",
+        "lag_max",
+        "pooled_wait_p99",
+        "wait_max",
+        "p50",
+        "p90",
+        "p99",
+        "p999",
+    ] {
+        assert_eq!(*member(&stats, key), Value::Null, "{key}");
+    }
+    assert_eq!(*member(&stats, "sizes"), parsed("{}"));
+    assert_eq!(figure(&stats, "residual_p99"), 0.109);
+    assert_eq!(
+        &stats,
+        recorded("an_arm_with_no_routed_sample_has_no_figure")
+    );
+}
+
+#[test]
+fn the_sizes_of_an_arm_are_keyed_and_ordered_by_the_text_of_the_records_size() {
+    let document = crate::hit_gate::test_support::filled();
+    let records = member(
+        member(
+            member(member(&document, "qualification"), "workloads"),
+            "request-weighted",
+        ),
+        "records",
+    );
+    let (stats, _) = stats(
+        &[run(0, 0, Arm::B, samples(400, 100), false)],
+        items(records),
+    );
+    let Value::Object(sizes) = member(&stats, "sizes") else {
+        panic!("the sizes are an object");
+    };
+    let keys: Vec<&Text> = sizes.iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        ["15743", "241011", "8076", "8192"]
+            .map(Text::from)
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        &stats,
+        recorded("the_sizes_of_an_arm_are_keyed_and_ordered_by_the_text_of_the_records_size")
+    );
+}
+
+#[test]
+fn a_record_index_past_the_workloads_records_is_a_fault() {
+    let runs = [run(0, 0, Arm::B, samples(4, 100), false)];
+    let records = &sizes()[..2];
+    let refusal = arm_stats(&runs.iter().collect::<Vec<_>>(), records)
+        .expect_err("sample 2 names the third of two records");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_str(),
+        Some("a sample's record 2 lies past the workload's 2 records")
+    );
+    assert_eq!(
+        *raises("a_record_index_past_the_workloads_records_is_a_fault"),
+        Value::String(Text::from("IndexError"))
+    );
+    let all = arm_stats(&runs.iter().collect::<Vec<_>>(), &sizes());
+    assert!(all.is_ok(), "four records cover every sample: {all:?}");
+}
+
+#[test]
+fn each_quantile_takes_the_nearest_rank_at_every_length() {
+    let rows = items(recorded(
+        "each_quantile_takes_the_nearest_rank_at_every_length",
+    ));
+    assert_eq!(rows.len(), 14);
+    for row in rows {
+        let [length, expected] = items(row) else {
+            panic!("a row is a length and its quantiles");
+        };
+        let values: Vec<u64> = (0..number(length)).collect();
+        let found: Vec<u64> = QUANTILES
+            .iter()
+            .map(|(_, q)| quantile(&values, *q).expect("a value at each rank"))
+            .collect();
+        assert_eq!(found, numbers(expected), "{} values", values.len());
+    }
+}
+
+#[test]
+fn the_quantile_of_no_value_is_none() {
+    for (name, q) in QUANTILES {
+        assert_eq!(quantile::<u64>(&[], q), None, "{name}");
+        assert_eq!(quantile(&[7_u64], q), Some(7), "{name}");
+    }
+    assert_eq!(
+        *raises("the_quantile_of_no_value_is_none"),
+        Value::String(Text::from("IndexError"))
+    );
+}
+
+#[test]
+fn ms_writes_the_nearest_double_of_a_whole_counts_thousandth() {
+    let rows = items(recorded(
+        "ms_writes_the_nearest_double_of_a_whole_counts_thousandth",
+    ));
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        let [count, written] = items(row) else {
+            panic!("a row is a count and its written figure");
+        };
+        let Value::Float(written) = written else {
+            panic!("a written figure is a float");
+        };
+        assert_eq!(ms(number(count)).to_bits(), written.to_bits(), "{count:?}");
+    }
+}
+
+#[test]
+fn microseconds_is_the_exact_decimal_of_a_declared_number_times_a_thousand() {
+    let decimal =
+        |digits: &str| Decimal::from_integer(&Integer::from_digits(false, digits).expect("digits"));
+    assert_eq!(microseconds(&Value::Float(0.05)), Some(decimal("50")));
+    assert_eq!(
+        microseconds(&Value::Float(0.0005)),
+        Decimal::from_float(0.5)
+    );
+    assert_eq!(
+        microseconds(&Value::Float(0.1)),
+        Some(decimal("100")),
+        "the shortest text of 0.1 is exact, not the double's binary value"
+    );
+    let huge = format!("1{}", "0".repeat(400));
+    assert_eq!(
+        microseconds(&Value::Integer(
+            Integer::from_digits(false, &huge).expect("digits")
+        )),
+        Some(decimal(&format!("{huge}000")))
+    );
+    for value in [
+        Value::Bool(true),
+        Value::Null,
+        Value::String(Text::from("1")),
+        Value::Float(f64::INFINITY),
+    ] {
+        assert_eq!(microseconds(&value), None, "{value:?}");
+    }
+}
+
+#[test]
+fn a_sample_whose_times_fall_out_of_order_is_none() {
+    let at =
+        |times: [u64; 4]| Sample::new(times[0], times[1], times[2], times[3], 0, Stratum::Hit, 0);
+    assert!(at([5, 5, 5, 5]).is_some(), "equal times are in order");
+    assert!(at([1, 2, 3, 4]).is_some());
+    for times in [[2, 1, 3, 4], [1, 3, 2, 4], [1, 2, 4, 3]] {
+        assert_eq!(at(times), None, "{times:?}");
+    }
+}
+
+#[test]
+fn a_stratum_is_named_by_its_text() {
+    for name in crate::hit_gate::STRATA {
+        let stratum = Stratum::named(name).expect("a stratum of STRATA");
+        assert_eq!(stratum.name(), name);
+    }
+    assert_eq!(Stratum::named("passed"), None);
+    assert_eq!(Stratum::named("Hit"), None);
+}
