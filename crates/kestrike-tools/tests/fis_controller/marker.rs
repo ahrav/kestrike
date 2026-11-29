@@ -182,7 +182,7 @@ fn section(members: &[(&str, Value)]) -> Section {
 
 /// Records `targets` as `unbound_targets` through the key's one writer: a binding that compares an
 /// experiment holding those targets and nothing else with the base contract's template.
-fn unbind(section: &mut Section, targets: &Value) {
+pub(super) fn unbind(section: &mut Section, targets: &Value) {
     let contract = check_operator(&operator("2")).expect("the base contract is admitted");
     let profile = profile("fis-read-latency");
     let (name, episode) = (text("fis-read-latency"), text("e1"));

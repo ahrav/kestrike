@@ -442,7 +442,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
         observe: vec!["restored"],
         ..LanePlan::default()
     };
-    let paths: [(&str, Plan, LanePlan); 4] = [
+    let paths: [(&str, Plan, LanePlan); 5] = [
         (
             "partial before the timeout",
             Plan {
@@ -475,8 +475,39 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
             },
             LanePlan::default(),
         ),
+        (
+            "ended cancelled",
+            Plan {
+                final_status: "cancelled",
+                ..Plan::default()
+            },
+            LanePlan::default(),
+        ),
     ];
-    for (name, plan, lane) in paths {
+    let expected = [
+        (
+            "INVALID",
+            "FAILED_TO_INJECT",
+            "the fault injected partially",
+        ),
+        (
+            "INCONCLUSIVE",
+            "FAILED_TO_INJECT",
+            "the experiment failed to inject",
+        ),
+        (
+            "INCONCLUSIVE",
+            "FAILED_TO_INJECT",
+            "the experiment ended failed",
+        ),
+        (
+            "INVALID",
+            "FAILED_TO_INJECT",
+            "the fault injected partially",
+        ),
+        ("INCONCLUSIVE", "HALTED", "the experiment ended cancelled"),
+    ];
+    for ((name, plan, lane), outcome) in paths.into_iter().zip(expected) {
         for status in ["impaired", "ok"] {
             let mut scene = Scene::new("restore-failed", "fis-read-latency");
             let plan = Plan {
@@ -486,7 +517,12 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
             let mut fis = scene.fis(plan, lane.clone());
             let watched = scene.watch(&mut fis);
             assert_eq!(watched.watched, Ok(()), "{name} {status}");
-            assert_ne!(watched.outcome().0, "HELD", "{name} {status}");
+            let (verdict, held, reason) = watched.outcome();
+            assert_eq!(
+                (verdict.as_str(), held.as_str(), reason.as_str()),
+                outcome,
+                "{name} {status}"
+            );
             assert!(
                 fis.calls().contains(&STATUS.to_owned()),
                 "{name} {status}: polled"

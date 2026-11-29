@@ -256,6 +256,11 @@ fn a_caller_cannot_set_what_the_rules_own() {
         assert!(section.get_mut(key).is_none(), "{key}");
     }
     assert_eq!(section, before, "a refused change changes nothing");
+    super::marker::unbind(&mut section, &Value::Array(Vec::new()));
+    let planted = section.clone();
+    assert!(section.get("unbound_targets").is_some());
+    assert!(section.get_mut("unbound_targets").is_none());
+    assert_eq!(section, planted, "a standing owned key stays as it was");
     section
         .insert("experiment_id", Value::String(text("EXP1")))
         .expect("a caller's key is set");
