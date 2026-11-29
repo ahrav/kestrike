@@ -187,6 +187,12 @@ mod walk;
 mod walk_thread_capability_tests;
 mod wc;
 #[cfg(test)]
+mod wc_first_check_tests;
+#[cfg(test)]
+mod wc_kernel_release_tests;
+#[cfg(test)]
+mod wc_loaded_tests;
+#[cfg(test)]
 mod wc_tests;
 
 pub use authority::FreshRecords;
