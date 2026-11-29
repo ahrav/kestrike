@@ -1,9 +1,12 @@
 use std::fs::{self, DirBuilder, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::thread::JoinHandle;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use super::{Evidence, Readings, evidence};
@@ -22,12 +25,15 @@ pub(crate) fn mkfifo(path: &Path) {
 }
 
 /// The value of `F_SETSIG` in Linux's `fcntl.h`.
+#[cfg(target_os = "linux")]
 const F_SETSIG: libc::c_int = 10;
 
 /// A write lease this process holds on a file, released by a thread of its own once a lease break begins
 /// or after 30 seconds.
+#[cfg(target_os = "linux")]
 pub(crate) struct Lease(JoinHandle<bool>);
 
+#[cfg(target_os = "linux")]
 impl Lease {
     /// `None` where the kernel or the filesystem refuses the lease. The break is signaled with `SIGURG`,
     /// whose default action ignores it.
@@ -591,6 +597,7 @@ fn an_attempt_output_that_links_outside_the_leg_is_read_at_its_target() {
 }
 
 /// An attempt output under another process's write lease is read once the lease breaks.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_attempt_output_under_a_write_lease_is_read_once_the_lease_breaks() {
     let scratch = Scratch::new("red-green-evidence");
