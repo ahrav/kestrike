@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::episode::{Episode, Invocation, Stopped};
 use super::error::Error;
 use super::failure::{Failure, SystemError};
-use super::marker::{Moment, Unremoved};
+use super::marker::{Moment, Progress, Unremoved};
 use super::operator::Operator;
 use super::profiles::Manifest;
 use super::seam::{Case, Seam};
@@ -169,27 +169,9 @@ impl<C: Case> Closing<'_, '_, C> {
     }
 
     fn escaped(&mut self, fault: &Fault) {
-        let classed = fault.classed();
         let episode = &mut *self.episode;
-        let reason = text!("cleanup failed: ", classed);
-        episode.section.fail(Verdict::Inconclusive, reason, None);
-        episode.section.set_status(Status::ControllerLost);
-        episode.insert("cleanup_failure", Value::String(classed));
-        let experiment = episode
-            .experiment_id
-            .as_ref()
-            .is_some_and(|id| !id.is_empty());
-        if (experiment || episode.requested_ns.is_some()) && episode.restoration != Some(true) {
-            episode.insert("fault_end_unconfirmed", Value::Bool(true));
-        }
-        if let Some(tag) = episode.lost_creation.clone().filter(|tag| !tag.is_empty())
-            && !episode.template_gone
-        {
-            episode.insert("fault_end_unconfirmed", Value::Bool(true));
-            if !episode.section.contains("template_unconfirmed") {
-                episode.insert("template_unconfirmed", Value::String(tag));
-            }
-        }
+        let progress = episode.progress();
+        unconfirmed(&mut episode.section, &progress, fault.classed());
         let running = episode
             .case
             .as_mut()
@@ -353,6 +335,33 @@ impl<C: Case> Closing<'_, '_, C> {
     }
 }
 
+fn unconfirmed(section: &mut Section, progress: &Progress, classed: Text) {
+    let set = |section: &mut Section, key: &str, value: Value| {
+        section
+            .insert(key, value)
+            .expect("the close-out's keys are none the rules own");
+    };
+    let reason = text!("cleanup failed: ", classed);
+    section.fail(Verdict::Inconclusive, reason, None);
+    section.set_status(Status::ControllerLost);
+    set(section, "cleanup_failure", Value::String(classed));
+    let experiment = progress
+        .experiment_id
+        .as_ref()
+        .is_some_and(|id| !id.is_empty());
+    if (experiment || progress.requested) && progress.restoration != Some(true) {
+        set(section, "fault_end_unconfirmed", Value::Bool(true));
+    }
+    if let Some(tag) = progress.lost_creation.clone().filter(|tag| !tag.is_empty())
+        && !progress.template_gone
+    {
+        set(section, "fault_end_unconfirmed", Value::Bool(true));
+        if !section.contains("template_unconfirmed") {
+            set(section, "template_unconfirmed", Value::String(tag));
+        }
+    }
+}
+
 enum Halt {
     Rejected(Text),
     Bound(Error),
@@ -411,3 +420,7 @@ pub fn episode<S: Seam>(
 fn lined(error: io::Error) -> Stopped {
     Stopped::Failed(Failure::System(SystemError::of(&error, &[])))
 }
+
+#[cfg(test)]
+#[path = "close_out_tests.rs"]
+mod tests;
