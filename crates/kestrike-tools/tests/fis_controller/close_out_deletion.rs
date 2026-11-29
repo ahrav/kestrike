@@ -4,7 +4,7 @@ use std::fs;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Invocation, check_manifest, check_operator, episode};
+use kestrike_tools::fis_controller::{Invocation, Judged, check_manifest, check_operator, episode};
 use kestrike_tools::host_stop::Disk;
 use kestrike_tools::json::{Object, Text, Value};
 
@@ -13,7 +13,7 @@ use crate::fis_support::ending::Closing;
 use crate::fis_support::episode::{EPISODE, Scene, volume};
 use crate::fis_support::fis::{Service, Stage};
 use crate::fis_support::service::{Aws, Page, Run, Seen};
-use crate::fis_support::{member, tree, value};
+use crate::fis_support::{hardware_manifest, member, tree, value};
 
 const LATENCY: &str = "fis-read-latency";
 const DELETE: &str = "fis delete-experiment-template";
@@ -21,7 +21,16 @@ const LIST_TEMPLATES: &str = "fis list-experiment-templates";
 
 type Hook = Box<dyn FnMut(&str, &[OsString], Duration, &Seen) -> Option<Option<Value>>>;
 
-fn closed_hooked(scene: &mut Scene, run: Run, mut hook: Hook) -> Closed {
+fn closed_hooked(scene: &mut Scene, run: Run, hook: Hook) -> Closed {
+    closed_losing(scene, run, hook, None)
+}
+
+fn closed_losing(
+    scene: &mut Scene,
+    run: Run,
+    mut hook: Hook,
+    lost: Option<&'static str>,
+) -> Closed {
     let closing = run
         .closing
         .clone()
@@ -35,11 +44,15 @@ fn closed_hooked(scene: &mut Scene, run: Run, mut hook: Hook) -> Closed {
     let service: Service = Box::new(move |words: &[OsString], limit: Duration| {
         let verb = words[1].to_string_lossy().into_owned();
         let looked = hook(&verb, words, limit, &held.borrow());
-        looked.or_else(|| inner(words, limit))
+        let answer = looked.or_else(|| inner(words, limit));
+        match answer {
+            Some(Some(_)) if lost == Some(verb.as_str()) => Some(None),
+            answer => answer,
+        }
     });
     fis.service = Some(service);
-    for answer in run.answers {
-        scene.plane.judges.answer(answer);
+    for _ in 0..2 {
+        scene.plane.judges.answer(Judged::Reasons(Vec::new()));
     }
     fis.lane.before(&mut scene.plane.clock.clone());
     let highest = scene
@@ -59,7 +72,7 @@ fn closed_hooked(scene: &mut Scene, run: Run, mut hook: Hook) -> Closed {
         scene.path("artifacts").into_os_string(),
         scene.path("custody").into_os_string(),
     );
-    let hardware = scene.manifest.clone();
+    let hardware = scene.hardware.clone().unwrap_or_else(hardware_manifest);
     let lane = Text::from(scene.lane.as_str());
     let top = tree();
     let invocation = Invocation {
@@ -612,14 +625,13 @@ fn a_lost_creation_is_discovered_only_from_a_complete_template_listing() {
 #[test]
 fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
     let mut scene = staged("close-lost-delete", 60.0);
-    let aws = Aws {
-        delete_lost: true,
-        ..Aws::default()
-    };
-    let closed = scene.closed(Run {
-        aws,
-        ..Run::default()
-    });
+    let unhooked: Hook = Box::new(|_, _, _, _| None);
+    let closed = closed_losing(
+        &mut scene,
+        Run::default(),
+        unhooked,
+        Some("delete-experiment-template"),
+    );
     assert_eq!(verdict(&closed), (0, "HELD".to_owned()), "{closed:?}");
     assert!(closed.get("template_retained").is_none(), "{closed:?}");
     assert!(closed.count(LIST_TEMPLATES) > 0, "{:?}", closed.calls);
@@ -653,15 +665,12 @@ fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
             r#"{"nextToken": null, "NextToken": null}"#,
         ))
     });
-    let aws = Aws {
-        delete_lost: true,
-        ..Aws::default()
-    };
-    let run = Run {
-        aws,
-        ..Run::default()
-    };
-    let closed = closed_hooked(&mut scene, run, nulls);
+    let closed = closed_losing(
+        &mut scene,
+        Run::default(),
+        nulls,
+        Some("delete-experiment-template"),
+    );
     assert_eq!(verdict(&closed), (0, "HELD".to_owned()), "{closed:?}");
     assert!(closed.get("template_retained").is_none(), "{closed:?}");
 }

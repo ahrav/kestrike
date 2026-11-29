@@ -13,7 +13,7 @@ use kestrike_tools::host_stop_controller::Halt;
 use kestrike_tools::json::Value;
 
 use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, State};
-use super::started::{LIMIT, bounded};
+use super::started::LIMIT;
 use super::steps::{Step, errno, links};
 use super::stop_run::{int, operator_seconds, time};
 use super::{
@@ -21,6 +21,7 @@ use super::{
     tail, text_of,
 };
 use crate::host_stop_support::{START, Scratch, TARGET, free_lock};
+use crate::restart::bounded;
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
 const STOPPING: [&str; 3] = ["roles", "stop", "abort"];

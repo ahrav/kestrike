@@ -1262,3 +1262,140 @@ fn a_spent_run_deadline_cuts_every_call_and_sleep_of_the_template_s_end() {
     });
     assert!(calls.is_empty(), "the late stop reaches no plane");
 }
+
+#[derive(Debug, PartialEq)]
+struct Listed {
+    calls: Vec<String>,
+    status: Option<Value>,
+    abort: Option<Value>,
+}
+
+fn stop_listed(
+    before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    experiments: &[Value],
+    replies: Vec<Option<Value>>,
+) -> Listed {
+    with_episode(before, |episode| {
+        let mut plane = plane(&[]);
+        plane.replies = replies.into();
+        let quiet = Delivered::new();
+        let mut record = Record::new(&quiet);
+        episode
+            .stop_listed(&mut plane, &mut record, experiments)
+            .expect("the listed experiments are stopped");
+        let calls = plane
+            .log
+            .iter()
+            .map(|words| words[1].to_string_lossy().into_owned())
+            .collect();
+        Listed {
+            calls,
+            status: episode.section.get("status").cloned(),
+            abort: episode.section.get("abort").cloned(),
+        }
+    })
+}
+
+fn got(status: &str) -> Option<Value> {
+    Some(value(&format!(
+        r#"{{"experiment": {{"id": "EXP1", "state": {{"status": "{status}"}}}}}}"#
+    )))
+}
+
+fn restored() -> Option<Value> {
+    Some(value(
+        r#"{"VolumeStatuses": [{"VolumeId": "vol-0123456789abcdef0", "VolumeStatus": {"Status": "ok"}}]}"#,
+    ))
+}
+
+#[test]
+fn a_discovered_start_keeps_a_recorded_loss_of_the_controller_as_its_status() {
+    let text = |words: &str| Some(Value::String(Text::from(words)));
+    let replies = || {
+        vec![
+            Some(value(r#"{"experiment": {}}"#)),
+            got("stopped"),
+            got("stopped"),
+            restored(),
+        ]
+    };
+    let own = [listed("EXP1", "running", "start-unit")];
+    let lost = stop_listed(
+        |episode| episode.section.set_status(Status::ControllerLost),
+        &own,
+        replies(),
+    );
+    assert_eq!(lost.status, text("CONTROLLER_LOST"));
+    let failed = stop_listed(|_| {}, &own, replies());
+    assert_eq!(
+        failed.status,
+        text("HALTED"),
+        "the control arm: no loss recorded"
+    );
+}
+
+#[test]
+fn a_listed_entry_with_no_state_is_live_and_asked_to_stop() {
+    let bare = value(r#"{"id": "EXP1", "tags": {"request": "start-unit"}}"#);
+    let replies = vec![
+        Some(value(r#"{"experiment": {}}"#)),
+        got("stopped"),
+        got("stopped"),
+        restored(),
+    ];
+    let listed_bare = stop_listed(|_| {}, &[bare], replies);
+    assert_eq!(listed_bare.calls[0], "stop-experiment");
+    let ended = stop_listed(
+        |_| {},
+        &[listed("EXP1", "completed", "start-unit")],
+        vec![got("completed"), restored()],
+    );
+    assert!(
+        !ended.calls.iter().any(|call| call == "stop-experiment"),
+        "the control arm: {:?}",
+        ended.calls
+    );
+}
+
+#[test]
+fn a_stopping_experiment_behind_a_refused_stop_is_not_asked_again() {
+    let own = [listed("EXP1", "running", "start-unit")];
+    let stopping = stop_listed(
+        |_| {},
+        &own,
+        vec![
+            None,
+            got("running"),
+            got("stopping"),
+            got("stopped"),
+            restored(),
+        ],
+    );
+    let stops = |listed: &Listed| {
+        listed
+            .calls
+            .iter()
+            .filter(|call| *call == "stop-experiment")
+            .count()
+    };
+    assert_eq!(stops(&stopping), 1, "{:?}", stopping.calls);
+    assert_eq!(stopping.abort, Some(Value::String(Text::from("refused"))));
+    let running = stop_listed(
+        |_| {},
+        &own,
+        vec![
+            None,
+            got("running"),
+            got("running"),
+            Some(value(r#"{"experiment": {}}"#)),
+            got("stopped"),
+            restored(),
+        ],
+    );
+    assert_eq!(
+        stops(&running),
+        2,
+        "the control arm asks again: {:?}",
+        running.calls
+    );
+}

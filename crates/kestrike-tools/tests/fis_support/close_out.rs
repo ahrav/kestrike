@@ -19,7 +19,7 @@ use super::ending::Closing;
 use super::episode::{EPISODE, Scene};
 use super::fis::{Fis, Stage};
 use super::service::{Run, Seen};
-use super::{tree, value};
+use super::{hardware_manifest, tree, value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum When {
@@ -396,8 +396,8 @@ impl Scene {
         fis.signal = run.signal;
         let (seen, service) = run.aws.service(self.plane.clock.clone());
         fis.service = Some(service);
-        for answer in run.answers {
-            self.plane.judges.answer(answer);
+        for _ in 0..2 {
+            self.plane.judges.answer(Judged::Reasons(Vec::new()));
         }
         fis.lane.before(&mut self.plane.clock.clone());
         let highest = self
@@ -417,7 +417,7 @@ impl Scene {
             self.path("artifacts").into_os_string(),
             self.path("custody").into_os_string(),
         );
-        let hardware = self.manifest.clone();
+        let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
         let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {

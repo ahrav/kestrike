@@ -1049,6 +1049,28 @@ fn complete_ends_no_case_without_an_acknowledged_experiment_or_behind_a_watch_s_
     assert_eq!((exit, completed), (None, Ok(())));
     assert!(handle.signals().is_empty() && !scene.mark("abandoned").exists());
 
+    let mut scene = unready("end-unacknowledged-ended", LATENCY);
+    let handle = scene.case();
+    let (exit, completed) = scene.with_episode(|episode, plane, record| {
+        let episode = episode.expect("the episode is built");
+        assert_eq!(
+            episode.run(plane, &kestrike_tools::host_stop::Disk, record),
+            Ok(())
+        );
+        assert!(episode.case().is_some() && episode.experiment_id().is_none());
+        handle.end(0);
+        let finished = episode.finish(plane, &kestrike_tools::host_stop::Disk, record, true);
+        assert_eq!(finished, Ok(()), "{:?}", episode.section());
+        let completed = episode.complete(plane, &kestrike_tools::host_stop::Disk, record);
+        (episode.section().get("case_exit").cloned(), completed)
+    });
+    let refused = Text::from("the episode's case has already been ended");
+    assert_eq!(
+        (exit, completed),
+        (Some(whole(0)), Err(Failure::Refused(refused))),
+        "an ended case with no acknowledged experiment"
+    );
+
     for signalled in [true, false] {
         let mut scene = Scene::new("end-watch-error", LATENCY);
         let lane = LanePlan::default();
@@ -1413,7 +1435,7 @@ fn nan_graces(scene: &mut Scene) {
     assert_ne!(made, text, "the manifest holds graces");
     let path = scene.path("manifest-nan-graces.json");
     fs::write(&path, made).expect("the manifest is written");
-    scene.manifest = path;
+    scene.hardware = Some(path);
 }
 
 #[test]
@@ -1520,6 +1542,70 @@ fn a_case_the_kernel_reaped_ends_the_end_with_echild_and_no_exit() {
             "{name}"
         );
         assert!(ended.started_mark, "{name}: the start mark stays");
+    }
+
+    let (mut scene, mut fis) = quick("end-lost-kill-wait");
+    let close = close_seconds(&scene);
+    let handle = scene.case();
+    let clock = scene.plane.clock.clone();
+    let how = How::Finish { abandon: false };
+    let ended = scene.end(&mut fis, None, how, None, || {
+        handle.die_after_sigkill(3.0);
+        handle.lose_at(clock.now() as f64 / 1e9 + 4.0 + close + 1.0);
+    });
+    let Err(Failure::System(error)) = &ended.result else {
+        panic!("the kill's wait fails at the loss: {:?}", ended.result);
+    };
+    assert_eq!(error.errno(), Some(libc::ECHILD));
+    assert_eq!(ended.signals, ["SIGTERM", "SIGKILL"]);
+    assert_eq!(ended.took, Duration::from_secs_f64(4.0 + close + 1.0));
+    assert_eq!(ended.exit(), None, "the exit due later is never read");
+    assert!(ended.get("custody_unknown").is_none());
+    assert!(ended.get("lane_receipt").is_none() && ended.judged.is_empty());
+    assert!(ended.abandoned_mark, "the abandon mark stays");
+}
+
+#[test]
+fn a_signal_stored_beside_a_malformed_log_goes_ahead_of_the_restored_event_s_failed_read() {
+    for signalled in [true, false] {
+        let mut scene = Scene::new("end-witness-malformed", LATENCY);
+        let lane = LanePlan::default();
+        let closing = Closing::of(&lane);
+        let mut fis = scene.fis(Plan::default(), lane);
+        let store = delivered();
+        let clock = scene.plane.clock.clone();
+        let spoiled = signalled.then_some(store);
+        scene.plane.judges.spoiling(clock, scene.log(), spoiled);
+        let ended = scene.end(&mut fis, Some(closing), How::Complete, Some(store), || {});
+        assert!(
+            ended
+                .get("first_timeout")
+                .is_some_and(|first| *first != Value::Null)
+        );
+        assert!(ended.get("stop_under_fault").is_none());
+        let log = fs::read(scene.log()).expect("the observer log reads");
+        assert!(
+            log.ends_with(b"{no json\n"),
+            "{signalled}: the log is spoiled"
+        );
+        assert_eq!(ended.digests(), DIGESTS, "{signalled}");
+        assert!(!ended.proof(), "{signalled}");
+        assert_eq!(
+            ended.get("first_failure"),
+            Some(&Value::Null),
+            "{signalled}"
+        );
+        if signalled {
+            let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+            assert_eq!(ended.result, Err(raised));
+            assert_eq!(store.stored(), None, "the signal is raised once");
+        } else {
+            assert!(
+                matches!(ended.result, Err(Failure::Unreadable(_))),
+                "{:?}",
+                ended.result
+            );
+        }
     }
 }
 
@@ -1873,7 +1959,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     let mut scene = Scene::new("end-manifest-link", LATENCY);
     let link = scene.path("manifest-link.json");
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
-    scene.manifest = link.clone();
+    scene.hardware = Some(link.clone());
     let lane = LanePlan::default();
     let ended = told_on(scene, Plan::default(), lane, |_| {}, credit()).ended;
     assert_eq!(ended.judged[0].hardware_manifest, link);
@@ -1891,7 +1977,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     let mut scene = Scene::new("end-manifest-link-unjudged", LATENCY);
     let link = scene.path("manifest-link.json");
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
-    scene.manifest = link.clone();
+    scene.hardware = Some(link.clone());
     let lane = LanePlan::default();
     let closing = Closing::of(&lane);
     let mut fis = scene.fis(Plan::default(), lane);

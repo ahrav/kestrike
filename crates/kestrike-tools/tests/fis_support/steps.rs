@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::host_stop::{Delivered, Files, Links, Signal};
@@ -51,6 +52,7 @@ pub(crate) struct Steps {
     pub(crate) stood_at_sync: RefCell<Vec<bool>>,
     /// The bytes at [`Steps::at_sync`] at each sync of its directory, or none where no file stood.
     pub(crate) seen_at_sync: RefCell<Vec<Option<Vec<u8>>>>,
+    pub(crate) synced_files: RefCell<Vec<(u64, u64)>>,
     /// Each step, in order: `mkdir <path>`, `write <count>`, `fsync`, `open <path>` and
     /// `sync <path>`.
     pub(crate) log: RefCell<Vec<String>>,
@@ -72,12 +74,11 @@ impl Steps {
     }
 
     /// The steps logged, each path shown with `<d>` in place of `scratch`.
-    pub(crate) fn steps(&self, scratch: &Path) -> Vec<String> {
-        let shown = scratch.display().to_string();
+    pub(crate) fn steps(&self, scratch: &super::Scratch) -> Vec<String> {
         self.log
             .borrow()
             .iter()
-            .map(|step| step.replace(&shown, "<d>"))
+            .map(|step| scratch.norm(step))
             .collect()
     }
 }
@@ -118,6 +119,10 @@ impl Files for Steps {
             }
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
+        let synced = file.metadata().expect("the synced file's metadata reads");
+        self.synced_files
+            .borrow_mut()
+            .push((synced.dev(), synced.ino()));
         file.sync_all()
     }
 

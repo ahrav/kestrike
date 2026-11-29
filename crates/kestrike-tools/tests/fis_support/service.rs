@@ -3,15 +3,15 @@ use std::ffi::OsString;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Episode, Failure, Judged, Stopped};
-use kestrike_tools::host_stop::{Delivered, Disk, Record};
+use kestrike_tools::fis_controller::{Episode, Failure, Judged, Stopped, seconds};
+use kestrike_tools::host_stop::{Delivered, Disk, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
 
 use super::case::Case;
 use super::clock::Clock;
 use super::ending::{Closing, section};
-use super::episode::Scene;
-use super::fis::{LanePlan, Plan, Stage};
+use super::episode::{CREATED, STARTED, Scene};
+use super::fis::{LanePlan, Plan, Stage, shown};
 use super::value;
 
 #[derive(Clone, Debug, Default)]
@@ -42,12 +42,13 @@ pub(crate) struct Aws {
     pub(crate) listed_malformed: bool,
     pub(crate) listed_raw: Option<Value>,
     pub(crate) discovery_pages: Option<Vec<Page>>,
+    pub(crate) discovery_rounds: Vec<Vec<Page>>,
     pub(crate) experiment_pages: Option<Vec<Page>>,
     pub(crate) list_templates_lost: usize,
     pub(crate) templates_raw: Option<Value>,
     pub(crate) delete_failures: usize,
-    pub(crate) delete_lost: bool,
     pub(crate) hang: Vec<(&'static str, f64)>,
+    pub(crate) clock_fails_behind: Option<&'static str>,
 }
 
 impl Default for Aws {
@@ -69,12 +70,13 @@ impl Default for Aws {
             listed_malformed: false,
             listed_raw: None,
             discovery_pages: None,
+            discovery_rounds: Vec::new(),
             experiment_pages: None,
             list_templates_lost: 0,
             templates_raw: None,
             delete_failures: 0,
-            delete_lost: false,
             hang: Vec::new(),
+            clock_fails_behind: None,
         }
     }
 }
@@ -92,7 +94,10 @@ pub(crate) struct Seen {
     pub(crate) template_listings: usize,
     pub(crate) deletes: usize,
     pub(crate) page_tokens: Vec<String>,
-    pub(crate) listed: Vec<String>,
+    pub(crate) rounds: usize,
+    pub(crate) calls: usize,
+    pub(crate) listed: Vec<(usize, String)>,
+    pub(crate) stops: Vec<(usize, String)>,
 }
 
 impl Aws {
@@ -104,11 +109,22 @@ impl Aws {
             if let Some((_, seconds)) = self.hang.iter().find(|(hung, _)| *hung == verb) {
                 let takes = Duration::from_secs_f64(*seconds);
                 clock.advance(takes.min(limit));
-                if takes > limit {
+                if takes >= limit {
                     return Some(None);
                 }
             }
-            self.answer(&mut held.borrow_mut(), &verb, words)
+            let mut seen = held.borrow_mut();
+            seen.calls += 1;
+            if verb == "stop-experiment"
+                && let Some(at) = words.iter().position(|word| word == "--id")
+            {
+                let call = seen.calls;
+                seen.stops.push((call, shown(&words[at + 1])));
+            }
+            if self.clock_fails_behind == Some(verb.as_str()) {
+                clock.fail();
+            }
+            self.answer(&mut seen, &verb, words)
         };
         (seen, Box::new(answer))
     }
@@ -136,8 +152,7 @@ impl Aws {
                 seen.creates += 1;
                 let document = value(&after("--cli-input-json").expect("a document"));
                 seen.template_tags = Some(super::member(&document, &["tags"]).clone());
-                (seen.creates > self.create_lost)
-                    .then(|| value(r#"{"experimentTemplate": {"id": "EXT1"}}"#))
+                (seen.creates > self.create_lost).then(|| value(CREATED))
             }
             "start-experiment" => {
                 if !self.start {
@@ -152,9 +167,14 @@ impl Aws {
                     own.insert(key, Value::String(Text::from(tag)));
                     seen.tags = Some(own);
                 }
-                (seen.starts > self.start_lost).then(|| value(r#"{"experiment": {"id": "EXP1"}}"#))
+                (seen.starts > self.start_lost).then(|| value(STARTED))
             }
             "list-experiments" => {
+                assert_eq!(
+                    after("--experiment-template-id").as_deref(),
+                    Some("EXT1"),
+                    "a listing of the created template"
+                );
                 let reply = self.experiments(seen, &after);
                 if let Some(reply) = &reply {
                     Self::named(seen, reply);
@@ -186,7 +206,7 @@ impl Aws {
                     return Some(None);
                 }
                 seen.deleted = true;
-                (!self.delete_lost).then(|| value(r#"{"experimentTemplate": {"id": "EXT1"}}"#))
+                Some(value(CREATED))
             }
             "get-experiment" if after("--id").as_deref() == Some("EXP0") => Some(value(
                 r#"{"experiment": {"id": "EXP0", "state": {"status": "running"},
@@ -222,15 +242,23 @@ impl Aws {
             reply.insert("experiments", Value::Array(experiments));
             reply
         };
+        let token = after("--next-token")
+            .or_else(|| after("--starting-token"))
+            .unwrap_or_default();
+        if token.is_empty() && !seen.deleted {
+            seen.rounds += 1;
+        }
+        let round = self
+            .discovery_rounds
+            .get(seen.rounds.saturating_sub(1))
+            .or(self.discovery_rounds.last())
+            .cloned();
         let pages = if seen.deleted {
-            &self.experiment_pages
+            self.experiment_pages.clone()
         } else {
-            &self.discovery_pages
+            round.or_else(|| self.discovery_pages.clone())
         };
         if let Some(pages) = pages {
-            let token = after("--next-token")
-                .or_else(|| after("--starting-token"))
-                .unwrap_or_default();
             seen.page_tokens.push(if token.is_empty() {
                 "-".to_owned()
             } else {
@@ -252,6 +280,7 @@ impl Aws {
                     "own" => entry("EXP1", page.own_status, own_tags.clone()),
                     "twin" => entry("EXP2", "running", own_tags.clone()),
                     "foreign" => entry("EXP0", "running", another()),
+                    "own retagged" => entry("EXP1", "running", another()),
                     other => panic!("no entry {other}"),
                 })
                 .collect();
@@ -304,15 +333,13 @@ impl Aws {
                 if let Value::Object(entry) = entry
                     && let Some(Value::String(id)) = entry.get("id")
                 {
-                    seen.listed.push(id.to_str().expect("UTF-8").to_owned());
+                    let call = seen.calls;
+                    seen.listed
+                        .push((call, id.to_str().expect("UTF-8").to_owned()));
                 }
             }
         }
     }
-}
-
-fn shown(word: &OsString) -> String {
-    word.to_string_lossy().into_owned()
 }
 
 #[derive(Debug)]
@@ -328,7 +355,8 @@ pub(crate) struct Cleaned {
     pub(crate) run_deadline: Option<f64>,
     pub(crate) terminal: bool,
     pub(crate) restoration: Option<bool>,
-    pub(crate) marker: bool,
+    pub(crate) pending: Option<Signal>,
+    pub(crate) again: Option<(Result<(), Failure>, bool)>,
     pub(crate) per_call: Vec<(String, Vec<f64>, Vec<Duration>)>,
     pub(crate) phase_from: usize,
     pub(crate) cleanup_from: usize,
@@ -401,10 +429,15 @@ impl Cleaned {
 
     pub(crate) fn stops_named_listed_or_acknowledged(&self) {
         let acknowledged = self.acknowledged.as_deref();
-        for id in &self.stopped {
+        for (at, id) in &self.seen.stops {
+            let listed = self
+                .seen
+                .listed
+                .iter()
+                .any(|(when, one)| when < at && one == id);
             assert!(
-                acknowledged == Some(id.as_str()) || self.seen.listed.contains(id),
-                "the stop of {id} names neither the acknowledged start nor a listed entry"
+                acknowledged == Some(id.as_str()) || listed,
+                "the stop of {id} names neither the acknowledged start nor an entry listed before it"
             );
         }
     }
@@ -426,6 +459,7 @@ impl Cleaned {
 pub(crate) enum Phase {
     Complete,
     Finish,
+    Abandoned,
     Neither,
 }
 
@@ -436,7 +470,10 @@ pub(crate) struct Run {
     pub(crate) aws: Aws,
     pub(crate) closing: Option<Closing>,
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
-    pub(crate) answers: Vec<Judged>,
+    pub(crate) armed: bool,
+    pub(crate) late: Option<Signal>,
+    pub(crate) lose: bool,
+    pub(crate) twice: bool,
 }
 
 impl Default for Run {
@@ -448,7 +485,10 @@ impl Default for Run {
             aws: Aws::default(),
             closing: None,
             signal: None,
-            answers: vec![Judged::Reasons(Vec::new()); 2],
+            armed: false,
+            late: None,
+            lose: false,
+            twice: false,
         }
     }
 }
@@ -463,9 +503,10 @@ impl Scene {
         run: Run,
         between: impl FnOnce(&Episode<'_, Case>, &Clock),
     ) -> Cleaned {
+        let mut between = Some(between);
         let _ = self.plane.clock.clone().patient();
         let closing = run.closing.unwrap_or_else(|| Closing::of(&run.lane));
-        self.close(closing);
+        let handle = self.close(closing);
         if let Some((_, _, delivered)) = run.signal {
             self.signals = Some(delivered);
         }
@@ -473,8 +514,8 @@ impl Scene {
         fis.signal = run.signal;
         let (seen, service) = run.aws.service(self.plane.clock.clone());
         fis.service = Some(service);
-        for answer in run.answers {
-            self.plane.judges.answer(answer);
+        for _ in 0..2 {
+            self.plane.judges.answer(Judged::Reasons(Vec::new()));
         }
         fis.lane.before(&mut self.plane.clock.clone());
         let highest = self
@@ -489,7 +530,6 @@ impl Scene {
         let now = self.plane.clock.now() as f64 / 1e9;
         self.ready_at(now + 0.01, highest + 1);
         let clock = self.plane.clock.clone();
-        let marker = self.marker();
         let mut cleaned = self.with_episode(|episode, plane, record| {
             let episode = episode.expect("the episode is built");
             let mut stage = Stage {
@@ -507,14 +547,41 @@ impl Scene {
                 Phase::Finish if acknowledged => {
                     Some(episode.finish(&mut stage, &Disk, record, false))
                 }
+                Phase::Abandoned if acknowledged => {
+                    let watched = episode.watch(&mut stage, &Disk, record);
+                    if let Some(between) = between.take() {
+                        between(episode, &clock);
+                    }
+                    Some(watched.and_then(|()| episode.finish(&mut stage, &Disk, record, true)))
+                }
                 _ => None,
             };
             interrupted |= matches!(completed, Some(Err(Failure::Interrupted(_))));
-            between(episode, &clock);
+            if let Some(between) = between.take() {
+                between(episode, &clock);
+            }
+            if run.lose {
+                handle.lose_at(seconds(clock.now()));
+            }
             let cleanup_from = stage.fis.log.len();
             let quiet = Delivered::new();
+            if let Some(signal) = run.late {
+                quiet.deliver(signal);
+            }
             let mut unarmed = Record::new(&quiet);
-            let cleaned = episode.cleanup(&mut stage, &Disk, &mut unarmed, interrupted);
+            let cleaned = if run.armed {
+                record.arm();
+                episode.cleanup(&mut stage, &Disk, record, interrupted)
+            } else {
+                episode.cleanup(&mut stage, &Disk, &mut unarmed, interrupted)
+            };
+            let pending = unarmed.pending();
+            let again = run.twice.then(|| {
+                let (from, before) = (stage.fis.log.len(), section(episode));
+                let again = episode.cleanup(&mut stage, &Disk, &mut unarmed, interrupted);
+                let unchanged = stage.fis.log.len() == from && section(episode) == before;
+                (again, unchanged)
+            });
             Cleaned {
                 section: section(episode),
                 ran,
@@ -527,7 +594,8 @@ impl Scene {
                 run_deadline: episode.deadlines().run(),
                 terminal: episode.terminal(),
                 restoration: episode.restoration(),
-                marker: false,
+                pending,
+                again,
                 per_call: Vec::new(),
                 phase_from,
                 cleanup_from,
@@ -540,7 +608,6 @@ impl Scene {
         cleaned.stopped = fis.sent("stop-experiment", "--id");
         cleaned.deleted = fis.sent("delete-experiment-template", "--id");
         cleaned.seen = seen.borrow().clone();
-        cleaned.marker = marker.exists();
         let mut names: Vec<String> = cleaned.calls.clone();
         names.dedup();
         for name in names {

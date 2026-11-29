@@ -277,6 +277,7 @@ fn naming(path: &Path) -> usize {
             match fs::read_link(entry.path()) {
                 Ok(target) => Some(target),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
                 Err(error) => panic!("{}: {error}", entry.path().display()),
             }
         })
@@ -514,4 +515,30 @@ fn the_buffer_is_unmapped_on_every_way_out() {
     for (address, line) in seen {
         assert_ne!(mapping_at(address), Some(line), "the mapping is gone");
     }
+}
+
+#[test]
+fn naming_counts_while_a_descriptor_names_a_path_past_the_limit() {
+    let top = Scratch::new("gameday-read-naming-deep");
+    let moved = top.0.join("moved");
+    fs::create_dir(&moved).expect("the directory is made");
+    let held = File::create(moved.join("f".repeat(200))).expect("the deep file is made");
+    let mut deep = top.0.join("deep");
+    fs::create_dir(&deep).expect("the directory is made");
+    while deep.as_os_str().len() < 4090 - 202 {
+        deep.push("d".repeat(200));
+        fs::create_dir(&deep).expect("the directory is made");
+    }
+    deep.push("e".repeat(4090 - deep.as_os_str().len() - 1));
+    fs::rename(&moved, &deep).expect("the directory moves");
+    let link = format!("/proc/self/fd/{}", held.as_raw_fd());
+    let long = fs::read_link(link).map_err(|error| error.raw_os_error());
+    assert_eq!(long, Err(Some(libc::ENAMETOOLONG)));
+    let path = top.0.join("short");
+    fs::write(&path, b"x").expect("the short file is written");
+    let short = File::open(&path).expect("the short file opens");
+    assert_eq!(naming(&path), 1, "the open descriptor names the file");
+    drop(short);
+    assert_eq!(naming(&path), 0, "the closed descriptor names nothing");
+    drop(held);
 }

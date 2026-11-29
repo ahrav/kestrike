@@ -73,7 +73,9 @@ pub enum Judged {
 /// reader has closed returns `EPIPE` to the writing thread; under the default action of `SIGPIPE` that
 /// write ends the process.
 ///
-/// # Errors interruptions as `Err(Interrupted)`.
+/// # Errors
+///
+/// [`Interrupted`] carries the signal that a read of `record` raised.
 pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged, Interrupted> {
     record.read()?;
     let Some(program) = host_stop::find(judgment.environ, PYTHON) else {

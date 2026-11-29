@@ -99,7 +99,14 @@ impl Failure {
             Self::Unreadable(_) => "Unreadable",
             Self::Interrupted(_) => "KeyboardInterrupt",
         };
-        Text::from(format!("{class}: {self}"))
+        let mut classed = Text::from(class);
+        classed.push_str(": ");
+        match self {
+            Self::System(error) => classed.push_text(&error.text),
+            Self::Refused(text) | Self::Unreadable(text) => classed.push_text(text),
+            Self::Interrupted(_) => classed.push_str(&self.to_string()),
+        }
+        classed
     }
 }
 

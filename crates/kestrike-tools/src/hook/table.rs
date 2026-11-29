@@ -241,9 +241,9 @@ pub(super) const JUDGE_READS: [&str; 15] = [
 
 const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
 
-/// The directories of the host stop controller's Rust modules, its tool root and its cases, a change at
-/// or under which runs the cases at any tip.
-const HOST_STOP_OWN: [&str; 8] = [
+/// The directories of the host stop controller's Rust modules, its tool root, its cases and the helper
+/// its cases start a test executable through, a change at or under which runs the cases at any tip.
+const HOST_STOP_OWN: [&str; 9] = [
     "crates/kestrike-tools/src/host_stop/",
     "crates/kestrike-tools/src/host_stop_controller/",
     "crates/kestrike-tools/src/gameday/",
@@ -252,6 +252,7 @@ const HOST_STOP_OWN: [&str; 8] = [
     "crates/kestrike-tools/tests/host_stop_checks/",
     "crates/kestrike-tools/tests/host_stop_controller/",
     "crates/kestrike-tools/tests/host_stop_support/",
+    "crates/kestrike-tools/tests/restart/",
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the

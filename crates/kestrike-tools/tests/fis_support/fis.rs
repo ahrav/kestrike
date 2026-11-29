@@ -577,7 +577,7 @@ impl Fis {
     }
 }
 
-fn shown(word: &OsString) -> String {
+pub(crate) fn shown(word: &OsString) -> String {
     word.to_string_lossy().into_owned()
 }
 
