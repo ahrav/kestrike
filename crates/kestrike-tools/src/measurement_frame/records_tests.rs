@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::hit_gate::READ_LIMIT;
 use crate::hit_gate::test_support::top;
-use crate::measurement_frame::records_support::{Edit, build, committed, recorded_result};
+use crate::measurement_frame::records_support::{
+    Edit, build, committed, object as object_mut, recorded_result,
+};
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{FIXED, RECORDS_PATH};
 use crate::paths::tests::Scratch;
@@ -38,9 +40,13 @@ fn fifo(path: &Path) {
 }
 
 fn cut(sentence: &Text, place: &Path) -> String {
-    let shown = sentence
-        .to_string()
-        .replace(&place.display().to_string(), "<dir>");
+    let place = Text::from_os(place.as_os_str()).to_string();
+    assert_eq!(
+        Text::from(place.as_str()).repr(),
+        format!("'{place}'"),
+        "the scratch path {place} is quoted as written; run under a TMPDIR without quotes or escapes"
+    );
+    let shown = sentence.to_string().replace(&place, "<dir>");
     for reason in ["is unreadable: ", "is not JSON: ", "does not resolve: "] {
         if let Some(at) = shown.find(reason) {
             return shown[..at + reason.len()].to_owned();
@@ -51,13 +57,6 @@ fn cut(sentence: &Text, place: &Path) -> String {
 
 fn document(kind: RecordKind) -> &'static Value {
     committed().0.get(kind).document()
-}
-
-fn object_mut(value: &mut Value) -> &mut Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
 }
 
 fn at<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
@@ -478,9 +477,16 @@ fn pin_gives_the_version_and_the_digest_and_faults_without_a_version() {
                 .expect("the log lists the kind"),
         );
         let pinned = pin(records, kind).expect("a committed record has a version");
-        assert!(
-            equal(&pinned, entries.last().expect("an entry")),
+        assert_eq!(
+            &pinned,
+            entries.last().expect("an entry"),
             "{}",
+            kind.name()
+        );
+        assert_eq!(
+            members(&pinned).get("version"),
+            members(document(kind)).get("version"),
+            "{} pins its own version",
             kind.name()
         );
         let keys: Vec<String> = members(&pinned)
@@ -521,56 +527,95 @@ fn pin_gives_the_version_and_the_digest_and_faults_without_a_version() {
     assert_eq!(pinned, Value::Object(expected));
 }
 
+fn dumped_pin(record: &Record) -> Value {
+    let mut expected = Object::new();
+    let version = members(record.document()).get("version");
+    expected.insert("version", version.expect("a version").clone());
+    let dumped = crate::python::hexdigest(json::dump(record.document()).as_bytes());
+    expected.insert("sha256", Value::String(dumped.into()));
+    Value::Object(expected)
+}
+
+fn version_of(document: &Value) -> u64 {
+    match members(document).get("version") {
+        Some(Value::Integer(version)) => version.to_string().parse().expect("a version"),
+        other => panic!("a version, not {other:?}"),
+    }
+}
+
+fn log_of(log: &Value, kind: RecordKind) -> &[Value] {
+    items(
+        members(log)
+            .get(kind.name())
+            .expect("the log lists the kind"),
+    )
+}
+
 #[test]
 fn build_keeps_an_unedited_record_and_relogs_an_edited_one() {
     let (records, log) = committed();
     let (same, same_log) = build(None, None, None, true);
     assert_eq!(&same, records, "an unedited record keeps its file's digest");
-    assert!(
-        equal(&same_log, log),
+    assert_eq!(
+        &same_log, log,
         "the relogged log of unedited records is the committed one"
     );
     let (unlogged, kept_log) = build(None, None, None, false);
     assert_eq!(&unlogged, records);
     assert_eq!(&kept_log, log);
     let bump = |document: &mut Value| {
-        let version = match at(document, &["version"]) {
-            Value::Integer(version) => version.to_string().parse::<u64>().expect("a version"),
-            other => panic!("a version, not {other:?}"),
-        };
+        let version = version_of(document);
         *at(document, &["version"]) = Value::Integer((version + 1).into());
     };
     let (edited, edited_log) = build(Some(&bump), None, None, true);
     let frame = edited.get(RecordKind::Frame);
     assert_eq!(
-        frame.sha256(),
-        crate::python::hexdigest(json::dump(frame.document()).as_bytes())
+        version_of(frame.document()),
+        version_of(document(RecordKind::Frame)) + 1
     );
+    let pinned = dumped_pin(frame);
     assert_ne!(frame.sha256(), records.get(RecordKind::Frame).sha256());
-    let pinned = pin(&edited, RecordKind::Frame).expect("a version");
-    let policy = members(edited.get(RecordKind::Policy).document());
-    assert!(equal(
-        policy.get("frame").expect("the policy pins the frame"),
-        &pinned
-    ));
-    assert_ne!(
-        edited.get(RecordKind::Policy).sha256(),
-        records.get(RecordKind::Policy).sha256()
+    assert_eq!(pin(&edited, RecordKind::Frame), Ok(pinned.clone()));
+    let policy = edited.get(RecordKind::Policy);
+    assert_eq!(members(policy.document()).get("frame"), Some(&pinned));
+    assert_eq!(
+        policy.sha256(),
+        string(
+            members(&dumped_pin(policy))
+                .get("sha256")
+                .expect("a digest")
+        )
+        .to_string()
     );
+    assert_ne!(policy.sha256(), records.get(RecordKind::Policy).sha256());
     assert_eq!(
         edited.get(RecordKind::Statistics),
         records.get(RecordKind::Statistics)
     );
-    let frames = items(members(&edited_log).get("frame").expect("the frame's log"));
-    let committed_frames = items(members(log).get("frame").expect("the frame's log"));
+    let (frames, committed_frames) = (
+        log_of(&edited_log, RecordKind::Frame),
+        log_of(log, RecordKind::Frame),
+    );
     assert_eq!(frames.len(), committed_frames.len() + 1);
-    assert!(equal(frames.last().expect("an entry"), &pinned));
-    assert!(equal(
-        members(&edited_log)
-            .get("statistics")
-            .expect("the statistics log"),
-        members(log).get("statistics").expect("the statistics log"),
-    ));
+    assert_eq!(&frames[..committed_frames.len()], committed_frames);
+    assert_eq!(frames.last(), Some(&pinned));
+    assert_eq!(
+        log_of(&edited_log, RecordKind::Statistics),
+        log_of(log, RecordKind::Statistics)
+    );
+    let policies = log_of(&edited_log, RecordKind::Policy);
+    let committed_policies = log_of(log, RecordKind::Policy);
+    assert_eq!(
+        policies.len(),
+        committed_policies.len(),
+        "the policy keeps its version"
+    );
+    assert_eq!(
+        &policies[..policies.len() - 1],
+        &committed_policies[..committed_policies.len() - 1]
+    );
+    assert_eq!(policies.last(), Some(&dumped_pin(policy)));
+    assert_ne!(policies.last(), committed_policies.last());
     let (unrelogged, unrelogged_log) = build(Some(&bump), None, None, false);
     assert_eq!(
         unrelogged.get(RecordKind::Policy),
@@ -578,61 +623,39 @@ fn build_keeps_an_unedited_record_and_relogs_an_edited_one() {
     );
     assert_eq!(&unrelogged_log, log);
     let (both, both_log) = build(None, Some(&bump), Some(&bump), true);
-    let statistics = pin(&both, RecordKind::Statistics).expect("a version");
-    let policy = members(both.get(RecordKind::Policy).document());
-    assert!(equal(
-        policy
-            .get("statistics")
-            .expect("the policy pins the statistics"),
-        &statistics
-    ));
-    for (kind, pinned) in [
-        (RecordKind::Statistics, statistics),
-        (
-            RecordKind::Policy,
-            pin(&both, RecordKind::Policy).expect("a version"),
-        ),
-    ] {
-        let entries = items(members(&both_log).get(kind.name()).expect("the log"));
-        let committed_entries = items(members(log).get(kind.name()).expect("the log"));
+    let statistics = dumped_pin(both.get(RecordKind::Statistics));
+    assert_eq!(
+        members(both.get(RecordKind::Policy).document()).get("statistics"),
+        Some(&statistics)
+    );
+    for kind in [RecordKind::Statistics, RecordKind::Policy] {
+        let record = both.get(kind);
+        assert_eq!(
+            version_of(record.document()),
+            version_of(document(kind)) + 1
+        );
+        assert_ne!(
+            record.sha256(),
+            records.get(kind).sha256(),
+            "{}",
+            kind.name()
+        );
+        let entries = log_of(&both_log, kind);
+        let committed_entries = log_of(log, kind);
         assert_eq!(
             entries.len(),
             committed_entries.len() + 1,
             "{}",
             kind.name()
         );
-        assert!(
-            equal(
-                &Value::Array(entries[..committed_entries.len()].to_vec()),
-                &Value::Array(committed_entries.to_vec())
-            ),
+        assert_eq!(
+            &entries[..committed_entries.len()],
+            committed_entries,
             "{} keeps its committed entries",
             kind.name()
         );
-        assert!(
-            equal(entries.last().expect("an entry"), &pinned),
-            "{}",
-            kind.name()
-        );
+        assert_eq!(entries.last(), Some(&dumped_pin(record)), "{}", kind.name());
     }
-    let (kept, kept_version_log) = build(Some(&bump), None, None, true);
-    let policies = items(members(&kept_version_log).get("policy").expect("the log"));
-    let committed_policies = items(members(log).get("policy").expect("the log"));
-    assert_eq!(
-        policies.len(),
-        committed_policies.len(),
-        "the policy keeps its version"
-    );
-    assert!(equal(
-        &Value::Array(policies[..policies.len() - 1].to_vec()),
-        &Value::Array(committed_policies[..committed_policies.len() - 1].to_vec())
-    ));
-    let policy_pin = pin(&kept, RecordKind::Policy).expect("a version");
-    assert!(equal(policies.last().expect("an entry"), &policy_pin));
-    assert!(!equal(
-        &policy_pin,
-        committed_policies.last().expect("an entry")
-    ));
 }
 
 #[test]
@@ -652,16 +675,23 @@ fn load_gives_each_committed_document_with_the_digest_of_its_bytes() {
     assert_eq!(committed().1, parsed);
 }
 
+const NAMES: [&str; 4] = ["frame", "statistics", "policy", "revisions"];
+const STATES: [&str; 5] = ["absent", "directory", "fifo", "text", "large"];
+
 fn copy_records(directory: &Path) {
     let source = top().join(RECORDS_PATH);
-    for name in ["frame", "statistics", "policy", "revisions"] {
+    for name in NAMES {
         let file = format!("{name}.json");
         fs::copy(source.join(&file), directory.join(&file)).expect("the record copies");
     }
 }
 
-fn put(path: &Path, how: &str) {
-    fs::remove_file(path).expect("the copied file goes");
+fn put(directory: &Path, name: &str, how: &str) {
+    assert!(NAMES.contains(&name), "a record's name, not {name}");
+    assert!(STATES.contains(&how), "a state, not {how}");
+    let path = directory.join(format!("{name}.json"));
+    fs::remove_file(&path).expect("the copied file goes");
+    let path = path.as_path();
     match how {
         "absent" => {}
         "directory" => fs::create_dir(path).expect("the directory is made"),
@@ -684,6 +714,8 @@ fn load_refuses_each_state_of_each_file_alone_under_its_name_and_the_first_bad_f
         load(&taken).is_ok(),
         "a copy of the committed records loads"
     );
+    let mut singles = Vec::new();
+    let mut pairs = 0;
     for (index, row) in rows("load").iter().enumerate() {
         let [changes, sentence] = items(row) else {
             panic!("a row of changes and a sentence, not {row:?}");
@@ -691,14 +723,22 @@ fn load_refuses_each_state_of_each_file_alone_under_its_name_and_the_first_bad_f
         let directory = scratch.0.join(format!("load{index}"));
         fs::create_dir(&directory).expect("the directory is made");
         copy_records(&directory);
-        for change in items(changes) {
-            let [name, how] = items(change) else {
-                panic!("a file and its state, not {change:?}");
-            };
-            put(
-                &directory.join(format!("{}.json", string(name))),
-                &string(how).to_string(),
-            );
+        let changes_read: Vec<(String, String)> = items(changes)
+            .iter()
+            .map(|change| {
+                let [name, how] = items(change) else {
+                    panic!("a file and its state, not {change:?}");
+                };
+                (string(name).to_string(), string(how).to_string())
+            })
+            .collect();
+        match changes_read.as_slice() {
+            [single] => singles.push(single.clone()),
+            [_, _] => pairs += 1,
+            other => panic!("one or two changes, not {other:?}"),
+        }
+        for (name, how) in &changes_read {
+            put(&directory, name, how);
         }
         let refusal = load(&directory).expect_err("the changed records are refused");
         assert_eq!(refusal.kind(), Kind::Refused, "{changes:?}");
@@ -708,6 +748,17 @@ fn load_refuses_each_state_of_each_file_alone_under_its_name_and_the_first_bad_f
             "{changes:?}"
         );
     }
+    singles.sort();
+    let mut product: Vec<(String, String)> = NAMES
+        .iter()
+        .flat_map(|name| STATES.map(|how| (name.to_string(), how.to_string())))
+        .collect();
+    product.sort();
+    assert_eq!(
+        singles, product,
+        "each state of each file stands alone once"
+    );
+    assert_eq!(pairs, 4, "the rows of two bad files");
 }
 
 #[test]
@@ -739,8 +790,33 @@ fn load_refuses_a_record_in_utf16_or_utf32_as_no_json() {
         let refusal = load(&scratch.0).expect_err("the frame is refused");
         assert_eq!(cut(refusal.sentence(), &scratch.0), "frame is not JSON: ");
     }
-    fs::write(&frame, text).expect("the frame is written");
+    fs::write(&frame, &text).expect("the frame is written");
     assert!(load(&scratch.0).is_ok(), "the same record in UTF-8 loads");
+    let mut marked = b"\xef\xbb\xbf".to_vec();
+    marked.extend_from_slice(text.as_bytes());
+    fs::write(&frame, &marked).expect("the frame is written");
+    let (loaded, _) = load(&scratch.0).expect("a record behind a byte order mark loads");
+    let record = loaded.get(RecordKind::Frame);
+    assert_eq!(record.document(), document(RecordKind::Frame));
+    assert_eq!(record.sha256(), crate::python::hexdigest(&marked));
+    let body = text.strip_prefix('{').expect("the frame is an object");
+    for (member, loads) in [
+        (&b"\"\\ud800\""[..], true),
+        (&b"\"\xed\xa0\x80\""[..], false),
+    ] {
+        let mut data = b"{\"surrogate\":".to_vec();
+        data.extend_from_slice(member);
+        data.push(b',');
+        data.extend_from_slice(body.as_bytes());
+        fs::write(&frame, data).expect("the frame is written");
+        match load(&scratch.0) {
+            Ok(_) => assert!(loads, "the escaped surrogate loads"),
+            Err(refusal) => {
+                assert!(!loads, "{refusal}");
+                assert_eq!(cut(refusal.sentence(), &scratch.0), "frame is not JSON: ");
+            }
+        }
+    }
 }
 
 fn placed(value: &Value, place: &Path) -> Value {
@@ -775,6 +851,7 @@ fn tree(scratch: &Path) -> (PathBuf, bool) {
     }
     fs::create_dir(root.join("dir")).expect("the directory is made");
     fs::write(root.join("dir/c.rs"), "c").expect("the file is written");
+    fs::write(root.join("c.rs"), "r").expect("the file is written");
     fs::create_dir(scratch.join("treex")).expect("the directory is made");
     fs::write(scratch.join("treex/a.rs"), "t").expect("the file is written");
     fs::write(root.join(std::ffi::OsStr::from_bytes(b"\x80")), "e").expect("the file is written");
@@ -803,12 +880,14 @@ fn tree(scratch: &Path) -> (PathBuf, bool) {
 fn reason_of(path: &Text) -> Option<&'static str> {
     let shown = path.to_string();
     Some(match shown.as_str() {
-        "missing.rs" | "dangling" | "\\udc81" => "No such file or directory",
+        "missing.rs" | "dangling" | "\\udc81" | "missing/../a.rs" | "dangling/../a.rs" => {
+            "No such file or directory"
+        }
         "a.rs/x" => "Not a directory",
         "locked/x.rs" => "Permission denied",
         "a\0.rs" => "file name contained an unexpected NUL byte",
-        "\\ud800" => SURROGATE,
-        "self" | "ping" | "self/x" => "symlink loop from ",
+        "\\ud800" => "surrogates not allowed",
+        "self" | "ping" | "self/x" | "self/../a.rs" => "symlink loop from ",
         _ if shown.len() > 255 => "File name too long",
         _ => return None,
     })
@@ -825,12 +904,13 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
         let [path, result] = items(row) else {
             panic!("a row of a path and its result, not {row:?}");
         };
+        let recorded = string(path).clone();
         let path = string(&placed(path, &scratch.0)).clone();
-        let found = repository_path(&root, &path);
+        let found = repository_path(&root, &path).map(PathBuf::into_os_string);
         if path.to_str() == Some("locked/x.rs") && !refused {
             assert_eq!(
                 found,
-                Ok(root.join("locked/x.rs")),
+                Ok(root.join("locked/x.rs").into_os_string()),
                 "a privileged search resolves"
             );
             continue;
@@ -838,7 +918,7 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
         match items(result) {
             [how, target] if *string(how) == "path" => {
                 let target = root.join(string(target).to_os().expect("bytes"));
-                assert_eq!(found, Ok(target), "{path:?}");
+                assert_eq!(found, Ok(target.into_os_string()), "{path:?}");
                 outcomes[0] = true;
             }
             [how, sentence] if *string(how) == "problem" => {
@@ -848,7 +928,7 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
                     string(sentence).to_string(),
                     "{path:?}"
                 );
-                if let Some(reason) = reason_of(&path) {
+                if let Some(reason) = reason_of(&recorded) {
                     assert!(problem.to_string().contains(reason), "{path:?}: {problem}");
                     reasons += 1;
                 }
@@ -860,9 +940,19 @@ fn repository_path_gives_the_recorded_target_or_problem_of_each_path() {
     assert_eq!(outcomes, [true; 2], "the rows hold a target and a problem");
     assert_eq!(
         reasons,
-        10 + usize::from(refused),
+        13 + usize::from(refused),
         "each row of a known reason is read"
     );
+    let inside = root.join("a.rs");
+    let inside = Text::from_os(inside.as_os_str());
+    assert_eq!(repository_path(&root, &inside), Ok(root.join("a.rs")));
+    for path in [inside, Text::from("Cargo.toml")] {
+        assert_eq!(
+            repository_path(Path::new(""), &path),
+            Err(text!("path ", &path, " is outside the repository")),
+            "{path:?}"
+        );
+    }
 }
 
 #[test]
@@ -873,8 +963,13 @@ fn evidence_problem_gives_the_recorded_bytes_or_problem_of_each_reference() {
     fs::write(evidence.join("data"), b"evidence\n").expect("the file is written");
     fs::create_dir(evidence.join("dir")).expect("the directory is made");
     fifo(&evidence.join("pipe"));
+    fs::write(evidence.join("it's"), b"evidence\n").expect("the file is written");
+    fs::File::create_new(evidence.join("large"))
+        .and_then(|file| file.set_len(READ_LIMIT + 1))
+        .expect("the sparse file is made");
     let what = Text::from("the evidence");
     let mut outcomes = [false; 2];
+    let mut unencoded = 0;
     for row in rows("evidence_problem") {
         let [reference, result] = items(row) else {
             panic!("a row of a reference and its result, not {row:?}");
@@ -897,12 +992,28 @@ fn evidence_problem_gives_the_recorded_bytes_or_problem_of_each_reference() {
                     string(sentence).to_string(),
                     "{reference:?}"
                 );
+                let path = match &reference {
+                    Value::Object(members) => members.get("path"),
+                    _ => None,
+                };
+                if let Some(Value::String(path)) = path
+                    && path.to_os().is_none()
+                {
+                    assert!(
+                        problem
+                            .to_string()
+                            .ends_with("is unreadable: surrogates not allowed"),
+                        "{problem}"
+                    );
+                    unencoded += 1;
+                }
                 outcomes[1] = true;
             }
             other => panic!("bytes or a problem, not {other:?}"),
         }
     }
     assert_eq!(outcomes, [true; 2], "the rows hold bytes and a problem");
+    assert_eq!(unencoded, 1, "the row of a path with no bytes is read");
 }
 
 fn reference(path: &str, sha256: &str) -> Value {
@@ -924,4 +1035,28 @@ fn evidence_problem_reads_a_relative_path_from_the_working_directory_and_passes_
     let fault = evidence_problem(&reference("/proc/self/mem", &digest), &what)
         .expect_err("the read faults");
     assert_eq!(fault.kind(), Kind::Fault, "{fault}");
+}
+
+#[test]
+fn evidence_problem_hashes_the_file_bytes_as_read() {
+    let scratch = Scratch::new("records-binary");
+    let data = b"\xffevidence\x00\r\n\x80";
+    let file = scratch.0.join("binary");
+    fs::write(&file, data).expect("the file is written");
+    let path = Text::from_os(file.as_os_str()).to_string();
+    let what = Text::from("the evidence");
+    let raw = "d6023f9dc555ee73286331a3d253d8b4e648c03ff958c022d27756f82ee83ddd";
+    assert_eq!(
+        evidence_problem(&reference(&path, raw), &what),
+        Ok(Ok(data.to_vec()))
+    );
+    let lossy = "088bb8aedbafa4d5dacf10208724094b7b8dfe3e1c7fb16ca7a93d72354d7c29";
+    assert_eq!(
+        evidence_problem(&reference(&path, lossy), &what),
+        Ok(Err(text!(
+            "the evidence ",
+            Text::from(path.as_str()).repr(),
+            " is not the file its SHA-256 names"
+        )))
+    );
 }

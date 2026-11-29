@@ -36,13 +36,9 @@ pub struct Record {
 }
 
 impl Record {
-    fn new(document: Value, sha256: String) -> Self {
-        Self { document, sha256 }
-    }
-
     #[cfg(test)]
     pub(super) fn of(document: Value, sha256: String) -> Self {
-        Self::new(document, sha256)
+        Self { document, sha256 }
     }
 
     pub fn document(&self) -> &Value {
@@ -87,7 +83,10 @@ pub fn load(directory: &Path) -> Result<(Records, Value), Refusal> {
     let record = |kind: &str| {
         let what = Text::from(kind);
         let data = read(&format!("{kind}.json"), &what)?;
-        Ok::<_, Refusal>(Record::new(parse(&data, &what)?, hexdigest(&data)))
+        Ok::<_, Refusal>(Record {
+            document: parse(&data, &what)?,
+            sha256: hexdigest(&data),
+        })
     };
     let records = Records([record(KINDS[0])?, record(KINDS[1])?, record(KINDS[2])?]);
     let what = Text::from("revision log");
@@ -303,7 +302,7 @@ pub fn repository_path(root: &Path, path: &Text) -> Result<PathBuf, Text> {
     let unresolved = |reason: &str| text!("path ", path, " does not resolve: ", reason);
     let name = path.to_os().ok_or_else(|| unresolved(SURROGATE))?;
     let target = resolve_strict(&root.join(name)).map_err(|error| unresolved(&strerror(&error)))?;
-    if target != root && target.starts_with(root) {
+    if root.is_absolute() && target != root && target.starts_with(root) {
         Ok(target)
     } else {
         Err(text!("path ", path, " is outside the repository"))
@@ -351,8 +350,8 @@ pub fn evidence_problem(reference: &Value, what: &Text) -> Result<Result<Vec<u8>
 
 const SEPARATORS: [char; 3] = ['_', '-', '.'];
 
-/// `retired` holds for a lowered `name` whose tokens between [`SEPARATORS`] hold a name of
-/// [`RETIRED`] as adjacent tokens, or a token starting with a prefix from `RETIRED["prefixes"]`.
+/// `retired` matches a lowercased `name` when splitting it on `_`, `-` and `.` yields a name from
+/// `RETIRED["names"]` as adjacent tokens, or a token starting with a prefix from `RETIRED["prefixes"]`.
 pub fn retired(name: &str) -> bool {
     let lowered = name.to_lowercase();
     let tokens: Vec<&str> = lowered.split(SEPARATORS).collect();

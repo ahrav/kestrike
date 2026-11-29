@@ -47,7 +47,7 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
         }
         parsed.extend_from_slice(name);
     }
-    let resolved = walked(&parsed)?;
+    let resolved = walked(&parsed, Mode::Lenient)?;
     match std::fs::metadata(&resolved) {
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(format!(
             "symlink loop from {}",
@@ -69,7 +69,7 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
 /// `realpath` returns an error when reading the working directory fails for a result that is relative,
 /// when a link that `lstat` reports cannot be read, and when links nest more than [`DEPTH`] deep.
 pub fn realpath(path: &Path) -> io::Result<PathBuf> {
-    walked(path.as_os_str().as_bytes())
+    walked(path.as_os_str().as_bytes(), Mode::Lenient)
 }
 
 /// Why a path names no file under its root.
@@ -267,8 +267,8 @@ pub fn confined(root: &Path, path: &Path) -> Result<PathBuf, Outside> {
     Ok(joined)
 }
 
-fn walked(path: &[u8]) -> io::Result<PathBuf> {
-    let (joined, _) = walk(Vec::new(), path, &mut HashMap::new(), 0, Mode::Lenient)?;
+fn walked(path: &[u8], mode: Mode) -> io::Result<PathBuf> {
+    let (joined, _) = walk(Vec::new(), path, &mut HashMap::new(), 0, mode)?;
     let absolute = if joined.starts_with(b"/") {
         joined
     } else {
@@ -294,7 +294,7 @@ pub(crate) fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
 
 /// `resolve_strict` returns an absolute, lexically normalized path whose every component exists.
 pub fn resolve_strict(path: &Path) -> io::Result<PathBuf> {
-    Ok(followed(path, Mode::Whole)?.0)
+    walked(path.as_os_str().as_bytes(), Mode::Whole)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

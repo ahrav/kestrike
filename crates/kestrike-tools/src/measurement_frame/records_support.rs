@@ -82,10 +82,12 @@ pub(crate) fn build(
                 .insert(kind.name(), Value::Object(pinned));
         }
     }
-    let built = Records::of(
-        RecordKind::ALL
-            .map(|kind| Record::of(documents[kind as usize].clone(), digest(&documents, kind))),
-    );
+    let digests = RecordKind::ALL.map(|kind| digest(&documents, kind));
+    let mut finished = documents.into_iter().zip(digests);
+    let built = Records::of(RecordKind::ALL.map(|_| {
+        let (document, sha256) = finished.next().expect("one document of each kind");
+        Record::of(document, sha256)
+    }));
     if !relog {
         return (built, log.clone());
     }

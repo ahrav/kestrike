@@ -591,6 +591,14 @@
   [
    "bindc7",
    true
+  ],
+  [
+   "3_mq",
+   false
+  ],
+  [
+   "mq_x_3",
+   false
   ]
  ],
  "load": [
@@ -812,6 +820,19 @@
     ]
    ],
    "policy is not JSON: "
+  ],
+  [
+   [
+    [
+     "statistics",
+     "text"
+    ],
+    [
+     "policy",
+     "absent"
+    ]
+   ],
+   "statistics is not JSON: "
   ]
  ],
  "repository_path": [
@@ -1087,6 +1108,34 @@
     "path",
     "a.rs"
    ]
+  ],
+  [
+   "missing/../a.rs",
+   [
+    "problem",
+    "path missing/../a.rs does not resolve: "
+   ]
+  ],
+  [
+   "dangling/../a.rs",
+   [
+    "problem",
+    "path dangling/../a.rs does not resolve: "
+   ]
+  ],
+  [
+   "self/../a.rs",
+   [
+    "problem",
+    "path self/../a.rs does not resolve: "
+   ]
+  ],
+  [
+   "inlink/../c.rs",
+   [
+    "path",
+    "dir/c.rs"
+   ]
   ]
  ],
  "evidence_problem": [
@@ -1221,6 +1270,26 @@
    [
     "problem",
     "the evidence names no path and SHA-256"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/it's",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de0"
+   },
+   [
+    "problem",
+    "the evidence \"<dir>/it's\" is not the file its SHA-256 names"
+   ]
+  ],
+  [
+   {
+    "path": "<dir>/large",
+    "sha256": "bdcf4c994585af6dd6cb1cfbff78bcc73ab27dc30a299db5bb83766ca05b5de4"
+   },
+   [
+    "problem",
+    "the evidence '<dir>/large' exceeds 1073741824 bytes"
    ]
   ]
  ]
