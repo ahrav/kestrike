@@ -48,7 +48,7 @@ pub(super) fn storage() -> Storage<TestPlatform> {
 }
 
 /// [`storage`] with `block_roots` sequence arena roots.
-fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
+pub(super) fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
     let fills = [2usize];
     let index = IndexConfig {
         fills: &fills,

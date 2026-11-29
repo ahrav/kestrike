@@ -336,18 +336,51 @@ fn coverage_advances_only_between_begin_and_withdrawal() {
     assert_eq!(storage.advance_coverage(2), Err(CoverageError::Closed));
 }
 
+/// A `Live` storage admits a reservation, which cancels.
+fn admits_a_reservation(storage: &super::Storage<super::test_platform::TestPlatform>) {
+    assert_eq!(storage.readiness.state(), State::Live);
+    let mut budget = super::budget::WorkBudget::new(1 << 20);
+    let reservation = storage
+        .reserve(Some(0), Some(100), &mut budget)
+        .expect("a Live storage admits a reservation");
+    assert!(reservation.cancel().is_ok());
+}
+
+/// With the pool gate free a withdrawal on a second thread returns `Withheld` with the word at `Withheld`,
+/// and a reservation made after its return refuses `Closed`.
+#[test]
+fn withdraw_with_the_gate_free_returns_withheld_and_later_reservations_refuse() {
+    let storage = super::owner_fixture::storage(8);
+    storage.readiness.apply(Event::Attach).unwrap();
+    live(&storage);
+    admits_a_reservation(&storage);
+    let returned = std::thread::scope(|scope| scope.spawn(|| storage.withdraw()).join().unwrap());
+    assert_eq!(
+        (returned, storage.readiness.state()),
+        (State::Withheld, State::Withheld)
+    );
+    let mut budget = super::budget::WorkBudget::new(1 << 20);
+    assert_eq!(
+        storage.reserve(Some(0), Some(100), &mut budget).err(),
+        Some(ReserveError::Closed)
+    );
+}
+
+/// The gate hold lasts 400 ms past the word reading `Withheld`, far longer than a `withdraw` that does not
+/// wait needs to return, so only a call that waits for the gate is still running when the hold ends.
 #[test]
 fn withdraw_waits_for_an_open_gate_hold() {
     let storage = super::owner_fixture::storage(8);
     storage.readiness.apply(Event::Attach).unwrap();
     live(&storage);
+    admits_a_reservation(&storage);
     let held = storage.live_pool().unwrap().lock().unwrap();
     std::thread::scope(|scope| {
         let waiter = scope.spawn(|| storage.withdraw());
         while storage.readiness.state() != State::Withheld {
             std::hint::spin_loop();
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(400));
         assert!(
             !waiter.is_finished(),
             "withdraw returned during a gate hold"
@@ -355,6 +388,12 @@ fn withdraw_waits_for_an_open_gate_hold() {
         held.release();
         assert_eq!(waiter.join().unwrap(), State::Withheld);
     });
+    let mut budget = super::budget::WorkBudget::new(1 << 20);
+    assert_eq!(
+        storage.reserve(Some(0), Some(100), &mut budget).err(),
+        Some(ReserveError::Closed),
+        "a reservation after the withdrawal's return refuses"
+    );
 }
 
 /// `withdraw` returns `Closed` when a close lands while the call waits for the gate.

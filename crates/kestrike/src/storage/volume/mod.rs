@@ -114,11 +114,15 @@ pub(crate) use placement::place;
 mod placement_tests;
 #[cfg(test)]
 mod queue_full_tick_tests;
+#[cfg(test)]
+mod raw_read_damage_tests;
 mod read;
 #[cfg(test)]
 mod read_ahead_tests;
 #[cfg(test)]
 mod read_end_tests;
+#[cfg(test)]
+mod read_refused_submit_tests;
 #[cfg(test)]
 mod read_replay_tests;
 #[cfg(test)]
@@ -158,6 +162,8 @@ mod tick_tests;
 #[cfg(test)]
 mod unit_command_failure_tests;
 #[cfg(test)]
+mod unwound_submit_tests;
+#[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
 mod waiting_cursor_tests;
@@ -176,6 +182,8 @@ mod warm_model;
 #[cfg(test)]
 mod warm_named_capture_tests;
 #[cfg(test)]
+mod withdrawal_fill_tests;
+#[cfg(test)]
 mod withheld_report_gate_tests;
 mod write;
 #[cfg(test)]
@@ -184,6 +192,8 @@ mod write_charge_tests;
 pub(crate) mod write_guard;
 #[cfg(test)]
 mod write_guard_tests;
+#[cfg(test)]
+mod write_room_metadata_tests;
 #[cfg(test)]
 mod write_tests;
 

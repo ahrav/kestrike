@@ -1015,7 +1015,17 @@ mod word_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod writable;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod writable_extent_header_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod writable_layout_cutoff_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod writable_revoked_receive_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod write_quota_held_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod write_right_interval_tests;
 
 pub use budget::{
     BudgetDimension, BudgetExhausted, BudgetShort, WorkBudget, WorkCounters, WorkKind,

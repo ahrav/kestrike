@@ -19,7 +19,7 @@ use super::device::sim::{Event, Fault, QuiesceMode, SimControl, Unwind};
 use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::Record;
-use super::finalize::{Finalization, FinalizeError};
+use super::finalize::{Blockers, Finalization, FinalizeError};
 use super::layout::{LayoutError, ObjectGeometry};
 use super::ledger::SlotPartition;
 use super::lookup_tests::lookup;
@@ -1081,6 +1081,23 @@ fn a_panicking_disposal_keeps_the_record_occupied_and_blocks_finalization() {
         let fill = reserve(&storage, &key(1), 4, 20).unwrap();
         let slot = fill.id().slot_index();
         let live_pool = storage.live_pool().unwrap();
+        assert_eq!(
+            records(&storage),
+            [live(1), Record::Free],
+            "drops {drops}: the reserved fill's record is occupied and undeparted"
+        );
+        assert_eq!(
+            (
+                live_pool.gate_state(slot).0,
+                live_pool.flags(slot) & ABANDONED
+            ),
+            (SlotState::Filling, 0),
+            "drops {drops}: the fill owns a filling slot that is not abandoned"
+        );
+        assert!(
+            live_pool.try_lock_quiet().is_ok(),
+            "drops {drops}: the pool gate is free before the disposal"
+        );
         live_pool.edit_word(slot, |word| word | RESERVED_BIT);
         probe::arm();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1103,12 +1120,65 @@ fn a_panicking_disposal_keeps_the_record_occupied_and_blocks_finalization() {
         assert!(live_pool.try_lock_quiet().is_err(), "drops {drops}");
         assert_eq!(live_pool.flags(slot) & ABANDONED, 0, "drops {drops}");
         assert_eq!(
+            (
+                live_pool.word(slot) & super::word::STATE,
+                live_pool.word(slot) & RESERVED_BIT
+            ),
+            (SlotState::Filling.bits(), RESERVED_BIT),
+            "drops {drops}: the slot is not returned and its word is as planted"
+        );
+        assert_eq!(
             finalize(&mut storage),
             Err(FinalizeError::Poisoned),
             "drops {drops}"
         );
         assert_eq!(records(&storage), [live(1), Record::Free], "drops {drops}");
     }
+}
+
+/// The same abort without the planted bit, on a fill no volume was offered: the abort returns, the record
+/// departs, the reservation's extent and slot return, the gate stays free, and finalization is blocked
+/// only by the departed record that fill service has not freed.
+#[test]
+fn an_abort_of_an_untouched_fill_departs_its_record_and_returns_its_extent() {
+    let mut storage = ready(2);
+    let before = partition(&storage);
+    let fill = reserve(&storage, &key(1), 4, 20).unwrap();
+    let slot = fill.id().slot_index();
+    assert_ne!(
+        partition(&storage),
+        before,
+        "the reservation holds an extent and a slot"
+    );
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill.abort()));
+    assert!(outcome.is_ok(), "the abort of an untouched fill returns");
+    assert_eq!(records(&storage), [departed(1, false), Record::Free]);
+    let live_pool = storage.live_pool().unwrap();
+    assert!(
+        live_pool.try_lock_quiet().is_ok(),
+        "the gate is free after a clean abort"
+    );
+    assert_eq!(
+        partition(&storage),
+        before,
+        "the aborted fill's extent and slot return"
+    );
+    assert_eq!(
+        (
+            live_pool.word(slot) & super::word::STATE,
+            live_pool.flags(slot) & ABANDONED
+        ),
+        (SlotState::Free.bits(), 0),
+        "the slot is free and was never abandoned"
+    );
+    assert_eq!(
+        finalize(&mut storage),
+        Ok(Finalization::Blocked(Blockers {
+            pending_fills: 1,
+            ..Blockers::default()
+        })),
+        "only the departed record that fill service has not freed blocks finalization"
+    );
 }
 
 #[test]
