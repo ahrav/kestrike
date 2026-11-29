@@ -2,6 +2,9 @@
 
 mod floors;
 mod patterns;
+mod records;
+#[cfg(test)]
+pub(crate) mod records_support;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod values;
@@ -10,6 +13,10 @@ mod vocabulary;
 pub use crate::hit_gate::{Kind, Refusal};
 pub use floors::floor_kind;
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
+pub use records::{
+    Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
+    retired,
+};
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
 };
