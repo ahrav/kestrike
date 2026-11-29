@@ -1397,6 +1397,7 @@ fn each_name_below_the_root_is_opened_with_no_link_followed() {
         "sys/kernel/overflowuid",
         "1234/uid_map",
         "elsewhere/overflowuid",
+        "elsewhere/uid_map",
     ] {
         std::fs::write(at(file), "65534\n").expect("the file is written");
     }
@@ -1420,6 +1421,7 @@ fn each_name_below_the_root_is_opened_with_no_link_followed() {
         ("self/uid_map", None),
         ("self/uid_map", Some("self")),
         ("self/uid_map", Some("4321")),
+        ("self/uid_map", Some("elsewhere")),
         ("sys/kernel/absent", None),
         ("sys/kernel", None),
     ] {
@@ -1634,7 +1636,7 @@ fn a_mount_is_ordinary_only_where_the_listing_holds_its_one_line_without_the_opt
         mount_line(230, "idmapped"),
         mount_line(24, "rw,idmappedx,xidmapped"),
         "25 1 0:1 / /\n".to_owned(),
-        "026 1 0:1 / / rw\n".to_owned(),
+        "026 1 0:1 / / rw - none none rw\n".to_owned(),
         mount_line(27, "rw"),
         mount_line(27, "rw"),
         "28 1 0:1 / / rw,relatime\n".to_owned(),

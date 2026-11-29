@@ -751,19 +751,19 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
     let me = crate::ownership::real_uid();
     let alone = format!("{me} {me} 1\n");
     let listed = super::super::worktree::tests::listing(&scratch.0);
-    let reading = |overflow: Option<&str>, map: Option<&str>, mounts: Option<&str>| {
+    let reading = |overflow: Option<&str>, map: Option<&str>, mounts: Option<&[u8]>| {
         let file = |name: &str, limit: u64| {
-            let text = match (name, limit) {
-                ("sys/kernel/overflowuid", 16) => overflow,
-                ("self/uid_map", 11_220) => map,
+            let bytes = match (name, limit) {
+                ("sys/kernel/overflowuid", 16) => overflow.map(str::as_bytes),
+                ("self/uid_map", 11_220) => map.map(str::as_bytes),
                 ("self/mountinfo", 4_194_304) => mounts,
                 _ => None,
             };
-            text.map(|text| (text.as_bytes().to_vec(), me))
+            bytes.map(|bytes| (bytes.to_vec(), me))
         };
         checked_with(file, Some(&scratch.0), private.as_os_str())
     };
-    let check = |overflow, map| reading(overflow, map, Some(&listed));
+    let check = |overflow, map| reading(overflow, map, Some(listed.as_bytes()));
     let refused = |overflow: Option<u32>| {
         Err(Unusable::Indistinct {
             parent: private.clone(),
@@ -800,6 +800,12 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
         assert_eq!(reading(Some(&other), Some(full), None), unlisted);
         assert_eq!(reading(None, None, None), unlisted);
     }
+    let mut named = b"4000000000 1 0:1 / /mnt/\xff rw - tmpfs none rw\n".to_vec();
+    named.extend(listed.bytes());
+    assert_eq!(
+        reading(Some(&other), Some(full), Some(&named)),
+        Ok(private.clone())
+    );
 }
 
 /// The procfs link `magic` names `named`, while the kernel follows `magic` to the removed directory
