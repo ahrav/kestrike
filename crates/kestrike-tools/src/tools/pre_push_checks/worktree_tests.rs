@@ -1448,6 +1448,15 @@ fn the_mount_id_is_of_the_entry_itself_and_of_the_inode_the_caller_read() {
         found.ino()
     };
     let id = |path: &std::path::Path| super::mount_id(path, inode(path)).expect("the mount reads");
+    let release = on_procfs("/proc/sys/kernel/osrelease").map(|(release, _)| {
+        let mut parts = release.split(['.', '-', '\n']).map(str::parse::<u32>);
+        (parts.next(), parts.next())
+    });
+    if let Some((Some(Ok(major)), Some(Ok(minor)))) = release
+        && (major, minor) >= (5, 8)
+    {
+        assert!(id(&scratch.0).is_some(), "{major}.{minor}");
+    }
     let Some(own) = id(&scratch.0) else {
         assert_eq!(id(&link), None);
         return;
