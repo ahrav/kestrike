@@ -2079,7 +2079,7 @@ fn a_standby_waits_with_two_record_reads_a_period_and_one_more_read_fails_the_bo
             .all(|waits| waits.iter().all(|&period| period == (2, 0))),
         "{waited:?}"
     );
-    let exits: Vec<&String> = report
+    let exits: Vec<&super::owners::WaitExit> = report
         .shards
         .iter()
         .flat_map(|shard| &shard.wait_exits)
@@ -4698,6 +4698,82 @@ fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
     );
 }
 
+/// A standby's view period with no witness that ends at a rerun exit fails a host scenario's credit by name where no
+/// handoff scripts the exit. H0's loss scripts none, and its passing run lists no exit of a wait. Two waits of s0's
+/// standby, H3, on that layout end at the two rerun exits. The first reads the record's bumped version and then, under
+/// a stale read, the version before it: the regression withdraws the wait's store client and the period ends
+/// `Rerun(Records)`. The second reads a record that names H3 owner while H0 holds the shard and ends
+/// `Rerun(RoleChanged)`. The passing report with either wait's listing fails by the rule at the listed period. s0's
+/// history in that report holds H3's takeover, a version naming H3 owner directly after one naming H0, which scripts
+/// nothing with no handoff of s0 to H3.
+#[test]
+fn a_wait_that_ends_at_a_rerun_exit_no_handoff_scripts_fails_the_credit_by_name() {
+    use super::owners::WaitExit;
+    use crate::host::{Exit, Rerun};
+    assert_eq!(
+        hosts::WAIT_EXIT,
+        "a standby's wait with no witness ended at a rerun exit its scenario does not script"
+    );
+    let config = Config::host_loss(1);
+    let at = 0;
+    let regressed = {
+        let (mut fleet, _draws) = hosted(&config);
+        let read = fleet.record_now(at);
+        let standby = (read.standby)
+            .and_then(|host| fleet.member_of(host))
+            .expect("s0's standby");
+        let bumped = ShardRecord {
+            attempts: read.attempts + 1,
+            ..read
+        };
+        commit_shard(&fleet, &bumped);
+        fleet.standby_waits();
+        assert!(fleet.cells[at].wait_exits.is_empty());
+        // The period's volume read passes and its shard read returns the version before the bump.
+        for arm in [Arm::Pass, Arm::StaleRead] {
+            fleet.faults.store.borrow_mut().arm(standby as u32, arm);
+        }
+        fleet.standby_waits();
+        fleet.cells[at].wait_exits.clone()
+    };
+    let renamed = {
+        let (mut fleet, _draws) = hosted(&config);
+        let read = fleet.record_now(at);
+        fleet.standby_waits();
+        let named = ShardRecord {
+            owner: read.standby.expect("s0's standby"),
+            standby: None,
+            attempts: read.attempts + 1,
+            ..read
+        };
+        commit_shard(&fleet, &named);
+        fleet.standby_waits();
+        fleet.cells[at].wait_exits.clone()
+    };
+    let report = passing(&config);
+    let listed: Vec<&WaitExit> = (report.shards.iter())
+        .flat_map(|shard| &shard.wait_exits)
+        .collect();
+    assert!(listed.is_empty(), "{listed:?}");
+    assert!(report.hosts.handoffs.is_empty() && report.waves.transfers.is_empty());
+    let (_, versions) = &report.evidence.histories[at];
+    let taken =
+        (versions.windows(2)).any(|pair| pair[0].owner.get() == H0 && pair[1].owner.get() == H3);
+    assert!(taken, "H3's takeover of s0 from H0: {versions:?}");
+    for (listed, rerun) in [(regressed, Rerun::Records), (renamed, Rerun::RoleChanged)] {
+        let ended = WaitExit {
+            round: 0,
+            host: H3,
+            exit: Exit::Rerun(rerun),
+        };
+        assert_eq!(listed, [ended]);
+        let mut edited = report.clone();
+        edited.shards[at].wait_exits = listed;
+        let place = format!("shard 1 host {H3} round 0 exit Rerun({rerun:?})");
+        assert_eq!(edited.credit(), Verdict::Fail(hosts::WAIT_EXIT, place));
+    }
+}
+
 /// The exit and phase table: a waiting phase holds no device. In the host-loss case every view period of
 /// each standby's wait ends `Exit::Stopped` and its fencer never connects (the standby-wait test checks the
 /// exits). Under plant `WaitDevice` (code 41) the wait of s4's standby starts its fencer's device before each period:
@@ -4710,7 +4786,8 @@ fn a_wait_whose_fencer_holds_a_device_ends_fault_and_fails_the_waiting_phase_rul
     assert!(report.planted);
     let exits = &report.shards[hosts::DUTY_CELL].wait_exits;
     assert!(
-        !exits.is_empty() && exits.iter().all(|exit| exit.starts_with("Fault")),
+        !exits.is_empty()
+            && (exits.iter()).all(|wait| matches!(wait.exit, crate::host::Exit::Fault(_))),
         "{exits:?}"
     );
     let rule = "a standby wait held a device";
@@ -5869,7 +5946,12 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
             fleet.refused.insert((at, member), earlier);
         }
         fleet.standby_waits();
-        assert_eq!(fleet.cells[at].wait_exits, ["Rerun(RoleChanged)"]);
+        let changed = super::owners::WaitExit {
+            round: fleet.round - fleet.host_start,
+            host: host.get(),
+            exit: crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged),
+        };
+        assert_eq!(fleet.cells[at].wait_exits, [changed]);
         let key = (at, member);
         let entry = fleet.refused.get(&key).copied();
         let start = fleet.rerun_starts.get(&key).copied();

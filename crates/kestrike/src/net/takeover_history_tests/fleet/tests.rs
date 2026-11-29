@@ -219,7 +219,11 @@ fn the_digest_changes_with_every_part_of_a_report() {
             r.shards[5].waits.push((2, 0));
         }),
         ("an exit of a shard's standby wait", |r| {
-            r.shards[5].wait_exits.push("Fault".into());
+            r.shards[5].wait_exits.push(owners::WaitExit {
+                round: 0,
+                host: 1006,
+                exit: crate::host::Exit::Fault("a device".into()),
+            });
         }),
         // No printed line carries a blocker run, so this part reaches the digest through the whole report's hash alone.
         ("a blocker run of the status rows", |r| {
