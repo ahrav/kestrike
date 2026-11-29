@@ -79,6 +79,7 @@ fn each_header_key_gives_the_recorded_result_on_each_kind_of_value() {
     for key in keys {
         let test = VALUES.get(key).expect("each recorded key has a test");
         let results = items(results.get(key).expect("the key's results are recorded"));
+        assert_eq!(results.len(), inputs.len(), "{key}");
         check(key, test, inputs.iter().zip(results.iter().map(result)));
     }
 }

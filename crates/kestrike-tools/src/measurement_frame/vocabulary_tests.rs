@@ -1,10 +1,9 @@
 //! The tests compare constants with values in `recorded.json`.
 
-use sha2::{Digest, Sha256};
-
 use super::*;
 use crate::json::{Object, Value};
 use crate::measurement_frame::test_support::{document, members, recorded};
+use crate::python::hexdigest;
 
 fn table(rows: &[(&str, &str)]) -> Value {
     let mut object = Object::new();
@@ -111,7 +110,7 @@ fn the_constants_case_holds_every_other_recorded_constant() {
     ];
     let recorded: Vec<&str> = members(recorded("constants"))
         .iter()
-        .filter_map(|(name, _)| name.to_str())
+        .map(|(name, _)| name.to_str().expect("a recorded constant's name of ASCII"))
         .filter(|name| !held.contains(name))
         .collect();
     let names: Vec<&str> = constants().into_iter().map(|(name, _)| name).collect();
@@ -120,18 +119,12 @@ fn the_constants_case_holds_every_other_recorded_constant() {
 
 #[test]
 fn no_patch_is_the_sha256_of_no_bytes() {
-    let hex: String = Sha256::digest(b"")
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(NO_PATCH, hex);
+    assert_eq!(NO_PATCH, hexdigest(b""));
 }
 
 #[test]
 fn the_statistics_keys_are_the_sorted_prose_rules_and_eight_more() {
-    let Value::Object(rules) = &*RULES else {
-        panic!("RULES is an object");
-    };
+    let rules = members(&RULES);
     let mut keys: Vec<&str> = ["record", "version"].into_iter().chain(PROSE).collect();
     keys.extend(
         rules

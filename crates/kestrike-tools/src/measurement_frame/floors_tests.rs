@@ -1,5 +1,5 @@
 use super::*;
-use crate::json::{Integer, Value};
+use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::test_support::{items, members, recorded};
 use crate::measurement_frame::vocabulary;
 
@@ -50,23 +50,16 @@ fn each_recorded_count_and_quantile_gives_the_recorded_kind() {
 #[test]
 fn the_floors_of_floor_kind_are_the_recorded_members_of_floors() {
     let floors = [vocabulary::QUANTILE_FLOOR, vocabulary::EDGE_FLOOR];
-    let recorded = members(
+    let mut expected = Object::new();
+    for (kind, floor) in floors {
+        expected.insert(kind, Value::Integer(Integer::from(floor)));
+    }
+    assert_eq!(
         members(recorded("constants"))
             .get("FLOORS")
             .expect("FLOORS is recorded"),
+        &Value::Object(expected)
     );
-    let held: Vec<(&str, &Value)> = recorded
-        .iter()
-        .map(|(key, value)| (key.to_str().expect("a key of ASCII"), value))
-        .collect();
-    let expected: Vec<(&str, Value)> = floors
-        .iter()
-        .map(|&(kind, floor)| (kind, Value::Integer(Integer::from(floor))))
-        .collect();
-    assert_eq!(held.len(), expected.len());
-    for ((kind, value), (expected_kind, expected_value)) in held.into_iter().zip(&expected) {
-        assert_eq!((kind, value), (*expected_kind, expected_value));
-    }
     for (kind, floor) in floors {
         assert_eq!(floor_kind(floor, (0, 1)), kind);
         assert_ne!(floor_kind(floor - 1, (0, 1)), kind);

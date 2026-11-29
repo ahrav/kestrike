@@ -66,7 +66,7 @@ fn pathed_gives_the_recorded_result_on_each_row() {
 }
 
 #[test]
-fn a_letter_or_a_number_assigned_after_unicode_13_passes_declaration_and_variant_and_no_recorded_row_holds_one()
+fn a_later_letter_and_a_later_number_that_is_no_decimal_digit_pass_declaration_and_variant_and_no_recorded_row_holds_either()
  {
     let later = ['\u{1e290}', '\u{1d2c0}'];
     for code in later {

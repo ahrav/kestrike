@@ -1,6 +1,6 @@
 //! The predicates distinguish booleans from numbers and floats from integers.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use crate::hit_gate::{DIGEST, Refusal, integer, positive};
@@ -44,8 +44,11 @@ fn pair(value: &Value, key: &str, test: ValueTest) -> bool {
     let Value::Object(object) = value else {
         return false;
     };
-    match (object.len(), object.get(key), object.get("sha256")) {
-        (2, Some(member), Some(sha256)) => test(member) && digest(sha256),
+    if object.len() != 2 {
+        return false;
+    }
+    match (object.get(key), object.get("sha256")) {
+        (Some(member), Some(sha256)) => test(member) && digest(sha256),
         _ => false,
     }
 }
@@ -63,7 +66,7 @@ pub fn texts(value: &Value) -> bool {
     if members.is_empty() || !members.iter().all(text) {
         return false;
     }
-    let mut seen = HashSet::with_capacity(members.len());
+    let mut seen = BTreeSet::new();
     members
         .iter()
         .all(|member| matches!(member, Value::String(text) if seen.insert(text)))
