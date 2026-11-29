@@ -42,6 +42,7 @@ pub(crate) struct Tap {
     pub(crate) count: usize,
     pub(crate) when: When,
     pub(crate) act: Act,
+    pub(crate) behind: Option<&'static str>,
 }
 
 impl Tap {
@@ -51,6 +52,7 @@ impl Tap {
             count,
             when,
             act: Act::Deliver(Signal::Terminate),
+            behind: None,
         }
     }
 
@@ -60,6 +62,17 @@ impl Tap {
             count,
             when,
             act,
+            behind: None,
+        }
+    }
+
+    pub(crate) fn behind(verb: &'static str, behind: &'static str, when: When, act: Act) -> Self {
+        Self {
+            verb,
+            count: 1,
+            when,
+            act,
+            behind: Some(behind),
         }
     }
 
@@ -69,6 +82,7 @@ impl Tap {
             count,
             when: When::Before,
             act: Act::Panic,
+            behind: None,
         }
     }
 }
@@ -79,15 +93,36 @@ pub(crate) struct Tapped<'s> {
     counts: HashMap<String, usize>,
     delivered: &'static Delivered,
     looked: Vec<Option<String>>,
+    since: HashMap<(&'static str, &'static str), usize>,
 }
 
 impl Tapped<'_> {
+    fn count(&mut self, verb: &str) {
+        *self.counts.entry(verb.to_owned()).or_insert(0) += 1;
+        for tap in &self.taps {
+            if let Some(behind) = tap.behind {
+                let key = (behind, tap.verb);
+                if verb == behind {
+                    self.since.insert(key, 0);
+                } else if verb == tap.verb
+                    && let Some(made) = self.since.get_mut(&key)
+                {
+                    *made += 1;
+                }
+            }
+        }
+    }
+
     fn act(&mut self, verb: &str, when: When) {
         let count = self.counts.get(verb).copied().unwrap_or(0);
+        let since = |tap: &Tap| match tap.behind {
+            None => count,
+            Some(behind) => self.since.get(&(behind, tap.verb)).copied().unwrap_or(0),
+        };
         let due: Vec<Act> = self
             .taps
             .iter()
-            .filter(|tap| tap.verb == verb && tap.count == count && tap.when == when)
+            .filter(|tap| tap.verb == verb && since(tap) == tap.count && tap.when == when)
             .map(|tap| tap.act.clone())
             .collect();
         for act in due {
@@ -118,7 +153,7 @@ impl Seam for Tapped<'_> {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         let verb = words[1].to_string_lossy().into_owned();
-        *self.counts.entry(verb.clone()).or_insert(0) += 1;
+        self.count(&verb);
         self.act(&verb, When::Before);
         let answer = self.stage.call(record, words, limit);
         self.act(&verb, When::After);
@@ -156,7 +191,7 @@ pub(crate) struct Writes {
     pub(crate) refused_paths: Vec<PathBuf>,
     pub(crate) log: RefCell<Vec<String>>,
     pub(crate) written: RefCell<usize>,
-    last: RefCell<Option<PathBuf>>,
+    pub(crate) last: RefCell<Option<PathBuf>>,
 }
 
 fn partial(path: &Path) -> PathBuf {
@@ -377,9 +412,16 @@ impl Scene {
     }
 
     pub(crate) fn closed_over(&mut self, run: Run, taps: Vec<Tap>, files: &impl Files) -> Closed {
-        let _ = self.plane.clock.clone().patient();
-        let closing = run.closing.unwrap_or_else(|| Closing::of(&run.lane));
+        let closing = run
+            .closing
+            .clone()
+            .unwrap_or_else(|| Closing::of(&run.lane));
         self.close(closing);
+        self.closed_unheld(run, taps, files)
+    }
+
+    pub(crate) fn closed_unheld(&mut self, run: Run, taps: Vec<Tap>, files: &impl Files) -> Closed {
+        let _ = self.plane.clock.clone().patient();
         let delivered = match run.signal {
             Some((_, _, delivered)) => delivered,
             None => self.signals.unwrap_or_else(store),
@@ -437,6 +479,7 @@ impl Scene {
             counts: HashMap::new(),
             delivered,
             looked: Vec::new(),
+            since: HashMap::new(),
         };
         let result = episode(
             &mut tapped,

@@ -1,5 +1,6 @@
 use std::fs;
 
+use kestrike_tools::fis_controller::{Failure, Stopped};
 use kestrike_tools::host_stop::Signal;
 use kestrike_tools::json::Value;
 
@@ -8,7 +9,7 @@ use crate::fis_support::close_out::{Act, Closed, Tap, When, Writes, store};
 use crate::fis_support::ending::Closing;
 use crate::fis_support::episode::{Scene, volume};
 use crate::fis_support::fis::{LanePlan, Plan};
-use crate::fis_support::service::{Aws, Run};
+use crate::fis_support::service::{Aws, Page, Run};
 
 const LATENCY: &str = "fis-read-latency";
 const DESCRIBE: &str = "describe-volumes";
@@ -464,4 +465,627 @@ fn the_episode_handlers_record_a_malformed_reply_s_error_and_write_the_receipt()
             "{name}: the template's step still ran"
         );
     }
+}
+
+const SIGNALLED: &str = "the controller was interrupted by signal 15";
+
+fn signalled(label: &str, aws: Aws, taps: Vec<Tap>) -> Closed {
+    let mut scene = Scene::new(label, LATENCY);
+    let delivered = store();
+    let taps = taps
+        .into_iter()
+        .map(|tap| Tap {
+            act: Act::Deliver(Signal::Terminate),
+            ..tap
+        })
+        .collect();
+    scene.closed_with(
+        Run {
+            aws,
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        taps,
+    )
+}
+
+fn interrupted(closed: &Closed, point: &str, during: bool) {
+    let expected = if during {
+        format!("{SIGNALLED} during cleanup")
+    } else {
+        SIGNALLED.to_owned()
+    };
+    assert_eq!(closed.code(), 5, "{point}: {closed:?}");
+    assert_eq!(closed.written_text("first_failure"), expected, "{point}");
+    assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{point}");
+    let doubt = closed.flag("fault_end_unconfirmed") || closed.get("custody_unknown").is_some();
+    assert_eq!(
+        closed.marker.is_some(),
+        doubt,
+        "{point}: the marker stands while a doubt does"
+    );
+    assert!(
+        closed.err.contains("receipt: "),
+        "{point}: {:?}",
+        closed.err
+    );
+}
+
+#[test]
+fn a_signal_at_each_point_of_the_run_ends_in_cleanup_the_marker_and_a_receipt_that_carries_it() {
+    let closed = signalled(
+        "close-at-check",
+        Aws::default(),
+        vec![Tap::signal(DESCRIBE, 1, When::Before)],
+    );
+    interrupted(&closed, "the first target check", false);
+    assert_eq!(closed.count("fis create-experiment-template"), 0);
+
+    let closed = signalled(
+        "close-at-ready",
+        Aws::default(),
+        vec![Tap::signal(DESCRIBE, 2, When::After)],
+    );
+    interrupted(&closed, "behind the second target check", false);
+    assert!(
+        closed.get("case_exit").is_some(),
+        "cleanup ended the case: {closed:?}"
+    );
+
+    let closed = signalled(
+        "close-at-create",
+        Aws::default(),
+        vec![Tap::signal(CREATE, 1, When::Before)],
+    );
+    interrupted(&closed, "the creation", false);
+    assert!(
+        closed.get("template_id").is_some(),
+        "cleanup found the template by its tag: {closed:?}"
+    );
+    assert_eq!(
+        closed.count("fis delete-experiment-template"),
+        1,
+        "{:?}",
+        closed.calls
+    );
+
+    let closed = signalled(
+        "close-at-start",
+        Aws::default(),
+        vec![Tap::signal(START, 1, When::Before)],
+    );
+    interrupted(&closed, "the start", false);
+    assert!(
+        closed.count("fis list-experiments") > 0,
+        "cleanup discovered the start: {:?}",
+        closed.calls
+    );
+    assert!(
+        !closed.stopped.is_empty(),
+        "cleanup stopped the start: {:?}",
+        closed.calls
+    );
+
+    let closed = signalled(
+        "close-at-watch",
+        Aws::default(),
+        vec![Tap::signal("get-experiment", 1, When::Before)],
+    );
+    interrupted(&closed, "the watch", false);
+    assert_eq!(
+        closed.stopped,
+        ["EXP1"],
+        "cleanup stopped the live experiment"
+    );
+    assert_eq!(closed.deleted, ["EXT1"]);
+}
+
+#[test]
+fn a_signal_in_cleanup_is_taken_by_the_late_rule_and_cleanup_runs_on() {
+    let closed = signalled(
+        "close-at-delete",
+        Aws::default(),
+        vec![Tap::signal("delete-experiment-template", 1, When::Before)],
+    );
+    interrupted(&closed, "the template's deletion", true);
+    assert_eq!(closed.deleted, ["EXT1"]);
+    assert!(closed.marker.is_none(), "{closed:?}");
+
+    let aws = Aws {
+        start_lost: 1000,
+        ..Aws::default()
+    };
+    let closed = signalled(
+        "close-at-discovery",
+        aws,
+        vec![Tap::signal("list-experiments", 1, When::Before)],
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the experiment did not start"
+    );
+    assert_eq!(closed.written_text("status"), "CONTROLLER_LOST");
+    assert_eq!(
+        closed.stopped,
+        ["EXP1"],
+        "the discovery stopped the start: {:?}",
+        closed.calls
+    );
+}
+
+fn died(label: &str, aws: Aws, writes: impl FnOnce(&Scene) -> Writes) -> (Closed, Writes) {
+    let mut scene = Scene::new(label, LATENCY);
+    let writes = writes(&scene);
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: -9,
+        ignore_abandon: true,
+        stays: true,
+        ..Closing::of(&lane)
+    };
+    let closed = scene.closed_over(
+        Run {
+            aws,
+            closing: Some(closing),
+            lane,
+            ..Run::default()
+        },
+        Vec::new(),
+        &writes,
+    );
+    (closed, writes)
+}
+
+fn later_refused() -> Aws {
+    Aws {
+        volumes_later: Some((2, untagged())),
+        ..Aws::default()
+    }
+}
+
+#[test]
+fn each_state_of_the_marker_at_the_close_out_leaves_it_standing_or_gone() {
+    let mut scene = Scene::new("close-marker-none", LATENCY);
+    let closed = scene.closed(Run {
+        aws: refused_target(),
+        ..Run::default()
+    });
+    assert_eq!(closed.code(), 2, "{closed:?}");
+    assert!(
+        closed.marker.is_none(),
+        "no marker stood and nothing is in doubt"
+    );
+    assert!(closed.get("quarantine").is_none());
+
+    let (closed, _) = died("close-marker-unarmed", later_refused(), |scene| {
+        scene.writes(None)
+    });
+    assert_eq!(closed.code(), 4, "{closed:?}");
+    assert!(
+        closed.get("template_token").is_none(),
+        "the run ended before the arming"
+    );
+    assert!(
+        closed.marker_text().contains("after the episode"),
+        "{closed:?}"
+    );
+    assert_eq!(
+        closed.text("quarantine"),
+        closed.marker_path.display().to_string()
+    );
+
+    let (closed, _) = died("close-marker-unwritten", later_refused(), |scene| Writes {
+        marker_refused: true,
+        ..scene.writes(None)
+    });
+    assert_eq!(closed.code(), 4, "{closed:?}");
+    assert!(
+        closed
+            .text("quarantine")
+            .starts_with("unwritten: [Errno 28] No space left on device"),
+        "{closed:?}"
+    );
+    assert!(closed.marker.is_none());
+    assert_eq!(closed.written_text("quarantine"), closed.text("quarantine"));
+
+    let mut scene = Scene::new("close-marker-unchecked", LATENCY);
+    let writes = Writes {
+        unlstat: Some(scene.marker()),
+        ..scene.writes(None)
+    };
+    let closed = scene.closed_over(
+        Run {
+            aws: refused_target(),
+            ..Run::default()
+        },
+        Vec::new(),
+        &writes,
+    );
+    assert!(
+        matches!(&closed.result, Err(Stopped::Failed(Failure::System(error))) if error.errno() == Some(libc::EACCES)),
+        "a failed check of the marker's name passes out: {closed:?}"
+    );
+    assert!(closed.receipt.is_none(), "{closed:?}");
+    assert!(closed.out.is_empty(), "{:?}", closed.out);
+}
+
+fn ended(label: &str, run: Run) -> Closed {
+    Scene::new(label, LATENCY).closed(run)
+}
+
+#[test]
+fn each_exit_code_follows_the_section_and_the_marker() {
+    let closed = ended("close-code-held", Run::default());
+    assert_eq!(
+        (closed.code(), closed.out.as_str()),
+        (0, "fis-read-latency: HELD\n")
+    );
+    assert!(
+        closed.err.ends_with("fis-fis-read-latency-e1.json\n"),
+        "{:?}",
+        closed.err
+    );
+
+    let lane = LanePlan {
+        observe: vec!["timeout"],
+        ..LanePlan::default()
+    };
+    let closing = Closing {
+        credited: "false",
+        failed: true,
+        exit: 1,
+        ..Closing::of(&lane)
+    };
+    let closed = ended(
+        "close-code-disproven",
+        Run {
+            lane,
+            closing: Some(closing),
+            ..Run::default()
+        },
+    );
+    assert_eq!(
+        (closed.code(), closed.text("verdict")),
+        (1, "DISPROVEN".to_owned()),
+        "{closed:?}"
+    );
+    assert_eq!(
+        closed.out,
+        format!("fis-read-latency: DISPROVEN: {}\n", first_failure(&closed))
+    );
+
+    let aws = Aws {
+        start: false,
+        ..Aws::default()
+    };
+    let closed = ended(
+        "close-code-inconclusive",
+        Run {
+            aws,
+            ..Run::default()
+        },
+    );
+    assert_eq!(
+        (closed.code(), closed.text("verdict")),
+        (1, "INCONCLUSIVE".to_owned())
+    );
+
+    let closed = ended(
+        "close-code-invalid",
+        Run {
+            aws: refused_target(),
+            ..Run::default()
+        },
+    );
+    assert_eq!(
+        (closed.code(), closed.text("verdict")),
+        (2, "INVALID".to_owned())
+    );
+
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: 4,
+        ..Closing::of(&lane)
+    };
+    let closed = ended(
+        "close-code-case-held",
+        Run {
+            lane,
+            closing: Some(closing),
+            ..Run::default()
+        },
+    );
+    assert_eq!(
+        closed.get("case_exit"),
+        Some(&crate::fis_support::value("4"))
+    );
+    assert_eq!(closed.code(), 4, "{closed:?}");
+
+    let (closed, _) = died("close-code-custody", Aws::default(), |scene| {
+        scene.writes(None)
+    });
+    assert_eq!(closed.code(), 4, "custody unknown: {closed:?}");
+
+    let mut scene = Scene::new("close-code-interrupted-held", LATENCY);
+    let delivered = store();
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: -9,
+        ..Closing::of(&lane)
+    };
+    let closed = scene.closed_with(
+        Run {
+            lane,
+            closing: Some(closing),
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        vec![Tap::signal("delete-experiment-template", 1, When::Before)],
+    );
+    assert_eq!(
+        closed.code(),
+        4,
+        "custody unknown comes ahead of the interruption: {closed:?}"
+    );
+}
+
+#[test]
+fn a_phase_s_interruption_is_the_first_failure_and_a_failure_recorded_before_it_stays_first() {
+    let closed = signalled(
+        "close-phase-empty",
+        Aws::default(),
+        vec![Tap::signal("get-experiment", 1, When::Before)],
+    );
+    assert!(closed.get("effect_window").is_none() || closed.get("first_failure").is_some());
+    interrupted(&closed, "a watch with no failure standing", false);
+
+    let mut scene = Scene::new("close-phase-standing", LATENCY);
+    let delivered = store();
+    let closed = scene.closed_with(
+        Run {
+            plan: Plan {
+                run_seconds: Some(100.0),
+                ..Plan::default()
+            },
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        vec![Tap::signal("stop-experiment", 1, When::Before)],
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert!(
+        closed
+            .written_text("first_failure")
+            .contains("outlived its duration"),
+        "{closed:?}"
+    );
+    assert_eq!(closed.written_text("status"), "CONTROLLER_LOST");
+}
+
+#[test]
+fn a_signal_stored_behind_a_return_of_the_run_is_recorded_ahead_of_its_error() {
+    let mut scene = Scene::new("close-lost-look", LATENCY);
+    let delivered = store();
+    let handle = scene.case();
+    let at = crate::fis_support::episode::T0 + 0.005;
+    handle.lose_at(at);
+    scene
+        .plane
+        .clock
+        .signal_at(at, Signal::Terminate, delivered);
+    let closed = scene.closed(Run {
+        signal: Some(("none", 0, delivered)),
+        ..Run::default()
+    });
+    assert!(
+        !handle.failed_looks().is_empty(),
+        "the look at the case failed"
+    );
+    assert_eq!(
+        closed.written_text("first_failure"),
+        SIGNALLED,
+        "{closed:?}"
+    );
+    assert_eq!(
+        closed.code(),
+        4,
+        "the lost case's custody is unknown: {closed:?}"
+    );
+
+    let closed = signalled(
+        "close-decoded-start",
+        Aws::default(),
+        vec![Tap::signal(START, 1, When::After)],
+    );
+    interrupted(&closed, "the start's decoding", false);
+    assert_eq!(closed.count("fis get-experiment") > 0, true);
+    assert_eq!(
+        closed.stopped,
+        ["EXP1"],
+        "cleanup stops the acknowledged start"
+    );
+}
+
+fn late_listed() -> Aws {
+    let page = |experiments: &[&'static str]| Page {
+        token: "",
+        experiments: experiments.to_vec(),
+        own_status: "running",
+        ..Page::default()
+    };
+    Aws {
+        discovery_pages: Some(vec![page(&[])]),
+        experiment_pages: Some(vec![page(&["own"])]),
+        start_lost: 1000,
+        ..Aws::default()
+    }
+}
+
+#[test]
+fn a_late_start_whose_stop_returns_an_error_leaves_the_fault_end_unconfirmed() {
+    let mut scene = Scene::new("close-late-stop", LATENCY);
+    let closed = scene.closed_with(
+        Run {
+            aws: late_listed(),
+            ..Run::default()
+        },
+        vec![Tap::panic("stop-experiment", 1)],
+    );
+    assert_eq!(
+        closed.text("experiment_id"),
+        "EXP1",
+        "the late start bound EXP1"
+    );
+    assert!(
+        closed.text("cleanup_failure").starts_with("panic: "),
+        "{closed:?}"
+    );
+    assert!(closed.flag("fault_end_unconfirmed"), "{closed:?}");
+    assert!(closed.written().get("fault_end_unconfirmed") == Some(&Value::Bool(true)));
+    assert!(closed.marker.is_some(), "{closed:?}");
+}
+
+#[test]
+fn a_signal_within_a_cleanup_step_that_records_its_own_failure_leaves_that_failure_first() {
+    let aws = Aws {
+        delete_failures: usize::MAX,
+        ..Aws::default()
+    };
+    let closed = signalled(
+        "close-step-failure",
+        aws,
+        vec![Tap::signal("delete-experiment-template", 1, When::Before)],
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(closed.written_text("status"), "CONTROLLER_LOST");
+    assert!(
+        !closed.written_text("first_failure").contains("interrupted"),
+        "the deletion's own failure stands first: {closed:?}"
+    );
+}
+
+#[test]
+fn a_signal_behind_the_last_write_or_within_a_failed_write_leaves_the_exit_and_the_record() {
+    let mut scene = Scene::new("close-behind-third", LATENCY);
+    let delivered = store();
+    let mut writes = scene.writes(Some(delivered));
+    writes.signals = vec![
+        (1, Signal::Terminate),
+        (2, Signal::Interrupt),
+        (3, Signal::Terminate),
+    ];
+    let closed = scene.closed_over(
+        Run {
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        Vec::new(),
+        &writes,
+    );
+    assert_eq!(
+        (closed.code(), writes.receipt_writes()),
+        (5, 3),
+        "{closed:?}"
+    );
+    assert_eq!(
+        delivered.stored(),
+        Some(Signal::Terminate),
+        "the third write's signal stays"
+    );
+
+    let mut scene = Scene::new("close-within-failed", LATENCY);
+    let delivered = store();
+    let mut writes = scene.writes(Some(delivered));
+    writes.signals = vec![(1, Signal::Terminate)];
+    writes.refused = vec![1];
+    let closed = scene.closed_over(
+        Run {
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        Vec::new(),
+        &writes,
+    );
+    assert_eq!(closed.code(), 1, "the section's code: {closed:?}");
+    assert!(first_failure(&closed).contains("could not be written"));
+    assert_eq!(delivered.stored(), Some(Signal::Terminate));
+}
+
+#[test]
+fn a_section_that_holds_a_float_with_no_json_form_is_a_receipt_that_cannot_be_written() {
+    let mut scene = Scene::new("close-nan", LATENCY);
+    let closed = scene.closed(Run {
+        plan: Plan {
+            mutated: vec![("startTime", crate::fis_support::value("NaN"))],
+            ..Plan::default()
+        },
+        ..Run::default()
+    });
+    assert!(closed.receipt.is_none(), "{closed:?}");
+    assert!(
+        closed.err.starts_with("receipt unwritten: "),
+        "{:?}",
+        closed.err
+    );
+    assert_eq!(closed.code(), 1, "{closed:?}");
+    assert_eq!(closed.text("verdict"), "INCONCLUSIVE");
+    assert!(
+        first_failure(&closed).contains("could not be written: the float nan has no JSON form"),
+        "{closed:?}"
+    );
+}
+
+#[test]
+fn a_panic_in_the_run_or_in_cleanup_is_held_as_a_step_s_failure_and_the_close_out_follows() {
+    let mut scene = Scene::new("close-panic-run", LATENCY);
+    let closed = scene.closed_with(Run::default(), vec![Tap::panic(CREATE, 1)]);
+    assert_eq!(
+        first_failure(&closed),
+        "the controller failed: panic: a planted panic at create-experiment-template 1"
+    );
+    assert_eq!(
+        (closed.code(), closed.text("status")),
+        (1, "CONTROLLER_LOST".to_owned())
+    );
+    assert!(closed.get("cleanup_failure").is_none(), "{closed:?}");
+    assert!(closed.receipt.is_some());
+
+    let mut scene = Scene::new("close-panic-cleanup", LATENCY);
+    let closed = scene.closed_with(
+        Run::default(),
+        vec![Tap::panic("delete-experiment-template", 1)],
+    );
+    assert_eq!(
+        first_failure(&closed),
+        "cleanup failed: panic: a planted panic at delete-experiment-template 1"
+    );
+    assert_eq!(
+        closed.text("cleanup_failure"),
+        "panic: a planted panic at delete-experiment-template 1"
+    );
+    assert!(closed.flag("fault_end_unconfirmed"), "{closed:?}");
+    assert_eq!(
+        closed.text("template_unconfirmed"),
+        closed.text("template_token")
+    );
+    assert!(closed.marker.is_some());
+    assert_eq!(
+        closed.written_text("cleanup_failure"),
+        closed.text("cleanup_failure")
+    );
+}
+
+#[test]
+fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
+    let mut scene = Scene::new("close-bound", LATENCY);
+    scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));
+    let closed = scene.closed_unheld(Run::default(), Vec::new(), &kestrike_tools::host_stop::Disk);
+    assert!(
+        matches!(closed.result, Err(Stopped::Bound(_))),
+        "{closed:?}"
+    );
+    assert!(closed.receipt.is_none());
+    assert!(closed.marker.is_none());
+    assert!(closed.out.is_empty() && closed.err.is_empty());
 }
