@@ -5,8 +5,9 @@
 //! detail and whether the condition meets the rule's guardrail. A rule reads the end of observation and
 //! `restored` as [`Observed`] holds them and cuts no row itself.
 //!
-//! Every time compares as the exact decimal value its digits state, and every rate compares exactly: a
-//! detail writes a time, a span or a count through [`shown`], and a budget as Python's `str` writes it.
+//! Every time compares as the exact decimal value its digits state, and every rate compares exactly. A
+//! detail writes a row's own time and a budget as Python's `str` writes the decoded JSON number, and a
+//! computed time, span or count through [`shown`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +25,7 @@ use crate::text::Text;
 fn rows<'v>(observed: &'v Observed<'_>, rel: &str) -> &'v [Value] {
     let rows = observed
         .file(rel)
-        .unwrap_or_else(|| panic!("the layout requires {rel}"));
+        .unwrap_or_else(|| panic!("the cut evidence holds no {rel}"));
     checked_list(rows)
 }
 
@@ -38,8 +39,8 @@ fn whole(count: usize) -> Decimal {
 ///
 /// # Panics
 ///
-/// When the cut evidence holds no `provider.jsonl`: a package that names the provider outside its world
-/// leaves the file out, and the judgment grades the rule `outside` without calling it.
+/// When the cut evidence holds no `provider.jsonl`. A package that names the provider outside its world
+/// leaves the file out; for such a package the caller grades the rule `outside` in place of calling it.
 pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> Verdict {
     let principal = checked_member(observed.package(), "reconciler_principal");
     let rows = in_run(observed, rows(observed, "provider.jsonl"));
@@ -109,9 +110,9 @@ pub fn no_replacement_receipt(observed: &Observed<'_>, _facts: &Facts) -> Verdic
 /// `in_drain` tells whether an enrollment at one of the times `versions` or a blocker at one of the times
 /// `blockers` lies inside the drain of length `limit`: surely when `sure` is set, possibly otherwise. The
 /// drain starts at the later of the takeover write `write`, `None` for a shard the target stood by for,
-/// and the stop `stop`. A version shares the write's clock: it is inside from the write on, once past the
-/// stop, up to `limit` from the write or from the stop. A blocker is another writer's, compared with both
-/// ends of the drain within the clock error `error`.
+/// and the stop `stop`. A version shares the write's clock: it is inside from the write on, at or after
+/// the stop as [`later_exact`] compares, up to `limit` from the write or from the stop. A blocker is
+/// another writer's, compared with both ends of the drain within the clock error `error`.
 fn in_drain(
     sure: bool,
     write: Option<&Decimal>,
@@ -144,7 +145,7 @@ fn in_drain(
 /// `standby_again` grades the re-enrollment drain of each shard the target owned, then of each shard it
 /// stood by for. With no drain budget the rule reads `unobserved`. An owned shard with no takeover write
 /// is an unknown. A shard is satisfied by a version naming a standby other than null, the target and the
-/// version's own owner, or by a blocker of the shard, surely inside its drain ([`in_drain`]); a mark
+/// version's own owner, or by a blocker of the shard, surely inside its drain; a mark
 /// possibly inside, or a drain whose end, plus the clock error when observation ends on the restoration,
 /// reaches the end of observation, makes the shard an unknown, and any other shard is a finding. A
 /// finding meets the guardrail.
@@ -211,12 +212,12 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> Verdict {
             continue;
         }
         let drain_end = &start + &limit;
-        let slack = if observed.restored() {
-            error.clone()
+        let open = if observed.restored() {
+            &drain_end + error >= *observed.end()
         } else {
-            whole(0)
+            drain_end >= *observed.end()
         };
-        if inside(false) || &drain_end + &slack >= *observed.end() {
+        if inside(false) || open {
             unknown.push(said!(
                 shard,
                 " names no enrolled standby and no blocker surely inside [",
@@ -249,9 +250,11 @@ fn time(row: &Value) -> Decimal {
     time_at(row, "time")
 }
 
-/// `origin_load` grades the origin load from the stop on, or from the run window's start with no stop,
-/// through [`origin_rates`] over the package's windows and interval, `origin.jsonl`, the origin-load
-/// budget and the facts' stop and clock error. With no origin-load budget the rule reads `unobserved`.
+/// `origin_load` grades the origin load of `origin.jsonl` from the stop on, or from the run window's
+/// start with no stop, interval by interval of the package's `interval`. An interval whose origin request
+/// rate, less the baseline window's, is strictly above the origin-load budget on its requests surely at
+/// or after the stop is a finding, which meets the guardrail; one above it only with the requests within
+/// the clock error of the stop is an unknown. With no origin-load budget the rule reads `unobserved`.
 ///
 /// # Panics
 ///
@@ -297,7 +300,7 @@ fn origin_rates(
     let one = whole(1);
     let cut = (&since - &start).floor_quotient(&step);
     let next = &cut + &one;
-    let fold = since > &start + &(&cut * &step) && &start + &(&next * &step) < end;
+    let fold = since > &start + &cut.product(&step) && &start + &next.product(&step) < end;
     let first = if fold { next.clone() } else { cut.clone() };
     let base_n = rows
         .iter()
@@ -327,9 +330,9 @@ fn origin_rates(
         let lo = if fold && *i == next {
             since.clone()
         } else {
-            (&start + &(i * &step)).max(since.clone())
+            (&start + &i.product(&step)).max(since.clone())
         };
-        let hi = &start + &(&(i + &one) * &step);
+        let hi = &start + &(i + &one).product(&step);
         let n = counts.get(i).copied().unwrap_or(0);
         let more = unsure.get(i).copied().unwrap_or(0);
         let undecided = if more > 0 {
@@ -359,7 +362,8 @@ fn origin_rates(
         let exceeds = |k: usize| {
             if hi > lo {
                 let span = &hi - &lo;
-                &(&whole(k) * &base_len) - &(&whole(base_n) * &span) > &(&limit * &span) * &base_len
+                &whole(k).product(&base_len) - &whole(base_n).product(&span)
+                    > limit.product(&span).product(&base_len)
             } else {
                 k > 0
             }
@@ -499,8 +503,9 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> Verdict {
 /// stop and the key's first hit, or the end of observation under `restored` when the key has none. A row
 /// surely after the stop and surely before that mark is a finding; a row within the clock error of
 /// either, and on neither wrong side, is an unknown. A requested key with neither mark reads every row
-/// after the stop as before it. The facts' `never` sentences lead the unknowns. The rule meets no
-/// guardrail.
+/// after the stop as before it. Under `restored` each requested key never hit is an unknown, whether or
+/// not an origin row names it. The facts' `never` sentences lead the unknowns, then the keys never hit,
+/// then the rows within the clock error. The rule meets no guardrail.
 ///
 /// # Panics
 ///

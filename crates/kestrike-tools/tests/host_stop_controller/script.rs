@@ -7,7 +7,8 @@
 //!
 //! The scanned source is each production file under `src/host_stop/`, `src/host_stop_controller/`,
 //! `src/gameday/` and the tool's root `src/tools/host_stop_controller/`: every `.rs` file there but
-//! the unit test files (`*_tests.rs`) and the test support of `src/gameday/`. A `use` item names no
+//! the unit test files (`*_tests.rs`) and the two test-only files of `src/gameday/`, `test_support.rs`
+//! and `window_controls.rs`, which `src/gameday/mod.rs` declares under `cfg(test)`. A `use` item names no
 //! call, so the counts below pass over the tokens between `use` and its `;`.
 
 use std::fs;
@@ -117,7 +118,8 @@ fn scanned() -> Vec<Source> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("");
-            !name.ends_with("_tests.rs") && name != "test_support.rs"
+            !name.ends_with("_tests.rs")
+                && !["test_support.rs", "window_controls.rs"].contains(&name)
         })
         .map(|path| Source {
             path: path

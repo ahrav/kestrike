@@ -10,8 +10,6 @@
 //! its operands' together, and a floor quotient's as long as the aligned dividend's.
 
 use std::cmp::Ordering;
-#[cfg(target_os = "linux")]
-use std::ops::Mul;
 use std::ops::{Add, Sub};
 
 #[cfg(target_os = "linux")]
@@ -184,6 +182,39 @@ impl Decimal {
         }
     }
 
+    /// `product` is the exact product `self * other`: the digits' product at the sum of the exponents,
+    /// with a digit list as long as the operands' together.
+    ///
+    /// # Panics
+    ///
+    /// When the sum of the operands' exponents, or the exponent of the normalized product, does not fit
+    /// an `i64`. A decimal a constructor builds has an exponent from -324 to
+    /// [`MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS), so a product of a few of them fits.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn product(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        // Least significant digit first. Each step's sum is at most 9 + 9 * 9 + 9, and row `i` leaves its
+        // last carry, at most 9, in cell `i + other.digits.len()`, which no earlier row has written.
+        let mut out = vec![0_u8; self.digits.len() + other.digits.len()];
+        for (i, &left) in self.digits.iter().rev().enumerate() {
+            let mut carry = 0;
+            for (j, &right) in other.digits.iter().rev().enumerate() {
+                let sum = out[i + j] + left * right + carry;
+                out[i + j] = sum % 10;
+                carry = sum / 10;
+            }
+            out[i + other.digits.len()] = carry;
+        }
+        out.reverse();
+        let exponent = self
+            .exponent
+            .checked_add(other.exponent)
+            .expect("a product's exponent fits an i64");
+        Self::normal(self.negative != other.negative, out, exponent)
+    }
+
     /// `floor_quotient` is the whole number `self / divisor` rounded toward minus infinity, at any size:
     /// Python's `//` over two fractions. A negative quotient with a remainder rounds away from zero.
     ///
@@ -312,50 +343,6 @@ impl Sub for &Decimal {
     fn sub(self, other: &Decimal) -> Decimal {
         sum(self, &other.negated())
     }
-}
-
-#[cfg(target_os = "linux")]
-impl Mul for &Decimal {
-    type Output = Decimal;
-
-    fn mul(self, other: &Decimal) -> Decimal {
-        product(self, other)
-    }
-}
-
-/// The exact product of two decimals: the digits' product at the sum of the exponents.
-#[cfg(target_os = "linux")]
-fn product(this: &Decimal, other: &Decimal) -> Decimal {
-    if this.is_zero() || other.is_zero() {
-        return Decimal::zero();
-    }
-    let mut out = vec![0_u64; this.digits.len() + other.digits.len()];
-    for (i, &left) in this.digits.iter().rev().enumerate() {
-        let mut carry = 0_u64;
-        for (j, &right) in other.digits.iter().rev().enumerate() {
-            let at = i + j;
-            let sum = out[at] + u64::from(left) * u64::from(right) + carry;
-            out[at] = sum % 10;
-            carry = sum / 10;
-        }
-        let mut at = i + other.digits.len();
-        while carry > 0 {
-            let sum = out[at] + carry;
-            out[at] = sum % 10;
-            carry = sum / 10;
-            at += 1;
-        }
-    }
-    let digits = out
-        .iter()
-        .rev()
-        .map(|&digit| u8::try_from(digit).expect("a remainder of ten is a digit"))
-        .collect();
-    let exponent = this
-        .exponent
-        .checked_add(other.exponent)
-        .expect("a product's exponent fits an i64");
-    Decimal::normal(this.negative != other.negative, digits, exponent)
 }
 
 /// The exact sum of two decimals.

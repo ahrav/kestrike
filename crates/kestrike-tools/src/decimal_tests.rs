@@ -20,24 +20,31 @@ fn floor(dividend: &str, divisor: &str) -> String {
 #[test]
 fn a_product_is_exact_with_the_sign_of_its_factors() {
     // Fraction(0) * Fraction("1.5") == 0
-    assert!((&number("0") * &number("1.5")).is_zero());
-    assert!((&number("-2.5") * &number("0")).is_zero());
+    assert!(number("0").product(&number("1.5")).is_zero());
+    assert!(number("-2.5").product(&number("0")).is_zero());
     // Fraction("-2.5") * 4 == -10
-    assert_eq!(&number("-2.5") * &number("4"), number("-10"));
+    assert_eq!(number("-2.5").product(&number("4")), number("-10"));
     // Fraction("-1.5") * Fraction("-0.25") == Fraction(3, 8)
-    assert_eq!(&number("-1.5") * &number("-0.25"), number("0.375"));
+    assert_eq!(number("-1.5").product(&number("-0.25")), number("0.375"));
+    // 999 * 999 == 998001, a carry out of each row
+    assert_eq!(number("999").product(&number("999")), number("998001"));
     // (10 ** 200 + 1) * (10 ** 150 - 1) == 10 ** 350 + 10 ** 150 - 10 ** 200 - 1
     let (a, b) = (format!("1{}1", "0".repeat(199)), "9".repeat(150));
     let power = |zeros: usize| number(&format!("1{}", "0".repeat(zeros)));
     let sum = &(&power(350) + &power(150)) - &(&power(200) + &number("1"));
-    assert_eq!(&number(&a) * &number(&b), sum);
+    assert_eq!(number(&a).product(&number(&b)), sum);
     // Fraction("1e-310") * Fraction("-3e-310") // (Fraction("1e-310") ** 2) == -3
     let tiny = number("1e-310");
-    let product = &tiny * &number("-3e-310");
+    let product = tiny.product(&number("-3e-310"));
     assert!(product < number("0"));
-    assert_eq!(product.floor_quotient(&(&tiny * &tiny)), number("-3"));
+    assert_eq!(product.floor_quotient(&tiny.product(&tiny)), number("-3"));
+    // Fraction("1e-310") * Fraction("-3e-310") == Fraction("-3e-620"), below the doubles' range
+    assert_eq!(
+        product,
+        Decimal::literal("-3e-620").expect("a decimal literal")
+    );
     // Fraction("1e-310") * Fraction("-3e-310") // (Fraction("1e-310") * Fraction("-1e-310")) == 3
-    let negative = &tiny * &number("-1e-310");
+    let negative = tiny.product(&number("-1e-310"));
     assert_eq!(product.floor_quotient(&negative), number("3"));
 }
 
@@ -60,6 +67,14 @@ fn a_floor_quotient_rounds_toward_minus_infinity() {
         ("0.3", "0.1", "3"),
         // Fraction("-0.05") // 10 == -1
         ("-0.05", "10", "-1"),
+        // Fraction(1000) // 37 == 27
+        ("1000", "37", "27"),
+        // Fraction(-1000) // 37 == -28
+        ("-1000", "37", "-28"),
+        // Fraction("12.345") // Fraction("-0.37") == -34
+        ("12.345", "-0.37", "-34"),
+        // Fraction("98765.4321") // Fraction("1.2345") == 80004
+        ("98765.4321", "1.2345", "80004"),
     ];
     for (dividend, divisor, quotient) in cases {
         assert_eq!(
@@ -79,6 +94,12 @@ fn a_floor_quotient_has_every_digit_past_three_hundred() {
     // 10 ** 400 // 7, the 400 digits of 142857 repeated
     let quotient = floor(&format!("1{}", "0".repeat(400)), "7");
     assert_eq!(quotient, format!("{}1428", "142857".repeat(66)));
+    // (10 ** 400 - 1) // (10 ** 200 + 1) == 10 ** 200 - 1, a divisor of 201 digits with no remainder
+    let (nines, divisor) = ("9".repeat(400), format!("1{}1", "0".repeat(199)));
+    assert_eq!(floor(&nines, &divisor), "9".repeat(200));
+    // -(10 ** 400) // (10 ** 200 + 1) == -(10 ** 200), a remainder rounded away from zero
+    let power = format!("-1{}", "0".repeat(400));
+    assert_eq!(floor(&power, &divisor), format!("-1{}", "0".repeat(200)));
 }
 
 #[test]
@@ -102,7 +123,7 @@ fn the_product_and_the_floor_quotient_agree_with_whole_arithmetic_at_each_expone
             for (ea, eb) in [(-2, 0), (0, -2), (-1, 1), (2, -2), (1, 1), (-2, -2)] {
                 let (x, y) = (scaled(a, ea), scaled(b, eb));
                 let (wx, wy) = (common(a, ea), common(b, eb));
-                assert_eq!(&x * &y, scaled(wx * wy, -4), "{a}e{ea} * {b}e{eb}");
+                assert_eq!(x.product(&y), scaled(wx * wy, -4), "{a}e{ea} * {b}e{eb}");
                 let rounded = wx % wy != 0 && (wx < 0) != (wy < 0);
                 let quotient = wx / wy - i128::from(rounded);
                 assert_eq!(
