@@ -686,8 +686,8 @@ fn a_source_that_ends_among_the_whole_blocks_gives_its_bytes() {
     assert_eq!(source.asked, [8192, 4096]);
 }
 
-/// The block is the reported block size, or 8192 bytes where the file reports at most 1, and a block
-/// above 8 MiB is accepted and read as 8 MiB. A reported size of 2³¹, or of 2³² − 1, is an error that
+/// The block is the reported block size, or 8192 bytes where the file reports at most 1, a negative
+/// size in its 64-bit extension included, and a block above 8 MiB is accepted and read as 8 MiB. A reported size of 2³¹, or of 2³² − 1, is an error that
 /// names it, and 2³² is accepted again. Every request is at most 8 MiB: the whole blocks still wanted,
 /// up to the largest multiple of the block within 8 MiB, then the final buffer of one block.
 #[test]
@@ -696,6 +696,8 @@ fn the_block_follows_the_reported_size_within_its_bounds() {
     for (reported, block) in [
         (0, 8192),
         (1, 8192),
+        (0xffff_ffff_8000_0000, 8192),
+        (u64::MAX, 8192),
         (2, 2),
         (1024, 1024),
         (4096, 4096),

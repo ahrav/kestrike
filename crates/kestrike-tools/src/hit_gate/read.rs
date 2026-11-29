@@ -8,7 +8,9 @@
 //! consume up to one block more than it keeps and leaves the file's offset there. When the file reports
 //! a size of 0, the reader requests one block, since such a file can refuse a request shorter than its
 //! own record. The block is the reported block size, at most 8 MiB, or 8192 bytes where the file reports
-//! at most 1; the reader faults before it reads when the reported size is from 2³¹ to 2³² − 1.
+//! a block size of at most 1, a negative one included; the reader faults before it reads when the
+//! reported block size is from 2³¹ to 2³² − 1. A file of more than 8 MiB that refuses a request shorter
+//! than its record refuses a request of 8 MiB, and the reader gives that as the read's fault.
 //! A request for whole blocks zero-fills its space in the result beyond the bytes already zeroed, so
 //! each byte of the result is zeroed once at most, and at most one request ahead of the bytes read. If
 //! a subsequent read would block, the reader returns the bytes already read.
@@ -41,7 +43,7 @@ const MAX_BLOCK: usize = 8 << 20;
 
 /// The reader rejects these reported block sizes because each represents a negative count when
 /// interpreted as a signed 32-bit integer.
-const REFUSED_BLOCKS: RangeInclusive<u64> = 1 << 31..=u32::MAX as u64;
+const REFUSED_BLOCKS: RangeInclusive<i64> = 1 << 31..=(1 << 32) - 1;
 
 /// The form of the path a caller names: a string, or a path object, whose text is its pure POSIX form.
 ///
@@ -152,9 +154,10 @@ struct Steps<'s> {
 /// read. A request zero-fills its space beyond the bytes already zeroed, so the result is zeroed at most
 /// one request ahead of the bytes read. For a partial final block, `read_at_most` requests the unused
 /// space in a `block`-byte buffer, so it can consume more bytes from `source` than it returns. It caps
-/// `block` at [`MAX_BLOCK`], so the block, the final buffer and every request are at most 8 MiB. When a
-/// read would block, it returns the bytes already read, or the error when it has none. It retries an
-/// interrupted read.
+/// `block` at [`MAX_BLOCK`], so the block, the final buffer and every request are at most 8 MiB, and a
+/// source of more than 8 MiB that refuses a request shorter than its record gives that refusal as the
+/// read's error. When a read would block, it returns the bytes already read, or the error when it has
+/// none. It retries an interrupted read.
 fn read_at_most(source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8>> {
     read_in_blocks(source, most, block, &zeroed)
 }
@@ -177,7 +180,7 @@ fn no_room(_: TryReserveError) -> io::Error {
 
 /// `read_in_blocks` is [`read_at_most`] with the final buffer taken from `tail`. It calls `tail` with
 /// the block's length once the whole-block requests leave bytes wanted, so a read that whole blocks
-/// complete reserves no final buffer.
+/// complete reserves no final buffer. `tail(n)` returns a buffer of exactly `n` bytes.
 fn read_in_blocks(
     mut source: impl Read,
     most: u64,
@@ -218,6 +221,7 @@ fn read_in_blocks(
         return Ok(data);
     }
     let mut buffer = tail(block)?;
+    debug_assert_eq!(buffer.len(), block, "the final buffer holds one block");
     let mut end = 0;
     while remaining > 0 && end < block {
         match request(&mut source, &mut buffer[end..]) {
@@ -252,20 +256,22 @@ fn partial(data: Vec<u8>, error: io::Error) -> io::Result<Vec<u8>> {
 }
 
 /// The block the reader requests for a file that reports `reported` as its block size, before
-/// [`read_at_most`] bounds it by [`MAX_BLOCK`]: [`DEFAULT_BLOCK`] where the file reports at most 1, and
-/// for another accepted size, the smaller of `reported` and `usize::MAX`.
+/// [`read_at_most`] bounds it by [`MAX_BLOCK`]. The status holds the size in a signed field, which
+/// `reported` extends to 64 bits, so `block_of` reads `reported` as that signed value: [`DEFAULT_BLOCK`]
+/// where it is at most 1, a negative one included, and for another accepted size, the smaller of the
+/// value and `usize::MAX`.
 ///
 /// # Errors
 ///
 /// A reported size among [`REFUSED_BLOCKS`].
 fn block_of(reported: u64) -> io::Result<usize> {
-    match reported {
-        0 | 1 => Ok(DEFAULT_BLOCK),
-        reported if REFUSED_BLOCKS.contains(&reported) => Err(io::Error::new(
+    match reported.cast_signed() {
+        ..=1 => Ok(DEFAULT_BLOCK),
+        size if REFUSED_BLOCKS.contains(&size) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("a block size of {reported} bytes is no length of a buffer"),
+            format!("a block size of {size} bytes is no length of a buffer"),
         )),
-        reported => Ok(usize::try_from(reported).unwrap_or(usize::MAX)),
+        size => Ok(usize::try_from(size).unwrap_or(usize::MAX)),
     }
 }
 
