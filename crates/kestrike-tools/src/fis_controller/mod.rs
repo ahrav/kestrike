@@ -63,6 +63,13 @@
 //! under one client token, and ends there or at the first failure, which it records in the section
 //! or returns as [`Stopped`]. The run stops nothing itself. [`LaneStart`] starts the real case and
 //! [`LaneCase`] is the case it starts, which a seam hands out.
+//!
+//! The watch from the start's acknowledgement to the experiment's end: [`Episode::watch`] marks the
+//! fault's start once the fault action runs, waits for the case's first timeout behind that mark and
+//! then for the experiment's end, and stops early on a stop the case proves under the fault;
+//! [`Episode::stop`] stops the acknowledged experiment and [`Episode::await_end`] waits for its end;
+//! [`Episode::restored`] polls once an episode for each target's `ok` row, and the fault-end mark
+//! follows a confirmed restoration alone. The episode holds the [`Binding`] its phases share.
 
 mod arguments;
 mod aws;

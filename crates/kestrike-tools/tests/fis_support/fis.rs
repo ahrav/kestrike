@@ -59,6 +59,9 @@ pub(crate) struct Plan {
     pub(crate) get_raw: Value,
     /// The first readings, by count, are lost.
     pub(crate) lost_first_gets: usize,
+    /// The first readings past those, by count, answer these states of the experiment and of its
+    /// fault action, whatever the time.
+    pub(crate) gets: Vec<(&'static str, &'static str)>,
     /// A stop alarm ends the experiment at these seconds past the start.
     pub(crate) alarm_at_seconds: Option<f64>,
     pub(crate) terminal_lag_seconds: f64,
@@ -93,6 +96,7 @@ impl Default for Plan {
             raw_first_gets: 0,
             get_raw: Value::Null,
             lost_first_gets: 0,
+            gets: Vec::new(),
             alarm_at_seconds: None,
             terminal_lag_seconds: 0.0,
             action_lag_seconds: 0.0,
@@ -149,6 +153,7 @@ pub(crate) struct Lane {
     plan: LanePlan,
     own: Observer,
     other: Observer,
+    profile: String,
     started: PathBuf,
     ended: PathBuf,
     /// When the case began its observations, in nanoseconds on the clock.
@@ -182,6 +187,7 @@ impl Lane {
             plan,
             own: log("owner"),
             other: log("other"),
+            profile: profile.to_owned(),
             started,
             ended,
             begun: None,
@@ -194,7 +200,7 @@ impl Lane {
     /// Appends the observations made before the run starts its case.
     pub(crate) fn before(&mut self, clock: &mut Clock) {
         for name in self.plan.pre_observe.clone() {
-            append(&self.own, clock, name, None);
+            append(&self.own, (&self.profile, "owner"), clock, name, None);
         }
     }
 
@@ -216,7 +222,7 @@ impl Lane {
                 return;
             };
             for name in self.plan.foreign_observe.clone() {
-                append(&self.other, clock, name, None);
+                append(&self.other, (&self.profile, "other"), clock, name, None);
             }
             self.due = begun + nanoseconds(self.plan.linger_seconds);
         }
@@ -239,7 +245,8 @@ impl Lane {
                 return;
             }
             let reading = self.plan.readings.iter().find(|(n, _)| *n == name);
-            append(&self.own, clock, name, reading.map(|(_, at)| *at));
+            let names = (self.profile.as_str(), "owner");
+            append(&self.own, names, clock, name, reading.map(|(_, at)| *at));
             self.next += 1;
             self.due = clock.now() + nanoseconds(self.plan.seconds);
         }
@@ -250,10 +257,34 @@ impl Lane {
 }
 
 /// Appends the observation `name` under `observer`'s role, with `reading` as its `monotonic_ns` where
-/// given.
-fn append(observer: &Observer, clock: &mut Clock, name: &str, reading: Option<u64>) {
+/// given. Its `after` names each other role's latest ordinal under the lane's profile, as the lane's
+/// observations do.
+fn append(
+    observer: &Observer,
+    (profile, role): (&str, &str),
+    clock: &mut Clock,
+    name: &str,
+    reading: Option<u64>,
+) {
+    let log = observer.path().expect("the lane logs");
+    let mut after = Object::new();
+    for line in std::fs::read_to_string(log).unwrap_or_default().lines() {
+        let Value::Object(event) = value(line) else {
+            panic!("an event is an object: {line}");
+        };
+        let own = |key: &str, want: &str| event.get(key) == Some(&Value::String(Text::from(want)));
+        if own("profile", profile) && !own("role", role) {
+            let Some(Value::String(role)) = event.get("role") else {
+                panic!("an event names its role: {line}");
+            };
+            after.insert(
+                role.clone(),
+                event.get("ordinal").cloned().unwrap_or(Value::Null),
+            );
+        }
+    }
     let mut fields = Object::new();
-    fields.insert("frontier", Value::Bool(true));
+    fields.insert("after", Value::Object(after));
     fields.insert("name", Value::String(Text::from(name)));
     fields.insert("detail", Value::String(Text::new()));
     fields.insert("case", Value::String(Text::from("case")));
@@ -358,6 +389,14 @@ impl Fis {
         }
         if self.gets <= plan.lost_first_gets {
             return None;
+        }
+        let template = self
+            .template
+            .clone()
+            .unwrap_or(Value::Object(Object::new()));
+        let past = plan.raw_first_gets.max(plan.lost_first_gets);
+        if let Some((status, action)) = plan.gets.get(self.gets - past - 1) {
+            return Some(snapshot(&template, status, action, &plan.mutated));
         }
         let ran = self.ran(now);
         match plan.lost {
@@ -691,7 +730,8 @@ impl Scene {
     }
 
     /// Runs the episode over the stage of `fis` to the acknowledgement of the start `acknowledged`,
-    /// then hands the episode, the stage and an unarmed record to `body`. The run's describes,
+    /// then hands the episode, the stage and an unarmed record to `body`. The plane's clock is made
+    /// patient. The run's describes,
     /// creation and start take the plane's scripted replies; the lane's early observations stand in
     /// the log before the run, and its readiness follows them.
     ///
@@ -704,6 +744,9 @@ impl Scene {
         acknowledged: &str,
         body: impl FnOnce(&mut Episode<'_, Case>, &mut Stage<'_>, &mut Record<'_>) -> T,
     ) -> T {
+        // Another case's child holds the observer log's lock for the moment between its fork and its
+        // exec, so each sleep also passes on the system's clock and a lock wait gets real time.
+        let _ = self.plane.clock.clone().patient();
         let eligible = volume(&[]);
         self.replies(vec![
             describes(&eligible),

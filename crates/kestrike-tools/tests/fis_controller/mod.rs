@@ -20,6 +20,7 @@ mod budget;
 mod close;
 mod deadlines;
 mod fakes;
+mod fixed;
 mod lane_case;
 mod marker;
 mod marks;
