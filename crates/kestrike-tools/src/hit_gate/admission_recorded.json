@@ -69,5 +69,11 @@
  "a_run_of_no_receipt_is_uncredited": {"refused": "run r0 is uncredited: receipts name []"},
  "an_owner_peer_is_trimmed_as_python_strips/wide spaces": {"samples": {"count": 25000, "sha256": "24678d2bbe64fef1c0cb8bfb87d8d853c94720215f5e79406e97957ebf85ac12"}, "source": 0, "previous": "none", "file": "c7de84ff6ab924c0d083295524430f72b0c67325c869075c52788015e1e564ff", "lines": "dabdccca5098cbd44a93861d7417db73e6ae0c1b89af285786650a2f56a13147", "plan": [2, 0], "identity": [["toolchain", {"rustc": "1", "cargo": "1"}], ["owner", {"instance": "i-owner", "functions": [["0000:00:1o.0"]], "volumes": ["vol-1"], "address": "10.0.1.5"}], ["client", {"instance": "i-client", "functions": [["0000:00:1c.0"]], "volumes": [null], "address": "10.0.1.7"}]], "dependencies": ["d"]},
  "an_owner_peer_is_trimmed_as_python_strips/two entries of one address": {"refused": "run r0 role owner lists peers ['10.0.1.7', '10.0.1.7'], not the one client '10.0.1.7'"},
- "the_shared_value_named_is_the_least": {"refused": "run r0's roles share the host 'i-a'; the gate measures a remote client"}
+ "the_shared_value_named_is_the_least": {"refused": "run r0's roles share the host 'i-a'; the gate measures a remote client"},
+ "a_host_instance_is_a_text_that_is_not_empty/an empty text": {"refused": "run r0 role owner records no host instance"},
+ "a_host_instance_is_a_text_that_is_not_empty/a number": {"refused": "run r0 role owner records no host instance"},
+ "a_host_instance_is_a_text_that_is_not_empty/a host of zero": {"refused": "run r0 role owner records no host instance"},
+ "every_peer_of_the_client_is_held_to_the_route/the first stray is named": {"refused": "run r0's client routes to '10.9.9.1', not role owner's address '10.0.1.5'"},
+ "every_peer_of_the_client_is_held_to_the_route/a case of no inputs": {"refused": "run r0's client routes to None, not role owner's address '10.0.1.5'"},
+ "a_role_named_toolchain_takes_the_toolchains_entry": {"samples": {"count": 25000, "sha256": "24678d2bbe64fef1c0cb8bfb87d8d853c94720215f5e79406e97957ebf85ac12"}, "source": 0, "previous": "none", "file": "c7de84ff6ab924c0d083295524430f72b0c67325c869075c52788015e1e564ff", "lines": "dabdccca5098cbd44a93861d7417db73e6ae0c1b89af285786650a2f56a13147", "plan": [2, 0], "identity": [["toolchain", {"instance": "i-owner", "functions": [["0000:00:1o.0"]], "volumes": ["vol-1"], "address": "10.0.1.5"}], ["client", {"instance": "i-client", "functions": [["0000:00:1c.0"]], "volumes": [null], "address": "10.0.1.7"}]], "dependencies": ["d"]}
 }}

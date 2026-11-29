@@ -1121,7 +1121,7 @@ fn every_case_of_a_section_is_read() {
     )
     .expect("two equal cases are admitted");
     let owner = admitted
-        .role(&text("owner"))
+        .identity_of(&text("owner"))
         .expect("the identity holds the owner");
     assert_eq!(*at(owner, "volumes"), parsed(r#"["vol-1", "vol-1"]"#));
 }
@@ -1203,4 +1203,88 @@ fn the_shared_value_named_is_the_least() {
         },
         "run r0's roles share the host 'i-a'; the gate measures a remote client",
     );
+}
+
+#[test]
+fn a_host_instance_is_a_text_that_is_not_empty() {
+    let rows = [
+        ("an empty text", r#"{"instance": ""}"#),
+        ("a number", r#"{"instance": 7}"#),
+        ("a host of zero", "0"),
+    ];
+    for (name, host) in rows {
+        let edit = set("owner", "host", parsed(host));
+        refused_as(
+            &format!("a_host_instance_is_a_text_that_is_not_empty/{name}"),
+            &Setup {
+                edit: &edit,
+                ..SETUP
+            },
+            "run r0 role owner records no host instance",
+        );
+    }
+}
+
+fn routes(peers: &'static [Option<&'static str>]) -> impl Fn(&mut Arranged) {
+    role("client", move |hardware| {
+        for peer in peers {
+            let mut case = first_case(hardware).clone();
+            match peer {
+                Some(peer) => of(&mut case, "inputs").insert("KESTRIKE_PEER", text(peer)),
+                None => {
+                    case.remove("inputs");
+                    case.insert("observed", parsed("[]"));
+                    case.insert("id", text("another"));
+                }
+            }
+            let Value::Array(cases) = at_mut(hardware, "cases") else {
+                panic!("the section holds its cases");
+            };
+            cases.push(Value::Object(case));
+        }
+    })
+}
+
+#[test]
+fn every_peer_of_the_client_is_held_to_the_route() {
+    let strays = routes(&[Some("10.9.9.1"), Some("10.9.9.2")]);
+    refused_as(
+        "every_peer_of_the_client_is_held_to_the_route/the first stray is named",
+        &Setup {
+            edit: &strays,
+            ..SETUP
+        },
+        "run r0's client routes to '10.9.9.1', not role owner's address '10.0.1.5'",
+    );
+    let absent = routes(&[None]);
+    refused_as(
+        "every_peer_of_the_client_is_held_to_the_route/a case of no inputs",
+        &Setup {
+            edit: &absent,
+            ..SETUP
+        },
+        "run r0's client routes to None, not role owner's address '10.0.1.5'",
+    );
+}
+
+#[test]
+fn a_role_named_toolchain_takes_the_toolchains_entry() {
+    let rename = |_: &mut Object, run: &Arranged| {
+        run.edit_receipt(EPISODE, "owner", |hardware| {
+            as_object_mut(hardware).insert("role", text("toolchain"));
+        });
+    };
+    let admitted = check(
+        "a_role_named_toolchain_takes_the_toolchains_entry",
+        &Setup {
+            run: &rename,
+            ..SETUP
+        },
+    )
+    .expect("the run is admitted");
+    assert_eq!(admitted.identity().len(), 2);
+    let entry = admitted
+        .identity_of(&text("toolchain"))
+        .expect("the identity holds the key");
+    assert_eq!(*at(entry, "instance"), text("i-owner"));
 }

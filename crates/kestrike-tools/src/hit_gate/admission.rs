@@ -29,7 +29,7 @@ impl Admitted {
         self.samples
     }
 
-    pub fn role(&self, key: &Value) -> Option<&Value> {
+    pub fn identity_of(&self, key: &Value) -> Option<&Value> {
         self.identity
             .iter()
             .find(|(role, _)| python::same(role, key))

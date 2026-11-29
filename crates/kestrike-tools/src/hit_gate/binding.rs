@@ -432,7 +432,7 @@ fn checked_samples(
     let what = Text::from("a sample");
     let lines = || {
         body.split_inclusive(|&byte| byte == b'\n')
-            .map(|line| &line[..line.len() - 1])
+            .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
     };
     for line in lines() {
         parse(line, &what)?;
