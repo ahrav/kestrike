@@ -7,10 +7,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::environ::{self, Environ};
-use crate::host_stop::{self, Ended, Interrupted, Record};
+use crate::host_stop::{self, Ended, Interrupted, Record, SLICE};
 use crate::json::{self, Value};
 use crate::text::{Text, text};
 
@@ -37,7 +37,7 @@ const WRITER_GRACE: Duration = Duration::from_secs(2);
 
 const QUOTED: usize = 200;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Judgment<'a> {
     pub top: &'a Path,
     pub hardware_manifest: &'a Path,
@@ -45,6 +45,20 @@ pub struct Judgment<'a> {
     pub receipt: &'a [u8],
     pub limit: Duration,
     pub environ: &'a Environ,
+}
+
+impl fmt::Debug for Judgment<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Judgment")
+            .field("top", &self.top)
+            .field("hardware_manifest", &self.hardware_manifest)
+            .field("identity", &self.identity)
+            .field("receipt_bytes", &self.receipt.len())
+            .field("limit", &self.limit)
+            .field("environ_variables", &self.environ.len())
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,9 +69,11 @@ pub enum Judged {
     Unjudged(Text),
 }
 
-/// # Errors
+/// If the calling process ignores `SIGPIPE` or its handler returns, a `write_all` to a pipe whose last
+/// reader has closed returns `EPIPE` to the writing thread; under the default action of `SIGPIPE` that
+/// write ends the process.
 ///
-/// [`judge`] propagates interruptions as `Err(Interrupted)`.
+/// # Errors interruptions as `Err(Interrupted)`.
 pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged, Interrupted> {
     record.read()?;
     let Some(program) = host_stop::find(judgment.environ, PYTHON) else {
@@ -88,6 +104,7 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
             "the receipt's writer did not start: {error}"
         )));
     }
+    record.read()?;
     // `output` takes `command`, which owns this process's copy of `reader`. Once `output` drops it
     // and all other read handles close, a pending `write_all` in the writer thread fails with a
     // broken pipe.
@@ -96,12 +113,12 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
         Err(Ended::Failed(failed)) => Err(failed),
         Ok(answer) => Ok(answer),
     };
-    let wrote = written.recv_timeout(WRITER_GRACE);
-    let unwritten = match wrote {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(format!("ended with: {error}")),
-        Err(_) => Some("did not end".to_owned()),
+    let unwritten = match wait_written(record, &written)? {
+        Some(Ok(())) => None,
+        Some(Err(error)) => Some(format!("ended with: {error}")),
+        None => Some("did not end".to_owned()),
     };
+    record.read()?;
     match (answered, unwritten) {
         (Err(failed), None) => Ok(unjudged(failed)),
         (Err(failed), Some(write)) => Ok(unjudged(format_args!(
@@ -114,22 +131,37 @@ pub fn judge(record: &mut Record<'_>, judgment: &Judgment<'_>) -> Result<Judged,
     }
 }
 
+/// `wait_written` returns `None` if `WRITER_GRACE` elapses from the call before the writer sends a
+/// result, and reads `record` before each slice of at most [`SLICE`].
+fn wait_written(
+    record: &mut Record<'_>,
+    written: &mpsc::Receiver<io::Result<()>>,
+) -> Result<Option<io::Result<()>>, Interrupted> {
+    let end = Instant::now() + WRITER_GRACE;
+    loop {
+        record.read()?;
+        let left = end.saturating_duration_since(Instant::now());
+        match written.recv_timeout(left.min(SLICE)) {
+            Ok(result) => return Ok(Some(result)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) if left <= SLICE => return Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 fn read(answer: &str) -> Judged {
-    let reasons = |items: &[Value]| {
-        items
-            .iter()
+    match json::parse(answer) {
+        Ok(Value::Array(items)) => items
+            .into_iter()
             .map(|item| match item {
-                Value::String(reason) => Some(reason.clone()),
+                Value::String(reason) => Some(reason),
                 _ => None,
             })
             .collect::<Option<Vec<Text>>>()
-    };
-    match json::parse(answer) {
-        Ok(Value::Array(items)) => {
-            reasons(&items).map_or_else(|| shapeless(answer), Judged::Reasons)
-        }
-        Ok(Value::Object(fields)) if fields.len() == 1 => match fields.get("raised") {
-            Some(Value::String(raised)) => Judged::Unjudged(raised.clone()),
+            .map_or_else(|| shapeless(answer), Judged::Reasons),
+        Ok(Value::Object(mut fields)) if fields.len() == 1 => match fields.remove("raised") {
+            Some(Value::String(raised)) => Judged::Unjudged(raised),
             _ => shapeless(answer),
         },
         _ => shapeless(answer),
