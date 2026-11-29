@@ -1010,6 +1010,26 @@ adds it to the "Script self-checks" step after `python3 scripts/readiness.py
 check` waits for a login with the `workflow` scope, so a clone without the
 hook runs it by hand.
 
+`bash scripts/tool.sh gameday-judge --evidence DIR --record FILE` runs the
+same judgment as the Rust tool `gameday-judge` of `crates/kestrike-tools`. For
+the same evidence it gives the script's exit code, its line on standard error
+and its record bytes, and its exit 2 leaves at FILE what the script's exit 2
+leaves there. It publishes the record as the script does: a new file of a
+random name in FILE's directory, synced, then linked to FILE's name, which
+fails where an entry stands there, and the directory synced. Three arguments
+serve `scripts/readiness.py` and change nothing of the judgment:
+`--catalog CATALOG` and `--profiles PROFILES` name the game-day catalog and the
+fault-injection profiles in place of `verification/readiness/gamedays.json`
+and `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`,
+a space and the SHA-256 of the running binary as one line on standard output
+before it reads the catalog or the evidence, and exits 2 where that line
+cannot be written. A panic inside the run exits 2 with the one line
+`gameday-judge: panic: <message>; no record written`. The tool trusts the
+evidence directory and FILE's directory that its caller names: it checks the
+owner of neither. `cargo test -p kestrike-tools --lib -- gameday::` runs its
+library's cases, and `cargo test -p kestrike-tools --test tools --
+gameday_judge::` starts the binary Cargo built.
+
 #### The evidence layout, the rules and the record
 
 The judge follows this statement; its names in capitals are constants of

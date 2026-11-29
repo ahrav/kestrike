@@ -1,0 +1,287 @@
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use kestrike_tools::gameday::{
+    CATALOG, FILE_LIMIT, FleetBounds, PROFILES, RecordDisk, parse_input, run,
+};
+use kestrike_tools::json::{Value, indented_by, line, parse_unique};
+use kestrike_tools::python::hexdigest;
+use kestrike_tools::text::Text;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+fn tree() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout's top resolves")
+}
+
+fn held() -> PathBuf {
+    tree().join("scripts/gameday-fixtures/held")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temporary directory resolves");
+        loop {
+            let at = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(
+                "kestrike-tools-gameday-judge-{}-{at}",
+                std::process::id()
+            ));
+            match DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn input(path: &Path, what: &str) -> Value {
+    let data = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    parse_input(&data, what).unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+fn decoded(path: &Path) -> Value {
+    let data = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    parse_unique(std::str::from_utf8(&data).expect("UTF-8")).expect("JSON")
+}
+
+fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
+    match value {
+        Value::Object(object) => object.get(key).unwrap_or_else(|| panic!("{key} stands")),
+        other => panic!("{other:?} is an object"),
+    }
+}
+
+fn text(words: &str) -> Value {
+    Value::String(Text::from(words))
+}
+
+fn judge(evidence: &Path, record: &Path) -> Command {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .arg("gameday-judge")
+        .arg("--evidence")
+        .arg(evidence)
+        .arg("--record")
+        .arg(record)
+        .stdin(Stdio::null());
+    command
+}
+
+fn ended(mut child: Child, within: Duration) -> ExitStatus {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait().expect("the judge is waited on") {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().expect("the judge is killed");
+            child.wait().expect("the judge is reaped");
+            panic!("the judge ends within {within:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn copied(from: &Path, to: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .create(to)
+        .expect("the copy is made");
+    for entry in fs::read_dir(from).expect("the fixture lists") {
+        let entry = entry.expect("the fixture lists");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("the type reads").is_dir() {
+            copied(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("the file is copied");
+        }
+    }
+}
+
+fn rewritten(path: &Path, change: impl FnOnce(&mut Vec<Value>)) {
+    let data = fs::read_to_string(path).expect("the lines read");
+    let mut rows: Vec<Value> = data
+        .lines()
+        .map(|row| parse_unique(row).expect("a JSON line"))
+        .collect();
+    change(&mut rows);
+    let lines: String = rows.iter().map(|row| line(row) + "\n").collect();
+    fs::write(path, lines).expect("the lines are written");
+}
+
+fn put(object: &mut Value, key: &str, new: Value) {
+    match object {
+        Value::Object(members) => members.insert(key, new),
+        other => panic!("{other:?} is an object"),
+    }
+}
+
+fn write_json(path: &Path, value: &Value) {
+    let written = indented_by(value, 1).expect("the value is finite") + "\n";
+    fs::write(path, written).expect("the file is written");
+}
+
+fn resealed(root: &Path) {
+    let mut coverage = decoded(&root.join("coverage.json"));
+    let Value::Object(spans) = &coverage else {
+        panic!("the coverage is an object")
+    };
+    let counts: Vec<(Text, usize)> = spans
+        .iter()
+        .map(|(rel, _)| {
+            let data = fs::read(root.join(rel.to_str().expect("UTF-8"))).expect("reads");
+            (
+                rel.clone(),
+                data.iter().filter(|byte| **byte == b'\n').count(),
+            )
+        })
+        .collect();
+    for (rel, count) in counts {
+        let rel = rel.to_str().expect("UTF-8");
+        let mut span = member(&coverage, rel).clone();
+        put(
+            &mut span,
+            "lines",
+            parse_unique(&count.to_string()).expect("a count"),
+        );
+        put(&mut coverage, rel, span);
+    }
+    write_json(&root.join("coverage.json"), &coverage);
+    let seal = root.join("injection/collected.json");
+    let mut sealed = decoded(&seal);
+    let mut files = member(&sealed, "files").clone();
+    let Value::Object(digests) = &files else {
+        panic!("the seal names its files")
+    };
+    let rels: Vec<String> = digests
+        .iter()
+        .map(|(rel, _)| rel.to_str().expect("UTF-8").to_owned())
+        .collect();
+    for rel in rels {
+        let digest = hexdigest(&fs::read(root.join(&rel)).expect("a sealed file reads"));
+        put(&mut files, &rel, text(&digest));
+    }
+    put(&mut sealed, "files", files);
+    write_json(&seal, &sealed);
+}
+
+fn planted(to: &Path, rel: &str, change: impl FnOnce(&mut Vec<Value>)) -> PathBuf {
+    copied(&held(), to);
+    rewritten(&to.join(rel), change);
+    resealed(to);
+    to.to_path_buf()
+}
+
+fn verdict(record: &Path) -> (Value, Value) {
+    let record = decoded(record);
+    (
+        member(&record, "run_status").clone(),
+        member(&record, "verdict").clone(),
+    )
+}
+
+#[test]
+fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() {
+    let scratch = Scratch::new();
+    let record = scratch.0.join("record.json");
+    let first = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "\"$0\" \"$1\" gameday-judge --evidence \"$2\" --record \"$3\" >&-",
+        ])
+        .arg(BINARY)
+        .arg(tree())
+        .arg(held())
+        .arg(&record)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the judge starts with standard output closed");
+    let existing = scratch.0.join("existing.json");
+    fs::write(&existing, b"").expect("written");
+    let full = File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    let refused = judge(&held(), &existing)
+        .stdout(Stdio::null())
+        .stderr(full)
+        .spawn()
+        .expect("the judge starts");
+    let first = first.wait_with_output().expect("the judge ends");
+    let said = String::from_utf8_lossy(&first.stderr).into_owned();
+    let in_process = scratch.0.join("in-process.json");
+    let bounds = FleetBounds::new(&tree(), FILE_LIMIT).expect("the top holds no NUL");
+    let catalog = input(&tree().join(CATALOG), "the game-day catalog");
+    let profiles = input(&tree().join(PROFILES), "the fault-injection profiles");
+    let code = run(
+        held().as_os_str(),
+        in_process.as_os_str(),
+        &catalog,
+        &profiles,
+        &bounds,
+        &RecordDisk,
+    )
+    .expect("the in-process run writes a record");
+    assert_eq!(first.status.code(), Some(i32::from(code)), "{said}");
+    assert_eq!(ended(refused, Duration::from_secs(30)).code(), Some(2));
+    let written = fs::read(&record).expect("the record reads");
+    assert_eq!(fs::read(&in_process).expect("the record reads"), written);
+    let again = judge(&held(), &record).output().expect("the judge runs");
+    assert_eq!(again.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(said.contains("no record written"), "{said}");
+    assert_eq!(fs::read(&record).expect("the record reads"), written);
+    let volume = |rows: &mut Vec<Value>| {
+        for row in &mut rows[1..3] {
+            put(row, "volume", text("vol-s1-replaced"));
+        }
+    };
+    let root = planted(&scratch.0.join("evidence"), "records/s1.jsonl", volume);
+    let disproven = scratch.0.join("disproven.json");
+    let output = judge(&root, &disproven).output().expect("the judge runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(verdict(&disproven), (text("COMPLETED"), text("DISPROVEN")));
+    let rules = member(&decoded(&disproven), "rules").clone();
+    assert_eq!(
+        *member(member(&rules, "takeover"), "result"),
+        text("disproven")
+    );
+    let unobserved = planted(&scratch.0.join("unobserved"), "activations.jsonl", |rows| {
+        rows.pop().expect("a row stands");
+    });
+    let inconclusive = scratch.0.join("inconclusive.json");
+    let output = judge(&unobserved, &inconclusive)
+        .output()
+        .expect("the judge runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        verdict(&inconclusive),
+        (text("COMPLETED"), text("INCONCLUSIVE"))
+    );
+}
