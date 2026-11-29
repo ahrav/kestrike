@@ -198,8 +198,12 @@ question to the head's copy of `reproduce-test.py` for its verdict check,
 the removals of the proof's worktree and of an
 archive's target directory, and the cleanup each run whole first. A progress
 line waits until standard error reports room, and a signal ends that wait
-with the line unwritten; a pipe whose buffer slots are all taken reports no
-room until its reader takes one, and a pipe another writer fills after the
-wait holds the line until its reader reads. The proof's worktree and its target directory go after
+with the line unwritten. On Linux a pipe reports room only once a whole
+buffer slot is free, so the line can wait where a plain write of it would
+have gone through: a pipe whose slots are all in use and whose last page
+has room, with a reader that takes nothing, such as a pipe of one page
+that holds the work line. That wait ends when the reader takes a page or
+a signal comes. A pipe another writer fills after the wait holds the line
+until its reader reads. The proof's worktree and its target directory go after
 the last proof rerun, or with the other worktrees when the run ends before
 that; the run prints each one that remains.

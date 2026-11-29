@@ -16,8 +16,13 @@ const PAUSE: Duration = Duration::from_millis(20);
 /// `writable` returns once `stream` can take a write, polling it every 20 ms and calling `check`
 /// between polls. A stream that reports an error or a hang-up, a failed poll, and a descriptor opened
 /// for reading alone, which a poll never reports ready, return at once, so the write that follows
-/// reports the failure. On Linux a pipe reports room once one of its buffer slots is free, so a pipe
-/// whose slots are all taken waits here even where its last slot could take a short write.
+/// reports the failure.
+///
+/// On Linux a pipe reports room only once a whole buffer slot is free, so a caller can wait here
+/// where a blocking write of its slice would have gone through: a pipe whose slots are all in use
+/// and whose last page has room, with a reader that takes nothing, such as a pipe of one page that
+/// holds a short line. That wait ends when the reader takes a page or `check` returns an error. Each
+/// caller has this limit: the lines of the pre-push tool and the progress lines of the plant runner.
 ///
 /// # Errors
 ///
