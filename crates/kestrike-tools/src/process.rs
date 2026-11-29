@@ -897,7 +897,8 @@ pub(crate) fn captured(
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
 /// read, join, kill or wait; a kill or wait failure takes precedence over a recorded signal. If a reader
 /// thread cannot start, `captured_within` calls `killed` and returns its error in preference to the
-/// start's. After a failed poll the child's state is unknown, and the function returns at once.
+/// start's. After a failed poll the child's state is unknown: the function returns the poll's error at
+/// once, and the child may continue running.
 pub(crate) fn captured_within(
     mut child: Child,
     limit: Duration,
