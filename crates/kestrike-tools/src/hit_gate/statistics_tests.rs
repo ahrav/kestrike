@@ -5,11 +5,13 @@
 use std::sync::LazyLock;
 
 use super::{
-    Arm, Run, Sample, Stratum, arm_stats, lag_us, latency_us, microseconds, ms, quantile, wait_us,
+    Arm, Run, Sample, Stratum, arm_stats, grow, lag_us, latency_us, microseconds, ms, quantile,
+    room, wait_us,
 };
 use crate::decimal::Decimal;
 use crate::hit_gate::{Kind, QUANTILES};
 use crate::json::{self, Integer, Value};
+use crate::python;
 use crate::text::Text;
 
 /// How [`shaped`] times and tags each sample: the first attempt `lag` us after the intended send, the
@@ -114,7 +116,36 @@ fn recorded(name: &str) -> &'static Value {
     case(&RECORDED, name)
 }
 
-fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
+/// Whether `found` is `recorded` in every member, its order and each number's kind and sign. Two values
+/// are equal with a zero of either sign in one place, so their written forms are compared too.
+pub(crate) fn same(found: &Value, recorded: &Value) -> bool {
+    found == recorded && python::repr(found) == python::repr(recorded)
+}
+
+/// `runs` with the sources 0 and 1 exchanged on each run and each sample.
+pub(crate) fn relabeled(runs: &[Run]) -> Vec<Run> {
+    let exchanged = |sample: &Sample| {
+        Sample::new(
+            sample.intended(),
+            sample.attempted(),
+            sample.admitted(),
+            sample.end(),
+            sample.record(),
+            sample.stratum(),
+            1 - sample.source(),
+        )
+        .expect("the times stand as they were")
+    };
+    runs.iter()
+        .map(|run| Run {
+            samples: run.samples.iter().map(exchanged).collect(),
+            source: 1 - run.source,
+            ..run.clone()
+        })
+        .collect()
+}
+
+pub(crate) fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
     match value {
         Value::Object(object) => object
             .get(key)
@@ -130,7 +161,7 @@ fn figure(value: &Value, key: &str) -> f64 {
     }
 }
 
-fn number(value: &Value) -> u64 {
+pub(crate) fn number(value: &Value) -> u64 {
     match value {
         Value::Integer(integer) => integer.to_string().parse().expect("a u64"),
         other => panic!("an integer, not {other:?}"),
@@ -208,7 +239,7 @@ fn latency_runs_from_the_intended_send_through_a_late_admission() {
         (0.48, 0.48)
     );
     let recorded = recorded("latency_runs_from_the_intended_send_through_a_late_admission");
-    assert_eq!(&stats, member(recorded, "stats"));
+    assert!(same(&stats, member(recorded, "stats")), "{stats:?}");
     assert_eq!(hits, numbers(member(recorded, "hits")));
 }
 
@@ -223,7 +254,8 @@ fn residual_owner_traffic_is_counted_apart_by_stratum_and_never_pooled() {
     let mut values = samples(1_000, 100);
     values.extend(shaped(500, spread(9_000), other));
     values.extend(shaped(7, spread(100), missed));
-    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], &sizes());
+    let runs = [run(0, 0, Arm::B, values, false)];
+    let (stats, _) = stats(&runs, &sizes());
     assert_eq!(number(member(&stats, "hits")), 1_000);
     assert_eq!(
         *member(&stats, "residual"),
@@ -231,10 +263,60 @@ fn residual_owner_traffic_is_counted_apart_by_stratum_and_never_pooled() {
     );
     assert!(figure(&stats, "p99") < 1.0);
     assert!(figure(&stats, "residual_p99") > 9.0);
+    let name = "residual_owner_traffic_is_counted_apart_by_stratum_and_never_pooled";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+    let exchanged = relabeled(&runs);
     assert_eq!(
-        &stats,
-        recorded("residual_owner_traffic_is_counted_apart_by_stratum_and_never_pooled")
+        (exchanged[0].source, exchanged[0].samples[0].source()),
+        (1, 1)
     );
+    let (relabeled, _) = self::stats(&exchanged, &sizes());
+    assert!(
+        same(&relabeled, recorded(&format!("{name}/relabeled"))),
+        "a run routed to source 1 pools its samples of source 1: {relabeled:?}"
+    );
+    assert!(same(&relabeled, &stats));
+}
+
+/// Of 100 routed samples, two refusals lag 10 and 30 us and wait 20 and 40 us, and the 98 hits are on
+/// time: each p99 is the smaller figure and each maximum the larger.
+#[test]
+fn lag_and_wait_figures_pool_every_routed_sample_at_their_own_ranks() {
+    let refused = |lag, wait| Shape {
+        lag,
+        wait,
+        stratum: Stratum::Refused,
+        ..HIT
+    };
+    let mut values = samples(98, 100);
+    values.extend(shaped(1, spread(100), refused(10, 20)));
+    values.extend(shaped(1, spread(100), refused(30, 40)));
+    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], &sizes());
+    assert_eq!(
+        ["pooled_lag_p99", "lag_max", "pooled_wait_p99", "wait_max"].map(|key| figure(&stats, key)),
+        [0.01, 0.03, 0.02, 0.04]
+    );
+    let name = "lag_and_wait_figures_pool_every_routed_sample_at_their_own_ranks";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+}
+
+/// A zero of the other sign, or a whole float for an integer, equals its twin as a value and differs
+/// from it as written.
+#[test]
+fn a_whole_result_is_compared_in_each_numbers_sign_and_kind() {
+    let (zero, negative) = (Value::Float(0.0), Value::Float(-0.0));
+    assert_eq!(zero, negative);
+    assert!(!same(&negative, &zero));
+    assert!(same(&zero, &zero));
+    assert!(!same(
+        &parsed(r#"{"a": 1, "b": 2}"#),
+        &parsed(r#"{"b": 2, "a": 1}"#)
+    ));
+    assert!(!same(&parsed("[1]"), &parsed("[1.0]")));
+    assert!(same(
+        &parsed(r#"{"a": [1, -0.0]}"#),
+        &parsed(r#"{"a": [1, -0.0]}"#)
+    ));
 }
 
 #[test]
@@ -251,10 +333,8 @@ fn misses_refusals_and_errors_are_counted_beside_the_hits() {
             90
         )
     );
-    assert_eq!(
-        &stats,
-        recorded("misses_refusals_and_errors_are_counted_beside_the_hits")
-    );
+    let name = "misses_refusals_and_errors_are_counted_beside_the_hits";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
 }
 
 #[test]
@@ -276,10 +356,8 @@ fn an_arm_with_no_routed_sample_has_no_figure() {
     }
     assert_eq!(*member(&stats, "sizes"), parsed("{}"));
     assert_eq!(figure(&stats, "residual_p99"), 0.109);
-    assert_eq!(
-        &stats,
-        recorded("an_arm_with_no_routed_sample_has_no_figure")
-    );
+    let name = "an_arm_with_no_routed_sample_has_no_figure";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
 }
 
 #[test]
@@ -307,9 +385,67 @@ fn the_sizes_of_an_arm_are_keyed_and_ordered_by_the_text_of_the_records_size() {
             .iter()
             .collect::<Vec<_>>()
     );
+    let name = "the_sizes_of_an_arm_are_keyed_and_ordered_by_the_text_of_the_records_size";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+}
+
+/// A size that is the text `8192` and one that is the number 8192 pool under one key.
+#[test]
+fn a_size_is_keyed_by_its_text_whatever_its_kind() {
+    let records = parsed(r#"[[8192, 0], ["8192", 0], [1, 0], [1, 0]]"#);
+    let (stats, _) = stats(
+        &[run(0, 0, Arm::B, samples(4, 100), false)],
+        items(&records),
+    );
     assert_eq!(
-        &stats,
-        recorded("the_sizes_of_an_arm_are_keyed_and_ordered_by_the_text_of_the_records_size")
+        *member(member(member(&stats, "sizes"), "8192"), "hits"),
+        parsed("2")
+    );
+    let name = "a_size_is_keyed_by_its_text_whatever_its_kind";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+}
+
+/// The samples name the records 3, 2, 1 and 0 in that order. A record that is an empty list, null or a
+/// text is a fault that names the record and the type of what stands there, and the lowest index
+/// where two records are unreadable. On the text record the gate takes the text's first character
+/// as the size, where the library returns its fault.
+#[test]
+fn a_record_that_is_no_list_holding_its_size_is_a_fault() {
+    let mut backwards = samples(4, 100);
+    backwards.reverse();
+    let runs = [run(0, 0, Arm::B, backwards, false)];
+    let members: Vec<&Run> = runs.iter().collect();
+    let name = "a_record_that_is_no_list_holding_its_size_is_a_fault";
+    let sentence = |kind: &str, at: u64| {
+        format!("the workload's record {at} is no list that starts with its size: {kind}")
+    };
+    for (row, records, expected) in [
+        ("empty", "[[1, 0], [], [1, 0], null]", sentence("list", 1)),
+        (
+            "null",
+            "[[1, 0], [1, 0], [1, 0], null]",
+            sentence("None", 3),
+        ),
+        (
+            "text",
+            r#"[[1, 0], [1, 0], [1, 0], "1x"]"#,
+            sentence("str", 3),
+        ),
+    ] {
+        let refusal = arm_stats(&members, items(&parsed(records))).expect_err(row);
+        assert_eq!(refusal.kind(), Kind::Fault, "{row}");
+        assert_eq!(refusal.sentence().to_str(), Some(&*expected), "{row}");
+    }
+    for row in ["empty", "null"] {
+        assert_eq!(
+            *raises(&format!("{name}/{row}")),
+            Value::String(Text::from("TypeError")),
+            "{row}"
+        );
+    }
+    assert_eq!(
+        *member(member(recorded(&format!("{name}/text")), "sizes"), "1"),
+        parsed(r#"{"hits": 4, "p90": 0.103, "p99": 0.103}"#)
     );
 }
 
@@ -447,4 +583,30 @@ fn a_stratum_is_named_by_its_text() {
     }
     assert_eq!(Stratum::named("passed"), None);
     assert_eq!(Stratum::named("Hit"), None);
+}
+
+/// A reservation no allocator grants is a fault that names what did not fit, from the exact
+/// reservation and from the growing one, and leaves the list as it was. The same reservation of four
+/// members succeeds.
+#[test]
+fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
+    let mut values: Vec<u64> = vec![7];
+    for (name, reserve) in [
+        ("exact", room as fn(&mut Vec<u64>, usize, &str) -> _),
+        ("growing", grow),
+    ] {
+        let refusal = reserve(&mut values, usize::MAX / 2, "an arm's lags").expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Fault, "{name}");
+        assert_eq!(
+            refusal.sentence().to_str(),
+            Some("an arm's lags do not fit in memory"),
+            "{name}"
+        );
+        assert_eq!(values, [7], "{name}");
+        assert!(
+            reserve(&mut values, 4, "an arm's lags").is_ok(),
+            "{name}: room for four more members is granted"
+        );
+        assert!(values.capacity() >= 5, "{name}");
+    }
 }
