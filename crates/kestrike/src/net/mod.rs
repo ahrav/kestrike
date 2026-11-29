@@ -378,6 +378,8 @@ mod sha_lanes_tests;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 pub(crate) mod sha_one;
 #[cfg(test)]
+mod shaper_held_count_tests;
+#[cfg(test)]
 mod slot_close_tests;
 mod slot_index;
 #[cfg(test)]
