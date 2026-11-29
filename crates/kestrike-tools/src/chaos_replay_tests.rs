@@ -88,9 +88,11 @@ impl Tree {
     }
 
     fn environ(&self) -> Vec<(OsString, OsString)> {
+        let under = fs::canonicalize(self.under()).unwrap_or_else(|_| self.under());
         vec![
             ("PATH".into(), self.scratch.0.join("bin").into()),
             ("REPLAY_LOG".into(), self.scratch.0.join("log").into()),
+            ("UNDER".into(), under.into()),
         ]
     }
 
@@ -1429,7 +1431,7 @@ fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_
 fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
     let tree = Tree::new("replay-gone");
     tree.stored(&held());
-    tree.judge("/bin/rm -rf \"$PWD\"\n");
+    tree.judge(&format!("{GUARD}{REMOVES_ITSELF}"));
     tree.write(
         &format!("chaos/runs/{RUN}/run.json"),
         r#"{"system_build": "x"}"#,
@@ -1442,6 +1444,26 @@ fn a_judge_that_removes_its_own_scratch_tree_leaves_the_lines_and_the_runs() {
     );
     assert!(lines[1].starts_with(&format!("chaos/runs/{RUN}/run.json has system_build 'x'")));
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
+}
+
+/// `GUARD` permits the stand-in to continue only when its physical working directory is a direct child
+/// of `$UNDER` whose name starts with `chaos-replay-`; otherwise the stand-in exits with status 9.
+const GUARD: &str = "here=$(/bin/pwd -P)\n\
+case \"${here#\"$UNDER\"/}\" in */*) exit 9 ;; chaos-replay-*) ;; *) exit 9 ;; esac\n";
+
+/// `TOP_GUARD` permits the stand-in to continue only when its physical working directory is
+/// `$UNDER/top`; otherwise the stand-in exits with status 9.
+const TOP_GUARD: &str = "[ \"$(/bin/pwd -P)\" = \"$UNDER/top\" ] || exit 9\n";
+
+const REMOVES_ITSELF: &str = "/bin/rm -rf \"$PWD\"\n";
+
+const LOCKS_ITS_PARENT: &str = "/bin/cp chaos/stored.json \"$5\"\n/bin/chmod 500 \"$PWD/..\"\n";
+
+fn moves_itself(other: &Path) -> String {
+    format!(
+        "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s '{}' \"$top\" && /bin/chmod 500 \"${{top%/*}}\"\n",
+        other.display()
+    )
 }
 
 const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
@@ -1471,7 +1493,7 @@ fn planted_apart(tree: &Tree) {
 fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped> {
     tree.stored(&held());
     tree.write(&format!("chaos/receipts/{RUN}-b/{ROW}.json"), &held());
-    fs::write(tree.path("remover.sh"), REMOVER).expect("the judge is written");
+    fs::write(tree.path("remover.sh"), format!("{GUARD}{REMOVER}")).expect("the judge is written");
     tree.ledger(&format!(
         r#"{{"id": "{ROW}", "judge": "../../remover.sh {ROW}"}}"#
     ));
@@ -1555,7 +1577,8 @@ fi\n\
 
 fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
     tree.stored(&held());
-    fs::write(tree.path("replacer.sh"), REPLACER).expect("the judge is written");
+    fs::write(tree.path("replacer.sh"), format!("{TOP_GUARD}{REPLACER}"))
+        .expect("the judge is written");
     let rows =
         format!(r#"{{"scenarios": [{{"id": "{ROW}", "judge": "../../replacer.sh {ROW}"}}]}}"#);
     let ledger = Ledger::new(&json::parse(&rows).expect("the ledger parses")).expect("the rows");
@@ -1648,6 +1671,90 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
             Vec::<PathBuf>::new(),
             "{signal:?}: the tree is removed"
         );
+    }
+}
+
+fn stand_in_run(tree: &Tree, text: &str, directory: &Path) -> Option<i32> {
+    let file = tree.path("stand-in.sh");
+    fs::write(&file, text).expect("the stand-in is written");
+    std::process::Command::new("/bin/sh")
+        .arg(&file)
+        .args([ROW, "--evidence", "e", "--receipt", "r"])
+        .current_dir(directory)
+        .env_clear()
+        .envs(tree.environ())
+        .env("STORED", tree.root().join("chaos/stored.json"))
+        .env("PLANT", "755")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the stand-in runs")
+        .code()
+}
+
+#[test]
+fn a_stand_in_that_acts_by_its_working_directory_refuses_one_outside_its_scratch_top() {
+    let tree = Tree::new("replay-stand-in-guard");
+    tree.stored(&held());
+    let stand_ins = [
+        (format!("{GUARD}{REMOVER}"), "chaos-replay-a", true),
+        (format!("{TOP_GUARD}{REPLACER}"), "top", true),
+        (format!("{GUARD}{REMOVES_ITSELF}"), "chaos-replay-b", true),
+        (
+            format!("{GUARD}{LOCKS_ITS_PARENT}"),
+            "chaos-replay-c",
+            false,
+        ),
+        (
+            format!("{GUARD}{}", moves_itself(&tree.path("other"))),
+            "chaos-replay-d",
+            false,
+        ),
+    ];
+    let mode = |path: &Path| {
+        fs::metadata(path)
+            .expect("the directory stands")
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    let kept = |directory: &Path| fs::read_to_string(directory.join("sentinel")).ok();
+    let parent = tree.path("");
+    let before = mode(&parent);
+    for (at, (text, name, removes)) in stand_ins.iter().enumerate() {
+        let elsewhere = tree.path(&format!("elsewhere-{at}"));
+        fs::create_dir(&elsewhere).expect("the unrelated directory is made");
+        fs::write(elsewhere.join("sentinel"), "kept").expect("the sentinel is written");
+        assert_eq!(
+            stand_in_run(&tree, text, &elsewhere),
+            Some(9),
+            "{at}: the stand-in refuses an unrelated directory"
+        );
+        assert_eq!(kept(&elsewhere).as_deref(), Some("kept"), "{at}");
+        assert_eq!(fs::read_dir(&elsewhere).expect("lists").count(), 1, "{at}");
+        assert_eq!(mode(&parent), before, "{at}: the parent keeps its mode");
+        assert!(!tree.path("log.removed").exists(), "{at}");
+        let expected = tree.under().join(name);
+        fs::create_dir(&expected).expect("the expected directory is made");
+        fs::write(expected.join("sentinel"), "kept").expect("the sentinel is written");
+        let code = stand_in_run(&tree, text, &expected);
+        if *removes {
+            assert_eq!(code, Some(0), "{at}: the stand-in acts in its scratch top");
+            assert_eq!(kept(&expected), None, "{at}: the sentinel is removed");
+        } else {
+            assert_eq!(mode(&tree.under()), 0o500, "{at}: the parent is locked");
+            fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700))
+                .expect("opened again");
+        }
+        for entry in tree.scratch_trees() {
+            if entry.is_symlink() {
+                fs::remove_file(&entry).expect("the link is removed");
+            } else {
+                fs::remove_dir_all(&entry).expect("the directory is removed");
+            }
+        }
+        let _ = fs::remove_file(tree.path("log.removed"));
     }
 }
 
@@ -1788,7 +1895,7 @@ fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_par
     );
     let tree = Tree::new("replay-locked-parent");
     tree.stored(&held());
-    tree.judge(&format!("{COPY}/bin/chmod 500 \"$PWD/..\"\n"));
+    tree.judge(&format!("{GUARD}{LOCKS_ITS_PARENT}"));
     let stopped = tree.replay();
     fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
     if rooted() {
@@ -1815,10 +1922,7 @@ fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_a
     fs::create_dir_all(&inner).expect("made");
     fs::set_permissions(&inner, fs::Permissions::from_mode(0o750)).expect("set");
     fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).expect("set");
-    tree.judge(&format!(
-        "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s '{}' \"$top\" && /bin/chmod 500 \"${{top%/*}}\"\n",
-        other.display()
-    ));
+    tree.judge(&format!("{GUARD}{}", moves_itself(&other)));
     let stopped = tree.replay();
     fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
     if rooted() {
