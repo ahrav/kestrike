@@ -27,7 +27,7 @@ fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
     write_file(&files, &target, "one\n").expect("the file is written");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "one\n");
     assert_eq!(
-        files.steps(scratch.path()),
+        files.steps(&scratch),
         [
             "mkdir <d>/state/deep",
             "open <d>/state",

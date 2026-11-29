@@ -6,12 +6,14 @@
 //! words hold a NUL byte starts no child and gives no reply, as a real start fails on such an
 //! argument.
 //!
-//! A reply takes the time the case sets for it on the plane's clock. A reply that takes longer than
-//! its call's limit is no reply, and the call takes its limit and then the reply's teardown, the time
+//! A reply takes the time the case sets for it on the plane's clock. When `reply.takes >= limit`,
+//! the call returns `Ok(None)`: it takes its limit and then the reply's teardown, the time
 //! a cut child takes to be stopped and reaped, zero unless a case sets it; a call the record
 //! interrupts also takes the teardown, where the record lets it pass.
 //! A cut call uses an unarmed record during teardown and reads the caller's record only if teardown
 //! and the preceding wait both succeed.
+//!
+//! A call whose limit passes [`BOUND`] panics after the record's read and before the call is logged.
 //!
 //! A word of a reply's request that is [`ANY`] matches any word of the call, so a case answers a
 //! request that carries a word the run draws at random, and reads the word from the call's record.
@@ -33,6 +35,9 @@ use super::clock::Clock;
 /// The request word that matches any word: it holds a NUL byte, which no call's word can hold where
 /// a reply is taken.
 pub(crate) const ANY: &str = "\0any";
+
+/// The maximum `limit` a seam call accepts.
+const BOUND: Duration = Duration::from_millis(2_147_483_647);
 
 /// One reply: the words of the request it answers, its value, or none for a call that ended without
 /// one, and the time it takes.
@@ -106,6 +111,11 @@ impl Calls {
     /// # Errors
     ///
     /// The signal the record raised before the call or while its time passed.
+    ///
+    /// # Panics
+    ///
+    /// The call panics if `limit` exceeds [`BOUND`], the reply sequence is exhausted, or the next
+    /// reply answers a different request.
     pub(crate) fn call(
         &mut self,
         clock: &Clock,
@@ -114,6 +124,10 @@ impl Calls {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         record.read()?;
+        assert!(
+            limit <= BOUND,
+            "the call's limit of {limit:?} stands within the seam's bound of {BOUND:?}"
+        );
         let seen = self
             .watched
             .as_ref()
@@ -146,12 +160,14 @@ impl Calls {
             "the reply answers the call's request: {words:?} against {expected:?}"
         );
         let reply = self.replies.pop_front().expect("the matched reply stands");
-        let cut = reply.takes > limit;
+        let cut = reply.takes >= limit;
         let waited = clock.pass(record, if cut { limit } else { reply.takes });
         if cut || waited.is_err() {
-            let quiet = Delivered::new();
-            let mut unarmed = Record::new(&quiet);
-            clock.pass(&mut unarmed, reply.teardown)?;
+            if reply.takes > limit || waited.is_err() {
+                let quiet = Delivered::new();
+                let mut unarmed = Record::new(&quiet);
+                clock.pass(&mut unarmed, reply.teardown)?;
+            }
             waited?;
             record.read()?;
             return Ok(None);
