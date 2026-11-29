@@ -384,15 +384,13 @@ pub fn equal_by_value(left: &Value, right: &Value) -> bool {
 /// `same_set_member` is whether two hashable decoded values are one member of a Python set: `==` by
 /// value as [`equal_by_value`] compares two scalars, with two NaN one member, since a set finds the one
 /// NaN object the decoder gives by identity.
-///
-/// An array or an object is no set member; a caller refuses one before it asks.
 pub fn same_set_member(left: &Value, right: &Value) -> bool {
-    debug_assert!(
-        ![left, right]
-            .iter()
-            .any(|value| matches!(value, Value::Array(_) | Value::Object(_))),
-        "a set member is a scalar"
-    );
+    if [left, right]
+        .iter()
+        .any(|value| matches!(value, Value::Array(_) | Value::Object(_)))
+    {
+        return equal_by_value(left, right);
+    }
     equal_at(left, right, true)
 }
 

@@ -47,7 +47,7 @@ pub enum Form {
 }
 
 /// `path` as `form` holds it: as given, or in its pure POSIX form.
-fn spelled(path: &Path, form: Form) -> PathBuf {
+pub(super) fn spelled(path: &Path, form: Form) -> PathBuf {
     match form {
         Form::Text => path.to_path_buf(),
         Form::Path => PathBuf::from(OsString::from_vec(pure_os(path.as_os_str().as_bytes()))),

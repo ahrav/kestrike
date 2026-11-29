@@ -1,12 +1,14 @@
 //! The gate's constants: the paths it reads, the names and key sets of its qualification, the quantiles,
 //! the bounds of a cell and of a read, and the two patterns of a samples line and a digest.
 //!
-//! Each pattern matches a whole text. A digit of [`SAMPLES`] is a code point of category `Nd`, as
-//! [`is_digit`] holds it, so `٣` is a digit and `²` is not.
+//! Each pattern matches a whole text. In [`SAMPLES`], `\d` matches Unicode decimal digits (category
+//! `Nd`), so `٣` is a digit and `²` is not.
 
 use std::sync::LazyLock;
 
-use crate::classes::is_digit;
+use regex::Regex;
+
+use crate::classes::compiled;
 use crate::json::{Integer, Object, Value};
 use crate::text::Text;
 
@@ -68,17 +70,16 @@ pub const PROTOCOL_COUNTS: [&str; 6] = [
 ];
 
 /// The keys a protocol holds: [`PROTOCOL_COUNTS`] first, then the three others.
-pub const PROTOCOL_KEYS: [&str; 9] = [
-    "null_blocks",
-    "blocks",
-    "repeats",
-    "requests",
-    "max_lag_us",
-    "position_hits",
-    "max_non_hits",
-    "band_coverage",
-    "tolerance_ms",
-];
+pub const PROTOCOL_KEYS: [&str; 9] = {
+    let mut keys = ["max_non_hits", "band_coverage", "tolerance_ms", "", "", "", "", "", ""];
+    keys.rotate_right(PROTOCOL_COUNTS.len());
+    let mut at = 0;
+    while at < PROTOCOL_COUNTS.len() {
+        keys[at] = PROTOCOL_COUNTS[at];
+        at += 1;
+    }
+    keys
+};
 
 /// The strata of a sample.
 pub const STRATA: [&str; 4] = ["hit", "miss", "refused", "error"];
@@ -141,6 +142,11 @@ pub const SERVE_MARGIN_S: u64 = 120;
 /// The variable the qualification's build environment must pin.
 pub const OPT_LEVEL: &str = "CARGO_PROFILE_DEV_OPT_LEVEL";
 
+static DIGEST_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{64}\z"));
+
+static SAMPLES_LINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\Asamples (\d+) hits (\d+) sha256 ([0-9a-f]{64})\z"));
+
 /// The whole-text pattern `[0-9a-f]{64}`: a SHA-256 digest in lowercase hexadecimal.
 #[derive(Clone, Copy, Debug)]
 pub struct DigestPattern;
@@ -150,12 +156,8 @@ pub const DIGEST: DigestPattern = DigestPattern;
 impl DigestPattern {
     /// Whether all of `text` is 64 digits of `0` to `9` and `a` to `f`.
     pub fn fullmatch(self, text: &Text) -> bool {
-        text.as_bytes().len() == 64 && text.as_bytes().iter().all(|&byte| hex_digit(byte))
+        text.as_bytes().len() == 64 && text.to_str().is_some_and(|text| DIGEST_TEXT.is_match(text))
     }
-}
-
-fn hex_digit(byte: u8) -> bool {
-    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
 }
 
 /// The whole-text pattern `samples (\d+) hits (\d+) sha256 ([0-9a-f]{64})`: the line a hit-gate cell
@@ -169,26 +171,9 @@ impl SamplesPattern {
     /// The three groups when all of `text` matches: the sample count's digits, the hit count's digits
     /// and the digest; none otherwise.
     pub fn fullmatch(self, text: &Text) -> Option<[Text; 3]> {
-        let rest = text.as_bytes().strip_prefix(b"samples ")?;
-        let (count, rest) = digits(rest)?;
-        let rest = rest.strip_prefix(b" hits ")?;
-        let (hits, rest) = digits(rest)?;
-        let digest = rest.strip_prefix(b" sha256 ")?;
-        let digest = Text::from(std::str::from_utf8(digest).ok()?);
-        DIGEST.fullmatch(&digest).then_some([count, hits, digest])
+        let groups = SAMPLES_LINE.captures(text.to_str()?)?;
+        Some([1, 2, 3].map(|at| Text::from(&groups[at])))
     }
-}
-
-/// The run of one or more digits that `bytes` starts with, as its text, and the bytes after it. A text's
-/// bytes are UTF-8 with a surrogate in its three-byte form, so the run ends at the first byte that is no
-/// digit's UTF-8, a surrogate's included.
-fn digits(bytes: &[u8]) -> Option<(Text, &[u8])> {
-    let valid = bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid());
-    let end = valid
-        .char_indices()
-        .find(|&(_, c)| !is_digit(c))
-        .map_or(valid.len(), |(at, _)| at);
-    (end > 0).then(|| (Text::from(&valid[..end]), &bytes[end..]))
 }
 
 #[cfg(test)]

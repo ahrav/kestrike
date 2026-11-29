@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{obligation_ids, read_document};
+use crate::hit_gate::Form;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Kind, MANIFEST, OBLIGATIONS, Refusal};
 use crate::json::{self, Value};
@@ -32,7 +33,7 @@ fn value(text: &str) -> Value {
 fn the_committed_manifest_is_named_by_the_digest_of_its_bytes() {
     let path = top().join(MANIFEST);
     let data = fs::read(&path).expect("the manifest reads");
-    let (document, digest) = read_document(&path).expect("the committed manifest passes");
+    let (document, digest) = read_document(&path, Form::Text).expect("the committed manifest passes");
     assert_eq!(digest, hexdigest(&data));
     assert_eq!(
         document,
@@ -62,7 +63,7 @@ fn a_manifest_is_refused_by_its_read_its_parse_or_its_check() {
     ];
     for (text, expected) in rows {
         let path = written(&scratch, "manifest.json", text);
-        let found = read_document(&path).map(|(_, digest)| digest);
+        let found = read_document(&path, Form::Text).map(|(_, digest)| digest);
         let expected = expected
             .map(str::to_owned)
             .map_err(|sentence| Refusal::refused(shown(&path, sentence).into()));
@@ -75,13 +76,13 @@ fn a_manifest_is_refused_by_its_read_its_parse_or_its_check() {
     )
     .expect("the file is written");
     assert_eq!(
-        read_document(&marked).map(|(_, digest)| digest),
+        read_document(&marked, Form::Text).map(|(_, digest)| digest),
         Ok("b3fa9021b451ee09db45ed32390dad5f767ae15f0ba7ee78aba402ae7af53752".to_owned()),
         "the digest names the bytes read, the byte order mark the parse drops included"
     );
     let absent = scratch.0.join("absent.json");
     assert_eq!(
-        read_document(&absent).map(|(_, digest)| digest),
+        read_document(&absent, Form::Text).map(|(_, digest)| digest),
         Err(Refusal::refused(
             shown(
                 &absent,
@@ -106,7 +107,7 @@ fn a_catalog_gives_the_set_of_its_record_ids_or_a_fault() {
     let scratch = Scratch::new("hit-gate-documents");
     let fault = |sentence| Err((Kind::Fault, sentence));
     #[rustfmt::skip]
-    let rows: [CatalogRow<'_>; 21] = [
+    let rows: [CatalogRow<'_>; 22] = [
         (r#"{"records": [{"id": "a", "x": 1}, {"id": "b"}]}"#, Ok(&["'a'", "'b'"])),
         (r#"{"records": [{"id": 1}, {"id": 1.0}, {"id": true}, {"id": "1"}, {"id": null}]}"#, Ok(&["1", "'1'", "None"])),
         (r#"{"records": [{"id": NaN}, {"id": NaN}]}"#, Ok(&["nan"])),
@@ -125,13 +126,14 @@ fn a_catalog_gives_the_set_of_its_record_ids_or_a_fault() {
         (r#"{"records": [1]}"#, fault("catalog {p} holds record 0 of type int, where an object with an id is read")),
         (r#"{"records": [[]]}"#, fault("catalog {p} holds record 0 of type list, where an object with an id is read")),
         (r#"{"records": [{}]}"#, fault("catalog {p} holds record 0 without an id")),
+        (r#"{"records": [{"id": "a"}, {}]}"#, fault("catalog {p} holds record 1 without an id")),
         (r#"{"records": [{"id": []}]}"#, fault("catalog {p} holds record 0 whose id is of type list, which is no set member")),
         (r#"{"records": [{"id": {}}]}"#, fault("catalog {p} holds record 0 whose id is of type dict, which is no set member")),
         ("nope", Err((Kind::Refused, "catalog {p} is not JSON: expected a value at byte 0"))),
     ];
     for (text, expected) in rows {
         let path = written(&scratch, "catalog.json", text);
-        let found = obligation_ids(&path)
+        let found = obligation_ids(&path, Form::Text)
             .map(|ids| ids.iter().map(repr).collect::<Vec<_>>())
             .map_err(|refusal| (refusal.kind(), refusal.to_string()));
         let expected = expected
@@ -141,7 +143,7 @@ fn a_catalog_gives_the_set_of_its_record_ids_or_a_fault() {
     }
     let absent = scratch.0.join("absent.json");
     assert_eq!(
-        obligation_ids(&absent)
+        obligation_ids(&absent, Form::Text)
             .map(|ids| ids.len())
             .map_err(|refusal| refusal.to_string()),
         Err(shown(
@@ -161,7 +163,7 @@ fn the_ids_answer_membership_as_a_set_of_decoded_values() {
         "mixed.json",
         r#"{"records": [{"id": 1}, {"id": "1"}, {"id": null}]}"#,
     );
-    let ids = obligation_ids(&mixed).expect("the catalog gives its ids");
+    let ids = obligation_ids(&mixed, Form::Text).expect("the catalog gives its ids");
     for (text, member) in [
         ("true", true),
         ("1.0", true),
@@ -174,16 +176,22 @@ fn the_ids_answer_membership_as_a_set_of_decoded_values() {
     ] {
         assert_eq!(ids.contains(&value(text)), Ok(member), "{text} in ids");
     }
-    let refused = ids
-        .contains(&value("[]"))
-        .expect_err("an array is no member");
-    assert_eq!(refused.kind(), Kind::Fault);
+    for (text, kind) in [("[]", "list"), ("{}", "dict")] {
+        let refused = ids
+            .contains(&value(text))
+            .expect_err("a container is no member");
+        assert_eq!(refused.kind(), Kind::Fault);
+        assert_eq!(
+            refused.to_string(),
+            format!("a value of type {kind} is looked up among the obligation ids")
+        );
+    }
     let nan = written(
         &scratch,
         "nan.json",
         r#"{"records": [{"id": NaN}, {"id": NaN}]}"#,
     );
-    let ids = obligation_ids(&nan).expect("the catalog gives its ids");
+    let ids = obligation_ids(&nan, Form::Text).expect("the catalog gives its ids");
     assert_eq!(ids.len(), 1);
     assert_eq!(ids.contains(&value("NaN")), Ok(true));
     assert_eq!(ids.contains(&value("1.5")), Ok(false));
@@ -211,6 +219,30 @@ fn the_committed_catalog_gives_each_id_its_records_hold() {
             walked.push(id);
         }
     }
-    let ids = obligation_ids(&path).expect("the committed catalog gives its ids");
+    let ids = obligation_ids(&path, Form::Text).expect("the committed catalog gives its ids");
     assert_eq!(ids.iter().collect::<Vec<_>>(), walked);
+}
+
+#[test]
+fn the_documents_read_their_path_in_the_callers_form() {
+    let scratch = Scratch::new("hit-gate-documents");
+    written(&scratch, "c.json", r#"{"records": [{"id": "a"}]}"#);
+    written(&scratch, "bad.json", "nope");
+    let top = scratch.0.display().to_string();
+    let slashed = PathBuf::from(format!("{top}/c.json/"));
+    assert_eq!(
+        obligation_ids(&slashed, Form::Text).map_err(|refusal| refusal.to_string()).map(|ids| ids.len()),
+        Err(format!("catalog '{top}/c.json/' is unreadable: Not a directory"))
+    );
+    let ids = obligation_ids(&slashed, Form::Path).expect("the path object names the file");
+    assert_eq!(ids.iter().map(repr).collect::<Vec<_>>(), ["'a'"]);
+    let doubled = PathBuf::from(format!("{top}//bad.json"));
+    assert_eq!(
+        obligation_ids(&doubled, Form::Path).map_err(|refusal| refusal.to_string()).map(|ids| ids.len()),
+        Err(format!("catalog {top}/bad.json is not JSON: expected a value at byte 0"))
+    );
+    assert_eq!(
+        read_document(&doubled, Form::Path).map(|(_, digest)| digest).map_err(|refusal| refusal.to_string()),
+        Err(format!("manifest {top}/bad.json is not JSON: expected a value at byte 0"))
+    );
 }
