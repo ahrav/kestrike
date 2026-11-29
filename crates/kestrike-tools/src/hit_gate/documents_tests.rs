@@ -308,33 +308,50 @@ fn the_documents_read_their_path_in_the_callers_form() {
     );
 }
 
-/// The manifest is loaded once, and its document and digest are of the bytes of that load: a load that
-/// puts another valid manifest at the path once it has taken the first one's bytes gives the first
-/// one's document and digest. The control arm reads the second manifest at the path and gets its own.
+/// The manifest is loaded once, and its document, its digest and its check are of the bytes of that
+/// load: a load that puts another manifest at the path once it has taken the first one's bytes gives
+/// the first one's document and digest, whether the other passes the check or fails it. The control arm
+/// reads the manifest then at the path and gets that one's own document and digest, or the check's
+/// refusal of it.
 #[test]
 fn the_manifest_is_parsed_and_named_from_one_load() {
-    let scratch = Scratch::new("hit-gate-documents");
     let first = r#"{"version": 1, "platforms": {}, "profiles": {}}"#;
-    let second = r#"{"version": 1, "profiles": {}, "platforms": {}}"#;
-    let path = written(&scratch, "m.json", first);
-    let loads = Cell::new(0);
-    let load = |at: &Path, form: Form| {
-        loads.set(loads.get() + 1);
-        let data = fs::read(at).expect("the manifest reads");
-        fs::write(at, second).expect("another manifest stands at the path");
-        assert_eq!(form, Form::Text);
-        Ok(data)
-    };
-    let (document, digest) =
-        read_document_with(&path, Form::Text, &load).expect("the first manifest passes");
-    assert_eq!(loads.get(), 1);
-    assert_eq!(
-        digest,
-        "62d13ed1ebb94082ae591051a91b24d439174d9084f23fe1979cf23a778aa1a4"
-    );
-    assert_eq!(document, value(first));
-    let (document, digest) = read_document(&path, Form::Text).expect("the second manifest passes");
-    assert_eq!(digest, hexdigest(second.as_bytes()));
-    assert_ne!(digest, hexdigest(first.as_bytes()));
-    assert_eq!(document, value(second));
+    let passing = r#"{"version": 1, "profiles": {}, "platforms": {}}"#;
+    let failing = r#"{"version": 1}"#;
+    for (second, refusal) in [
+        (passing, None),
+        (failing, Some("malformed hardware manifest: top-level keys")),
+    ] {
+        let scratch = Scratch::new("hit-gate-documents");
+        let path = written(&scratch, "m.json", first);
+        let loads = Cell::new(0);
+        let load = |at: &Path, form: Form| {
+            loads.set(loads.get() + 1);
+            let data = fs::read(at).expect("the manifest reads");
+            fs::write(at, second).expect("another manifest stands at the path");
+            assert_eq!(form, Form::Text);
+            Ok(data)
+        };
+        let (document, digest) =
+            read_document_with(&path, Form::Text, &load).expect("the first manifest passes");
+        assert_eq!(loads.get(), 1);
+        assert_eq!(
+            digest,
+            "62d13ed1ebb94082ae591051a91b24d439174d9084f23fe1979cf23a778aa1a4"
+        );
+        assert_eq!(document, value(first));
+        let fresh = read_document(&path, Form::Text);
+        match refusal {
+            None => {
+                let (document, digest) = fresh.expect("the second manifest passes");
+                assert_eq!(digest, hexdigest(second.as_bytes()));
+                assert_ne!(digest, hexdigest(first.as_bytes()));
+                assert_eq!(document, value(second));
+            }
+            Some(sentence) => assert_eq!(
+                fresh.map(|(_, digest)| digest),
+                Err(Refusal::refused(Text::from(sentence)))
+            ),
+        }
+    }
 }

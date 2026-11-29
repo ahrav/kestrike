@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Form, ReadStep, Steps, read_at_most, read_file, read_open, read_open_with};
+use super::{
+    Form, ReadStep, Steps, read_at_most, read_file, read_in_blocks, read_open, read_open_with,
+};
 use crate::fixtures::close;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::paths::tests::Scratch;
@@ -644,36 +646,90 @@ fn an_error_after_bytes_stays_an_error() {
     }
 }
 
-/// A source that gives every byte asked in whole blocks gets no further request.
+/// A source that gives every byte asked in whole blocks gets no further request and no final buffer:
+/// the read returns its bytes though the final buffer's reservation fails. In the control arm one byte
+/// more is wanted, a remainder, and the same failing reservation fails the read.
 #[test]
 fn a_read_that_fills_in_whole_blocks_asks_no_more() {
     let bytes = counted_bytes(9000);
+    let no_tail = |length: usize| -> io::Result<Vec<u8>> {
+        Err(io::Error::other(format!("a buffer of {length} bytes")))
+    };
     let mut source = Source::new(bytes.clone(), 1);
     assert_eq!(
-        read_at_most(&mut source, 8192, 4096).expect("the read"),
+        read_in_blocks(&mut source, 8192, 4096, &no_tail).expect("the read"),
         bytes[..8192]
     );
     assert_eq!(source.asked, [8192]);
+    let mut source = Source::new(bytes.clone(), 1);
+    let error = read_in_blocks(&mut source, 8193, 4096, &no_tail).expect_err("a remainder");
+    assert_eq!(error.to_string(), "a buffer of 4096 bytes");
+    assert_eq!(source.asked, [8192]);
+    let mut source = Source::new(bytes.clone(), 1);
+    assert_eq!(
+        read_at_most(&mut source, 8193, 4096).expect("the read"),
+        bytes[..8193]
+    );
+    assert_eq!(source.asked, [8192, 4096]);
 }
 
-/// The block is the reported block size, or 8192 bytes where the file reports at most 1; the read
-/// bounds it by 8 MiB, so a reported block of 2⁴⁰ bytes gets requests of 8 MiB at most.
+/// A source that ends inside the whole-block requests gives the bytes it held: the request after its
+/// last byte returns none, and the read asks for no final block.
+#[test]
+fn a_source_that_ends_among_the_whole_blocks_gives_its_bytes() {
+    let bytes = counted_bytes(3000);
+    let mut source = Source::new(bytes.clone(), 1);
+    assert_eq!(
+        read_at_most(&mut source, 10_000, 4096).expect("the read"),
+        bytes
+    );
+    assert_eq!(source.asked, [8192, 4096]);
+}
+
+/// The block is the reported block size, or 8192 bytes where the file reports at most 1, and a block
+/// above 8 MiB is accepted and read as 8 MiB. A reported size of 2³¹, or of 2³² − 1, is an error that
+/// names it, and 2³² is accepted again. Every request is at most 8 MiB: the whole blocks still wanted,
+/// up to the largest multiple of the block within 8 MiB, then the final buffer of one block.
 #[test]
 fn the_block_follows_the_reported_size_within_its_bounds() {
-    for (reported, block) in [(0, 8192), (1, 8192), (2, 2), (1024, 1024), (4096, 4096)] {
-        assert_eq!(super::block_of(reported), block, "{reported}");
+    const MOST: usize = 8 << 20;
+    for (reported, block) in [
+        (0, 8192),
+        (1, 8192),
+        (2, 2),
+        (1024, 1024),
+        (4096, 4096),
+        (16 << 20, 16 << 20),
+        ((1 << 31) - 1, (1 << 31) - 1),
+        (1 << 32, 1 << 32),
+    ] {
+        assert_eq!(super::block_of(reported).ok(), Some(block), "{reported}");
     }
-    let mut source = Source::new(vec![5; 10], 1);
-    assert_eq!(
-        read_at_most(&mut source, 11, super::block_of(1 << 40)).expect("the read"),
-        [5; 10]
-    );
-    assert_eq!(source.asked, [8 << 20, (8 << 20) - 10]);
+    for reported in [1_u64 << 31, (1 << 32) - 1] {
+        let error = super::block_of(reported).expect_err("a refused block size");
+        assert_eq!(
+            error.to_string(),
+            format!("a block size of {reported} bytes is no length of a buffer")
+        );
+    }
     let bytes = counted_bytes(20 << 20);
-    let mut source = Source::new(bytes.clone(), 1);
-    let data = read_at_most(&mut source, (16 << 20) + 1, 1 << 40).expect("the read");
-    assert_eq!(data, bytes[..(16 << 20) + 1]);
-    assert_eq!(source.asked, [16 << 20, 8 << 20]);
+    let above = super::block_of(16 << 20).expect("an accepted block");
+    #[rustfmt::skip]
+    let rows: [(usize, usize, usize, &[usize]); 6] = [
+        (10, 11, 1 << 40, &[MOST, MOST - 10]),
+        (20 << 20, (16 << 20) + 1, 1 << 40, &[MOST, MOST, MOST]),
+        (20 << 20, (16 << 20) + 1, above, &[MOST, MOST, MOST]),
+        (20 << 20, (16 << 20) + 4097, 4096, &[MOST, MOST, 4096, 4096]),
+        (20 << 20, (8 << 20) + 1, 4096, &[MOST, 4096]),
+        (20 << 20, (9 << 20) + 1, 3000, &[MOST - MOST % 3000, 1_047_000, 3000]),
+    ];
+    for (held, most, block, asked) in rows {
+        let mut source = Source::new(bytes[..held].to_vec(), 1);
+        let data = read_at_most(&mut source, most as u64, block).expect("the read");
+        assert_eq!(data, bytes[..held.min(most)], "{most} at {block}");
+        assert_eq!(source.asked, asked, "{most} at {block}");
+        assert!(source.asked.iter().all(|&length| length <= MOST));
+    }
 }
 
 /// `/proc/self/pagemap` reports a size of zero but requires read counts divisible by 8. A block-sized
