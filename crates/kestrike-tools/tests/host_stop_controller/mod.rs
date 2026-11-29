@@ -48,9 +48,9 @@ use kestrike_tools::python::hexdigest;
 use crate::host_stop_support::{
     START, Scratch, gd2_mut, json, met, object, operator, package, rewrite, tree, value,
 };
+pub(crate) use crate::restart::{expect_child, started_again, unclaimed};
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
 use steps::{Held, Plant, Plants, Step, Steps};
-pub(crate) use token::{expect_child, started_again, unclaimed};
 
 /// The name under which the evidence directory holds the operator's copy of the package.
 const COPY: &str = "package.json";
@@ -727,7 +727,7 @@ pub(crate) fn child(
         .env(CHILD, place)
         .env("TMPDIR", place)
         .envs(extra.iter().copied());
-    let output = started::bounded(command, started::LIMIT);
+    let output = crate::restart::bounded(command, started::LIMIT);
     let shown = format!(
         "{}\n{}{}",
         output.status,

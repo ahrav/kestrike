@@ -25,28 +25,36 @@ use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 
+use crate::restart::{
+    role_needs_its_token, shell_token, shell_word, started_by_shell, wrapper_starts_its_role,
+};
+
 pub const ROLE: &str = "PLANT_STANDIN";
+pub const STARTS: &str = "PLANT_STANDIN_STARTS";
 /// The file beside the call log where a stand-in that panics writes its role, its arguments and the
 /// panic, so a broken stand-in fails its case and reads as no child's outcome.
 pub const FAILED: &str = "standin-failed";
 const ROLE_TEST: &str = "plant_runner::standins::role";
 
 /// `wrapper` is the `sh` text that starts this test executable in `role`.
-pub fn wrapper(role: &str) -> String {
+pub fn wrapper(role: &str, starts: &Path) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
-        "#!/bin/sh\n{ROLE}={role}\nexport {ROLE}\nexec '{}' --exact {ROLE_TEST} --nocapture \
-         --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
-        exe.display()
+        "#!/bin/sh\n{ROLE}={role}\n{STARTS}={}\nexport {ROLE} {STARTS}\n{}exec {} --exact \
+         {ROLE_TEST} --nocapture --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
+        shell_word(starts),
+        shell_token(STARTS),
+        shell_word(&exe)
     )
 }
 
 /// The role runs only in a stand-in's process, which it ends with the stand-in's exit.
 #[test]
 fn role() {
-    let Some(role) = std::env::var_os(ROLE) else {
+    if started_by_shell(STARTS).is_none() {
         return;
-    };
+    }
+    let role = std::env::var_os(ROLE).expect("the wrapper names its role");
     let args: Vec<String> = std::env::args()
         .skip_while(|arg| arg != "--")
         .skip(1)
@@ -1249,4 +1257,14 @@ fn helper(args: &[String], out: &mut File) -> i32 {
         mode == "silentpass" || mode == "silentfail",
         line,
     )
+}
+
+#[test]
+fn the_role_variables_start_a_stand_in_only_with_the_token_of_its_start() {
+    role_needs_its_token(ROLE_TEST, &[ROLE, STARTS], STARTS, "no stand-in plays");
+}
+
+#[test]
+fn a_wrapper_in_a_directory_with_an_apostrophe_starts_its_role() {
+    wrapper_starts_its_role(|starts| wrapper("nobody", starts), "no stand-in plays");
 }
