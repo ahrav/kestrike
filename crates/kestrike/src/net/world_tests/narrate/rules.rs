@@ -311,13 +311,11 @@ const WORLD: &[&str] = &[
     "an upload collected as published without its result",
 ];
 
-/// The oracle's texts that a scripted history's own step also raises: the
-/// key-operation histories', the two isolation controls', the late
-/// BEGIN's, the covered version's, the prepared manifest's, the known-result
-/// incident histories', the incident histories of a PUT frame that names
-/// another key, the incident history's that publishes without a clock
-/// sample, the cancelled upload's, a custody history's and the upload supply
-/// histories'.
+/// The oracle's texts that a scripted history's own step also raises, one
+/// entry for each text. The test
+/// `every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes`
+/// holds this list to exactly the oracle texts a history source writes,
+/// less the verdicts a history step takes from another producer.
 const HISTORY_SHARED: &[&str] = &[
     "the owner filled after the attempt's authority",
     "a hit of a version an acknowledged invalidation covered",
