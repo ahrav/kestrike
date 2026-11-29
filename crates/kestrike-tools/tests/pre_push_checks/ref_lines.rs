@@ -116,8 +116,7 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     let reference = fx.repo.join(".git/refs/remotes/origin/main");
-    fs::create_dir_all(reference.parent().expect("the ref has a parent"))
-        .expect("the directory is made");
+    super::push::directory(reference.parent().expect("the ref has a parent"), 0o755);
     fs::write(&reference, format!("{}\n", "1".repeat(40))).expect("the ref is written");
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);

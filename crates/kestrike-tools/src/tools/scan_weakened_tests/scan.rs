@@ -9,7 +9,7 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
 use crate::git::{blob_texts, caller_environ, git, git_text, merge_base};
 use crate::json::Integer;
-use crate::stream::emit;
+use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{escaped, strip_str};
 
 use super::cases::{CASES, removed};
@@ -381,7 +381,12 @@ fn fail(text: &str, code: u8) -> u8 {
     complain(text).map_or(STREAM_FAILED, |()| code)
 }
 
+/// `run` calls [`catch_file_size_signal`] before it starts a thread or a child. If the installation
+/// fails, `run` returns 2 when its diagnostic write succeeds and 120 when that write fails.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    if let Err(error) = catch_file_size_signal() {
+        return fail(&format!("{TOOL}: the SIGXFSZ handler: {error}\n"), 2);
+    }
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS);
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
@@ -412,6 +417,11 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// writing nothing, and for a scan with no unacknowledged blocking finding; 1 for a scan with one; 2 for a
 /// failed scan and for a step summary that cannot be appended after the lines were written; and 120 for a
 /// failed write to `lines` or to standard error.
+///
+/// The calling process catches or ignores SIGXFSZ, as [`catch_file_size_signal`] arranges. When the soft
+/// file size limit then keeps a write from transferring any byte, the write returns `EFBIG` and
+/// `scan_range` returns 2 for the step summary and 120 for a stream. With SIGXFSZ at its default action
+/// the kernel ends the process at that write.
 pub fn scan_range(environ: &Environ, base: &OsStr, head: &OsStr, lines: BorrowedFd<'_>) -> u8 {
     let scanned = match scan(environ, base, head) {
         Ok(Some(scanned)) => scanned,

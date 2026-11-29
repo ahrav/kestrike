@@ -73,7 +73,11 @@ mod auth_tests;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
+mod canonical_status_tests;
+#[cfg(test)]
 mod challenge_epoch_tests;
+#[cfg(test)]
+mod chunk_device_hold_tests;
 mod client;
 #[cfg(test)]
 mod client_bootstrap_resend_tests;
@@ -81,6 +85,8 @@ mod client_bootstrap_resend_tests;
 mod client_close_sources_tests;
 #[cfg(test)]
 mod client_due_put_data_tests;
+#[cfg(test)]
+mod client_echo_tests;
 #[cfg(test)]
 mod client_high_water_tests;
 mod client_namespace;
@@ -118,6 +124,8 @@ mod data_hash_tests;
 #[cfg(test)]
 mod data_past_grant_tests;
 #[cfg(test)]
+mod data_receipt_window_tests;
+#[cfg(test)]
 mod data_tag_digest_tests;
 mod datagram;
 #[cfg(test)]
@@ -130,12 +138,18 @@ mod envelope_allowance_tests;
 #[cfg(test)]
 mod envelope_tests;
 #[cfg(test)]
+mod error_before_serial_tests;
+#[cfg(test)]
+mod exposed_end_tests;
+#[cfg(test)]
 mod failing_transport_tests;
 mod fetch;
 #[cfg(test)]
 mod fetch_lease_reserve_tests;
 #[cfg(test)]
 mod fetch_tests;
+#[cfg(test)]
+mod former_core_lease_tests;
 mod frame;
 #[cfg(any(test, fuzzing))]
 mod frame_differential;
@@ -163,7 +177,11 @@ mod geometry;
 #[cfg(test)]
 mod geometry_tests;
 #[cfg(test)]
+mod get_retry_wait_tests;
+#[cfg(test)]
 mod held_get_retry_tests;
+#[cfg(test)]
+mod hello_active_session_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod history_tests;
 #[cfg(test)]
@@ -186,6 +204,8 @@ mod manifest_grant_tests;
 mod memory;
 #[cfg(test)]
 mod memory_tests;
+#[cfg(test)]
+mod missing_collision_tests;
 mod namespace;
 #[cfg(kani)]
 mod namespace_kani;
@@ -196,7 +216,11 @@ mod namespace_tests;
 #[cfg(test)]
 mod observe;
 #[cfg(test)]
+mod orphan_lease_tests;
+#[cfg(test)]
 mod owner_put_begin_unavailable_tests;
+#[cfg(test)]
+mod owner_turn_write_commands_tests;
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_share_tests;
@@ -204,8 +228,14 @@ mod read_share_tests;
 pub(crate) use observe::teardowns;
 #[cfg(test)]
 mod observe_tests;
+#[cfg(test)]
+mod old_nonce_stale_tests;
+#[cfg(test)]
+mod oldest_command_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
+#[cfg(test)]
+mod other_nonce_floor_tests;
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
@@ -228,9 +258,13 @@ pub(crate) mod owner_tests;
 mod owner_view;
 #[cfg(test)]
 mod owner_view_contradiction_tests;
+#[cfg(test)]
+mod owner_window_order_tests;
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;
+#[cfg(test)]
+mod paced_resend_tests;
 #[cfg(test)]
 mod packed_scene_tests;
 #[cfg(test)]
@@ -240,6 +274,10 @@ mod packet;
 mod packet_data_cap_tests;
 #[cfg(test)]
 mod packet_tests;
+#[cfg(test)]
+mod pad_block_tests;
+#[cfg(test)]
+mod paid_resend_tests;
 mod parked;
 #[cfg(test)]
 mod parked_joins_off_tests;
@@ -247,14 +285,22 @@ mod parked_joins_off_tests;
 mod parked_tests;
 #[cfg(test)]
 mod peer_get_reserve_tests;
+#[cfg(test)]
+mod peer_share_tests;
 mod permit;
 #[cfg(test)]
 mod permit_tests;
+#[cfg(test)]
+mod poll_alternation_tests;
+#[cfg(test)]
+mod poll_time_tests;
 #[cfg(test)]
 mod prepare_ttl_tests;
 mod put;
 #[cfg(test)]
 mod put_at_get_row_tests;
+#[cfg(test)]
+mod put_attempt_serials_tests;
 #[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
@@ -270,13 +316,31 @@ mod put_receipt_base_tests;
 #[cfg(test)]
 mod put_replay_tests;
 #[cfg(test)]
+mod put_retained_success_tests;
+#[cfg(test)]
+mod put_run_wait_end_tests;
+#[cfg(test)]
+mod put_terminal_window_tests;
+#[cfg(test)]
 pub(crate) mod put_tests;
+#[cfg(test)]
+mod put_waiter_bound_tests;
 #[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
+mod read_grant_bound_tests;
+#[cfg(test)]
 mod receipt_mask_tests;
 #[cfg(test)]
+mod refused_admission_slot_tests;
+#[cfg(test)]
+mod rekey_refusal_tests;
+#[cfg(test)]
 mod replacement_tests;
+#[cfg(test)]
+mod replay_window_tests;
+#[cfg(test)]
+mod request_share_tests;
 mod requests;
 #[cfg(test)]
 mod reserve_tests;
@@ -289,7 +353,11 @@ mod retired_upload_reply_tests;
 #[cfg(test)]
 pub(crate) mod rules;
 #[cfg(test)]
+mod same_ack_backoff_tests;
+#[cfg(test)]
 mod same_boot_replacement_tests;
+#[cfg(test)]
+mod serial_kind_tests;
 mod serve;
 #[cfg(test)]
 mod serve_clone_tests;
@@ -303,6 +371,8 @@ mod serve_logical_end_tests;
 mod serve_search_tests;
 #[cfg(test)]
 mod serve_tests;
+#[cfg(test)]
+mod serve_unsent_fragment_tests;
 mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -315,6 +385,10 @@ mod session_bootstrap_floor_tests;
 #[cfg(test)]
 mod session_older_boot_hello_tests;
 #[cfg(test)]
+mod session_rekey_nonce_tests;
+#[cfg(test)]
+mod session_rekey_tests;
+#[cfg(test)]
 mod session_repeat_confirm_tests;
 #[cfg(test)]
 mod settle_replay_tests;
@@ -323,9 +397,15 @@ mod sha_lanes;
 mod sha_lanes_tests;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 pub(crate) mod sha_one;
+#[cfg(test)]
+mod shaper_held_count_tests;
+#[cfg(test)]
+mod slot_close_tests;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;
+#[cfg(test)]
+mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
 #[cfg(test)]
@@ -339,11 +419,19 @@ pub(crate) mod takeover_history_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_serve_tests;
 #[cfg(test)]
+mod terminal_censor_tests;
+#[cfg(test)]
 pub(crate) mod terminal_tests;
 #[cfg(test)]
 mod timer_last_timestamp_tests;
 #[cfg(test)]
 mod transport_tests;
+#[cfg(test)]
+mod unknown_late_reply_tests;
+#[cfg(test)]
+mod unknown_version_tests;
+#[cfg(test)]
+mod unpublished_upload_tests;
 mod upload;
 #[cfg(test)]
 mod upload_close_abandon_tests;

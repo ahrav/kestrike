@@ -23,6 +23,7 @@ use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Block, Cause, Record, decode};
 use super::super::super::recovery::delta_tests::fed;
+use super::super::super::recovery::position;
 use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::store_tests::{client, shard};
@@ -194,6 +195,40 @@ fn block_records(device: &SimControl, lsn: u64) -> Vec<Record> {
     (parts.into_iter())
         .filter_map(|part| fed(&mut assembler, part).unwrap())
         .collect()
+}
+
+/// Every record of the blocks `[0, head)` on the media, in LSN order.
+fn media_records(device: &SimControl, head: u64) -> Vec<Record> {
+    (0..head)
+        .flat_map(|lsn| block_records(device, lsn))
+        .collect()
+}
+
+/// What the suffix shows of recorded removals: the pool's tail (one past the position of the last recorded
+/// removal, zero while none is recorded), the log's head LSN, and whether the log holds no record.
+fn log(storage: &Storage<TestPlatform>) -> (u64, u64, bool) {
+    let pool = storage.pool();
+    let capture = pool.capture_lock().unwrap();
+    let tail = pool.suffix_tail.load(std::sync::atomic::Ordering::Relaxed);
+    (tail, capture.suffix.head(), capture.suffix.idle())
+}
+
+/// A tenure with `key(1)` published, its INSERT durable and the suffix settled with no removal recorded. Returns
+/// the log's head and the delta units written so far.
+fn one_resident<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, u64, Vec<u64>) {
+    let mut dev = tenure(storage, buffers, 16);
+    drop(publish(storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    settle(storage, &mut dev.volume, &dev.control);
+    let (tail, head, idle) = log(storage);
+    let written = delta_units(&dev.control);
+    assert!(head >= 1 && tail == 0 && idle, "{:?}", (tail, head, idle));
+    assert_eq!(written, (DELTA..DELTA + head).collect::<Vec<_>>());
+    let records = media_records(&dev.control, head);
+    assert!(matches!(records[..], [Record::Insert(_)]), "{records:?}");
+    (dev, head, written)
 }
 
 /// Publishes a fill of `key(n)` whose deadline is `expires` ticks, then services the fill tables.
@@ -998,14 +1033,13 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
 }
 
 /// The close's drain ends every mapping without recording a removal, so a successor's replay of the suffix keeps
-/// the drained entries.
+/// the drained entries: the suffix tail and the log's head stand where they stood, no delta block follows the
+/// drain, and the media's suffix still holds the entry's INSERT and no REMOVE.
 #[test]
 fn the_close_drain_records_no_removal() {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers, 16);
-    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
-    settle(&storage, &mut dev.volume, &dev.control);
+    let (mut dev, head, written) = one_resident(&storage, &buffers);
     storage.close();
     let removed: usize = (0..16)
         .map(|_| {
@@ -1015,20 +1049,59 @@ fn the_close_drain_records_no_removal() {
         })
         .sum();
     assert_eq!(removed, 1, "the drain ended the mapping");
-    let pool = storage.pool();
     assert_eq!(
-        pool.suffix_tail.load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "no removal was recorded"
+        log(&storage),
+        (0, head, true),
+        "no removal was recorded and the suffix holds no record"
     );
+    // The volume's delta writer gets its turns, so a record the drain appended would reach the media.
+    for _ in 0..32 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(log(&storage), (0, head, true));
+    assert_eq!(
+        delta_units(&dev.control),
+        written,
+        "no delta block follows the drain"
+    );
+    let records = media_records(&dev.control, head);
     assert!(
-        pool.capture_lock().unwrap().suffix.idle(),
-        "the suffix holds no record"
+        matches!(records[..], [Record::Insert(_)]),
+        "the drained entry stays in the recoverable set: {records:?}"
     );
 }
 
+/// An invalidation of the same mapping, in the drain's place, records one REMOVE with cause Invalidate: the
+/// suffix tail is one past the removal's position in the open block, and the removal seals one block that the
+/// device writes once. The readings that showed no removal after the drain show this one.
+#[test]
+fn an_invalidation_of_the_same_mapping_records_one_remove_with_cause_invalidate() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head, written) = one_resident(&storage, &buffers);
+    let invalidated = storage
+        .invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20))
+        .unwrap();
+    assert!(invalidated.removed.is_some());
+    assert_eq!(log(&storage).0, position(head, 0) + 1);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log(&storage).1, head + 1);
+    assert_eq!(
+        delta_units(&dev.control)[written.len()..],
+        [DELTA + head],
+        "the removal sealed one block and the device wrote it once"
+    );
+    let records = block_records(&dev.control, head);
+    assert!(
+        matches!(records[..], [Record::Remove { identity, cause: Cause::Invalidate }] if identity.key == key(1)),
+        "{records:?}"
+    );
+    serve(&storage);
+}
+
 /// An eviction and an expiry of an open suffix each record one REMOVE with their own cause before
-/// the mapping clears, and the removed slot's units wait until that block persisted; with the log at its reserved
+/// the mapping clears, leaving the suffix tail one past the removal's position at the log's head, and the
+/// removed slot's units wait until that block persisted; with the log at its reserved
 /// end, an expiry the suffix refuses keeps the entry a member, though new lookups no longer hit it, and maintenance
 /// counts it as a suffix refusal, done until the suffix advances.
 #[test]
@@ -1046,6 +1119,11 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
     let removal = |dev: &mut Device<'_, '_>, commit: Option<Commit>, cause: Cause, n: u8| {
         assert!(matches!(commit, Some(Commit::Evicted { .. })), "{commit:?}");
         let lsn = storage.with_suffix(|log| log.head()).unwrap();
+        assert_eq!(
+            log(&storage).0,
+            position(lsn, 0) + 1,
+            "the {cause:?} removal is recorded at the log's head"
+        );
         serve(&storage);
         let free = units(&storage).0;
         fail_first_write(dev, lsn);
@@ -1075,7 +1153,9 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
             units(&storage).0 > free,
             "the {cause:?} slot returned once its block persisted"
         );
+        lsn
     };
+    assert_eq!(log(&storage).0, 0, "no removal is recorded yet");
     // The lease keeps key 2 resident, so the hand's victim is key 1.
     let evicted = (0..4)
         .find_map(|_| {
@@ -1085,12 +1165,14 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
                 .commit
         })
         .filter(|commit| matches!(commit, Commit::Evicted { .. }));
-    removal(&mut dev, evicted, Cause::Evict, 1);
+    let evict_lsn = removal(&mut dev, evicted, Cause::Evict, 1);
     drop(leased);
     serve(&storage);
+    assert_eq!(log(&storage).0, position(evict_lsn, 0) + 1);
     storage.platform.ticks(&[Some(10 * SECOND)]);
     let expired = storage.expire_step(&mut generous()).unwrap().commit;
-    removal(&mut dev, expired, Cause::Expire, 2);
+    let expire_lsn = removal(&mut dev, expired, Cause::Expire, 2);
+    assert!(expire_lsn > evict_lsn);
 
     // At the reserved end the expiry is refused, the entry stays a member and maintenance counts the refusal.
     let marks = super::super::config::VolumeWatermarks {

@@ -1933,6 +1933,16 @@ fn history_steps_record_the_results_they_collect() {
             "waiter-published",
             Collected::Put(0, 0, Put::Published),
         ),
+        (
+            "i8-get-after-upload-drained",
+            "ended",
+            Collected::Put(0, 0, Put::Failed(Status::Cancelled)),
+        ),
+        (
+            "i8-get-on-draining-upload-slot",
+            "ended",
+            Collected::Put(0, 0, Put::Failed(Status::Cancelled)),
+        ),
     ];
     let mut recorded = std::collections::HashMap::new();
     for (name, step, expected) in cases {
