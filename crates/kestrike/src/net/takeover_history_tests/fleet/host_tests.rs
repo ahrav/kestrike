@@ -7370,11 +7370,83 @@ fn an_unnamed_period_whose_shard_read_regresses_fails_the_run_by_name() {
     };
     commit_shard(&fleet, &bumped);
     fleet.read_record(3, 0);
-    let (volume_read, shard_read) = (Arm::Pass, Arm::StaleRead);
+    let (volume_read, shard_read) = (Arm::Pass, Arm::StaleCurrentRead);
     for arm in [volume_read, shard_read] {
         fleet.faults.store.borrow_mut().arm(3, arm);
     }
     fleet.unnamed_waits();
+}
+
+/// A delayed enrollment write returns an unknown reply and stays in the store until a later request applies it. The
+/// period ends with the host unenrolled, so the cell does not keep the local record the period persisted, and the
+/// write can then enroll the host with no later period to keep that record. The period fails the run by name.
+#[test]
+#[should_panic(expected = "host 3's enrollment write of s0 is deferred past its period")]
+fn an_unnamed_period_whose_enrollment_write_is_delayed_fails_the_run_by_name() {
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    fleet.faults.store.borrow_mut().arm_write(3, Arm::Delay);
+    fleet.unnamed_waits();
+}
+
+/// The store's held and parked writes are every actor's. A parked write of the volume record that enrolls no pair
+/// for the host is not the host's enrollment write: a period whose own write times out uncommitted ends beside it
+/// with the host unenrolled, for a later period to enroll.
+#[test]
+fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_parked_write() {
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let volume = fleet.volume_now(0);
+    let key = Key::Volume(volume.volume);
+    let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("the volume record");
+    let rewrite = Write::Exact {
+        expect: stored.version,
+        value: volume.encode(),
+    };
+    fleet.store.schedule(Arm::Hold);
+    let parked = Store::write(&mut fleet.store.clone(), &key, &rewrite);
+    assert_eq!(parked, Outcome::Unknown);
+    let lost = Arm::Timeout { commit: false };
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    let queued = fleet.faults.store.borrow().queued(3);
+    assert_eq!(queued, 0, "the period's enrollment write took the arm");
+    let host = fleet.topology.members[3].host;
+    assert_eq!(fleet.volume_now(0).enrolled(host), None);
+    let store = fleet.store.0.borrow();
+    assert_eq!(store.deferred(&key).collect::<Vec<_>>(), [&rewrite]);
+}
+
+/// A duplicated enrollment write commits and is acknowledged, and its second delivery is held in the store. The
+/// enrollment reads the shard record after its acknowledged write, and that request applies the held delivery, which
+/// expects the version the first one replaced and commits nothing. The period ends with no write of the volume
+/// record left in the store and the host enrolled under the pair the period persisted. The cell holds no readable
+/// local record of the host when the period starts, so the record it holds afterwards is the one the period kept.
+#[test]
+fn an_unnamed_period_whose_enrollment_write_is_duplicated_keeps_the_record_it_persisted() {
+    use crate::failover::restart::{Local, tests::Stored};
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    fleet.cells[0].standby_local = Stored(Err(Local::Absent));
+    let key = Key::Volume(fleet.volume_now(0).volume);
+    let (commits, applied) = {
+        let store = fleet.store.0.borrow();
+        (store.commit_count(&key), store.drained.len())
+    };
+    fleet.faults.store.borrow_mut().arm_write(3, Arm::Duplicate);
+    fleet.unnamed_waits();
+    let queued = fleet.faults.store.borrow().queued(3);
+    assert_eq!(queued, 0, "the period's enrollment write took the arm");
+    let host = fleet.topology.members[3].host;
+    let enrolled = fleet.volume_now(0).enrolled(host);
+    let (pair, local) = fleet.cells[0].local_of(3).expect("the kept record");
+    assert_eq!(enrolled, Some(pair));
+    assert_eq!(local.0.map(|record| record.pair()), Ok(pair));
+    let store = fleet.store.0.borrow();
+    let refused = Outcome::NotCommitted(crate::storage::store::Refusal::Condition);
+    assert_eq!(store.drained[applied..], [refused], "the second delivery");
+    assert_eq!(store.deferred(&key).count(), 0);
+    assert_eq!(store.commit_count(&key), commits + 1);
 }
 
 /// A seeded fleet of `config` with every episode healed, no loop to age and every zone booted.
@@ -8339,7 +8411,7 @@ fn a_neighbour_get_is_judged_against_its_own_loss_watch() {
 /// returned version fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Shard(Shard(1))]"
 )]
 fn an_unnamed_period_over_a_shard_record_that_fails_to_decode_fails_the_run() {
     let config = Config::settle(1);
@@ -8353,7 +8425,7 @@ fn an_unnamed_period_over_a_shard_record_that_fails_to_decode_fails_the_run() {
 /// compares the key each returned record names with the key it was read under, and the mismatch fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Shard(Shard(1))]"
 )]
 fn an_unnamed_period_over_a_shard_record_that_names_another_shard_fails_the_run() {
     let config = Config::settle(1);
@@ -8369,7 +8441,7 @@ fn an_unnamed_period_over_a_shard_record_that_names_another_shard_fails_the_run(
 /// version decodes. The period judges the returned version, which fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Shard(Shard(1))]"
 )]
 fn an_unnamed_period_whose_stale_read_returns_a_record_that_fails_to_decode_fails_the_run() {
     let config = Config::settle(1);
@@ -8384,12 +8456,34 @@ fn an_unnamed_period_whose_stale_read_returns_a_record_that_fails_to_decode_fail
     fleet.unnamed_waits();
 }
 
+/// A stale volume read, the period's first read, returns a version that fails to decode, while the store's current
+/// version decodes. The client keeps no watermark for a volume record, so the failure is a codec error at any version
+/// and leaves the client in service. The period judges the returned version, and the run fails with the volume key as
+/// the one key listed.
+#[test]
+fn an_unnamed_period_whose_stale_read_returns_a_volume_record_that_fails_to_decode_fails_the_run() {
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let volume = fleet.volume_now(0);
+    let key = Key::Volume(volume.volume);
+    commit(&fleet, key, vec![0; 4]);
+    commit(&fleet, key, volume.encode());
+    fleet.faults.store.borrow_mut().arm(3, Arm::StaleRead);
+    let period = std::panic::AssertUnwindSafe(|| fleet.unnamed_waits());
+    let failed = std::panic::catch_unwind(period).expect_err("the period fails the run");
+    let listed = format!(
+        "host 3's view period of s0 read values the layer cannot decode under their keys: {:?}",
+        [key]
+    );
+    assert_eq!(failed.downcast_ref::<String>(), Some(&listed));
+}
+
 /// The period's enrollment reads coverage page 0 once the role read's records admit the host. A page version that
 /// fails to decode gives that read a codec error, which leaves the enrollment client in service, and the returned
 /// page fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Page(Shard(1), 0)]"
 )]
 fn an_unnamed_period_over_a_coverage_page_that_fails_to_decode_fails_the_run() {
     let config = Config::settle(1);

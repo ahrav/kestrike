@@ -1852,10 +1852,34 @@ fn f5_judges_a_blocker_sound_before_it_judges_the_shards_settled() {
 }
 
 /// `backs` matches each blocker to a status row that names it and to the reservation step the census refused with
-/// the population refusal that names it, and to no other refusal.
+/// the population refusal that names it, and to no other refusal: the rows after the status rows are a discarded
+/// reservation, a reservation that waits on an unknown reply and an attach step under the census-full refusal, and
+/// they back no blocker.
 #[test]
 fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     use crate::failover::standbys::Refusal as P;
+    use crate::failover::zone_loop::actuate::Discard;
+    let Refused::Step(
+        step @ Step::Reserve {
+            shard,
+            host,
+            target,
+        },
+        full,
+    ) = reserve(P::Full)
+    else {
+        unreachable!("`reserve` builds the refusal of a reservation step");
+    };
+    let attach = Step::Attach {
+        shard,
+        host,
+        target,
+    };
+    let unbacking = [
+        Refused::Discarded(step, Discard::Superseded),
+        Refused::Step(step, StepVerdict::Wait(Reason::Unknown)),
+        Refused::Step(attach, full),
+    ];
     let refusals: Vec<Refused> = [
         reserve(P::Full),
         reserve(P::Closed),
@@ -1865,6 +1889,7 @@ fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     ]
     .into_iter()
     .chain(Blocker::ALL.into_iter().map(Refused::row))
+    .chain(unbacking)
     .collect();
     let populations = |blocker| match blocker {
         Blocker::CensusFull => vec![0],

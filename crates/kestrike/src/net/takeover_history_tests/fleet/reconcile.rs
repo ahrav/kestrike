@@ -1248,7 +1248,7 @@ impl Fleet<'_> {
         Reconciler::new(client.expect("a reconciler's store client"))
     }
 
-    /// `member`'s enrollment client, whose reads list in `failed` each key whose returned value fails its decode.
+    /// `member`'s enrollment client, whose reads list in `failed` each key [`Decoding`] lists.
     pub(super) fn enroll_client(
         &self,
         member: usize,
