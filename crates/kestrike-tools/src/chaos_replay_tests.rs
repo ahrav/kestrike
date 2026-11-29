@@ -955,9 +955,12 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
     let Err(Stopped::Scratch(sentence)) = stopped else {
         panic!("{stopped:?}");
     };
-    assert!(
-        sentence.starts_with("the scratch tree cannot be made under "),
-        "{sentence}"
+    assert_eq!(
+        sentence,
+        format!(
+            "the scratch tree cannot be made under {}: No such file or directory (os error 2)",
+            missing.display()
+        )
     );
     assert!(!missing.exists());
     let interrupt = Interrupt::new();
@@ -969,6 +972,71 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
     );
     assert!(!missing.exists());
     assert_eq!(tree.calls(), 0);
+}
+
+const EMPTY_PARENT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_ROLE";
+
+#[test]
+fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry() {
+    if let Some(under) = std::env::var_os(EMPTY_PARENT_ROLE) {
+        let here = std::env::current_dir().expect("the working directory");
+        let tree = Tree::new("replay-empty-parent");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let result = replay(
+            &tree.root(),
+            Path::new(&under),
+            &tree.environ(),
+            &Interrupt::new(),
+        );
+        let log = tree.log();
+        let judged_here = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("cwd "))
+            .any(|directory| Path::new(directory).starts_with(&here));
+        let left = fs::read_dir(&here).map_or(usize::MAX, Iterator::count);
+        let code = match result {
+            Err(Stopped::Scratch(sentence))
+                if sentence == "the scratch tree cannot be made under an empty path"
+                    && tree.calls() == 0
+                    && left == 0 =>
+            {
+                0
+            }
+            Ok(lines) if lines.is_empty() && judged_here && left == 0 => 4,
+            _ => 3,
+        };
+        drop(tree);
+        std::process::exit(code);
+    }
+    let name = module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry";
+    let scratch = Scratch::new("replay-empty-parent-cwd");
+    let role = |under: &str| {
+        let output =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"))
+                .args([name.as_str(), "--exact", "--test-threads=1"])
+                .env(EMPTY_PARENT_ROLE, under)
+                .current_dir(&scratch.0)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("the role runs");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = role("");
+    assert_eq!(code, Some(0), "the empty parent is refused: {stderr}");
+    let (code, stderr) = role(".");
+    assert_eq!(
+        code,
+        Some(4),
+        "the working directory by its name holds the scratch tree while the judge runs: {stderr}"
+    );
 }
 
 #[test]
@@ -1377,6 +1445,50 @@ fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_par
             "the scratch tree {} cannot be removed: Permission denied (os error 13)",
             trees[0].display()
         )))
+    );
+}
+
+#[test]
+fn the_repair_behind_a_denied_removal_leaves_a_link_at_the_scratch_tree_s_name_alone() {
+    let tree = Tree::new("replay-link-repair");
+    tree.stored(&held());
+    let other = tree.path("other");
+    let inner = other.join("inner");
+    fs::create_dir_all(&inner).expect("made");
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o750)).expect("set");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).expect("set");
+    tree.judge(&format!(
+        "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s '{}' \"$top\" && /bin/chmod 500 \"${{top%/*}}\"\n",
+        other.display()
+    ));
+    let stopped = tree.replay();
+    fs::set_permissions(tree.under(), fs::Permissions::from_mode(0o700)).expect("opened again");
+    if rooted() {
+        return;
+    }
+    let links: Vec<PathBuf> = tree
+        .scratch_trees()
+        .into_iter()
+        .filter(|path| path.is_symlink())
+        .collect();
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(
+        fs::read_link(&links[0]).expect("the link reads"),
+        other,
+        "the judge's link stands at the scratch tree's name"
+    );
+    assert_eq!(
+        stopped,
+        Err(Stopped::Scratch(format!(
+            "the scratch tree {} cannot be removed: Permission denied (os error 13)",
+            links[0].display()
+        )))
+    );
+    let mode = |path: &Path| fs::metadata(path).expect("the status").permissions().mode() & 0o7777;
+    assert_eq!(
+        (mode(&other), mode(&inner)),
+        (0o755, 0o750),
+        "the linked directory and the one below it keep their modes"
     );
 }
 
