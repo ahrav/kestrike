@@ -146,11 +146,9 @@ pub(crate) struct Scene {
     pub(crate) environ: Environ,
     /// The command that starts the lane, [`LANE`] unless a case sets another.
     pub(crate) lane: String,
-    /// The store of the run's signal record, which a case's clock delivers to.
-    pub(crate) delivered: &'static Delivered,
-    /// Whether the run's record is armed.
-    pub(crate) armed: bool,
     pub(crate) reservation: Option<Reservation>,
+    /// A signal store the run's record is armed over, where a case delivers a signal to the run.
+    pub(crate) signals: Option<&'static Delivered>,
     /// The handle of the case the next start hands out, once a case is held.
     pub(crate) handle: Option<Handle>,
 }
@@ -248,9 +246,8 @@ impl Scene {
             poll: 0.05,
             environ,
             lane: LANE.to_owned(),
-            delivered: super::delivered(),
-            armed: false,
             reservation: None,
+            signals: None,
             handle: None,
         }
     }
@@ -394,8 +391,9 @@ impl Scene {
     }
 
     /// Builds the episode over the scene's inputs and hands it, or the error of its construction,
-    /// to `body` with the plane and the scene's record, armed where the case set so. A case of a
-    /// later phase runs the episode in `body` and then its own phase on the episode the run left.
+    /// to `body` with the plane and a record: unarmed, or armed over [`Scene::signals`] where set. A
+    /// case of a later phase runs the episode in `body` and then its own phase on the episode the
+    /// run left.
     pub(crate) fn with_episode<T>(
         &mut self,
         body: impl FnOnce(Result<&mut Episode<'_, Case>, Stopped>, &mut Plane, &mut Record<'_>) -> T,
@@ -424,8 +422,9 @@ impl Scene {
         };
         let mut episode: Result<Episode<'_, Case>, Stopped> =
             Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract);
-        let mut record = Record::new(self.delivered);
-        if self.armed {
+        let quiet = Delivered::new();
+        let mut record = Record::new(self.signals.unwrap_or(&quiet));
+        if self.signals.is_some() {
             record.arm();
         }
         body(
