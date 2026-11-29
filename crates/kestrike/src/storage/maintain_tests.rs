@@ -43,7 +43,7 @@ fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
 
 /// An indexed storage of `units` units and `SLOTS` slots with the given
 /// maintenance watermarks.
-fn storage_with(marks: Option<VolumeWatermarks>) -> Storage<TestPlatform> {
+pub(super) fn storage_with(marks: Option<VolumeWatermarks>) -> Storage<TestPlatform> {
     storage_on(UNITS, marks)
 }
 
@@ -109,7 +109,7 @@ fn storage_arena(
 }
 
 /// A storage whose headroom keeps `low_units` free units and one free slot.
-fn ready(low_units: u64) -> Storage<TestPlatform> {
+pub(super) fn ready(low_units: u64) -> Storage<TestPlatform> {
     storage_with(Some(watermarks(low_units, 1)))
 }
 
@@ -151,7 +151,7 @@ fn refill(storage: &Storage<TestPlatform>, next: &mut u8) {
 }
 
 /// Fills the volume with published objects and returns their keys.
-fn fill_big(storage: &Storage<TestPlatform>) -> Vec<u8> {
+pub(super) fn fill_big(storage: &Storage<TestPlatform>) -> Vec<u8> {
     let mut keys = Vec::new();
     while storage.pool_report().unwrap().ledger.unwrap().raw.free != RESERVE {
         let n = keys.len() as u8 + 1;
@@ -1470,14 +1470,14 @@ fn a_stale_mark_is_counted_on_satisfied_headroom() {
     assert_eq!(report.stale_marks, 1, "{report:?}");
 }
 
-fn persisted(storage: &Storage<TestPlatform>) -> MaintainStage {
+pub(super) fn persisted(storage: &Storage<TestPlatform>) -> MaintainStage {
     MaintainStage::ALL[storage
         .maintain
         .stage
         .load(std::sync::atomic::Ordering::Relaxed)]
 }
 
-fn stages_ran(report: &MaintainReport) -> [bool; 5] {
+pub(super) fn stages_ran(report: &MaintainReport) -> [bool; 5] {
     [
         report.fills.ran,
         report.certify.ran,
@@ -1508,7 +1508,10 @@ fn contiguous_run(start: MaintainStage, report: &MaintainReport) -> (MaintainSta
 /// a contiguous run of stages in the cycle Fills, Certify, Reclaim, Expiry,
 /// Headroom, stop in front of the first they cannot fund with CPU named as
 /// the short dimension, and persist that stage, where the next call starts;
-/// within five calls every stage runs.
+/// within five calls every stage runs. On this full volume Expiry and
+/// Headroom hold the largest stage minimum, so a call from any other start
+/// has spent part of its allowance when it reaches Expiry and stops there;
+/// a call from Expiry finds nothing expired and may fund the whole cycle.
 #[test]
 fn every_start_visits_every_stage_in_cycle_order() {
     for start in MaintainStage::ALL {
@@ -1521,6 +1524,7 @@ fn every_start_visits_every_stage_in_cycle_order() {
             .store(start as usize, std::sync::atomic::Ordering::Relaxed);
         let mut visited = [false; 5];
         let mut expected = start;
+        let mut stopped = 0;
         for call in 0..5 {
             assert_eq!(persisted(&storage), expected, "{start:?} call {call}");
             let report = open(storage.maintain(&mut WorkBudget::new(minimum)));
@@ -1530,6 +1534,7 @@ fn every_start_visits_every_stage_in_cycle_order() {
                 visited[(expected as usize + position) % 5] = true;
             }
             if count < 5 {
+                stopped += 1;
                 assert_eq!(report.stopped_by, Some(BudgetDimension::Cpu), "{report:?}");
                 assert!(
                     report.budget_exhausted && report.more_work,
@@ -1541,6 +1546,10 @@ fn every_start_visits_every_stage_in_cycle_order() {
             assert_eq!(persisted(&storage), expected, "{start:?} call {call}");
         }
         assert!(visited.iter().all(|&v| v), "{start:?}: {visited:?}");
+        assert!(
+            stopped > 0 || start == MaintainStage::Expiry,
+            "{start:?}: no call funded at the minimum stopped for its allowance"
+        );
     }
 }
 
@@ -1751,9 +1760,13 @@ fn a_funded_call_covers_every_shard_and_reports_no_more_work() {
         }
     }
     assert!(done_at.is_some_and(|at| at <= 1), "{done_at:?}");
-    // Each done starts a new run: the next funded call reports done again.
-    let report = open(storage.maintain(&mut WorkBudget::new(fund)));
-    assert!(!report.more_work, "{report:?}");
+    // Each done starts a new run: every further funded call covers all
+    // sixteen tables and reports done again.
+    for _ in 0..3 {
+        let report = open(storage.maintain(&mut WorkBudget::new(fund)));
+        assert_eq!(report.fill_tables, 16, "{report:?}");
+        assert!(!report.more_work, "{report:?}");
+    }
 }
 
 /// An allowance that funds part of the Fills run covers a prefix of the

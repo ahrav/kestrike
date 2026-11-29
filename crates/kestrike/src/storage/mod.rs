@@ -713,6 +713,8 @@ mod lease;
 mod lease_fault_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod lenses;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod locator_start_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lookup;
 #[cfg(all(test, loom))]
@@ -726,13 +728,29 @@ mod lost_capacity_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod maintain;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_closed_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_minimum_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod maintain_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_unconfigured_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_unfunded_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintenance_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod mapping;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod media_fault_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod new_session_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod no_enabled_shard_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod node_list_descriptor_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod omitted_read_custody_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_custody_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -743,14 +761,20 @@ mod owner;
 pub(crate) mod owner_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod owner_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod page_node_defect_index_tests;
 #[cfg(all(test, loom))]
 mod parked_model;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pending;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod pending_walk_reads_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod placement;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod policy;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod policy_bit_write_tests;
 #[cfg(all(test, loom))]
 mod policy_model;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -764,6 +788,8 @@ mod prefix_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prepare;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prepare_ahead_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_tests;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod probe;
@@ -775,6 +801,8 @@ mod publication_tests;
 mod publish;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod read_right_bound_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod readiness;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -805,6 +833,8 @@ mod reserve;
 mod reserve_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retire_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod retry_unwind_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod return_phase_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

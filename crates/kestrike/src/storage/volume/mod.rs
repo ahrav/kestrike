@@ -90,7 +90,11 @@ mod lifecycle_tests;
 mod lost_volume_tests;
 #[cfg(test)]
 mod lost_waiting_read_tests;
+#[cfg(test)]
+mod maintain_below_live_tests;
 mod metadata;
+#[cfg(test)]
+mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
