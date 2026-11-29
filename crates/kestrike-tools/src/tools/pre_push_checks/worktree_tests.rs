@@ -127,6 +127,10 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
             .expect("the mode is set");
     }
     std::fs::create_dir_all(shared.join("private/inner")).expect("the directories are made");
+    for made in ["private", "private/inner"] {
+        std::fs::set_permissions(shared.join(made), std::fs::Permissions::from_mode(0o755))
+            .expect("the mode is set");
+    }
     symlink("private", shared.join("own")).expect("the link is made");
     symlink("own", shared.join("chain")).expect("the link is made");
     symlink(shared.join("private"), closed.join("direct")).expect("the link is made");
@@ -510,7 +514,7 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             (
                 format!(
                     "pre-push: the worktree directory /work/target/pre-push.d {words}; remove \
-                     it, and the next push makes it"
+                     it with no push of this checkout running, and the next push makes it"
                 ),
                 2
             )

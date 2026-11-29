@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{RECORD, Unwaited, terminal, wait, waited};
+use super::{RECORD, Unwaited, gone, terminal, wait, waited};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -569,4 +569,21 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
             exposure: Exposure::Planted
         })
     );
+}
+
+#[test]
+fn a_group_is_gone_once_its_last_process_is_reaped() {
+    let mut leader = Command::new("sleep")
+        .arg("600")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the leader starts");
+    let running = gone(leader.id());
+    leader.kill().expect("the leader is killed");
+    leader.wait().expect("the leader is reaped");
+    assert!(!running, "a group with a running process is not gone");
+    assert!(gone(leader.id()), "the reaped leader's group is gone");
 }

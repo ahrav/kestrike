@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{
-    Clock, FIRST_PAUSE, LIMIT, LONGEST_PAUSE, Monotonic, Unheld, attempt, exposed, open, waited,
+    Clock, FIRST_PAUSE, Held, LIMIT, LONGEST_PAUSE, Monotonic, Unheld, attempt, exposed, open,
+    waited,
 };
 use crate::paths::tests::Scratch;
 
@@ -200,8 +201,8 @@ fn the_open_uses_a_regular_file_as_it_stands_and_refuses_a_link_and_any_other_en
         assert_eq!(
             open(&path).err(),
             Some(Unheld::Refused(format!(
-                "the lock {} is open to its group or to other users; remove it once no push holds \
-                 it, and the next push makes it",
+                "the lock {} is open to its group or to other users; remove it with no push of \
+                 this checkout running, and the next push makes it",
                 path.display()
             ))),
             "{mode:o}"
@@ -347,4 +348,145 @@ fn a_standing_lock_is_used_only_as_the_user_s_own_private_file() {
     ] {
         assert_eq!(exposed(owner, mode, user), state, "{owner} {mode:o} {user}");
     }
+}
+
+struct Moved<'a>(&'a Cell<Duration>);
+
+impl Clock for Moved<'_> {
+    fn elapsed(&self) -> Duration {
+        self.0.get()
+    }
+
+    fn pause(&mut self, span: Duration) {
+        self.0.set(self.0.get() + span);
+    }
+}
+
+#[test]
+fn a_lock_that_comes_free_while_the_note_outlasts_the_limit_is_taken() {
+    let scratch = Scratch::new("lock-late-note");
+    let path = scratch.0.join("lock");
+    let limit = Duration::from_secs(600);
+    for freed_meanwhile in [true, false] {
+        let held = RefCell::new(Some(holder(&path)));
+        let waiter = open(&path).expect("the lock file opens again");
+        let now = Cell::new(Duration::ZERO);
+        let mut clock = Moved(&now);
+        let taken = waited(&waiter, &path, limit, &mut clock, running, || {
+            now.set(limit + Duration::from_secs(1));
+            if freed_meanwhile {
+                unlock(
+                    &held
+                        .borrow_mut()
+                        .take()
+                        .expect("the holder is released once"),
+                );
+            }
+            Ok(())
+        });
+        if freed_meanwhile {
+            assert_eq!(taken, Ok(()));
+        } else {
+            assert_eq!(
+                taken,
+                Err(Unheld::Refused(format!(
+                    "another push held the lock {} for 600 seconds",
+                    path.display()
+                )))
+            );
+        }
+        assert_eq!(
+            now.get(),
+            limit + Duration::from_secs(1),
+            "no pause follows the limit"
+        );
+    }
+}
+
+#[test]
+fn a_signal_recorded_once_the_lock_is_taken_ends_the_wait_as_cancelled() {
+    let scratch = Scratch::new("lock-cancel-behind");
+    let path = scratch.0.join("lock");
+    let waiter = open(&path).expect("the lock file opens");
+    let probe = open(&path).expect("the lock file opens again");
+    let reads = Cell::new(0);
+    let mut clock = Stepped::new(|_| {});
+    let cancelled = waited(
+        &waiter,
+        &path,
+        Duration::from_secs(600),
+        &mut clock,
+        || {
+            reads.set(reads.get() + 1);
+            match attempt(&probe) {
+                Ok(true) => {
+                    unlock(&probe);
+                    Ok(())
+                }
+                _ => Err(143),
+            }
+        },
+        running,
+    );
+    assert_eq!(cancelled, Err(Unheld::Cancelled(143)));
+    assert_eq!(reads.get(), 1);
+    assert!(clock.pauses.is_empty());
+}
+
+fn sleeper() -> std::process::Command {
+    let mut command = std::process::Command::new("sleep");
+    command
+        .arg("600")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+#[test]
+fn a_child_started_through_the_lock_holds_it_beside_the_tool_and_any_other_child_does_not() {
+    let scratch = Scratch::new("lock-inherit");
+    let path = scratch.0.join("lock");
+    let probe = open(&path).expect("the lock file opens");
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut plain = sleeper().spawn().expect("the child starts");
+    drop(held);
+    let free = freed(&probe);
+    plain.kill().expect("the child is killed");
+    plain.wait().expect("the child is reaped");
+    assert!(free, "a child of the command's own spawn holds no lock");
+    unlock(&probe);
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut child = held.spawn(sleeper()).expect("the child starts");
+    drop(held);
+    let taken = attempt(&probe).ok();
+    child.kill().expect("the child is killed");
+    child.wait().expect("the child is reaped");
+    assert_eq!(taken, Some(false), "the child holds the lock");
+    assert!(freed(&probe), "the lock is free once the child has ended");
+    unlock(&probe);
+}
+
+#[test]
+fn a_release_frees_the_lock_that_a_running_child_still_holds() {
+    let scratch = Scratch::new("lock-release-held");
+    let path = scratch.0.join("lock");
+    let probe = open(&path).expect("the lock file opens");
+    let held = Held {
+        file: holder(&path),
+    };
+    let mut child = held.spawn(sleeper()).expect("the child starts");
+    let released = held.release();
+    let free = freed(&probe);
+    child.kill().expect("the child is killed");
+    child.wait().expect("the child is reaped");
+    assert!(released.is_ok(), "{released:?}");
+    assert!(
+        free,
+        "the unlock frees the lock beside the child's descriptor"
+    );
 }

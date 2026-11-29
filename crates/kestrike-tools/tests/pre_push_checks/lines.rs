@@ -297,8 +297,7 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     let reference = repository.top.join(".git/refs/remotes/origin/main");
-    std::fs::create_dir_all(reference.parent().expect("a ref has a parent"))
-        .expect("the ref directory is made");
+    super::push::directory(reference.parent().expect("a ref has a parent"), 0o755);
     std::fs::write(reference, format!("{}\n", "1".repeat(40))).expect("the ref is written");
     repository.in_child(
         &id(

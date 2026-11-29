@@ -1,12 +1,17 @@
 //! An exclusive file lock with a bounded, cancellable wait.
 //!
-//! Dropping [`Held`] closes its descriptor. The kernel releases the `flock` when the last descriptor for the locked open file description closes.
-//! A forked child inherits the close-on-exec descriptor; the kernel closes that descriptor on successful `exec`.
+//! An `flock` belongs to the open file description. A descriptor that a child inherits names the same
+//! description, so the kernel keeps the lock until every such descriptor is closed, and an unlock
+//! through any one of them frees it for all. [`Held::spawn`] starts a child that keeps the descriptor
+//! across its `exec`; [`Held::release`] unlocks; dropping [`Held`] closes the tool's descriptor alone.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,7 +32,43 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub(super) struct Held {
-    _file: File,
+    file: File,
+}
+
+impl Held {
+    pub(super) fn spawn(&self, mut command: Command) -> io::Result<Child> {
+        let descriptor = self.file.as_raw_fd();
+        // SAFETY: the closure runs in the forked child before its `exec`. Another thread of the parent
+        // may have held a lock at the fork, so the child may call async-signal-safe functions alone and
+        // may neither allocate nor take a lock. The closure calls `fcntl`, which is async-signal-safe,
+        // once, and its error path reads `errno` into a value that needs no allocation. `descriptor`
+        // is open in the parent for the whole of `spawn`, since `self` is borrowed across it, so the
+        // child inherits the open descriptor at the same number.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.spawn()
+    }
+
+    /// The unlock frees the lock for every descriptor of the open file description, including
+    /// descriptors inherited through [`Held::spawn`].
+    ///
+    /// # Errors
+    ///
+    /// `release` retries `File::unlock` on `Interrupted` and returns any other error.
+    pub(super) fn release(self) -> io::Result<()> {
+        loop {
+            match self.file.unlock() {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                unlocked => return unlocked,
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,7 +108,7 @@ pub(super) fn take(path: &Path, note: impl FnOnce() -> Result<(), u8>) -> Result
     let file = open(path)?;
     let mut clock = Monotonic(Instant::now());
     waited(&file, path, LIMIT, &mut clock, cancel::check, note)?;
-    Ok(Held { _file: file })
+    Ok(Held { file })
 }
 
 /// `O_NOFOLLOW` fails the open of a link, and `O_NONBLOCK` returns from the open of a FIFO at once.
@@ -100,7 +141,8 @@ fn open(path: &Path) -> Result<File, Unheld> {
     }
     match exposed(found.uid(), found.mode(), real_uid()) {
         Some(state) => Err(Unheld::Refused(format!(
-            "the lock {} {state}; remove it once no push holds it, and the next push makes it",
+            "the lock {} {state}; remove it with no push of this checkout running, and the next push \
+             makes it",
             shown(path)
         ))),
         None => Ok(file),
@@ -115,7 +157,9 @@ fn exposed(owner: u32, mode: u32, user: u32) -> Option<&'static str> {
     }
 }
 
-/// `waited` measures `limit` from the first attempt and caps each pause at the remaining time.
+/// `waited` caps each requested pause at `limit.saturating_sub(clock.elapsed())`. Once that is zero,
+/// `waited` makes one more attempt before it refuses: `note` or a pause can outlast the remaining time
+/// while the holder releases the lock.
 fn waited(
     file: &File,
     path: &Path,
@@ -126,6 +170,7 @@ fn waited(
 ) -> Result<(), Unheld> {
     let mut note = Some(note);
     let mut pause = FIRST_PAUSE;
+    let mut expired = false;
     loop {
         match attempt(file) {
             Ok(true) => return cancelled().map_err(Unheld::Cancelled),
@@ -133,6 +178,13 @@ fn waited(
             Err(error) => return Err(Unheld::Fault(format!("{}: {error}", shown(path)))),
         }
         cancelled().map_err(Unheld::Cancelled)?;
+        if expired {
+            return Err(Unheld::Refused(format!(
+                "another push held the lock {} for {} seconds",
+                shown(path),
+                limit.as_secs()
+            )));
+        }
         if let Some(note) = note.take() {
             let said = note();
             cancelled().map_err(Unheld::Cancelled)?;
@@ -140,14 +192,11 @@ fn waited(
         }
         let rest = limit.saturating_sub(clock.elapsed());
         if rest.is_zero() {
-            return Err(Unheld::Refused(format!(
-                "another push held the lock {} for {} seconds",
-                shown(path),
-                limit.as_secs()
-            )));
+            expired = true;
+        } else {
+            clock.pause(pause.min(rest));
+            pause = (pause * 2).min(LONGEST_PAUSE);
         }
-        clock.pause(pause.min(rest));
-        pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }
 

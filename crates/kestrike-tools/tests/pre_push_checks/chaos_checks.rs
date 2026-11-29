@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::push::{Fixture, STUB, ZERO};
+use super::push::{Fixture, STUB, ZERO, directory};
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -343,7 +343,7 @@ fn the_host_stop_row_runs_with_a_shared_tmpdir_and_fails_in_a_checkout_below_a_s
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.clear();
     let shared = fx.temp.join("shared");
-    fs::create_dir(&shared).expect("the shared directory is made");
+    directory(&shared, 0o700);
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777))
         .expect("the shared directory's mode is set");
     fx.set("TMPDIR", shared.clone());
@@ -351,15 +351,15 @@ fn the_host_stop_row_runs_with_a_shared_tmpdir_and_fails_in_a_checkout_below_a_s
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.clear();
     fx.top = shared.join("top");
-    fs::create_dir(&fx.top).expect("the checkout's top is made");
+    directory(&fx.top, 0o700);
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
         run.stderr.contains(&format!(
             "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
-             or rustup in the tip's worktree, which stands under the checkout; clear the group and \
-             other write bits of each named path that you own, or push from a checkout below \
-             directories that only you can write\n",
+             or rustup in the tip's worktree or replace its build; clear the group and other write \
+             bits of each named path that you own, or push from a checkout below directories that \
+             only you can write\n",
             shared.display()
         )),
         "{}",

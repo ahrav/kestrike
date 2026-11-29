@@ -32,10 +32,9 @@
 //! [`scratch`] rejects that `/tmp` as the scratch directory itself.
 //!
 //! Cargo and rustup search the ancestors of their working directory for configuration. For a row with
-//! `tools_target`, [`refusal`] fails the row before Cargo starts when [`foreign_toolchain_paths`] names
-//! a path for the worktree's parent: a directory of its lineage that another user owns or can write, or a
-//! Cargo or rustup entry there that another user owns or can write. The default `/tmp` is such a
-//! directory. The failure line names the paths. The check covers configuration another user plants above
+//! `tools_target`, [`refusal`] fails the row before Cargo starts when [`Place::faults`] names a path: a
+//! directory on the way to the worktree or to the build directory, or a Cargo or rustup entry above the
+//! worktree. The failure line names the paths. The check covers configuration another user plants above
 //! the worktree. The check trusts the tip's files and the pusher's environment.
 //!
 //! A tip that runs Cargo gets its worktree under [`own`] because Cargo searches its working directory and its ancestors for configuration.
@@ -65,13 +64,13 @@ use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, TOOLS_TARGET, argument, short};
 use crate::ownership::{
-    self, Opened, SHARED, TOOLCHAIN_FILES, foreign_toolchain_paths, ignored, real_uid, status,
-    traversed,
+    self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid, status, traversed,
 };
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Unwaited};
 use super::lock::{self, Held, Unheld};
+use super::place::{self, Place};
 use super::{Exit, NAME, fail, say, shown};
 
 const PREFIX: &str = "kestrike-pre-push-";
@@ -81,8 +80,7 @@ const NAME_ATTEMPTS: usize = 10_000;
 
 pub(super) const OWN: &str = "pre-push.d";
 
-/// [`OWN`] contains the lock file named by [`LOCK`].
-pub(super) const LOCK: &str = "lock";
+pub(super) const LOCK: &str = "pre-push.lock";
 
 /// The most bytes of one configuration file that [`differs`] compares.
 const CONFIGURATION_LIMIT: u64 = 1 << 20;
@@ -126,9 +124,6 @@ enum Ended {
 /// failed checks' commands. Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 ///
-/// When [`placed`] holds for any check, `run_checks` holds the
-/// lock of [`row_lock`] from before the worktree is added until the checks have ended.
-///
 /// # Errors
 ///
 /// The exit code where the push ends here: `128 + n` for a recorded signal, after a line that names the
@@ -148,18 +143,52 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let (parent, lock) = if checks.iter().any(|check| placed(*check, linux)) {
-        let parent = own(top).map_err(refused)?;
-        let lock = row_lock(&parent, tip)?;
-        (Some(parent), Some(lock))
-    } else {
-        (None, None)
+    if !checks.iter().any(|check| placed(*check, linux)) {
+        let tree = make_tree(None).map_err(refused)?;
+        return checks_at(environ, top, &tree, tip, checks, None);
+    }
+    let parent = own(top).map_err(refused)?;
+    let target = top.join(TOOLS_TARGET);
+    let lock = row_lock(&target, tip)?;
+    let mut unit = Unit {
+        target,
+        lock: lock.as_ref().map_err(String::as_str),
+        group: None,
     };
-    let tree = make_tree(parent.as_deref()).map_err(refused)?;
-    let ran = checks_in(environ, top, &tree, tip, checks, lock.as_ref());
-    drop(lock);
-    let removed = remove(environ, &tree);
-    let cleared = match fs::remove_dir_all(&tree) {
+    let ran = make_tree(Some(&parent))
+        .map_err(refused)
+        .and_then(|tree| checks_at(environ, top, &tree, tip, checks, Some(&mut unit)));
+    let Unit { target, group, .. } = unit;
+    let released = match lock {
+        Ok(held) if group.is_none_or(cancel::gone) => held.release(),
+        _ => Ok(()),
+    };
+    match (ran, released) {
+        (Ok(_), Err(error)) => Err(fail(
+            &format!("{NAME}: {}: {error}", shown(&target.join(LOCK))),
+            1,
+        )),
+        (ran, _) => ran,
+    }
+}
+
+struct Unit<'a> {
+    target: PathBuf,
+    lock: Result<&'a Held, &'a str>,
+    group: Option<u32>,
+}
+
+fn checks_at(
+    environ: &Environ,
+    top: &Path,
+    tree: &Path,
+    tip: &Text,
+    checks: &[Check],
+    unit: Option<&mut Unit<'_>>,
+) -> Result<Vec<String>, Exit> {
+    let ran = checks_in(environ, top, tree, tip, checks, unit);
+    let removed = remove(environ, tree);
+    let cleared = match fs::remove_dir_all(tree) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
@@ -188,7 +217,7 @@ pub(super) fn run_checks(
         return Err(1);
     }
     if let Err(error) = cleared {
-        return Err(fail(&format!("{NAME}: {}: {error}", shown(&tree)), 1));
+        return Err(fail(&format!("{NAME}: {}: {error}", shown(tree)), 1));
     }
     Ok(failures)
 }
@@ -201,7 +230,7 @@ fn checks_in(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
-    lock: Option<&Result<Held, String>>,
+    mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     add(environ, tree, tip)?;
@@ -220,46 +249,45 @@ fn checks_in(
             continue;
         }
         let mut started = git::command(environ, program);
-        if row.tools_target {
-            match lock {
-                Some(Ok(_)) => {}
-                Some(Err(reason)) => {
+        started.args(args).current_dir(tree).process_group(0);
+        let unit = if row.tools_target {
+            unit.as_deref_mut()
+        } else {
+            None
+        };
+        let spawned = match unit {
+            None if row.tools_target => {
+                unreachable!("run_checks takes the lock for each tip whose row placed holds for")
+            }
+            None => started.spawn(),
+            Some(unit) => {
+                let held = match unit.lock {
+                    Ok(held) => held,
+                    Err(reason) => {
+                        failures.push(format!("{command}: {reason}"));
+                        continue;
+                    }
+                };
+                let place = Place::read(top, tree, &unit.target).map_err(|error| {
+                    Ended::Fault(format!("{}: {}", shown(error.path()), error.error()))
+                })?;
+                if let Some(reason) = refusal(&place, tree, &unit.target)? {
                     failures.push(format!("{command}: {reason}"));
                     continue;
                 }
-                None => unreachable!(
-                    "run_checks takes the lock for each tip whose row placed holds for"
-                ),
+                copy_lock(top, tree)?;
+                configured(&place, tree, tip)?;
+                started
+                    .env("CARGO_TARGET_DIR", &unit.target)
+                    .env("CARGO_BUILD_BUILD_DIR", &unit.target)
+                    .env("CARGO_CACHE_RUSTC_INFO", "0");
+                cancel::check().map_err(Ended::Cancelled)?;
+                let spawned = held.spawn(started);
+                unit.group = spawned.as_ref().ok().map(std::process::Child::id);
+                spawned
             }
-            let target = top.join(TOOLS_TARGET);
-            if let Some(reason) = refusal(tree, &target)? {
-                failures.push(format!("{command}: {reason}"));
-                continue;
-            }
-            copy_lock(top, tree)?;
-            for name in TOOLCHAIN_FILES.iter().filter(|name| **name != ".cargo") {
-                if differs(&top.join(name), &tree.join(name)) {
-                    let said = say(&format!(
-                        "pre-push: {}: the working copy's {name} differs from the tip's; the row's \
-                         build reads the working copy's configuration beside the tip's",
-                        short(tip)
-                    ));
-                    cancel::check().map_err(Ended::Cancelled)?;
-                    said.map_err(Ended::Stream)?;
-                }
-            }
-            started
-                .env("CARGO_TARGET_DIR", &target)
-                .env("CARGO_BUILD_BUILD_DIR", &target)
-                .env("CARGO_CACHE_RUSTC_INFO", "0");
-            cancel::check().map_err(Ended::Cancelled)?;
-        }
-        let mut child = started
-            .args(args)
-            .current_dir(tree)
-            .process_group(0)
-            .spawn()
-            .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
+        };
+        let mut child = spawned.map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
         let status =
             cancel::wait(&mut child, || true).map_err(|unwaited| ended(program, unwaited))?;
         if !status.success() {
@@ -267,6 +295,39 @@ fn checks_in(
         }
     }
     Ok(failures)
+}
+
+fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
+    for at in place.lineage() {
+        for name in TOOLCHAIN_FILES.iter().filter(|name| **name != ".cargo") {
+            let entry = at.join(name);
+            let line = if at == place.top() {
+                differs(&entry, &tree.join(name)).then(|| {
+                    format!(
+                        "the working copy's {name} differs from the tip's; the row's build reads \
+                         the working copy's configuration beside the tip's"
+                    )
+                })
+            } else {
+                let stands = match fs::symlink_metadata(&entry) {
+                    Ok(_) => true,
+                    Err(error) => !ignored(&error),
+                };
+                stands.then(|| {
+                    format!(
+                        "the row's build reads {}, which stands above the tip's worktree",
+                        shown(&entry)
+                    )
+                })
+            };
+            if let Some(line) = line {
+                let said = say(&format!("pre-push: {}: {line}", short(tip)));
+                cancel::check().map_err(Ended::Cancelled)?;
+                said.map_err(Ended::Stream)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// On non-Linux hosts, the push skips the `HostStop` row and reports that the workspace job runs its
@@ -282,9 +343,10 @@ fn placed(check: Check, linux: bool) -> bool {
     check.row().tools_target && unrunnable(check, linux).is_none()
 }
 
-/// `row_lock` distinguishes a lock refusal, which carries a reason, from a failure that carries an exit code.
-fn row_lock(parent: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
-    let path = parent.join(LOCK);
+/// Checkouts whose `target` paths resolve to the same directory contend for the same lock. A lock
+/// refusal carries a reason and fails the row; every other failure carries the push's exit code.
+fn row_lock(target: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
+    let path = target.join(LOCK);
     let waiting = || {
         say(&format!(
             "pre-push: {}: waiting for the lock {}, which another push of this checkout holds",
@@ -301,50 +363,59 @@ fn row_lock(parent: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
     }
 }
 
-/// A `tools_target` row fails before Cargo starts if [`foreign_toolchain_paths`] finds a path another
-/// user owns or can write for the worktree's parent, or if `target` holds a brace, which Cargo reads in a
-/// build directory as a template.
-/// The ownership check starts at the resolved parent because ancestor directories can supply Cargo or rustup configuration for the worktree.
-/// A `tools_target` row requires a regular `Cargo.toml` at the worktree root to keep Cargo from selecting an ancestor's manifest.
-/// `lstat` decides the entry's kind, so a link there fails the row whatever file it names.
+/// `refusal` is why a `tools_target` row fails before Cargo starts, or `None`. `lstat` decides the
+/// kind of the tip's root `Cargo.toml` and `Cargo.lock`, so a link there fails the row whatever file it
+/// names: from the worktree a link can name a file of the working copy. A regular root manifest that
+/// declares no workspace still lets Cargo search the directories above the worktree for a workspace
+/// root.
 ///
 /// # Errors
 ///
-/// The ownership check fails to read a path, or the `lstat` of the manifest fails with another error
-/// than an absent path's.
-fn refusal(tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
-    let parent = tree.parent().unwrap_or(tree);
-    let parent = crate::paths::resolve(parent)
-        .map_err(|error| Ended::Fault(format!("{}: {error}", shown(parent))))?;
-    let foreign = foreign_toolchain_paths(&parent)
+/// [`Place::faults`] fails, or an `lstat` of the manifest or of the lockfile fails with an error for
+/// which [`ignored`] is false.
+fn refusal(place: &Place, tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
+    let faults = place
+        .faults(real_uid())
         .map_err(|error| Ended::Fault(format!("{}: {}", shown(error.path()), error.error())))?;
-    if !foreign.is_empty() {
-        let named: Vec<Text> = foreign.iter().map(|path| shown(path)).collect();
+    if let Some(sentence) = place::sentence(place.top(), &faults) {
+        return Ok(Some(sentence));
+    }
+    if place.nested() {
         return Ok(Some(format!(
-            "another user owns or can write {}, and so can configure Cargo or rustup in the tip's \
-             worktree, which stands under the checkout; clear the group and other write bits of \
-             each named path that you own, or push from a checkout below directories that only \
-             you can write",
-            Text::join(", ", &named)
+            "the worktree {} stands inside the build directory {}, where Cargo records a source \
+             file by its path; make {} a directory of its own beside {OWN}",
+            shown(tree),
+            shown(place.build()),
+            shown(target)
         )));
     }
-    let manifest = tree.join("Cargo.toml");
-    let found = match fs::symlink_metadata(&manifest) {
-        Ok(found) => Some(found),
-        Err(error) if ignored(&error) => None,
-        Err(error) => return Err(Ended::Fault(format!("{}: {error}", shown(&manifest)))),
+    let kind = |name: &str| {
+        let path = tree.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if ignored(&error) => Ok(None),
+            Err(error) => Err(Ended::Fault(format!("{}: {error}", shown(&path)))),
+        }
     };
-    if found.as_ref().is_some_and(fs::Metadata::is_symlink) {
+    let manifest = kind("Cargo.toml")?;
+    if manifest.as_ref().is_some_and(fs::Metadata::is_symlink) {
         return Ok(Some(
             "the tip's Cargo.toml is a link, and Cargo would read the file the link names in \
              place of a manifest the tip holds"
                 .to_owned(),
         ));
     }
-    if !found.is_some_and(|found| found.is_file()) {
+    if !manifest.is_some_and(|found| found.is_file()) {
         return Ok(Some(
             "the tip holds no Cargo.toml at its top, and Cargo would build the workspace of the \
              checkout above the worktree"
+                .to_owned(),
+        ));
+    }
+    if kind("Cargo.lock")?.is_some_and(|found| found.is_symlink()) {
+        return Ok(Some(
+            "the tip's Cargo.lock is a link, and Cargo would write the file the link names in \
+             place of a lockfile in the tip's worktree"
                 .to_owned(),
         ));
     }
@@ -358,8 +429,7 @@ fn refusal(tree: &Path, target: &Path) -> Result<Option<String>, Ended> {
     Ok(None)
 }
 
-/// `copy_lock` uses the checkout's lockfile to supply dependency versions for the tip's manifests.
-/// Exclusive creation preserves any existing worktree `Cargo.lock`, including a symlink.
+/// Exclusive creation preserves the tip's tracked `Cargo.lock`.
 ///
 /// # Errors
 ///
@@ -698,7 +768,7 @@ fn own(top: &Path) -> Result<PathBuf, Unusable> {
         let target = top.join(TOOLS_TARGET);
         let beside = target.parent().unwrap_or(top);
         let at = beside.join(OWN);
-        fs::create_dir_all(beside).map_err(|error| fault(beside, error))?;
+        fs::create_dir_all(&target).map_err(|error| fault(&target, error))?;
         match DirBuilder::new().mode(0o700).create(&at) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                 return Err(fault(&at, error));
@@ -807,8 +877,8 @@ impl Unusable {
                 };
                 Ok((
                     format!(
-                        "pre-push: the worktree directory {} {state}; remove it, and the next push \
-                         makes it",
+                        "pre-push: the worktree directory {} {state}; remove it with no push of this \
+                         checkout running, and the next push makes it",
                         shown(at)
                     ),
                     2,

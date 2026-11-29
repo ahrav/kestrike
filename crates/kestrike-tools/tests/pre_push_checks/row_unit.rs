@@ -1,43 +1,68 @@
-use std::fs::{self, DirBuilder, File};
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
-    BINARY, Fixture, Tool, alive, finished, group_ended, process_id, signal, waited,
+    Fixture, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal, waited,
 };
 use super::row_place::{INPUT, entries, own, row};
 
 const WAITING: &str = "waiting for the lock";
 
-fn start(fx: &Fixture, top: &Path, input: &str, errors: &Path) -> Tool {
-    let errors = File::options()
-        .write(true)
-        .create_new(true)
-        .open(errors)
-        .expect("the file of the tool's standard error is made");
-    let mut command = fx.command(BINARY);
+struct Errors {
+    text: Arc<Mutex<String>>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+impl Errors {
+    fn text(&self) -> String {
+        self.text.lock().expect("the reader holds no lock").clone()
+    }
+
+    fn whole(&self) -> String {
+        assert!(
+            waited(|| self.reader.is_finished()),
+            "the tool's standard error ends: {}",
+            self.text()
+        );
+        self.text()
+    }
+}
+
+fn start(fx: &Fixture, top: &Path, input: &str) -> (Tool, Errors) {
+    let mut command = fx.tool_at(top);
     let mut child = command
-        .arg(top)
-        .args(["pre-push-checks", "origin", "url"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(errors)
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the tool starts");
     let mut stdin = child.stdin.take().expect("standard input is piped");
+    let mut stderr = child.stderr.take().expect("standard error is piped");
     let tool = Tool::from(child);
+    let text = Arc::new(Mutex::new(String::new()));
+    let shared = Arc::clone(&text);
+    let reader = std::thread::spawn(move || {
+        let mut bytes = [0u8; 4096];
+        loop {
+            match stderr.read(&mut bytes) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => shared
+                    .lock()
+                    .expect("the case holds no lock")
+                    .push_str(&String::from_utf8_lossy(&bytes[..count])),
+            }
+        }
+    });
     stdin
         .write_all(input.as_bytes())
         .expect("the ref lines are written");
-    tool
-}
-
-fn written(errors: &Path) -> String {
-    fs::read_to_string(errors).expect("the tool's standard error reads")
+    (tool, Errors { text, reader })
 }
 
 fn locked(file: &File) -> bool {
@@ -51,19 +76,30 @@ fn released(file: File) -> File {
     file
 }
 
+fn lock(fx: &Fixture) -> PathBuf {
+    fx.top.join(ROW_LOCK)
+}
+
 fn opened(fx: &Fixture) -> File {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(own(fx))
-        .expect("the tool's directory is made");
+    directory(
+        lock(fx).parent().expect("the lock stands in a directory"),
+        0o755,
+    );
     File::options()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(own(fx).join("lock"))
+        .open(lock(fx))
         .expect("the lock file opens")
+}
+
+fn running(pid: libc::pid_t) -> bool {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let state = stat
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.chars().next());
+    alive(pid) && state.is_some_and(|state| state != 'Z')
 }
 
 fn marks(fx: &Fixture) -> usize {
@@ -79,7 +115,14 @@ struct Pair {
     errors: [String; 2],
 }
 
-fn pair(one_checkout: bool) -> Pair {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tops {
+    One,
+    Two,
+    Shared,
+}
+
+fn pair(tops: Tops) -> Pair {
     let mut fx = Fixture::new();
     fx.set("STUB_BUILT", fx.temp.join("built"));
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
@@ -87,34 +130,49 @@ fn pair(one_checkout: bool) -> Pair {
     fx.git(&["checkout", "-q", "--detach", &held]);
     let second = fx.commit(&[(INPUT, "{\"tip\": 2}\n")]);
     let other = fx.temp.join("other");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&other)
-        .expect("the second checkout's top is made");
+    directory(&other, 0o700);
+    if tops == Tops::Shared {
+        let build = fx.temp.join("build");
+        directory(&build, 0o755);
+        for top in [&fx.top, &other] {
+            directory(&top.join("target"), 0o755);
+            symlink(&build, top.join("target/tools")).expect("the link is made");
+        }
+    }
+    let one_lock = tops != Tops::Two;
     let tops = [
         fx.top.clone(),
-        if one_checkout { fx.top.clone() } else { other },
+        if tops == Tops::One {
+            fx.top.clone()
+        } else {
+            other
+        },
     ];
-    let logs = [fx.temp.join("first.err"), fx.temp.join("second.err")];
-    let a = start(&fx, &tops[0], &Fixture::input(&[(&first, &held)]), &logs[0]);
+    let (a, first_errors) = start(&fx, &tops[0], &Fixture::input(&[(&first, &held)]));
     assert!(waited(|| marks(&fx) == 1), "the first push's cargo starts");
-    let b = start(
-        &fx,
-        &tops[1],
-        &Fixture::input(&[(&second, &held)]),
-        &logs[1],
-    );
-    if one_checkout {
+    let (b, second_errors) = start(&fx, &tops[1], &Fixture::input(&[(&second, &held)]));
+    if one_lock {
         assert!(
-            waited(|| written(&logs[1]).contains(WAITING)),
+            waited(|| second_errors.text().contains(WAITING)),
             "the second push waits for the lock: {}",
-            written(&logs[1])
+            second_errors.text()
         );
         assert_eq!(marks(&fx), 1, "one cargo runs while the lock is held");
+        assert_eq!(
+            fx.worktrees(),
+            2,
+            "the waiting push has added no worktree beside the first push's"
+        );
+        let standing = entries(&own(&fx));
+        assert_eq!(standing.len(), 1, "{standing:?}");
+        if tops[1] != tops[0] {
+            let waiting = entries(&tops[1].join("target/pre-push.d"));
+            assert_eq!(waiting, Vec::<String>::new());
+        }
         fs::write(fx.logged(".release"), "").expect("the first push's cargo is released");
     }
     let codes = [finished(a).code, finished(b).code];
-    let errors = [written(&logs[0]), written(&logs[1])];
+    let errors = [first_errors.whole(), second_errors.whole()];
     assert_eq!(codes, [Some(0), Some(0)], "{errors:?}");
     assert_eq!(fx.worktrees(), 1);
     let units = fs::read_to_string(fx.logged(".units")).expect("the stand-in logs each unit");
@@ -131,7 +189,7 @@ fn two_pushes_of_one_checkout_each_run_what_their_own_tip_built() {
         tips: [first, second],
         units,
         errors,
-    } = pair(true);
+    } = pair(Tops::One);
     assert_eq!(
         units,
         [format!("{first} {first}"), format!("{second} {second}")]
@@ -142,7 +200,7 @@ fn two_pushes_of_one_checkout_each_run_what_their_own_tip_built() {
         tips,
         units,
         errors,
-    } = pair(false);
+    } = pair(Tops::Two);
     assert_eq!(units.len(), 2, "{units:?}");
     let mixed: Vec<&String> = units
         .iter()
@@ -160,48 +218,67 @@ fn two_pushes_of_one_checkout_each_run_what_their_own_tip_built() {
 }
 
 #[test]
+fn two_checkouts_that_share_a_build_directory_take_one_lock() {
+    let Pair {
+        tips: [first, second],
+        units,
+        errors,
+    } = pair(Tops::Shared);
+    assert_eq!(
+        units,
+        [format!("{first} {first}"), format!("{second} {second}")]
+    );
+    assert!(!errors[0].contains(WAITING), "{}", errors[0]);
+    assert_eq!(errors[1].matches(WAITING).count(), 1, "{}", errors[1]);
+}
+
+#[test]
 fn a_push_that_waits_for_the_lock_ends_on_a_signal_or_runs_the_row_once_the_lock_is_free() {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
     let input = Fixture::input(&[(&head, &held)]);
-    let lock = opened(&fx);
-    assert!(locked(&lock), "the case takes the lock");
-    let errors = fx.temp.join("cancelled.err");
-    let tool = start(&fx, &fx.top, &input, &errors);
+    let taken = opened(&fx);
+    assert!(locked(&taken), "the case takes the lock");
+    let (tool, errors) = start(&fx, &fx.top, &input);
     assert!(
-        waited(|| written(&errors).contains(WAITING)),
+        waited(|| errors.text().contains(WAITING)),
         "{}",
-        written(&errors)
+        errors.text()
     );
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
-    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", written(&errors));
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(fx.worktrees(), 1);
-    assert_eq!(entries(&own(&fx)), ["lock"]);
-    let errors = fx.temp.join("released.err");
-    let tool = start(&fx, &fx.top, &input, &errors);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+    let (tool, errors) = start(&fx, &fx.top, &input);
     assert!(
-        waited(|| written(&errors).contains(WAITING)),
+        waited(|| errors.text().contains(WAITING)),
         "{}",
-        written(&errors)
+        errors.text()
     );
     assert_eq!(fx.ran(), Vec::<String>::new());
-    drop(released(lock));
+    assert_eq!(fx.worktrees(), 1, "the waiting push has added no worktree");
+    assert_eq!(
+        entries(&own(&fx)),
+        Vec::<String>::new(),
+        "the waiting push has made no worktree directory"
+    );
+    drop(released(taken));
     let run = finished(tool);
-    assert_eq!(run.code, Some(0), "{}", written(&errors));
+    assert_eq!(run.code, Some(0), "{}", errors.text());
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     assert!(
-        written(&errors).contains(&format!(
+        errors.whole().contains(&format!(
             "pre-push: {}: waiting for the lock {}, which another push of this checkout holds\n",
             &head[..12],
-            own(&fx).join("lock").display()
+            lock(&fx).display()
         )),
         "{}",
-        written(&errors)
+        errors.whole()
     );
     assert_eq!(fx.worktrees(), 1);
-    assert_eq!(entries(&own(&fx)), ["lock"]);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
 }
 
 #[test]
@@ -209,8 +286,7 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_frees_the_lock() {
     let mut fx = Fixture::new();
     fx.set("STUB_HOLD", "1");
     let (held, head) = row(&fx);
-    let errors = fx.temp.join("holder.err");
-    let tool = start(&fx, &fx.top, &Fixture::input(&[(&head, &held)]), &errors);
+    let (tool, errors) = start(&fx, &fx.top, &Fixture::input(&[(&head, &held)]));
     let leader = process_id(&fx.logged(".leader"));
     let probe = opened(&fx);
     assert!(
@@ -219,42 +295,66 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_frees_the_lock() {
     );
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
-    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", written(&errors));
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
     assert!(group_ended(leader), "the row's cargo ends");
     assert!(locked(&probe), "the lock is free once the tool has ended");
     assert_eq!(fx.worktrees(), 1);
-    assert_eq!(entries(&own(&fx)), ["lock"]);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
 }
 
 #[test]
-fn a_killed_push_frees_the_lock_and_leaves_its_worktree_registered_under_the_checkout() {
+fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_waits_for_it() {
     let mut fx = Fixture::new();
-    fx.set("STUB_HOLD", "1");
     let (held, head) = row(&fx);
-    let errors = fx.temp.join("killed.err");
-    let tool = start(&fx, &fx.top, &Fixture::input(&[(&head, &held)]), &errors);
-    let leader = process_id(&fx.logged(".leader"));
-    signal(tool.id(), libc::SIGKILL);
-    let run = finished(tool);
-    assert_eq!(run.code, None, "{}", written(&errors));
-    assert!(alive(leader), "the row's cargo runs on in its own group");
+    let input = Fixture::input(&[(&head, &held)]);
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     let probe = opened(&fx);
     assert!(
         locked(&probe),
-        "the lock is free while that cargo still runs"
+        "the lock of a tool that ended on its own is free"
     );
     drop(released(probe));
+    fx.clear();
+    fx.set("STUB_HOLD", "1");
+    let (tool, errors) = start(&fx, &fx.top, &input);
+    let leader = process_id(&fx.logged(".leader"));
+    signal(tool.id(), libc::SIGKILL);
+    let run = finished(tool);
+    assert_eq!(run.code, None, "{}", errors.text());
+    assert!(running(leader), "the row's cargo runs on in its own group");
+    let probe = opened(&fx);
+    assert!(
+        !locked(&probe),
+        "the lock stays held while the killed tool's cargo runs"
+    );
     let left = entries(&own(&fx));
-    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].starts_with("kestrike-pre-push-"), "{left:?}");
     assert_eq!(fx.worktrees(), 2);
     fx.unset("STUB_HOLD");
-    let run = fx.push(&[(&head, &held)]);
+    let (second, errors) = start(&fx, &fx.top, &input);
+    assert!(
+        waited(|| errors.text().contains(WAITING)),
+        "the second push waits for the lock: {}",
+        errors.text()
+    );
+    assert_eq!(
+        fx.ran(),
+        [HOST_STOP_RUN],
+        "the second push starts no cargo while the first push's runs"
+    );
+    assert!(running(leader), "the first push's cargo still runs");
     fs::write(fx.logged(".release"), "").expect("the first push's cargo is released");
     assert!(group_ended(leader), "the first push's cargo ends");
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert!(!run.stderr.contains(WAITING), "{}", run.stderr);
+    let run = finished(second);
+    assert_eq!(run.code, Some(0), "{}", errors.text());
     assert_eq!(fx.ran(), [HOST_STOP_RUN, HOST_STOP_RUN]);
+    assert_eq!(fx.lines(".lock"), ["yes", "yes"]);
+    assert!(
+        locked(&probe),
+        "the lock is free once both pushes have ended"
+    );
     assert_eq!(entries(&own(&fx)), left);
     let tree = own(&fx).join(&left[0]);
     fx.git(&[
@@ -265,7 +365,48 @@ fn a_killed_push_frees_the_lock_and_leaves_its_worktree_registered_under_the_che
         tree.to_str().expect("the scratch path is UTF-8"),
     ]);
     assert_eq!(fx.worktrees(), 1);
-    assert_eq!(entries(&own(&fx)), ["lock"]);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
+fn a_tool_that_ends_unlocks_once_the_row_s_group_has_ended_and_not_before() {
+    let mut fx = Fixture::new();
+    let (held, head) = row(&fx);
+    fx.set("STUB_LEAVE", "session");
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let outside = process_id(&fx.logged(".left"));
+    let probe = opened(&fx);
+    let free = locked(&probe);
+    let lived = running(outside);
+    fs::write(fx.logged(".release"), "").expect("the process outside the group is released");
+    assert!(waited(|| !running(outside)), "the process outside ends");
+    assert!(lived, "the process outside the group outlives the tool");
+    assert!(
+        free,
+        "the tool's unlock frees a lock that a process outside the row's group still holds"
+    );
+    drop(released(probe));
+    fx.clear();
+    fx.set("STUB_LEAVE", "group");
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let inside = process_id(&fx.logged(".left"));
+    let probe = opened(&fx);
+    let taken = locked(&probe);
+    let lived = running(inside);
+    fs::write(fx.logged(".release"), "").expect("the process in the group is released");
+    let ended = waited(|| !running(inside));
+    assert!(lived, "the process in the row's group outlives the tool");
+    assert!(
+        !taken,
+        "the lock stays held while a process of the row's group runs"
+    );
+    assert!(ended, "the process in the group ends");
+    assert!(
+        waited(|| locked(&probe)),
+        "the lock is free once the row's group has ended"
+    );
 }
 
 #[test]
@@ -273,7 +414,7 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
     let fx = Fixture::new();
     let (held, head) = row(&fx);
     drop(opened(&fx));
-    let path = own(&fx).join("lock");
+    let path = lock(&fx);
     fs::remove_file(&path).expect("the lock file is removed");
     let elsewhere = fx.temp.join("elsewhere");
     type Step = fn(&Path, &Path);
@@ -293,7 +434,7 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
         ),
         (
             "is no regular file",
-            |path, _| fs::create_dir(path).expect("the directory is made"),
+            |path, _| directory(path, 0o700),
             |path, _| fs::remove_dir(path).expect("the directory is removed"),
         ),
     ];
@@ -321,7 +462,7 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
     assert!(
         run.stderr.ends_with(&format!(
             "pre-push: failed: {HOST_STOP_RUN}: the lock {} is open to its group or to other users; \
-             remove it once no push holds it, and the next push makes it\n",
+             remove it with no push of this checkout running, and the next push makes it\n",
             path.display()
         )),
         "{}",
@@ -340,30 +481,31 @@ fn a_configuration_entry_planted_while_the_push_waits_fails_the_row_once_it_hold
     let fx = Fixture::new();
     let (held, head) = row(&fx);
     let input = Fixture::input(&[(&head, &held)]);
-    let lock = opened(&fx);
-    assert!(locked(&lock), "the case takes the lock");
-    let errors = fx.temp.join("planted.err");
-    let tool = start(&fx, &fx.top, &input, &errors);
+    let taken = opened(&fx);
+    assert!(locked(&taken), "the case takes the lock");
+    let (tool, errors) = start(&fx, &fx.top, &input);
     assert!(
-        waited(|| written(&errors).contains(WAITING)),
+        waited(|| errors.text().contains(WAITING)),
         "{}",
-        written(&errors)
+        errors.text()
     );
     let planted = fx.top.join(".cargo/config.toml");
-    fs::create_dir(fx.top.join(".cargo")).expect("the directory is made");
+    directory(&fx.top.join(".cargo"), 0o700);
     fs::write(&planted, "[alias]\nplanted = \"version\"\n").expect("the entry is planted");
     fs::set_permissions(&planted, fs::Permissions::from_mode(0o666)).expect("the mode is set");
-    drop(released(lock));
+    drop(released(taken));
     let run = finished(tool);
-    assert_eq!(run.code, Some(1), "{}", written(&errors));
+    assert_eq!(run.code, Some(1), "{}", errors.text());
     assert!(
-        written(&errors).contains(&format!(
-            "failed: {HOST_STOP_RUN}: another user owns or can write {}, and so can configure Cargo \
-             or rustup in the tip's worktree",
-            planted.display()
+        errors.whole().contains(&format!(
+            "failed: {HOST_STOP_RUN}: its group or other users can write {}, and the checkout's top \
+             {} gives them no such access; clear the write bits that the top lacks from each named \
+             path\n",
+            planted.display(),
+            fx.top.display()
         )),
         "{}",
-        written(&errors)
+        errors.whole()
     );
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(fx.worktrees(), 1);
@@ -382,7 +524,7 @@ fn a_lock_file_that_cannot_be_opened_ends_the_push_with_exit_1_and_its_path() {
     }
     let (held, head) = row(&fx);
     drop(opened(&fx));
-    let path = own(&fx).join("lock");
+    let path = lock(&fx);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).expect("the mode is set");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -394,5 +536,5 @@ fn a_lock_file_that_cannot_be_opened_ends_the_push_with_exit_1_and_its_path() {
     );
     assert_eq!(fx.ran(), Vec::<String>::new());
     assert_eq!(fx.worktrees(), 1);
-    assert_eq!(entries(&own(&fx)), ["lock"]);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
 }
