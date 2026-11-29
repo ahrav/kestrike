@@ -1400,7 +1400,9 @@ fn a_duplicate_or_other_function_candidate_is_never_targeted() {
 /// host-scope routes first, then link-scope routes and every other route
 /// with no gateway, then the rest, in
 /// the recorded order within each group, each on the device's interface
-/// index, after the link listing that guards it.
+/// index, after the link listing that guards it. The record the batch
+/// replays holds the MTU, the link state, each address with its broadcast
+/// address, metric and `noprefixroute`, and the main-table routes alone.
 #[test]
 fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
     let fixture = Fixture::new(4096);
@@ -1421,9 +1423,34 @@ fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
         ),
     );
     drop(outputs);
-    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let mappings = bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let net = &mappings
+        .eni
+        .as_ref()
+        .expect("the bind records the ENI's configuration")
+        .net;
+    assert_eq!((net.mtu.get(), net.up), (9001, true));
+    assert_eq!(
+        net.addresses,
+        [
+            "10.0.1.5/24 brd 10.0.1.255 metric 1003",
+            "10.0.1.6/24 brd 10.0.1.255 noprefixroute",
+        ]
+    );
+    assert_eq!(
+        net.routes,
+        [
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003",
+            "10.9.0.0/16 via 10.0.1.1 metric 50",
+        ]
+    );
     binder.kernel.runs.borrow_mut().clear();
     binder.release(&[]).unwrap();
+    assert_eq!(
+        fixture.host.netdev_index_on("ens6", ENI_BDF),
+        Some(6),
+        "the returned device holds interface index 6"
+    );
     assert_eq!(
         *binder.kernel.runs.borrow(),
         [

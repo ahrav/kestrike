@@ -118,7 +118,11 @@ mod changes;
 mod checkpoint;
 #[cfg(test)]
 mod cut_tests;
+#[cfg(test)]
+mod derived_flags_tests;
 mod eni;
+#[cfg(test)]
+mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
@@ -135,6 +139,8 @@ mod identity;
 #[cfg(test)]
 mod identity_tests;
 mod lock;
+#[cfg(test)]
+mod lock_contention_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
@@ -145,7 +151,13 @@ mod metadata_tests;
 mod network_tests;
 #[cfg(test)]
 mod reading_order_tests;
+#[cfg(test)]
+mod record_removal_tests;
 pub(crate) mod record_step;
+#[cfg(test)]
+mod release_replay_tests;
+#[cfg(test)]
+mod reloaded_module_tests;
 #[cfg(test)]
 mod rename_tests;
 #[cfg(test)]
