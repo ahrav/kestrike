@@ -16,20 +16,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::push::{
-    BINARY, RUN_LIMIT, Run, executable, finished, spawn_with_input,
+    BINARY, Fixture, RUN_LIMIT, Run, STUB, State, cases, changed, entries, executable, finished,
+    hunks, index_and_worktree, records, spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
 /// definition in the case file.
 const MARKER: &str = concat!("commentlin", "t: allow(JUDGE)");
-
-/// The checkout the executable was built from, two levels above the package.
-fn top() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("the package stands two levels below the checkout's top")
-}
 
 /// A Git repository in a fresh owner-only directory under `CARGO_TARGET_TMPDIR`, removed when the
 /// value drops.
@@ -266,6 +259,183 @@ fn pre_commit_runs_repository_check() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+fn planted(before: &State, row: &str) {
+    assert!(!before["staged"].is_empty(), "{row}");
+    assert!(!before["unstaged"].is_empty(), "{row}");
+    assert!(!before["stashes"].is_empty(), "{row}");
+    let flags = &before["flags"];
+    assert!(
+        flags
+            .split(|byte| *byte == 0)
+            .any(|entry| entry == b"s flagged.txt"),
+        "{row}: {}",
+        String::from_utf8_lossy(flags)
+    );
+}
+
+fn shown(before: &State, after: &State) -> String {
+    let read = |state: &State, part: &str| {
+        state
+            .get(part)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    };
+    let parts: Vec<String> = changed(before, after)
+        .iter()
+        .map(|part| {
+            format!(
+                "{part}: {:?} then {:?}",
+                read(before, part),
+                read(after, part)
+            )
+        })
+        .collect();
+    parts.join("\n")
+}
+
+fn unchanged(before: &State, after: &State, row: &str) {
+    let shown = shown(before, after);
+    assert!(shown.is_empty(), "{row}:\n{shown}");
+}
+
+#[test]
+fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
+    let repo = Repo::new("refused-commit");
+    let git = || {
+        let mut command = repo.command("git");
+        command.envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@example.com"),
+        ]);
+        command
+    };
+    let passes = |args: &[&str]| {
+        let done = run(git().args(args));
+        assert_eq!(done.code, Some(0), "git {args:?}: {done}");
+    };
+    let scripts = repo.path.join("scripts");
+    fs::create_dir(&scripts).expect("the directory is made");
+    let script = top().join("scripts/forbid-comment-markers.sh");
+    symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    for (name, text) in [
+        ("obligations.json", records()),
+        ("test_cases.py", cases()),
+        ("flagged.txt", "flagged\n".to_owned()),
+    ] {
+        fs::write(repo.path.join(name), text).expect("the file is written");
+        passes(&["add", "--", name]);
+    }
+    passes(&["commit", "-q", "-m", "base"]);
+    for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
+        fs::write(repo.path.join("flagged.txt"), text).expect("the file is written");
+        passes(&["stash", "-q"]);
+    }
+    let hooks = top().join(".githooks");
+    let staging = repo.path.join("staging-hooks");
+    fs::create_dir(&staging).expect("the directory is made");
+    executable(
+        &staging.join("pre-commit"),
+        "#!/bin/sh\ngit add -- untracked.txt\nprintf 'more\\n' >> obligations.json\ngit stash drop -q 'stash@{1}'\nexec \"$(git rev-parse --show-toplevel)/scripts/forbid-comment-markers.sh\" --staged\n",
+    );
+    let failing = repo.path.join("failing-tools");
+    fs::create_dir(&failing).expect("the directory is made");
+    executable(&failing.join("awk"), "#!/bin/sh\nexit 3\n");
+    let mut searched = vec![failing];
+    searched.extend(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH is set"),
+    ));
+    let failing_first = std::env::join_paths(searched).expect("the PATH joins");
+    let attempt = |row: &str, hooks: &Path, staged_line: &str, args: &[&str], path: Option<_>| {
+        passes(&[
+            "config",
+            "core.hooksPath",
+            hooks.to_str().expect("the path is UTF-8"),
+        ]);
+        passes(&["reset", "-q", "--hard"]);
+        split_hunks(&repo.path, &git, &hunks(staged_line));
+        let before = index_and_worktree(&repo.path, &git);
+        planted(&before, row);
+        let mut command = git();
+        command.args(args);
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let done = run(&mut command);
+        let after = index_and_worktree(&repo.path, &git);
+        (done, before, after)
+    };
+    let marked = format!("# {MARKER}");
+    let refusals = [
+        (
+            "a marker",
+            marked.as_str(),
+            None,
+            "forbidden comment marker in staged changes",
+        ),
+        (
+            "a failed tool",
+            "# A staged case.",
+            Some(&failing_first),
+            "forbid-comment-markers: awk failed with exit 3",
+        ),
+    ];
+    let commits: [&[&str]; 5] = [
+        &["commit", "-q", "-m", "m"],
+        &["commit", "-q", "-a", "-m", "m"],
+        &["commit", "-q", "-m", "m", "--only", "--", "test_cases.py"],
+        &[
+            "commit",
+            "-q",
+            "-m",
+            "m",
+            "--include",
+            "--",
+            "obligations.json",
+        ],
+        &["commit", "-q", "--amend", "-m", "m"],
+    ];
+    for (refusal, staged_line, path, text) in refusals {
+        for args in commits {
+            let row = format!("{refusal}, git {}", args.join(" "));
+            let (done, before, after) = attempt(&row, &hooks, staged_line, args, path);
+            assert_eq!(done.code, Some(1), "{row}: {done}");
+            assert!(done.stderr.contains(text), "{row}: {done}");
+            unchanged(&before, &after, &row);
+        }
+    }
+    let commit: &[&str] = &["commit", "-q", "-m", "m"];
+    let (done, before, after) = attempt("the staging hook", &staging, &marked, commit, None);
+    assert_eq!(done.code, Some(1), "{done}");
+    assert!(
+        done.stderr
+            .contains("forbidden comment marker in staged changes"),
+        "{done}"
+    );
+    assert_eq!(
+        changed(&before, &after),
+        [
+            "./obligations.json",
+            "flags",
+            "index",
+            "staged",
+            "stashes",
+            "status",
+            "unstaged"
+        ],
+        "{}",
+        shown(&before, &after)
+    );
+    let (done, before, after) = attempt("the control", &hooks, "# A staged case.", commit, None);
+    assert_eq!(done.code, Some(0), "{done}");
+    assert_eq!(
+        changed(&before, &after),
+        ["HEAD", "refs", "staged", "status"],
+        "{}",
+        shown(&before, &after)
+    );
+}
+
 const DELETION: &str = "(delete) 0000000000000000000000000000000000000000 refs/heads/gone 1111111111111111111111111111111111111111\n";
 
 const TOOL: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname -- \"$0\")/../tool.args\"\ncat > \"$(dirname -- \"$0\")/../tool.input\"\nexit \"${TOOL_EXIT:-0}\"\n";
@@ -413,6 +583,177 @@ fn pre_push_ends_with_the_tool_s_failing_code_before_the_global_guard() {
     assert!(
         hooks.join("guard.ran").exists(),
         "the guard runs after a passing tool"
+    );
+}
+
+#[test]
+fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
+    let mut fx = Fixture::new();
+    let base = fx.commit(&[
+        ("obligations.json", &records()),
+        ("test_cases.py", &cases()),
+        ("flagged.txt", "flagged\n"),
+        ("scripts/test-select-tests.py", &format!("{STUB}# env\n")),
+    ]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
+        fs::write(fx.repo.join("flagged.txt"), text).expect("the file is written");
+        fx.git(&["stash", "-q"]);
+    }
+    let origin = fx.temp.join("origin.git");
+    let origin = origin.to_str().expect("the path is UTF-8").to_owned();
+    fx.git(&["init", "-q", "--bare", &origin]);
+    fx.git(&["remote", "add", "origin", &origin]);
+    let hooks = fx.top.join(".githooks");
+    let scripts = fx.top.join("scripts");
+    for dir in [&hooks, &scripts] {
+        fs::create_dir(dir).expect("the directory is made");
+    }
+    executable(&hooks.join("pre-push"), &hook_text());
+    fs::write(scripts.join("tool.sh"), LAUNCHER).expect("the launcher's stand-in is written");
+    fx.set("TOOLS_BINARY", BINARY);
+    fx.set("TOOLS_TOP", fx.top.clone());
+    fx.git(&[
+        "config",
+        "core.hooksPath",
+        hooks.to_str().expect("the path is UTF-8"),
+    ]);
+    let shared = fx.repo.join("shared hooks");
+    fs::create_dir(&shared).expect("the directory is made");
+    executable(
+        &shared.join("pre-push"),
+        "#!/bin/sh\ncat > /dev/null\necho user guard refused >&2\nexit 37\n",
+    );
+    let staging = fx.repo.join("staging hooks");
+    fs::create_dir(&staging).expect("the directory is made");
+    executable(
+        &staging.join("pre-push"),
+        "#!/bin/sh\ncat > /dev/null\ngit add -- untracked.txt\nprintf 'more\\n' >> obligations.json\ngit stash drop -q 'stash@{1}'\n: > planted\n: > \"$STUB_TOP/planted\"\necho user guard refused >&2\nexit 37\n",
+    );
+    let missing = fx.repo.join("missing");
+    let global = fx
+        .env
+        .iter()
+        .find(|(name, _)| name == "GIT_CONFIG_GLOBAL")
+        .map(|(_, value)| PathBuf::from(value))
+        .expect("the fixture names its user-wide configuration");
+    let git = || fx.command("git");
+    let plant = || {
+        fs::write(&global, "").expect("the user-wide configuration is emptied");
+        for file in [fx.repo.join("planted"), fx.top.join("planted")] {
+            match fs::remove_file(&file) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                removed => removed.expect("the planted file is removed"),
+            }
+        }
+        fx.clear();
+        fx.git(&["reset", "-q", "--hard", &head]);
+        split_hunks(&fx.repo, &git, &hunks("# A staged case."));
+    };
+    let read = || {
+        let mut state = index_and_worktree(&fx.repo, &git);
+        for (dir, label) in [(&fx.top, "top"), (&fx.bin, "bin")] {
+            entries(dir, label, &mut state);
+        }
+        let user_wide = fs::read(&global).expect("the user-wide configuration reads");
+        state.insert("global".to_owned(), user_wide);
+        state
+    };
+    let push = |env: &[(&str, &str)]| {
+        let mut command = git();
+        command
+            .args(["push", "-q", "origin", "HEAD:refs/heads/x"])
+            .env("LC_ALL", "C")
+            .envs(env.iter().copied());
+        finished(spawn_with_input(&mut command, ""))
+    };
+    type Arm<'a> = (&'a str, Option<&'a Path>, &'a [(&'a str, &'a str)], &'a str);
+    let arms: [Arm<'_>; 4] = [
+        (
+            "the user-wide hook refuses",
+            Some(&shared),
+            &[],
+            "user guard refused",
+        ),
+        (
+            "the path names this hook",
+            Some(&hooks),
+            &[],
+            "pre-push: global hook path points back to this hook",
+        ),
+        (
+            "the hook is missing",
+            Some(&missing),
+            &[],
+            "missing/pre-push: No such file or directory",
+        ),
+        (
+            "a check fails",
+            None,
+            &[("STUB_TEST_SELECT_TESTS", "3")],
+            "pre-push: failed: python3 scripts/test-select-tests.py",
+        ),
+    ];
+    let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
+        plant();
+        if let Some(dir) = user_wide {
+            let dir = dir.to_str().expect("the path is UTF-8");
+            fx.git(&["config", "--global", "core.hooksPath", dir]);
+        }
+        let before = read();
+        planted(&before, arm);
+        let done = push(env);
+        let after = read();
+        assert_eq!(done.code, Some(1), "{arm}: {done}");
+        assert!(done.stderr.contains(text), "{arm}: {done}");
+        assert_eq!(fx.git(&["--git-dir", &origin, "for-each-ref"]), "", "{arm}");
+        assert_eq!(fx.worktrees(), 1, "{arm}");
+        assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
+        assert_eq!(
+            fx.ran(),
+            ["test-select-tests.py", "verify-receipts.py admit"],
+            "{arm}: {done}"
+        );
+        let place = fs::read_to_string(fx.logged(".where")).expect("the selection's place reads");
+        let place = Path::new(place.lines().next().unwrap_or_default());
+        let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");
+        assert!(
+            [&fx.tmp, &physical]
+                .iter()
+                .any(|tmp| place.starts_with(tmp) && place != *tmp),
+            "{arm}: {place:?}"
+        );
+        (before, after)
+    };
+    for (arm, user_wide, env, text) in arms {
+        let (before, after) = refuse(arm, user_wide, env, text);
+        unchanged(&before, &after, arm);
+    }
+    let arm = "the user-wide hook stages a file";
+    let (before, after) = refuse(arm, Some(&staging), &[], "user guard refused");
+    assert_eq!(
+        changed(&before, &after),
+        [
+            "./obligations.json",
+            "./planted",
+            "flags",
+            "index",
+            "staged",
+            "stashes",
+            "status",
+            "top/planted",
+            "unstaged"
+        ],
+        "{arm}: {}",
+        shown(&before, &after)
+    );
+    plant();
+    let done = push(&[]);
+    assert_eq!(done.code, Some(0), "{done}");
+    assert_eq!(
+        fx.git(&["--git-dir", &origin, "for-each-ref"]),
+        format!("{head} commit\trefs/heads/x")
     );
 }
 
