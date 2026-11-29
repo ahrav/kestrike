@@ -2008,6 +2008,22 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("debug_assert_eq!(\"x\", s, \"m\", \"y\");\n", "m"),
         ("panic!(\"m\", \"x\");\n", "m"),
         ("s.expect(\"m\");\n", "m"),
+        (
+            "assert_eq!(p as *const Word<u8, u16>, \"operand\", \"m\");\n",
+            "m",
+        ),
+        (
+            "assert!(f::<for<'a, 'b> fn(&'a u8, &'b u8)>() == g, \"m\");\n",
+            "m",
+        ),
+        ("assert!(a << n < m, \"m\", v >> ::e);\n", "m"),
+        ("assert!(n as usize <= cap, \"m {}\", n > 0);\n", "m {}"),
+        ("assert![s == \"x\", \"m\"];\n", "m"),
+        ("unreachable! {\"m\"}\n", "m"),
+        ("panic!(b\"m\");\n", "m"),
+        ("panic!(br\"m\");\n", "m"),
+        ("panic!(c\"m\");\n", "m"),
+        ("panic!(cr\"m\");\n", "m"),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2036,6 +2052,14 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("v.r#expect(\"m\");\n", vec![("m".to_owned(), 1)]),
         ("r#assert!(x, \"m\");\n", vec![("m".to_owned(), 1)]),
         ("v.expected(\"m\");\n", vec![]),
+        ("cfg.expect[\"k\"];\n", vec![]),
+        ("panic!('m');\n", vec![]),
+        ("panic!(b'm');\n", vec![]),
+        ("panic!(\"m\".trim());\n", vec![]),
+        (
+            "fn f() { { panic!(\"first\"); } panic!(\"second\"); }\n",
+            vec![("first".to_owned(), 1), ("second".to_owned(), 1)],
+        ),
     ] {
         assert_eq!(diagnostic_sites(source), sites, "{source}");
     }
@@ -3371,6 +3395,44 @@ fn scratch_crate(label: &str) -> (Scratch, PathBuf, PathBuf) {
     let crate_dir = root.join(super::CRATE);
     fs::create_dir_all(&crate_dir).expect("the crate is made");
     (scratch, root, crate_dir)
+}
+
+#[test]
+fn a_model_source_that_is_no_rust_is_unread_with_its_line() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-no-rust");
+    let model = |space: &str| {
+        format!(
+            "fn t() {{\n    let held = true;\n   {space}assert!(held, \"the slot is held\");\n}}\n"
+        )
+    };
+    let read = |path: &str| read_source(&root, path);
+    written(
+        &crate_dir,
+        &[("mod.rs", "mod m;\n"), ("m.rs", &model("\u{a0}"))],
+    );
+    let unread = super::loom_site("m::t", "the slot is held", &root, &read)
+        .expect_err("U+00A0 is no white space");
+    let reason = rust_tokens::read(&model("\u{a0}"))
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    assert_eq!(
+        unread,
+        super::Unread::NoRust {
+            file: "crates/kestrike/src/m.rs".to_owned(),
+            line: 3,
+            reason: reason.clone(),
+        }
+    );
+    assert_eq!(
+        unread.to_string(),
+        format!("crates/kestrike/src/m.rs:3: {reason}")
+    );
+    written(&crate_dir, &[("m.rs", &model(" "))]);
+    assert_eq!(
+        super::loom_site("m::t", "the slot is held", &root, &read),
+        Ok(Some(("crates/kestrike/src/m.rs".to_owned(), 3)))
+    );
 }
 
 /// Writes each `(path, text)` under `directory`, with the directories above it.

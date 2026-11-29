@@ -444,6 +444,17 @@ impl<'t> Members<'t> {
         self.ident(at).is_some() && !self.keyword(at)
     }
 
+    fn word(&self, at: usize, word: &str) -> bool {
+        self.keyword(at) && self.ident(at) == Some(word)
+    }
+
+    fn touches(&self, at: usize, next: &str) -> bool {
+        let (Some(entry), Some(after)) = (self.entry(at), self.entry(at + 1)) else {
+            return false;
+        };
+        self.sign(at + 1) == Some(next) && entry.range().end == after.range().start
+    }
+
     fn operand_start(&self, at: usize, closed: bool) -> bool {
         let Some(before) = at.checked_sub(1) else {
             return true;
@@ -457,22 +468,61 @@ impl<'t> Members<'t> {
     }
 
     fn holds_commas(&self, at: usize) -> bool {
-        at.checked_sub(1)
-            .is_some_and(|before| self.sign(before) == Some("::") || self.name(before))
+        at.checked_sub(1).is_some_and(|before| {
+            self.sign(before) == Some("::") || self.name(before) || self.word(before, "for")
+        })
     }
 
     fn behind_as(&self, at: usize) -> bool {
-        let mut segment = at;
-        while let Some(name) = segment.checked_sub(1).filter(|&before| self.name(before)) {
-            match name.checked_sub(1) {
-                Some(before) if self.keyword(before) && self.ident(before) == Some("as") => {
-                    return true;
+        let mut start = at.checked_sub(1).filter(|&before| self.name(before));
+        while let Some(segment) = start {
+            match segment.checked_sub(2) {
+                Some(name) if self.sign(name + 1) == Some("::") && self.name(name) => {
+                    start = Some(name);
                 }
-                Some(before) if self.sign(before) == Some("::") => segment = before,
+                _ => break,
+            }
+        }
+        let Some(mut before) = start.and_then(|start| start.checked_sub(1)) else {
+            return false;
+        };
+        if matches!(self.sign(before), Some("::" | "$")) {
+            let Some(prior) = before.checked_sub(1) else {
+                return false;
+            };
+            before = prior;
+            if self.sign(before) == Some(">") {
+                let mut depth = 0_usize;
+                let opened = (0..=before).rev().find(|&here| {
+                    match self.sign(here) {
+                        Some(">") => depth += 1,
+                        Some("<") => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                let Some(prior) = opened.and_then(|opened| opened.checked_sub(1)) else {
+                    return false;
+                };
+                before = prior;
+            }
+        }
+        loop {
+            if self.word(before, "as") {
+                return true;
+            }
+            let prefix = matches!(self.sign(before), Some("*" | "&"))
+                || ["const", "mut", "dyn"]
+                    .iter()
+                    .any(|word| self.word(before, word))
+                || self
+                    .entry(before)
+                    .is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
+            match before.checked_sub(1) {
+                Some(prior) if prefix => before = prior,
                 _ => return false,
             }
         }
-        false
     }
 
     fn joined(&self, at: usize) -> bool {
@@ -492,7 +542,9 @@ impl<'t> Members<'t> {
                 break;
             };
             match self.sign(here) {
-                Some("<") => lists.push((here, self.holds_commas(here))),
+                Some("<") if !self.touches(here, "=") => {
+                    lists.push((here, self.holds_commas(here)));
+                }
                 Some(">") if !self.joined(here) => {
                     lists.pop();
                     if lists.is_empty() {
@@ -512,6 +564,7 @@ impl<'t> Members<'t> {
         let (mut at, mut closed) = (0, false);
         while at < self.entries.len() {
             match self.sign(at) {
+                Some("<") if self.touches(at, "=") => {}
                 Some("<") => {
                     let bound = at
                         .checked_sub(1)
@@ -527,6 +580,8 @@ impl<'t> Members<'t> {
                             Reach::Open if bound => open = Some(at),
                             _ => {}
                         }
+                    } else if self.touches(at, "<") {
+                        at += 1;
                     }
                 }
                 Some(",") => {
@@ -562,6 +617,12 @@ impl<'t> Table<'t> {
     fn ident(&self, index: usize) -> Option<&'t str> {
         self.entry(index)
             .and_then(|entry| ident(self.source, entry))
+    }
+
+    fn keyword(&self, index: usize, word: &str) -> bool {
+        self.entry(index)
+            .is_some_and(|entry| matches!(entry.kind(), Token::Ident { raw: false }))
+            && self.ident(index) == Some(word)
     }
 
     fn sign(&self, index: usize) -> Option<&'t str> {
@@ -627,8 +688,13 @@ impl<'t> Table<'t> {
                 }
                 depth == 0
             });
-            match opened.and_then(|opened| opened.checked_sub(1)) {
-                Some(path) if around.sign(path) == Some("::") => at = path,
+            match opened.and_then(|opened| Some((opened, opened.checked_sub(1)?))) {
+                Some((opened, path))
+                    if around.sign(path) == Some("::")
+                        && matches!(around.reach(opened), Reach::Closed(close) if close + 1 == at) =>
+                {
+                    at = path;
+                }
                 _ => return Some((group, "")),
             }
         }
@@ -676,7 +742,7 @@ impl<'t> Table<'t> {
     fn constant(&self, index: usize) -> Option<&'t str> {
         let first = index.checked_sub(5)?;
         let declared = self.adjacent(first, index)
-            && self.ident(first) == Some("const")
+            && self.keyword(first, "const")
             && self.sign(first + 2) == Some(":")
             && self.ident(first + 3) == Some("Ordering")
             && self.sign(first + 4) == Some("=")
@@ -690,9 +756,15 @@ impl<'t> Table<'t> {
                 self.adjacent(index, index + 2)
                     && self.ident(index) == Some("S")
                     && self.sign(index + 1) == Some("::")
-                    && self.ident(index + 2) == Some(name)
             })
-            .map(|index| self.call_op(index).unwrap_or(Op::Unread))
+            .filter_map(|index| {
+                let mention = self.ident(index + 2)?;
+                if mention == name {
+                    Some(self.call_op(index).unwrap_or(Op::Unread))
+                } else {
+                    (!mention.is_ascii() || !name.is_ascii()).then_some(Op::Unread)
+                }
+            })
             .collect()
     }
 }
@@ -1129,7 +1201,7 @@ fn spellings(table: Table<'_>) -> Vec<(usize, usize)> {
                 && table.sign(index + 2) == Some("*")
             {
                 index + 2
-            } else if table.adjacent(index, index + 1) && table.ident(index + 1) == Some("as") {
+            } else if table.adjacent(index, index + 1) && table.keyword(index + 1, "as") {
                 index + 1
             } else {
                 return None;
@@ -1235,4 +1307,4 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
 
 #[cfg(test)]
 #[path = "sites_tests.rs"]
-mod tests;
+pub(super) mod tests;

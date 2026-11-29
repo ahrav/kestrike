@@ -702,9 +702,7 @@ fn check_failure(
                     "reference",
                     text!(name, ": no model source of ", *test, " can be read"),
                 ),
-                Some(source) if !sources.iter().any(|(_, text)| *text == source.1) => {
-                    sources.push(source);
-                }
+                Some(source) if !sources.contains(&source) => sources.push(source),
                 Some(_) => {}
             }
         } else {

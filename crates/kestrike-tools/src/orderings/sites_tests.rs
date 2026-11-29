@@ -122,6 +122,7 @@ fn an_earlier_operand_with_angle_brackets_leaves_a_compare_exchange_ordering_unr
 fn each_planted_source_reads_its_recorded_sites() {
     for &(case, path, source, expected) in SITE_ROWS {
         let reading = read(path, source, EXTERNAL);
+        assert_eq!(reading.refusal(), None, "{case}: {source:?}");
         let expected: Vec<(usize, String, String, String)> = expected
             .iter()
             .map(|&(line, token, name, op)| {
@@ -139,11 +140,9 @@ fn each_planted_source_reads_its_recorded_sites() {
 #[test]
 fn each_planted_source_reads_its_recorded_defects() {
     for &(case, path, source, expected) in DEFECT_ROWS {
-        assert_eq!(
-            read(path, source, EXTERNAL).defects(),
-            expected,
-            "{case}: {source:?}"
-        );
+        let reading = read(path, source, EXTERNAL);
+        assert_eq!(reading.refusal(), None, "{case}: {source:?}");
+        assert_eq!(reading.defects(), expected, "{case}: {source:?}");
     }
 }
 
@@ -167,11 +166,17 @@ fn each_planted_source_that_is_no_rust_is_refused_whole() {
 
 #[test]
 fn a_refused_text_keeps_its_two_texts() {
-    let text = "fn live() {}\u{a0}\n";
+    let text = "fn live() {} // \"n\"\nconst S: &str = \"x\";\n#[cfg(test)]\nfn probe() {\u{a0}}\n";
     let reading = read(FILL, text, EXTERNAL);
-    assert_eq!((reading.production(), reading.scanned()), (text, text));
-    assert!(reading.refusal().is_some());
-    let rust = read(FILL, "fn live() {} \n", EXTERNAL);
+    assert_eq!(
+        (reading.production(), reading.scanned()),
+        (
+            "fn live() {} // \"n\"\nconst S: &str = \"x\";\n            \n               \n",
+            "fn live() {}       \nconst S: &str =    ;\n            \n               \n"
+        )
+    );
+    assert_eq!(reading.refusal().map(|refusal| refusal.line()), Some(4));
+    let rust = read(FILL, &text.replace('\u{a0}', " "), EXTERNAL);
     assert_eq!(rust.refusal(), None);
 }
 
@@ -184,7 +189,15 @@ type AngleRow = (
 );
 
 fn sites_and_defects(text: &str) -> (Vec<(usize, String, &'static str)>, Vec<String>) {
-    let reading = read(FILL, text, EXTERNAL);
+    read_sites(FILL, text)
+}
+
+pub(in crate::orderings) fn read_sites(
+    path: &str,
+    text: &str,
+) -> (Vec<(usize, String, &'static str)>, Vec<String>) {
+    let reading = read(path, text, EXTERNAL);
+    assert_eq!(reading.refusal(), None, "{text:?}");
     let found = reading
         .sites()
         .iter()
@@ -217,9 +230,14 @@ fn each_angle_row_reads_its_sites_and_defects() {
 
 #[test]
 fn a_metavariable_named_by_a_keyword_is_a_name() {
-    for name in ["in", "on"] {
+    for (name, tail) in [
+        ("in", "<< 1, $v >> ::e"),
+        ("on", "<< 1, $v >> ::e"),
+        ("in", "< n < m, $v >> ::e"),
+        ("on", "< n < m, $v >> ::e"),
+    ] {
         let text = format!(
-            "macro_rules! m {{\n    (${name}:expr, $v:expr) => {{\n        x.fetch_or(Ordering::AcqRel as u64 + ${name} << 1, $v >> ::e)\n    }};\n}}\n"
+            "macro_rules! m {{\n    (${name}:expr, $v:expr) => {{\n        x.fetch_or(Ordering::AcqRel as u64 + ${name} {tail})\n    }};\n}}\n"
         );
         assert_eq!(
             sites_and_defects(&text),
@@ -230,7 +248,7 @@ fn a_metavariable_named_by_a_keyword_is_a_name() {
                      from the matcher"
                 )]
             ),
-            "{name}"
+            "{name} {tail}"
         );
     }
 }
@@ -501,6 +519,11 @@ const SITE_ROWS: &[SiteRow] = &[
     ("call_op: an earlier operand that holds `-`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a - b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "rmw"), (2, "Ordering::Acquire", "Acquire", "load")]),
     ("call_op: an earlier operand that holds `=>`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a => b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread"), (2, "Ordering::Acquire", "Acquire", "unread")]),
     ("call_op: an earlier operand that holds `=`", FILL, "pub(crate) fn peek(state: &AtomicU64) -> u64 {\n    s.compare_exchange(a = b, 1, Ordering::SeqCst, Ordering::Acquire)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "rmw"), (2, "Ordering::Acquire", "Acquire", "load")]),
+    ("look-alikes in literals and a comment beside a path written apart", FILL, "fn peek(state: &AtomicU64) -> u64 {\n    let _ = \"Ordering::Acquire\";\n    let _ = r\"Ordering::SeqCst\";\n    /* Ordering::Release */\n    state.load(Ordering/* gap */::\n        Acquire)\n}\n", &[(5, "Ordering/* gap */::\n        Acquire", "Acquire", "load")]),
+    ("CONSTANT: a raw `const` is a name", GRACE, "impl Strength for Sequential {\n    r#const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
+    ("CONSTANT: the same with `const`", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("a constant's name outside ASCII beside a mention spelled otherwise", GRACE, "impl Strength for Sequential {\n    const CL\u{c9}: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::CL\u{c9});\n    r.store(0, S::CLE\u{301});\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
+    ("a constant's name outside ASCII beside a path of another type", GRACE, "impl Strength for Sequential {\n    const CL\u{c9}: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::CL\u{c9});\n    r.store(0, T::CLE\u{301});\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
 ];
 
 #[rustfmt::skip]
@@ -591,6 +614,9 @@ const DEFECT_ROWS: &[DefectRow] = &[
     ("a_forwarder_that_is_not_one_arm_its_invocations_directly_follow_is_refused", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n#[cfg(all(test, loom))]\nforward_fill_word!(loom::sync::atomic::AtomicU64, loom::sync::atomic::fence);\n", &[]),
     ("SPELLING: U+200E before `as`", FILL, "use std::sync::atomic::Ordering\u{200e} as O;\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering\u{200e} as hides the sites it names from the matcher"]),
     ("SPELLING: U+200F before `*`", FILL, "use std::sync::atomic::Ordering::\u{200f}*;\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering::\u{200f}* hides the sites it names from the matcher"]),
+    ("SPELLING: a raw `as` is a name", FILL, "m!(Ordering r#as O);\n", &[]),
+    ("SPELLING: `as` among a macro's tokens", FILL, "m!(Ordering as O);\n", &["crates/kestrike/src/storage/fill.rs:1: Ordering as hides the sites it names from the matcher"]),
+    ("look-alikes in literals and a comment beside a path written apart", FILL, "fn peek(state: &AtomicU64) -> u64 {\n    let _ = \"Ordering::Acquire\";\n    let _ = r\"Ordering::SeqCst\";\n    /* Ordering::Release */\n    state.load(Ordering/* gap */::\n        Acquire)\n}\n", &[]),
 ];
 
 #[rustfmt::skip]
@@ -620,6 +646,7 @@ const REFUSED_ROWS: &[RefusedRow] = &[
     ("MACRO: a mark outside ASCII before `macro_rules`", FILL, "macro_rules! forward_fill_word {\n    ($atomic:ty, $fence:path) => {\n        impl FillWord for $atomic {\n            fn acquire_fence() {\n                $fence(Ordering::Acquire);\n            }\n        }\n    };\n}\n\nforward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence);\n\u{301}macro_rules! spare { forward_fill_word!(std::sync::atomic::AtomicU64, std::sync::atomic::fence); }\n", 12),
     ("SPELLING: U+00A0 before `as`", FILL, "use std::sync::atomic::Ordering\u{a0} as O;\n", 1),
     ("SPELLING: U+00A0 before `*`", FILL, "use std::sync::atomic::Ordering::\u{a0}*;\n", 1),
+    ("U+00A0 inside a test-only item", FILL, "#[cfg(test)]\nfn probe() {\u{a0}}\nfn live() {}\n", 2),
 ];
 
 #[rustfmt::skip]
@@ -652,4 +679,36 @@ const ANGLE_ROWS: &[AngleRow] = &[
     ("x.store(v, Ordering::Release.keep <u8, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
     ("x.store(v, Ordering::Release.keep(g::<u8));", &[(2, "Ordering::Release", "store")], &[]),
     ("x.store(v, Ordering::Release.keep::<u8);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && v as u8 <= n, if m > 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && v as u8 < n, if m > 0 { o } else { Ordering::Relaxed });", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && a << n < m, v >> ::e::K);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && a < < n < m, v >> ::e::K);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.fetch_or(Ordering::AcqRel as u64 + 1 << n < m, v >> ::e);", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<for<'a, 'b> fn(&'a u8, &'b u8)>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<for<'a> fn(&'a u8)>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as ::w::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release | ::w::Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as p::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release | p::Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as *const Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as &'a mut dyn Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as $crate::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as <T as Tr>::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release as u64 * k < m, v > 0);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release as u64 & k < m, v > 0);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.load::<u8>(Ordering::Acquire);", &[(2, "Ordering::Acquire", "load")], &[]),
+    ("x.load::<Vec<u8>>(Ordering::Acquire);", &[(2, "Ordering::Acquire", "load")], &[]),
+    ("x.fetch_update::<fn(u64) -> Option<u64>>(Ordering::SeqCst, Ordering::Acquire, f);", &[(2, "Ordering::SeqCst", "rmw"), (2, "Ordering::Acquire", "load")], &[]),
+    ("x.load<u8>(Ordering::Acquire);", &[(2, "Ordering::Acquire", "unread")], &[]),
+    ("relay!(x.load::<u8 => u16>(Ordering::Acquire));", &[(2, "Ordering::Acquire", "unread")], &[]),
+    ("x.store(g::<u8, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as Word<u8);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<u8 <-> 0, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<u8 <- > 0, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("relay!(x.store(v, Ordering::Release.keep::<u8;, u16>()));", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release == <T<u8, u16>>::V);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release == <T<u8, u16>> V);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release == match <T<u8, u16>>::V { _ => o });", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release == r#match <T<u8, u16>>::V { _ => o });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release == true <T<u8, u16>>::V { _ => o });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
 ];

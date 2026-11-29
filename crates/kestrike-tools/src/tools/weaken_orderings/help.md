@@ -54,12 +54,22 @@ compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
 `load`, each read by argument position while no earlier entry of the
 call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
-each comma outside an angle list: a `<` behind `::` or behind a segment of
-an `as` path opens a list, a `<` where an operand may start opens one only
-where its `>` has `::` behind it, and every other `<` is an operator. The
+each comma outside an angle list: a `<` behind `::`, behind `for`, or
+behind a segment of the path of an `as` cast's type (a path that may be
+rooted, follow `$` or a qualified `<..>::`, behind any of `*`, `&`,
+`const`, `mut`, `dyn` and a lifetime) opens a list, a `<` where an
+operand may start opens one only where its `>` has `::` behind it, and
+every other `<` is an operator, as are the `<` of `<=` and both of `<<`
+behind an operand. A list closes at the `>` that pairs its `<`, except a
+`>` directly behind `=` or `-`; it ends unclosed at `=>`, at `;`, at a
+comma directly behind its `<`, and at a comma directly inside it where it
+opened behind anything other than `::`, `for` or a name, and its `<` is
+then an operator. The
 one ordering of a `load`, `store`, `swap`
 or `fetch_*` call other than `fetch_update` is its last argument: an
-ordering directly in the call's brackets before it is no site, and an
+ordering directly in the call's brackets before it is no site, nor is one
+whose call's group ends inside a list behind `::` or an `as` path that
+opened behind it, and an
 `S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
 `const NAME: Ordering` item, comes from each `S::NAME` mention in its
 file's scanned production text: the mentions must all sit in atomic calls

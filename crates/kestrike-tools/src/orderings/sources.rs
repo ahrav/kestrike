@@ -690,13 +690,16 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
                 }) => content.clone(),
                 _ => continue,
             };
-            if let Some(line) = around.entry(name).map(Entry::line) {
-                found.push((text[content].to_owned(), line));
+            if let Some(entry) = around.entry(name) {
+                found.push((entry.range().start, text[content].to_owned(), entry.line()));
             }
         }
     }
-    found.sort_by_key(|&(_, line)| line);
-    Ok(found)
+    found.sort_by_key(|&(start, ..)| start);
+    Ok(found
+        .into_iter()
+        .map(|(_, content, line)| (content, line))
+        .collect())
 }
 
 /// (path, line) of the one assertion, panic or `expect` in the model source of loom test `test` whose
