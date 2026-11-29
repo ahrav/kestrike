@@ -30,7 +30,7 @@ use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, GENMC, OUTSIDE, family_kernel, row_entries};
 use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
-use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
+use crate::orderings::verdicts::{LOOM_REBUILT, admitted_result, case_exit, loom_result};
 use crate::ownership::PathError;
 use crate::paths::single;
 use crate::process::{Interrupt, captured};
@@ -821,7 +821,8 @@ impl Runner<'_> {
                 let kernel = family_kernel(case, &self.kernels).map(|(path, _)| path);
                 let kill = kernel.map(|kernel| (failure, kernel));
                 let named = case.to_str().unwrap_or_default();
-                let outcome = genmc_result(
+                // `first` holds the roots of the first case with roots of each evidence directory.
+                let outcome = admitted_result(
                     &self.copy,
                     &self.declared,
                     named,
@@ -829,19 +830,14 @@ impl Runner<'_> {
                     &ran.evidence,
                     row.is_some(),
                     ran.exit.as_ref(),
-                )
-                .map_err(Halt::failed)?;
-                // `first` holds the roots of the first case with roots of each evidence directory.
-                let moved = match outcome.roots() {
-                    Some(roots) => {
+                    |roots| {
                         let held = first
                             .entry(ran.evidence.clone())
                             .or_insert_with(|| roots.clone());
-                        held != roots
-                    }
-                    None => false,
-                };
-                let outcome = if moved { outcome.moved(named) } else { outcome };
+                        held == roots
+                    },
+                )
+                .map_err(Halt::failed)?;
                 let executions = outcome
                     .executions()
                     .cloned()

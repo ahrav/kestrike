@@ -173,8 +173,8 @@ fn a_genmc_lane_past_its_deadline_gives_no_verdict_for_every_case() {
 /// How the `spelled` stand-in writes a lane call's cases: the cases whose graph option names the evidence
 /// directory through the link `here`, the cases whose manifest names the checkout through the link
 /// `checkout`, the case whose graph option names the evidence directory under the root `//`, the case
-/// whose exit file holds no number, the case whose intrinsics are no UTF-8, and the case whose output
-/// file the lane leaves out.
+/// whose exit file holds no number, the case whose intrinsics are no UTF-8, the case whose output counts
+/// its executions past the digit limit, and the case whose output file the lane leaves out.
 #[derive(Clone, Copy)]
 struct Spelling {
     graph: &'static [&'static str],
@@ -182,6 +182,7 @@ struct Spelling {
     doubled: Option<&'static str>,
     unexited: Option<&'static str>,
     unread: Option<&'static str>,
+    overflow: Option<&'static str>,
     absent: Option<&'static str>,
 }
 
@@ -191,6 +192,7 @@ const PLAIN: Spelling = Spelling {
     doubled: None,
     unexited: None,
     unread: None,
+    overflow: None,
     absent: None,
 };
 
@@ -247,6 +249,15 @@ fn spelled(
             std::fs::write(evidence.join(format!("genmc-{case}.intrinsics")), b"\xff")
                 .expect("the intrinsics write");
         }
+        if spelling.overflow == Some(case) {
+            let count = format!(
+                "Number of complete executions explored: {}",
+                "9".repeat(5000)
+            );
+            let text = POSITIVE.replace("Number of complete executions explored: 3", &count);
+            std::fs::write(evidence.join(format!("genmc-{case}.txt")), text)
+                .expect("the output writes");
+        }
         if spelling.absent == Some(case) {
             std::fs::remove_file(evidence.join(format!("genmc-{case}.txt")))
                 .expect("the output is removed");
@@ -261,13 +272,14 @@ fn spelled(
 /// keep theirs, as every case does where no case is linked. A graph directory under `//` is another
 /// directory than the same one under `/`. Two later cases under other roots, the same or each its own,
 /// both get no verdict. A first case with no exit code gives the roots too, and a case the lane left no
-/// output for gives none and keeps its own reason, first or between two cases with roots. A later call of `genmc` holds no roots of an earlier one, and a case of an earlier lane call
-/// is held to its own call's roots alone.
+/// output for gives none and keeps its own reason, first or between two cases with roots. A later call
+/// of `genmc` holds no roots of an earlier one, and a case of an earlier lane call is held to its own
+/// call's roots alone.
 ///
-/// The arms `weaken-roots-unread` pin which failure is named for a case that has two: a linked case
-/// whose intrinsics file is no UTF-8 halts the run with the read's error, as the same case does under
-/// the first roots, where the judge script refuses it for its roots ahead of that read. Neither credits
-/// a verdict.
+/// The roots' refusal comes ahead of a case's judgment: a linked case whose intrinsics file is no UTF-8,
+/// or whose output counts its executions past the digit limit, gets the roots' refusal between two
+/// cases that keep their verdicts, while the same case under the first roots halts the run with the
+/// judgment's error.
 #[test]
 fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let fields = |result: &Value| match result {
@@ -381,6 +393,14 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = other.iter().map(fields).collect();
     #[rustfmt::skip]
     assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
+    #[rustfmt::skip]
+    let failing: [(&str, Spelling, [Wanted; 3]); 2] = [
+        ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }, [survived, moved, survived]),
+        ("weaken-roots-overflow", Spelling { graph: linked, overflow: middle, ..PLAIN }, [survived, moved, survived]),
+    ];
+    for (label, spelling, wanted) in failing {
+        check(label, spelling, wanted);
+    }
     let halted = |label: &str, spelling: Spelling| {
         let scratch = Scratch::new(label);
         let mut runner = standing(&scratch, &launch, spelled, |_| {});
@@ -390,15 +410,24 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             other => panic!("{label}: a failed step, not {other:?}"),
         }
     };
-    let unreadable = "invalid utf-8 sequence of 1 bytes from index 0";
-    #[rustfmt::skip]
-    let unread = [
-        ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }),
-        ("weaken-roots-unread-plain", Spelling { unread: middle, ..PLAIN }),
-    ];
-    for (label, spelling) in unread {
-        assert_eq!(halted(label, spelling), unreadable, "{label}");
-    }
+    assert_eq!(
+        halted(
+            "weaken-roots-unread-plain",
+            Spelling {
+                unread: middle,
+                ..PLAIN
+            }
+        ),
+        "invalid utf-8 sequence of 1 bytes from index 0"
+    );
+    let overflowed = halted(
+        "weaken-roots-overflow-plain",
+        Spelling {
+            overflow: middle,
+            ..PLAIN
+        },
+    );
+    assert!(overflowed.contains("digits"), "{overflowed}");
 }
 
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());

@@ -277,6 +277,24 @@ pub fn genmc_result(
     planted: bool,
     code: Option<&Integer>,
 ) -> Result<Outcome, Error> {
+    admitted_result(root, declared, case, kill, evidence, planted, code, |_| {
+        true
+    })
+}
+
+/// [`genmc_result`] with the roots of a passed command check held to `admit`: a case whose roots `admit`
+/// refuses gets the outcome of [`Outcome::moved`] ahead of every read of its judgment.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn admitted_result(
+    root: &Path,
+    declared: &Value,
+    case: &str,
+    kill: Option<(&Value, &str)>,
+    evidence: &Path,
+    planted: bool,
+    code: Option<&Integer>,
+    admit: impl FnOnce(&Roots) -> bool,
+) -> Result<Outcome, Error> {
     for kind in ["txt", "exit", "argv", "env"] {
         if !is_file(&evidence.join(format!("genmc-{case}.{kind}"))).map_err(Error::Os)? {
             return Ok(Outcome::none("the lane left no output".to_owned()));
@@ -294,6 +312,9 @@ pub fn genmc_result(
         }
         Err(error) => return Err(error),
     };
+    if !admit(&roots) {
+        return Ok(Outcome::none(String::new()).under(roots).moved(case));
+    }
     Ok(judged(root, declared, case, kill, evidence, planted, code)?.under(roots))
 }
 
