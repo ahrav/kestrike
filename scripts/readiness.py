@@ -2505,7 +2505,7 @@ def rerun(evidence, catalog, fis):
     refusal passed on. The rerun starts GAMEDAY_COMMAND with no standard input and no deadline, so a first build of the
     tool counts in its time. The catalog and the profiles go to the tool as JSON files, and the tool writes its record,
     in a directory this call makes and removes. `image_sha256` is the SHA-256 the tool printed of its running image, or
-    None where its standard output is no such line."""
+    None where its standard output is no such line or the exit status is 127, at which the launcher starts no tool."""
     if evidence is None:
         return {"missing": "the inputs entry names no evidence directory, so no rerun of the game-day judge confirms "
                            "the record"}
@@ -2528,7 +2528,7 @@ def rerun(evidence, catalog, fis):
                                f"--catalog={named['catalog']}", f"--profiles={named['profiles']}", "--identity"),
                               stdin=subprocess.DEVNULL, capture_output=True, check=False)
         printed = IMAGE_LINE.fullmatch(done.stdout)
-        image = {"image_sha256": printed.group(1).decode() if printed else None}
+        image = {"image_sha256": printed.group(1).decode() if printed and done.returncode != 127 else None}
         lines = done.stderr.decode("utf-8", "backslashreplace").split("\n")
         if lines[-1] == "":
             lines.pop()

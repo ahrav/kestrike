@@ -6184,6 +6184,22 @@ class Admission(unittest.TestCase):
                     self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], printed)
                     self.assertEqual(list(scratch.iterdir()), [])
 
+    def test_an_exit_127_gives_no_digest_whatever_standard_output_holds(self):
+        scratch = self.root / "tmp"
+        scratch.mkdir()
+        image = "cd" * 32
+        line = "gameday-judge: a refusal in the tool's words; no record written"
+        with mock.patch.object(tempfile, "tempdir", str(scratch)):
+            for code, missing, printed in (
+                    (127, f"fails on the evidence directory {str(HELD_EVIDENCE)!r}: exit 127: {line}", None),
+                    (2, f"refuses the evidence directory {str(HELD_EVIDENCE)!r}: a refusal in the tool's words",
+                     image)):
+                with self.subTest(code=code), self.stand_in(f"printf 'sha256 {image}\\n'\necho \"{line}\" >&2\n"
+                                                            f"exit {code}\n"):
+                    again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+                self.assertEqual(again, {"missing": f"the game-day judge {missing}", "image_sha256": printed})
+                self.assertEqual(list(scratch.iterdir()), [])
+
     def test_the_rerun_names_its_files_in_a_directory_it_makes_and_removes(self):
         scratch, seen = self.root / "tmp", self.root / "seen"
         scratch.mkdir()
