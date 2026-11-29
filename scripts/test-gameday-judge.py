@@ -1170,7 +1170,9 @@ class Refusals(Judging):
 
     def test_a_fleet_bound_is_read_from_its_own_declaration_or_refused(self):
         # Planted declarations with distinct values show which constant bounds each list; the cache is cleared around
-        # each variant so neither the tree's values nor planted ones mask a read.
+        # each variant so neither the tree's values nor planted ones mask a read. The bounds are the judge's own table
+        # with each file it names replaced by its planted file, so a table that names another file or constant for a
+        # list fails here: it reads the other planted value or finds no declaration.
         gj.declared_bound.cache_clear()
         self.addCleanup(gj.declared_bound.cache_clear)
         # The scratch directory's parent holds regex metacharacters, so a path matched as a pattern fails.
@@ -1178,8 +1180,9 @@ class Refusals(Judging):
         self.addCleanup(shutil.rmtree, parent)
         with tempfile.TemporaryDirectory(dir=parent) as scratch:
             hosts, slots = Path(scratch, "hosts.rs"), Path(scratch, "slots.rs")
-            bounds = {"hosts": (str(hosts), "MAX_HOSTS"), "shards": (str(slots), "MAX_SLOTS"),
-                      "witness": (str(slots), "MAX_SLOTS")}
+            planted = {"crates/kestrike/src/failover/zone_loop/directory.rs": str(hosts),
+                       "crates/kestrike/src/failover/standbys.rs": str(slots)}
+            bounds = {field: (planted[rel], name) for field, (rel, name) in gj.FLEET_BOUNDS.items()}
             hosts.write_bytes(b"/// The most hosts.\r\npub const MAX_HOSTS: usize = 4;\r\n")
             slots.write_bytes(b"pub const MAX_SLOTS: usize = 5;\n")
             with mock.patch.dict(gj.FLEET_BOUNDS, bounds):

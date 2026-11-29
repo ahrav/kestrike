@@ -99,10 +99,11 @@ was sent, one was sent and answered, or one may have left with its outcome unkno
 with `; restoration steps sha256 ` and the SHA-256 of the restoration steps text this run prints, and then
 `stopped.json` when the stop was shown. It reads the target's status once when a request may have left, prints that
 read and GD-2's restoration steps from the catalog, and exits 1. It sends no call that changes an instance, and the
-controller holds no call that starts one. A signal raises only before `injection/` is made (exit 2; one that arrives
-before step 1 waits for it) and in steps 3 to 7 (the abort path); during a mark's write it waits for the write's end,
-and during the abort path and the final `stopped.json` it is left unraised. In `restore` a signal raises during the
-poll; in `seal` it raises from the lock to the mark's write, which writes nothing (exit 2), and waits for that write.
+controller holds no call that starts one. A signal raises only before `run` starts to make `injection/` (exit 2; one
+that arrives before step 1 waits for it) and in steps 3 to 7 (the abort path); during a mark's write it waits for the
+write's end, and during the abort path and the final `stopped.json` it is left unraised. In `restore` a signal raises
+during the poll; in `seal` it raises from the lock to the mark's write, which writes nothing (exit 2), and waits for
+that write.
 
 `restore`, run by the operator after starting the instance themselves, refuses: an empty evidence path; an evidence root
 or `injection/` that is a link, no directory or one that takes no unnamed file; a missing or malformed `stop.json`, or
@@ -198,9 +199,9 @@ holds a read field off its type counts as a failed call, whose outcome is unknow
 Exit 0: a run ended with the restoration pending, a restoration written, or a seal written. 1: an abort, a
 restoration not shown within its bound, cut by a signal or unwritten, a restoration written after the seal that ends
 observation, which stands and which a later `restore` refuses as existing, or a seal unwritten or left standing with
-its durability unknown, which a later `seal` refuses as existing and the judge reads. 2: a refusal or a signal
-before `roles.json` stands, which leave no mark, or a failure the controller did not foresee, whose message names the
-marks that stand.
+its durability unknown, which a later `seal` refuses as existing and the judge reads. 2: a refusal, a signal before
+`run` starts to make `injection/` or a signal in `seal` before its mark's write is held, each of which writes no
+mark, or a failure the controller did not foresee, whose message names the marks that stand.
 """
 
 import argparse
@@ -715,8 +716,10 @@ class Controller:
 
     A signal raises Interrupted only while `armed` and no mark is `held`; otherwise it waits in `pending`, and a hold
     ends by raising it only while armed. `armed` stands only inside code whose caller turns Interrupted into its end:
-    the steps before `injection/` is made, `inject`, the restoration's poll and a seal's reads, so the abort path and
-    every mark's write run unarmed."""
+    the steps before `run` starts to make `injection/`, `inject`, the restoration's poll and a seal's reads, so the
+    abort path and the writes of `abort.json`, `stopped.json`, `restoration.json` and `collected.json` run unarmed.
+    `inject` writes `roles.json` and `stop.json` armed and held, so a signal that arrives during either write raises
+    when that write's hold ends."""
 
     def __init__(self, operator, gd2, call, clock, sleep, elapsed):
         self.operator, self.gd2, self.call, self.clock, self.sleep = operator, gd2, call, clock, sleep
