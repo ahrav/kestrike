@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use crate::gameday::constants::{ATTEMPTS_MAX, FILE_LIMIT};
+use crate::gameday::evidence::read_evidence_with;
 use crate::gameday::test_support::{
     Edit, Fixture, Judging, OUTSIDE_REASONS, Plant, Stale, aborted, at, blocked_catalog,
     clock_error, control, detail, entry, field, field_mut, flood, gd2, guardrail, held, int,
@@ -13,7 +13,7 @@ use crate::gameday::test_support::{
 };
 use crate::gameday::{
     Decimal, Evidence, FleetBounds, ReadError, Refusal, VERSION_FIELDS, decode, exact, finite,
-    judge, load_evidence, open_dir, read_evidence, read_file,
+    judge, load_evidence, read_evidence, read_file,
 };
 use crate::json::{Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -885,23 +885,19 @@ fn the_reader_waits_on_no_fifo_follows_no_link_and_reads_no_file_outside_the_lay
     let root = written(&top.0, "evidence");
     let takeover = control("takeover");
     planted(&[&takeover]).write(&top.0.join("other"));
-    let what = Text::from("evidence");
-    let root_fd = open_dir(&root, None, &what).expect("the evidence opens");
-    let records_fd =
-        open_dir(Path::new("records"), Some(root_fd.as_fd()), &what).expect("the records open");
-    fs::rename(root.join("records"), top.0.join("listed")).expect("the records move");
-    symlink(top.0.join("other/records"), root.join("records")).expect("the link is made");
-    let s1 = Text::from("records/s1.jsonl");
-    let parsed = |data: Vec<u8>| crate::gameday::parsed(&data, &s1).expect("the records parse");
-    let through = |dir: &OwnedFd, name: &str| {
-        let data = read_file(Path::new(name), Some(dir.as_fd()), &s1, FILE_LIMIT, false);
-        parsed(data.expect("the records read"))
+    let swap = || {
+        fs::rename(root.join("records"), top.0.join("listed")).expect("the records move");
+        symlink(top.0.join("other/records"), root.join("records")).expect("the link is made");
     };
-    assert_eq!(through(&records_fd, "s1.jsonl"), held_records("s1"));
-    let swapped = through(&root_fd, "records/s1.jsonl");
+    let evidence =
+        read_evidence_with(&root, FILE_LIMIT, &bounds(), swap).expect("the evidence loads");
+    assert_eq!(evidence.file("records/s1.jsonl"), Some(&held_records("s1")));
+    let s1 = Text::from("records/s1.jsonl");
+    let linked = fs::read(root.join("records/s1.jsonl")).expect("the linked records read");
+    let linked = crate::gameday::parsed(&linked, &s1).expect("the linked records parse");
     let theirs = Value::Array(planted(&[&takeover]).records("s1").clone());
-    assert_eq!(swapped, theirs);
-    assert_ne!(swapped, held_records("s1"));
+    assert_eq!(linked, theirs);
+    assert_ne!(linked, held_records("s1"));
 
     let top = Scratch::new("gameday-edges-deep");
     let mut deep = top.0.clone();
