@@ -11,7 +11,7 @@ use kestrike_tools::json::Value;
 
 use crate::fis_support::delivered;
 use crate::fis_support::episode::{STARTED, Scene};
-use crate::fis_support::fis::{LanePlan, Plan, Stage};
+use crate::fis_support::fis::{LanePlan, Plan};
 use crate::fis_support::value;
 
 const STATUS: &str = "ec2 describe-volume-status";
@@ -22,6 +22,14 @@ fn string(text: &str) -> Value {
 
 fn impaired() -> Value {
     Value::Array(vec![string("impaired")])
+}
+
+/// A plan whose first reading of the experiment reports it `completed`, so a wait sees its end.
+fn ended() -> Plan {
+    Plan {
+        gets: vec![("completed", "completed")],
+        ..Plan::default()
+    }
 }
 
 /// The case reads at normal latency once the fault-end mark appears, so the mark follows the volume's
@@ -76,10 +84,6 @@ fn a_volume_status_that_lags_the_experiment_is_polled_to_ok_before_the_fault_end
     assert_eq!(watched.get("volume_status"), Some(&impaired()));
 }
 
-/// A proven stop confirms the restoration once the experiment ended, and the restoration of the
-/// same terminal experiment takes that result in place of a second window: every status sample of
-/// the episode falls inside one effect window, a later call makes none, and an impaired volume stays
-/// unconfirmed.
 #[test]
 fn a_proven_stop_polls_the_restoration_once() {
     let mut scene = Scene::new("restore-once", "fis-family-stop");
@@ -202,9 +206,9 @@ fn a_malformed_telemetry_sample_reads_as_unanswered_and_cleanup_still_settles() 
     }
 }
 
-/// The restoration poll confirms the fault's end only on a status reply that holds exactly one row
-/// for the target, reading `ok`: a reply of any other content or shape, polled to the window's end,
-/// leaves the fault's end unconfirmed and fails the episode.
+/// The restoration poll confirms the fault's end on a status reply with one `ok` row named by each
+/// target: a reply of any other content or shape, polled to the window's end, leaves the fault's end
+/// unconfirmed and fails the episode.
 #[test]
 fn restoration_needs_one_ok_row_named_by_each_target() {
     let row = |name: &str, status: &str| {
@@ -297,28 +301,33 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
         let statuses = poll_once(&[target], reply.as_deref(), restored, name);
         assert_eq!(statuses.is_some(), reply.is_some(), "{name}");
     }
-    let (a, b) = (target, "vol-0fedcba9876543210");
+    let a = target;
     let pair =
         |first: &str, second: &str| Some(format!(r#"{{"VolumeStatuses": [{first}, {second}]}}"#));
-    let two = [
+    let twice = [
         (
-            "both targets read ok",
-            pair(&row(a, "ok"), &row(b, "ok")),
+            "both rows read ok",
+            pair(&row(a, "ok"), &row(a, "ok")),
             true,
         ),
         (
-            "one target reads impaired",
-            pair(&row(a, "ok"), &row(b, "impaired")),
+            "the last row reads impaired",
+            pair(&row(a, "ok"), &row(a, "impaired")),
             false,
         ),
         (
-            "one target named twice",
-            pair(&row(a, "ok"), &row(a, "ok")),
+            "one row for two entries",
+            Some(format!(r#"{{"VolumeStatuses": [{}]}}"#, row(a, "ok"))),
+            false,
+        ),
+        (
+            "the target's row beside another volume's",
+            pair(&row(a, "ok"), &row("vol-other", "ok")),
             false,
         ),
     ];
-    for (name, reply, restored) in two {
-        poll_once(&[a, b], reply.as_deref(), restored, name);
+    for (name, reply, restored) in twice {
+        poll_once(&[a, a], reply.as_deref(), restored, name);
     }
     let conflicting = pair(&row(a, "impaired"), &row(a, "ok"));
     let recorded = poll_once(
@@ -355,6 +364,11 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
             keyed("1", r#""1""#),
             vec![string("ok"), string("impaired")],
         ),
+        (
+            "NaN twice",
+            keyed("NaN", "NaN"),
+            vec![string("ok"), string("impaired")],
+        ),
     ];
     for (name, reply, statuses) in collapsed {
         let recorded = poll_once(&[target], Some(&reply), false, name);
@@ -366,26 +380,27 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
 /// for a call that gives no reply, asserts its result and its record, and returns the recorded
 /// `volume_status`.
 fn poll_once(volumes: &[&str], reply: Option<&str>, restored: bool, name: &str) -> Option<Value> {
-    let mut scene = Scene::new("restore-rows", "fis-read-latency-multi-attach");
+    let mut scene = Scene::new("restore-rows", "fis-read-latency");
     if let Value::Object(contract) = &mut scene.contract {
         let listed = volumes.iter().map(|volume| string(volume)).collect();
         contract.insert("volumes", Value::Array(listed));
     }
     let plan = Plan {
         status_raw: Some(reply.map(value)),
-        ..Plan::default()
+        ..ended()
     };
     let mut fis = scene.fis(plan, LanePlan::default());
-    let (got, section) = scene.with_episode(|episode, plane, record| {
-        let episode = episode.expect("the episode is built");
-        let mut stage = Stage {
-            plane,
-            fis: &mut fis,
-        };
-        let got = episode.restored(&mut stage, record);
-        (got, episode.section().clone())
+    let (got, kept, section) = scene.staged(&mut fis, STARTED, |episode, stage, record| {
+        let end = episode.await_end(stage, record);
+        assert!(
+            matches!(end, Ok(Some(_))),
+            "{name}: the end is seen: {end:?}"
+        );
+        let got = episode.restored(stage, record);
+        (got, episode.restoration(), episode.section().clone())
     });
     assert_eq!(got, Ok(restored), "{name}");
+    assert_eq!(kept, Some(restored), "{name}");
     let unconfirmed = section.get("fault_end_unconfirmed").cloned();
     assert_eq!(
         unconfirmed,
@@ -403,8 +418,17 @@ fn poll_once(volumes: &[&str], reply: Option<&str>, restored: bool, name: &str) 
     request.extend(volumes);
     request.extend(["--region", "us-east-1", "--output", "json"]);
     let request: Vec<String> = request.into_iter().map(str::to_owned).collect();
-    assert!(!fis.log.is_empty(), "{name}: the poll made a call");
-    for words in &fis.log {
+    assert!(
+        fis.log
+            .iter()
+            .any(|words| words[1] == "describe-volume-status"),
+        "{name}: the poll made a call"
+    );
+    for words in fis
+        .log
+        .iter()
+        .filter(|words| words[1] == "describe-volume-status")
+    {
         let words: Vec<String> = words
             .iter()
             .map(|word| word.to_string_lossy().into_owned())
@@ -446,7 +470,14 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
         observe: vec!["restored"],
         ..LanePlan::default()
     };
-    let paths: [(&str, Plan, LanePlan); 5] = [
+    let invalid = (
+        "INVALID",
+        "FAILED_TO_INJECT",
+        "the fault injected partially",
+    );
+    let failed = |reason| ("INCONCLUSIVE", "FAILED_TO_INJECT", reason);
+    type Outcome = (&'static str, &'static str, &'static str);
+    let paths: [(&str, Plan, LanePlan, Outcome); 5] = [
         (
             "partial before the timeout",
             Plan {
@@ -454,6 +485,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            invalid,
         ),
         (
             "failed before the timeout",
@@ -462,6 +494,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             restored_only(),
+            failed("the experiment failed to inject"),
         ),
         (
             "ended failed",
@@ -470,6 +503,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            failed("the experiment ended failed"),
         ),
         (
             "partial after the timeout",
@@ -478,6 +512,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            invalid,
         ),
         (
             "ended cancelled",
@@ -486,32 +521,10 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            ("INCONCLUSIVE", "HALTED", "the experiment ended cancelled"),
         ),
     ];
-    let expected = [
-        (
-            "INVALID",
-            "FAILED_TO_INJECT",
-            "the fault injected partially",
-        ),
-        (
-            "INCONCLUSIVE",
-            "FAILED_TO_INJECT",
-            "the experiment failed to inject",
-        ),
-        (
-            "INCONCLUSIVE",
-            "FAILED_TO_INJECT",
-            "the experiment ended failed",
-        ),
-        (
-            "INVALID",
-            "FAILED_TO_INJECT",
-            "the fault injected partially",
-        ),
-        ("INCONCLUSIVE", "HALTED", "the experiment ended cancelled"),
-    ];
-    for ((name, plan, lane), outcome) in paths.into_iter().zip(expected) {
+    for (name, plan, lane, outcome) in paths {
         for status in ["impaired", "ok"] {
             let mut scene = Scene::new("restore-failed", "fis-read-latency");
             let plan = Plan {
@@ -623,7 +636,7 @@ fn a_phase_window_ends_with_the_run_deadline() {
     let mut scene = Scene::new("restore-run-deadline", "fis-read-latency");
     let plan = Plan {
         status_raw: Some(None),
-        ..Plan::default()
+        ..ended()
     };
     let mut fis = scene.fis(plan, LanePlan::default());
     let (got, begun, ended, deadline, unconfirmed) =
@@ -639,12 +652,14 @@ fn a_phase_window_ends_with_the_run_deadline() {
                 .pass(&mut unarmed, skip)
                 .expect("the time passes");
             let begun = now(&stage.plane.clock).expect("the clock reads");
-            let got = episode.restored(stage, record);
+            let end = episode.await_end(stage, record);
+            assert!(matches!(end, Ok(Some(_))), "the end is seen: {end:?}");
+            let got = episode.restoration();
             let ended = now(&stage.plane.clock).expect("the clock reads");
             let unconfirmed = episode.section().get("fault_end_unconfirmed").cloned();
             (got, begun, ended, deadline, unconfirmed)
         });
-    assert_eq!(got, Ok(false));
+    assert_eq!(got, Some(false));
     assert!(
         ended - begun < 1.0,
         "the poll ended with the run: {begun} to {ended}"
@@ -671,22 +686,19 @@ fn a_signal_stored_during_the_restoration_s_describe_records_no_failure_of_it() 
         let mut scene = Scene::new("restore-signal", "fis-read-latency");
         let plan = Plan {
             status_raw: Some(None),
-            ..Plan::default()
+            ..ended()
         };
         let mut fis = scene.fis(plan, LanePlan::default());
         let store = delivered();
         if signalled {
             fis.signal = Some(("describe-volume-status", 1, store));
         }
-        let (got, section, restoration) = scene.with_episode(|episode, plane, _| {
-            let episode = episode.expect("the episode is built");
-            let mut stage = Stage {
-                plane,
-                fis: &mut fis,
-            };
+        let (got, section, restoration) = scene.staged(&mut fis, STARTED, |episode, stage, _| {
             let mut record = Record::new(store);
             record.arm();
-            let got = episode.restored(&mut stage, &mut record);
+            let got = episode
+                .await_end(stage, &mut record)
+                .map(|end| end.is_some());
             (got, episode.section().clone(), episode.restoration())
         });
         if signalled {
@@ -696,9 +708,14 @@ fn a_signal_stored_during_the_restoration_s_describe_records_no_failure_of_it() 
             );
             assert_eq!(section.get("first_failure"), Some(&Value::Null));
             assert_eq!(restoration, None);
-            assert_eq!(fis.calls(), [STATUS], "the poll ended at its first call");
+            assert_eq!(
+                fis.log_times(STATUS).len(),
+                1,
+                "the poll ended at its first call"
+            );
         } else {
-            assert_eq!(got, Ok(false));
+            assert_eq!(got, Ok(true));
+            assert_eq!(restoration, Some(false));
             let failure = section.get("first_failure");
             assert_eq!(failure, Some(&string("the volume's I/O was not restored")));
         }
@@ -710,18 +727,21 @@ fn a_signal_stored_during_the_restoration_s_describe_records_no_failure_of_it() 
     }
 }
 
-/// A restoration poll that runs before the episode observed its experiment's end keeps no result: the
-/// watch's restoration behind the end polls again and writes the fault-end mark from that poll. The
-/// control arm polls behind the watch's end and gets the kept result with no call.
+/// Before the episode observes the experiment's end, `restored` returns `Failure::Refused` and
+/// preserves both the FIS call log and the episode's section; the watch's restoration behind the end
+/// polls and writes the fault-end mark. The control arm calls behind the watch's end and gets the
+/// kept result from the record.
 #[test]
-fn a_restoration_polled_before_the_end_is_polled_again_behind_it() {
+fn a_restoration_before_the_end_is_refused_and_kept_behind_it() {
     let mut scene = Scene::new("restore-early", "fis-read-latency");
     let mut fis = scene.fis(Plan::default(), LanePlan::default());
     let marks = (scene.mark("started"), scene.mark("ended"));
-    let (early, kept, polled, watched, again, behind) =
+    let (early, unchanged, polled, watched, again, behind) =
         scene.staged(&mut fis, STARTED, |episode, stage, record| {
+            let section = episode.section().clone();
+            let calls = stage.fis.log.len();
             let early = episode.restored(stage, record);
-            let kept = episode.restoration();
+            let unchanged = *episode.section() == section && stage.fis.log.len() == calls;
             let before = stage.fis.log_times(STATUS).len();
             let watched = episode.watch(stage, &Disk, record);
             let polled = stage.fis.log_times(STATUS).len() - before;
@@ -729,12 +749,12 @@ fn a_restoration_polled_before_the_end_is_polled_again_behind_it() {
             let before = stage.fis.log_times(STATUS).len();
             let again = episode.restored(stage, record);
             let behind = stage.fis.log_times(STATUS).len() - before;
-            (early, kept, polled, watched, again, behind)
+            (early, unchanged, polled, watched, again, behind)
         });
-    assert_eq!(early, Ok(true));
-    assert_eq!(kept, None, "a poll before the end keeps no result");
+    assert!(matches!(early, Err(Failure::Refused(_))), "{early:?}");
+    assert!(unchanged, "the refusal makes no call and no edit");
     assert_eq!(watched.watched, Ok(()));
-    assert!(polled > 0, "the restoration behind the end polled again");
+    assert!(polled > 0, "the restoration behind the end polled");
     assert!(watched.ended.is_some(), "{:?}", watched.section);
     assert_eq!(watched.restoration, Some(true));
     assert_eq!(again, Ok(true));

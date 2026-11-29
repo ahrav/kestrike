@@ -158,6 +158,8 @@ pub fn executable(path: &Path, text: &str) {
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the program's writer starts");
     writer
@@ -166,8 +168,15 @@ pub fn executable(path: &Path, text: &str) {
         .expect("the writer's standard input is a pipe")
         .write_all(text.as_bytes())
         .expect("the program's text reaches the writer");
-    let status = writer.wait().expect("the program's writer is reaped");
-    assert!(status.success(), "the program is written: {status}");
+    let written = writer
+        .wait_with_output()
+        .expect("the program's writer is reaped");
+    assert!(
+        written.status.success(),
+        "the program is written: {}: {}",
+        written.status,
+        String::from_utf8_lossy(&written.stderr)
+    );
 }
 
 /// One run of the tool: its exit code and both streams.

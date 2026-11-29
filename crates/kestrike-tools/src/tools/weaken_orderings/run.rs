@@ -13,13 +13,13 @@ use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
 use super::pins::{lane_env, pin};
-use super::runner::{Runner, Runs, json_path, os_of, text_of};
+use super::runner::{Checked, Failure, Runner, Runs, json_path, os_of, replayed, text_of};
 use crate::genmc::package_sources;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{CATALOG, check, row_entries};
 use crate::orderings::sites::EXTERNAL;
 use crate::ownership::status;
-use crate::plants::UNANNOUNCED;
+use crate::plants::{Gate, UNANNOUNCED};
 use crate::process::{
     INTERRUPT, Interrupt, Interrupted, blocked, capture, install_handlers, refuse_ignored_sigchld,
 };
@@ -145,6 +145,8 @@ fn checked_work(top: &Path, work: &Path, err: &mut impl Write) -> Result<(), Hal
 /// returns the run's exit code, or [`UNANNOUNCED`] where that line or its flush fails, with the report
 /// written. A halt prints its line on `err` and returns its own code; a signal recorded once the handlers
 /// stand makes any halt, and a report written as the signal arrives, end as that signal's interruption.
+/// A signal observed by the check in [`announce`] takes precedence over both the run's exit code and
+/// [`UNANNOUNCED`].
 pub(super) fn run_command(
     top: &Path,
     work: &OsStr,
@@ -164,22 +166,37 @@ pub(super) fn run_command(
             let path = work.join("report.json");
             publish_report(&path, &report, &INTERRUPT)?;
             INTERRUPT.check()?;
-            Ok((path, report, code))
+            announce(&path, &report, code, &INTERRUPT, out)
         });
     match ran.map_err(|halt| settled(halt, &INTERRUPT)) {
-        Ok((path, report, code)) => {
-            let member = |key: &str| json_path(&report, &[key]).cloned().unwrap_or(Value::Null);
-            let mut line = Object::new();
-            line.insert("report", Value::String(text_of(&path)));
-            line.insert("mismatched", member("mismatched"));
-            line.insert("no verdict", member("no verdict"));
-            match writeln!(out, "{}", json::line(&Value::Object(line))).and_then(|()| out.flush()) {
-                Ok(()) => code,
-                Err(_) => UNANNOUNCED,
-            }
-        }
+        Ok(code) => code,
         Err(halt) => halt.end(err),
     }
+}
+
+/// `announce` writes one JSON line to `out` with `path` under `report` and the `mismatched` and
+/// `no verdict` members of `report`, and returns `code`, or [`UNANNOUNCED`] where the line or its flush
+/// fails.
+///
+/// # Errors
+///
+/// `announce` returns the signal's interruption if `interrupt.check()` observes a signal after the
+/// output attempt, including its flush. The signal takes precedence over the output's result.
+fn announce(
+    path: &Path,
+    report: &Value,
+    code: u8,
+    interrupt: &Interrupt,
+    out: &mut impl Write,
+) -> Result<u8, Halt> {
+    let member = |key: &str| json_path(report, &[key]).cloned().unwrap_or(Value::Null);
+    let mut line = Object::new();
+    line.insert("report", Value::String(text_of(path)));
+    line.insert("mismatched", member("mismatched"));
+    line.insert("no verdict", member("no verdict"));
+    let written = writeln!(out, "{}", json::line(&Value::Object(line))).and_then(|()| out.flush());
+    interrupt.check()?;
+    Ok(if written.is_ok() { code } else { UNANNOUNCED })
 }
 
 /// `settled` is `halt`, or the interruption of the first signal `interrupt` records where `halt` is a
@@ -191,17 +208,25 @@ fn settled(halt: Halt, interrupt: &Interrupt) -> Halt {
     }
 }
 
-/// `publish_report` writes `report` to `path` as [`save`] does unless `interrupt` records a signal. The
-/// last read of the record and the rename run with the handled signals blocked in the calling thread, the
-/// run's one thread at this point, so a signal recorded by that read leaves no report and one that
-/// arrives during the read or the rename is recorded once the rename is done.
+/// `publish_report` stages `report` as [`save`] does and checks `interrupt` before it renames the staging
+/// file to `path`. The check and the rename run with the handled signals blocked in the calling thread,
+/// the run's only thread at this point, so a signal observed by that check leaves `path` unchanged and
+/// one that arrives during the check or the rename is recorded once the rename is done.
 ///
 /// # Errors
 ///
 /// The interruption of a recorded signal, with `path` as it stood and an attempt to remove the staging
 /// file, or a failed write.
 fn publish_report(path: &Path, report: &Value, interrupt: &Interrupt) -> Result<(), Halt> {
-    interrupt.check()?;
+    report_through(path, report, interrupt, save_through)
+}
+
+fn report_through(
+    path: &Path,
+    report: &Value,
+    interrupt: &Interrupt,
+    save: impl Fn(&Path, &Value, Gate<'_>) -> io::Result<()>,
+) -> Result<(), Halt> {
     let gate = |rename: &mut dyn FnMut() -> io::Result<()>| {
         blocked(|| {
             interrupt
@@ -211,7 +236,7 @@ fn publish_report(path: &Path, report: &Value, interrupt: &Interrupt) -> Result<
         })
         .and_then(|renamed| renamed)
     };
-    if let Err(error) = save_through(path, report, &gate) {
+    if let Err(error) = save(path, report, &gate) {
         interrupt.check()?;
         return Err(Halt::failed(error));
     }
@@ -296,7 +321,9 @@ impl Scoped {
 
     /// `planted` holds `row`'s plant in its scoped file while `body` runs, then, with the handled signals
     /// blocked, checks that the plant stayed in place, writes the unweakened file back and compares each
-    /// scoped file's digest. Where `body` panics, the same restore runs and the panic then resumes.
+    /// scoped file's digest. `planted` also restores and verifies the files when `body` panics: a restore
+    /// that fails or finds a change returns its own error, and the panic resumes after a restore that
+    /// succeeds.
     ///
     /// # Errors
     ///
@@ -347,13 +374,13 @@ impl Scoped {
             })?;
             Ok((moved, self.drifted()?))
         });
-        let ran = ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        match restored?? {
-            (true, _) => Err(Halt::stop(
+        let refusal = match restored.map_err(Halt::from).and_then(|restored| restored) {
+            Err(halt) => Some(halt),
+            Ok((true, _)) => Some(Halt::stop(
                 4,
                 text!("the plant of ", name, " changed while ", id, "'s tests ran"),
             )),
-            (false, drift) if !drift.is_empty() => Err(Halt::stop(
+            Ok((false, drift)) if !drift.is_empty() => Some(Halt::stop(
                 4,
                 text!(
                     "the scoped files ",
@@ -361,7 +388,20 @@ impl Scoped {
                     " differ from the unweakened copy after a restore"
                 ),
             )),
-            _ => ran,
+            Ok(_) => None,
+        };
+        match (refusal, ran) {
+            (None, Ok(ran)) => ran,
+            (None, Err(panic)) => std::panic::resume_unwind(panic),
+            (Some(refusal), Ok(_)) => Err(refusal),
+            (Some(refusal), Err(panic)) => {
+                let dropped =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(panic)));
+                if let Err(second) = dropped {
+                    std::mem::forget(second);
+                }
+                Err(refusal)
+            }
         }
     }
 }
@@ -487,17 +527,20 @@ struct Selection {
     baseline: Vec<(Text, Text)>,
 }
 
-/// `selection` reads the copy's catalog: every row, or each row `selected` names, each row's label from
+/// `selection` reads `catalog`: every row, or each row `selected` names, each row's label from
 /// its catalog position, and the scoped files with their texts and digests.
 ///
 /// # Errors
 ///
 /// A refusal of exit 2 for a `--row` that names no row or a planted file whose bytes a text restore
-/// cannot reproduce; a failure for a catalog or a scoped file that cannot be read.
-fn selection(runner: &Runner<'_>, selected: &[Text]) -> Result<(Selection, Scoped), Halt> {
-    let source = runner.read(CATALOG).map_err(Halt::failed)?;
-    let catalog = json::parse(&source).map_err(Halt::failed)?;
-    let catalog = object_of(&catalog)?;
+/// cannot reproduce. `selection` requires `catalog` to be an object with a `rows` array of objects.
+/// It returns a failure on a schema mismatch or a scoped-file read error.
+fn selection(
+    runner: &Runner<'_>,
+    catalog: &Value,
+    selected: &[Text],
+) -> Result<(Selection, Scoped), Halt> {
+    let catalog = object_of(catalog)?;
     let all: Vec<Object> = match catalog.get("rows") {
         Some(Value::Array(rows)) => rows
             .iter()
@@ -592,6 +635,60 @@ fn selection(runner: &Runner<'_>, selected: &[Text]) -> Result<(Selection, Scope
     Ok((selection, scoped))
 }
 
+struct Recorded<'r> {
+    read: &'r dyn Fn(&str) -> io::Result<String>,
+    seen: std::cell::RefCell<Checked>,
+}
+
+impl Recorded<'_> {
+    /// `read` gives the result of the one backing read of `path`, made at its first request, as
+    /// [`replayed`] gives it at that request and at each later one.
+    fn read(&self, path: &str) -> io::Result<String> {
+        let mut seen = self.seen.borrow_mut();
+        let result = seen
+            .entry(path.to_owned())
+            .or_insert_with(|| (self.read)(path).map_err(Failure::of));
+        replayed(result)
+    }
+}
+
+fn checked_catalog(
+    read: &dyn Fn(&str) -> io::Result<String>,
+    copy: &Path,
+) -> Result<(Value, Checked), Halt> {
+    let recorded = Recorded {
+        read,
+        seen: std::cell::RefCell::new(Checked::new()),
+    };
+    let (checked, code) = check(
+        &|path| recorded.read(path),
+        copy,
+        copy,
+        EXTERNAL,
+        &package_sources,
+    );
+    if code != 0 {
+        let member = |key: &str| json_path(&checked, &[key]).cloned().unwrap_or(Value::Null);
+        let refusals = member("refusals");
+        let shown = if truthy(&refusals) {
+            refusals
+        } else {
+            member("error")
+        };
+        return Err(Halt::stop(
+            2,
+            text!("check refuses the copy's catalog: ", str_of(&shown)),
+        ));
+    }
+    let seen = recorded.seen.into_inner();
+    let source = seen
+        .get(CATALOG)
+        .and_then(|result| result.clone().ok())
+        .ok_or_else(|| Halt::failed("the check read no catalog"))?;
+    let catalog = json::parse(&source).map_err(Halt::failed)?;
+    Ok((catalog, seen))
+}
+
 /// `run` runs the baseline, then each selected row's plant, and returns the report and the exit code:
 /// 1 where a row does not agree, else 0.
 ///
@@ -616,31 +713,12 @@ fn run(
     );
     let _ = err.flush();
     launch.interrupt.check()?;
-    let read = |path: &str| runner.read(path);
-    let (checked, code) = check(
-        &read,
-        &runner.copy,
-        &runner.copy,
-        EXTERNAL,
-        &package_sources,
-    );
-    if code != 0 {
-        let member = |key: &str| json_path(&checked, &[key]).cloned().unwrap_or(Value::Null);
-        let refusals = member("refusals");
-        let shown = if truthy(&refusals) {
-            refusals
-        } else {
-            member("error")
-        };
-        return Err(Halt::stop(
-            2,
-            text!("check refuses the copy's catalog: ", str_of(&shown)),
-        ));
-    }
-    runner.remember_models()?;
+    let (catalog, checked) = checked_catalog(&|path| runner.read(path), &runner.copy)?;
+    runner.remember_models(&catalog, &checked)?;
+    drop(checked);
     launch.interrupt.check()?;
     runner.prepare()?;
-    let (selection, scoped) = selection(&runner, selected)?;
+    let (selection, scoped) = selection(&runner, &catalog, selected)?;
     let lanes: BTreeSet<&str> = selection
         .baseline
         .iter()

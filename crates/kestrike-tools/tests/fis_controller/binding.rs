@@ -3,9 +3,11 @@
 //! it, and an experiment that differs is stopped, qualifies nothing and keeps the fault's end
 //! unconfirmed.
 
-use kestrike_tools::host_stop::Disk;
+use kestrike_tools::fis_controller::Failure;
+use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::Value;
 
+use crate::fis_support::delivered;
 use crate::fis_support::episode::{STARTED, Scene};
 use crate::fis_support::fis::{LanePlan, Plan};
 use crate::fis_support::value;
@@ -218,6 +220,47 @@ fn a_restoration_call_behind_an_unbound_watch_keeps_the_end_unconfirmed() {
     assert_eq!(
         section.get("fault_end_unconfirmed"),
         Some(&Value::Bool(true))
+    );
+    assert!(section.get("unbound_targets").is_some());
+}
+
+#[test]
+fn a_restoration_polled_again_behind_an_interrupted_unbound_watch_clears_the_unconfirmed_end() {
+    let mut scene = Scene::new("binding-retry", "fis-read-latency");
+    let plan = Plan {
+        mutated: vec![("resourceArns", value(&format!(r#"["{OTHER}"]"#)))],
+        run_seconds: Some(100.0),
+        ..Plan::default()
+    };
+    let mut fis = scene.fis(plan, LanePlan::default());
+    let store = delivered();
+    fis.signal = Some(("describe-volume-status", 1, store));
+    let (watched, held, again, calls, section) =
+        scene.staged(&mut fis, STARTED, |episode, stage, record| {
+            let mut armed = Record::new(store);
+            armed.arm();
+            let watched = episode.watch(stage, &Disk, &mut armed);
+            let held = (
+                episode.terminal(),
+                episode.restoration(),
+                episode.section().get("fault_end_unconfirmed").cloned(),
+            );
+            let calls = stage.fis.log.len();
+            let again = episode.restored(stage, record);
+            let calls = stage.fis.log.len() - calls;
+            (watched, held, again, calls, episode.section().clone())
+        });
+    assert_eq!(
+        watched,
+        Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+    );
+    assert_eq!(held, (true, None, Some(Value::Bool(true))));
+    assert_eq!(again, Ok(true), "the contract's volume read ok");
+    assert!(calls > 0, "the restoration polls again");
+    assert_eq!(
+        section.get("fault_end_unconfirmed"),
+        None,
+        "the second poll clears the unbound experiment's unconfirmed end"
     );
     assert!(section.get("unbound_targets").is_some());
 }

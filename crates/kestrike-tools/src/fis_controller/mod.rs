@@ -73,12 +73,19 @@
 //! or false, once the episode has observed its end, so a later caller makes no call; a poll that
 //! fails or is interrupted leaves no result, and a later call polls again. The fault-end mark follows
 //! a confirmed restoration alone. The episode holds the [`Binding`] its phases share.
+//!
+//! [`Episode::delete_template`] deletes the episode's template inside one effect window, first
+//! finding it by its creation tag where only the tag is known, and behind a confirmed deletion
+//! lists the template's experiments. [`Episode::template_experiments`] is that listing, returned as
+//! [`Experiments`], and [`Episode::late_start`] binds the one listed experiment that carries the
+//! start token and requests its stop where its listed state is not terminal.
 
 mod arguments;
 mod aws;
 mod bounds;
 mod constants;
 mod deadline;
+mod deletion;
 mod episode;
 mod error;
 mod failure;
@@ -113,6 +120,7 @@ pub use constants::{
     RUN_CALLS, RUN_WINDOWS, TAG_VALUE_MAX,
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
+pub use deletion::Experiments;
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};

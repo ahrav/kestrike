@@ -24,10 +24,10 @@ use kestrike_tools::hardware_host::Observer;
 use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
 
-use super::calls::Called;
+use super::calls::{Called, Reply};
 use super::case::Case;
 use super::clock::{Clock, nanoseconds};
-use super::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
+use super::episode::{CREATED, STARTED, Scene, T0, create, described, request, start, volume};
 use super::plane::Plane;
 use super::value;
 
@@ -72,6 +72,7 @@ pub(crate) struct Plan {
     pub(crate) stop_lost: bool,
     /// A stop is accepted and answers this reply.
     pub(crate) stop_raw: Option<Value>,
+    pub(crate) stop_replies: Vec<Option<Value>>,
     /// Fields of the snapshot another principal's update changed: `actionId`, `parameters` (merged
     /// into the fault's), `resourceArns` (of the `Volumes` group), or any field of the experiment.
     pub(crate) mutated: Vec<(&'static str, Value)>,
@@ -103,6 +104,7 @@ impl Default for Plan {
             stop_refused: false,
             stop_lost: false,
             stop_raw: None,
+            stop_replies: Vec::new(),
             mutated: Vec::new(),
             impaired_samples: 0,
             volume_status: "ok",
@@ -134,6 +136,8 @@ pub(crate) struct LanePlan {
     /// Each observation's `monotonic_ns`, in place of the clock's reading, by name.
     pub(crate) readings: Vec<(&'static str, u64)>,
     pub(crate) restored_under_fault: bool,
+    /// `raw_readings` maps observation names to JSON values for `monotonic_ns`.
+    pub(crate) raw_readings: Vec<(&'static str, Value)>,
 }
 
 impl Default for LanePlan {
@@ -149,6 +153,7 @@ impl Default for LanePlan {
             linger_seconds: 0.0,
             readings: Vec::new(),
             restored_under_fault: false,
+            raw_readings: Vec::new(),
         }
     }
 }
@@ -263,8 +268,12 @@ impl Lane {
                 return;
             }
             let reading = self.plan.readings.iter().find(|(n, _)| *n == name);
+            let raw = self.plan.raw_readings.iter().find(|(n, _)| *n == name);
+            let reading = raw
+                .map(|(_, at)| at.clone())
+                .or_else(|| reading.map(|(_, at)| Value::Integer((*at).into())));
             let names = (self.profile.as_str(), "owner");
-            append(&self.own, names, clock, name, reading.map(|(_, at)| *at));
+            append(&self.own, names, clock, name, reading);
             self.next += 1;
             self.due = clock.now() + nanoseconds(self.plan.seconds);
         }
@@ -282,7 +291,7 @@ pub(crate) fn append(
     (profile, role): (&str, &str),
     clock: &mut Clock,
     name: &str,
-    reading: Option<u64>,
+    reading: Option<Value>,
 ) {
     let log = observer.path().expect("the lane logs");
     let mut after = Object::new();
@@ -307,7 +316,7 @@ pub(crate) fn append(
     fields.insert("detail", Value::String(Text::new()));
     fields.insert("case", Value::String(Text::from("case")));
     if let Some(reading) = reading {
-        fields.insert("monotonic_ns", Value::Integer(reading.into()));
+        fields.insert("monotonic_ns", reading);
     }
     let quiet = Delivered::new();
     observer
@@ -325,6 +334,7 @@ pub(crate) struct Fis {
     alarmed: bool,
     gets: usize,
     gets_after_stop: usize,
+    stops: usize,
     samples: usize,
     /// Every call's words, in order.
     pub(crate) log: Vec<Vec<OsString>>,
@@ -351,6 +361,7 @@ impl Fis {
             alarmed: false,
             gets: 0,
             gets_after_stop: 0,
+            stops: 0,
             samples: 0,
             log: Vec::new(),
             times: Vec::new(),
@@ -411,7 +422,7 @@ impl Fis {
     }
 
     /// The reply to a `get-experiment` at `now`.
-    fn get(&mut self, now: u64) -> Option<Value> {
+    fn get(&mut self, now: u64, id: &str) -> Option<Value> {
         let plan = &self.plan;
         self.gets += 1;
         if self.gets <= plan.raw_first_gets {
@@ -431,7 +442,7 @@ impl Fis {
             } else {
                 plan.gets.get(self.gets - past - 1).copied().unwrap_or(last)
             };
-            return Some(snapshot(&template, status, action, &plan.mutated));
+            return Some(snapshot(&template, id, status, action, &plan.mutated));
         }
         let ran = self.ran(now);
         match plan.lost {
@@ -483,12 +494,16 @@ impl Fis {
         } else {
             "completed"
         };
-        Some(snapshot(&template, status, action, &plan.mutated))
+        Some(snapshot(&template, id, status, action, &plan.mutated))
     }
 
     /// The reply to a `stop-experiment` at `now`: refused where the plan or an alarm refuses it,
     /// else accepted, its reply lost where the plan names that.
-    fn stop(&mut self, now: u64) -> Option<Value> {
+    fn stop(&mut self, now: u64, id: &str) -> Option<Value> {
+        self.stops += 1;
+        if let Some(reply) = self.plan.stop_replies.get(self.stops - 1) {
+            return reply.clone();
+        }
         if self.plan.stop_refused || self.alarmed {
             return None;
         }
@@ -499,7 +514,11 @@ impl Fis {
         if let Some(raw) = &self.plan.stop_raw {
             return Some(raw.clone());
         }
-        Some(value(r#"{"experiment": {"id": "EXP1"}}"#))
+        let mut experiment = Object::new();
+        experiment.insert("id", Value::String(Text::from(id)));
+        let mut reply = Object::new();
+        reply.insert("experiment", Value::Object(experiment));
+        Some(Value::Object(reply))
     }
 
     /// The reply to a `describe-volume-status` of `words`.
@@ -542,10 +561,11 @@ fn declared(template: &Value) -> f64 {
         .expect("the duration's seconds")
 }
 
-/// The experiment `EXP1` as FIS reports it: the template's snapshot in `status` with the fault action
+/// The experiment `id` as FIS reports it: the template's snapshot in `status` with the fault action
 /// in `action`, then the fields `mutated` names.
 fn snapshot(
     template: &Value,
+    id: &str,
     status: &str,
     action: &str,
     mutated: &[(&'static str, Value)],
@@ -563,7 +583,7 @@ fn snapshot(
     };
     fault.insert("state", value(&format!(r#"{{"status": "{action}"}}"#)));
     let mut experiment = Object::new();
-    experiment.insert("id", Value::String(Text::from("EXP1")));
+    experiment.insert("id", Value::String(Text::from(id)));
     experiment.insert("state", value(&format!(r#"{{"status": "{status}"}}"#)));
     experiment.insert("startTime", Value::String(Text::from("t0")));
     experiment.insert("endTime", Value::String(Text::from("t1")));
@@ -655,10 +675,20 @@ impl Seam for Stage<'_> {
         fis.lane.tick(&mut self.plane.clock, fis.started);
         let answer = match verb.as_str() {
             "get-experiment" | "stop-experiment" | "describe-volume-status" => {
+                let seen =
+                    self.plane
+                        .calls
+                        .watched
+                        .as_ref()
+                        .and_then(|path| match std::fs::read(path) {
+                            Ok(bytes) => Some(bytes),
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                            Err(error) => panic!("the watched {} reads: {error}", path.display()),
+                        });
                 self.plane.calls.log.push(Called {
                     words: words.to_vec(),
                     limit,
-                    seen: None,
+                    seen,
                     at: now,
                 });
                 record.read()?;
@@ -673,13 +703,17 @@ impl Seam for Stage<'_> {
                 {
                     delivered.deliver(Signal::Terminate);
                 }
+                let id = words
+                    .iter()
+                    .position(|word| word == "--id")
+                    .map_or_else(String::new, |at| shown(&words[at + 1]));
                 match verb.as_str() {
                     "get-experiment" => {
-                        let got = fis.get(now);
+                        let got = fis.get(now, &id);
                         fis.lost += usize::from(got.is_none());
                         got
                     }
-                    "stop-experiment" => fis.stop(now),
+                    "stop-experiment" => fis.stop(now, &id),
                     _ => fis.status(words),
                 }
             }
@@ -696,7 +730,7 @@ impl Seam for Stage<'_> {
     }
 
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
-        self.plane.starts.start(launch)
+        Seam::start(&mut *self.plane, launch)
     }
 
     fn judge(
@@ -805,11 +839,31 @@ impl Scene {
         // exec, so each sleep also passes on the system's clock and a lock wait gets real time.
         let _ = self.plane.clock.clone().patient();
         let eligible = volume(&[]);
+        let named: Vec<String> = match super::member(&self.contract, &["volumes"]) {
+            Value::Array(volumes) => volumes
+                .iter()
+                .map(|volume| match volume {
+                    Value::String(id) => id.to_str().expect("UTF-8").to_owned(),
+                    other => panic!("a volume is a string, not {other:?}"),
+                })
+                .collect(),
+            other => panic!("the contract lists its volumes, not {other:?}"),
+        };
+        let targets = || {
+            let mut words = vec!["ec2", "describe-volumes", "--volume-ids"];
+            words.extend(named.iter().map(String::as_str));
+            Reply {
+                request: request(&words),
+                value: Some(described(&vec![eligible.clone(); named.len()])),
+                takes: Duration::ZERO,
+                teardown: Duration::ZERO,
+            }
+        };
         self.replies(vec![
-            describes(&eligible),
-            describes(&eligible),
+            targets(),
+            targets(),
             create(Some(CREATED), 0.0),
-            describes(&eligible),
+            targets(),
             start(Some(acknowledged), 0.0),
         ]);
         let early = fis.lane.plan.pre_observe.len() as u64;

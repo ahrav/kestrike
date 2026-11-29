@@ -169,6 +169,7 @@ pub struct Episode<'a, C> {
     /// Whether [`Episode::run`] has been called.
     pub(super) ran: bool,
     pub(super) watched: bool,
+    pub(super) stop_requested: bool,
     pub(super) binding: Binding,
 }
 
@@ -282,6 +283,7 @@ impl<'a, C> Episode<'a, C> {
             restoration: None,
             ran: false,
             watched: false,
+            stop_requested: false,
             binding: Binding::new(),
         })
     }

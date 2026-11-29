@@ -261,6 +261,13 @@ fn a_caller_cannot_set_what_the_rules_own() {
     assert!(section.get("unbound_targets").is_some());
     assert!(section.get_mut("unbound_targets").is_none());
     assert_eq!(section, planted, "a standing owned key stays as it was");
+    let mut diagnosed = Section::new(opening(None));
+    diagnosed.fail(Verdict::Disproven, text("the case failed"), None);
+    diagnosed.contaminate(text("another principal's experiment"));
+    let standing = diagnosed.clone();
+    assert!(diagnosed.get("diagnostic").is_some(), "{standing:?}");
+    assert!(diagnosed.get_mut("diagnostic").is_none());
+    assert_eq!(diagnosed, standing, "a standing diagnostic stays as it was");
     section
         .insert("experiment_id", Value::String(text("EXP1")))
         .expect("a caller's key is set");
