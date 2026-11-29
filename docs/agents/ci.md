@@ -1919,6 +1919,23 @@ reads pathspecs with their magic whatever pathspec mode
 (`GIT_LITERAL_PATHSPECS` and its kin) the push set; the checks and the scan
 start in that environment too.
 
+The tool starts Git and each check by the program's name, which is looked up
+along the `PATH` the child receives. Where the push's environment holds
+`PATH` once, the standard library makes the search, and on Linux the search
+ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
+named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
+the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
+1, and such a file named `python3` ends it at the first check with the same
+line under that name. The
+Python script this tool replaced tried each candidate and started the next
+one. Where the environment holds `PATH` twice, which a shell never builds,
+each child receives the first value, and the tool finds the program along that
+value itself and starts it by its path: the program is the one the child's own
+`PATH` names, a file the kernel refuses ends the push the same way, and no
+shell runs it. The tool reads a relative entry of such a `PATH` against its
+own working directory. The scan started alone starts Git by the same rule,
+and a refused file ends it with exit 2.
+
 Any other Rust change runs no worktree check here, with three exceptions: a
 tip whose Verus inventory `git show` returns as bytes that are no UTF-8 JSON
 object, or whose `sources` is a number, a Boolean, `null` or a list holding a
@@ -1994,13 +2011,24 @@ whose Git command exits nonzero reads as an absent file, and a removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
 the scan ends the tool with 101.
 
+The tool catches SIGXFSZ with a handler that does nothing, from its start. A
+write that a soft file size limit (`ulimit -f`) keeps from transferring any
+byte then returns an error where the default action would end the tool with
+status 153: on standard error it is exit 120, and on the step summary it is a
+failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
+and each check start with SIGXFSZ at its default action, whatever disposition
+the tool inherited. The scan started alone catches the signal the same way:
+it exits 2 for a step summary it cannot append and 120 for a failed write to
+a standard stream.
+
 The tool records the first of SIGTERM, SIGHUP, SIGINT and SIGQUIT that
 reaches it, whatever disposition or mask it inherited: it blocks the four
 while it
 installs their handlers, then unblocks them, and it sets SIGCHLD to its
 default disposition before it starts any child. It reads the record after
 reading the scratch directory's status, after
-reading standard input, after each Git read of a ref line's plan and of the
+reading standard input, after checking the form of each ref line, after each
+Git read of a ref line's plan and of the
 guard, after each scan, after each line it prints, and while it waits for
 `git worktree add`, a check or the host stop row's lock; once it reads a record it starts no further
 Git read, scan or check. Each check,
