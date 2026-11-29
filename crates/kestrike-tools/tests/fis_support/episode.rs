@@ -4,6 +4,10 @@
 //! scripts every reply of the run in order, holds the case its start hands out, and posts the lane's
 //! readiness to the observer log at a time on the plane's clock, as the lane appends it beside the
 //! run. [`Scene::run`] builds the episode, runs it and returns what it recorded as [`Ran`].
+//!
+//! The scene's `PATH` holds one directory of the scratch directory, whose `git` is a link to
+//! [`ECHO`]: the revision of every scene is the words the run gives `git`, which [`Scene::revision`]
+//! names, and no scene starts the host's `git` or reads the checkout's history.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,7 +16,7 @@ use std::time::Duration;
 use kestrike_tools::environ::Environ;
 use kestrike_tools::fis_controller::{Episode, Invocation, Stopped, check_operator, phase_bound};
 use kestrike_tools::hardware_host::Reservation;
-use kestrike_tools::host_stop::{Delivered, Disk, Record};
+use kestrike_tools::host_stop::{Delivered, Disk, Files, Record};
 use kestrike_tools::json::{self, Text, Value};
 
 use super::calls::{ANY, Reply};
@@ -25,8 +29,12 @@ use super::{Scratch, VOLUME, hardware_manifest, member, operator, profiles, tree
 /// The plane's clock at the run's start, in seconds.
 pub(crate) const T0: f64 = 1000.0;
 
-/// The command the scene's lane is started by.
-pub(crate) const LANE: &str = "/usr/bin/env lane-stand-in";
+/// The command the scene's lane is started by: a quoted word that holds a space and an empty quoted
+/// word, which the shell's rules and a split at spaces read differently.
+pub(crate) const LANE: &str = "/usr/bin/env 'lane stand-in' ''";
+
+/// The program the scene's `git` links to: it prints its words on one line.
+pub(crate) const ECHO: &str = "/usr/bin/echo";
 
 /// The episode of every scene.
 pub(crate) const EPISODE: &str = "e1";
@@ -136,6 +144,12 @@ pub(crate) struct Scene {
     pub(crate) aws_seconds: f64,
     pub(crate) poll: f64,
     pub(crate) environ: Environ,
+    /// The command that starts the lane, [`LANE`] unless a case sets another.
+    pub(crate) lane: String,
+    /// The store of the run's signal record, which a case's clock delivers to.
+    pub(crate) delivered: &'static Delivered,
+    /// Whether the run's record is armed.
+    pub(crate) armed: bool,
     pub(crate) reservation: Option<Reservation>,
     /// The handle of the case the next start hands out, once a case is held.
     pub(crate) handle: Option<Handle>,
@@ -175,10 +189,7 @@ impl Ran {
     }
 
     pub(crate) fn status(&self) -> String {
-        match self.get("status") {
-            Value::String(status) => status.to_str().expect("UTF-8").to_owned(),
-            other => panic!("a status string, not {other:?}"),
-        }
+        self.text("status")
     }
 
     /// The section's member `key` as text.
@@ -216,8 +227,12 @@ impl Scene {
         }
         let clock = Clock::at(T0);
         clock.step(Duration::from_millis(1));
+        assert!(Path::new(ECHO).is_file(), "{ECHO} stands on this host");
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir(&bin).expect("the scene's bin directory is made");
+        std::os::unix::fs::symlink(ECHO, bin.join("git")).expect("the scene's git is linked");
         let environ = vec![
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("PATH"), bin.into_os_string()),
             (
                 OsString::from("KESTRIKE_MAPPINGS"),
                 mappings.into_os_string(),
@@ -232,24 +247,23 @@ impl Scene {
             aws_seconds: 60.0,
             poll: 0.05,
             environ,
+            lane: LANE.to_owned(),
+            delivered: super::delivered(),
+            armed: false,
             reservation: None,
             handle: None,
         }
     }
 
+    /// The revision the scene's `git` gives: the words the run starts it with.
+    pub(crate) fn revision() -> String {
+        format!("-C {} rev-parse HEAD", tree().join("scripts").display())
+    }
+
     /// Sets the scene's profile's member `key` to the JSON `new`.
     pub(crate) fn profile_set(&mut self, key: &str, new: &str) {
         let name = self.name.to_str().expect("UTF-8").to_owned();
-        let Value::Object(file) = &mut self.profiles else {
-            unreachable!("the profiles file is an object");
-        };
-        let Some(Value::Object(declared)) = file.get_mut("profiles") else {
-            unreachable!("the file declares profiles");
-        };
-        let Some(Value::Object(fields)) = declared.get_mut(&name) else {
-            panic!("no profile {name}");
-        };
-        fields.insert(key, value(new));
+        super::place(&mut self.profiles, &["profiles", &name, key], Some(new));
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -304,7 +318,8 @@ impl Scene {
         let manifest = shown(hardware_manifest());
         let words = [
             "/usr/bin/env",
-            "lane-stand-in",
+            "lane stand-in",
+            "",
             "run",
             "--profile",
             &lane,
@@ -379,8 +394,8 @@ impl Scene {
     }
 
     /// Builds the episode over the scene's inputs and hands it, or the error of its construction,
-    /// to `body` with the plane and an unarmed record. A case of a later phase runs the episode in
-    /// `body` and then its own phase on the episode the run left.
+    /// to `body` with the plane and the scene's record, armed where the case set so. A case of a
+    /// later phase runs the episode in `body` and then its own phase on the episode the run left.
     pub(crate) fn with_episode<T>(
         &mut self,
         body: impl FnOnce(Result<&mut Episode<'_, Case>, Stopped>, &mut Plane, &mut Record<'_>) -> T,
@@ -392,7 +407,7 @@ impl Scene {
             self.path("custody").into_os_string(),
         );
         let manifest = hardware_manifest();
-        let lane = Text::from(LANE);
+        let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {
             episode: EPISODE.as_ref(),
@@ -409,8 +424,10 @@ impl Scene {
         };
         let mut episode: Result<Episode<'_, Case>, Stopped> =
             Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract);
-        let delivered = Delivered::new();
-        let mut record = Record::new(&delivered);
+        let mut record = Record::new(self.delivered);
+        if self.armed {
+            record.arm();
+        }
         body(
             episode.as_mut().map_err(|error| error.clone()),
             &mut self.plane,
@@ -432,9 +449,19 @@ impl Scene {
         if self.plane.starts.left() == 0 && self.handle.is_none() {
             self.case();
         }
+        self.run_over(&Disk)
+    }
+
+    /// Builds the episode over the scene's inputs and runs it over `files` with the cases the plane
+    /// holds, none where the case held none.
+    ///
+    /// # Panics
+    ///
+    /// Where the episode cannot be built.
+    pub(crate) fn run_over(&mut self, files: &impl Files) -> Ran {
         self.with_episode(|episode, plane, record| {
             let episode = episode.expect("the episode is built");
-            let stopped = episode.run(plane, &Disk, record).err();
+            let stopped = episode.run(plane, files, record).err();
             let Value::Object(receipt) = episode.section().receipt() else {
                 unreachable!("a receipt is an object");
             };

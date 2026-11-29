@@ -7,7 +7,9 @@
 //! name fails with `InvalidInput` before a case is taken, as a real start cannot run it.
 //!
 //! Where a case sets [`Starts::appends`], a start that hands out a case first appends those bytes to
-//! that file, as a case that writes an event the moment it starts does.
+//! that file, as a case that writes an event the moment it starts does. Where a case names watched
+//! paths, each start records whether an entry stood at each of them when the start came, so a case
+//! reads what the started case could have found there.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -48,6 +50,10 @@ pub(crate) struct Starts {
     pub(crate) log: Vec<Started>,
     /// A file and the bytes each start that hands out a case appends to it.
     pub(crate) appends: Option<(std::path::PathBuf, Vec<u8>)>,
+    /// The paths each start looks at.
+    pub(crate) watched: Vec<std::path::PathBuf>,
+    /// For each start, whether an entry, a link included, stood at each watched path when it came.
+    pub(crate) stood: Vec<Vec<bool>>,
 }
 
 impl Starts {
@@ -81,6 +87,12 @@ impl Starts {
             reserved: launch.reservation.is_some(),
         };
         self.log.push(started.clone());
+        self.stood.push(
+            self.watched
+                .iter()
+                .map(|path| std::fs::symlink_metadata(path).is_ok())
+                .collect(),
+        );
         let nul = |word: &OsString| word.as_bytes().contains(&0);
         if launch
             .words
@@ -103,14 +115,7 @@ impl Starts {
         );
         let (case, _) = self.cases.pop_front().expect("a case is held");
         if let Some((path, bytes)) = &self.appends {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(path)?;
-            std::io::Write::write_all(&mut file, bytes)?;
+            super::clock::append(path, bytes)?;
         }
         case.attach(launch.log.try_clone()?);
         Ok(case)

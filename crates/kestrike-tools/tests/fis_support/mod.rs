@@ -173,7 +173,7 @@ fn real(value: &Value) -> f64 {
 
 /// Sets the member of `document` at `path` to the JSON `new`, or removes it for none; an empty path
 /// replaces the whole document.
-fn place(document: &mut Value, path: &[&str], new: Option<&str>) {
+pub(crate) fn place(document: &mut Value, path: &[&str], new: Option<&str>) {
     let Some((last, parents)) = path.split_last() else {
         *document = value(new.expect("a whole document takes a value"));
         return;

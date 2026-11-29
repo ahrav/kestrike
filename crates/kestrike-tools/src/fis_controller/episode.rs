@@ -14,6 +14,7 @@ use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::constants::ATTACHMENT_MODES;
 use super::deadline::Deadlines;
 use super::error::{Error, Rejected};
 use super::failure::{Failure, SystemError};
@@ -23,12 +24,11 @@ use super::marks::{Marks, observer};
 use super::operator::Operator;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
 use super::targets::least_latency;
-use super::whole::is_symlink;
+use super::whole::{episode_file, is_symlink};
 use crate::environ::Environ;
 use crate::hardware_host::{BOOT_ID, Observer, Reservation};
 use crate::host_stop::Files;
 use crate::json::Value;
-use crate::paths;
 use crate::text::{Text, text};
 
 /// The controller's arguments and environment that an episode reads.
@@ -62,10 +62,12 @@ pub struct Invocation<'a> {
 /// failed left it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// The controller's rejection: a link at a name the episode writes or removes.
+    /// The controller's rejection: a link at a name the episode writes or removes, or, at the
+    /// construction, a profile or a hardware manifest the lane's close seconds cannot be read from.
     Rejected(Rejected),
     /// A bound that converts a whole number past the largest float, or a lane that names no item of
-    /// a list of the hardware manifest.
+    /// a list of the hardware manifest. A conversion from [`Error`] gives a rejection as
+    /// [`Stopped::Rejected`], never under this variant.
     Bound(Error),
     /// A step's failure.
     Failed(Failure),
@@ -92,12 +94,6 @@ impl From<Error> for Stopped {
     }
 }
 
-impl From<Rejected> for Stopped {
-    fn from(rejected: Rejected) -> Self {
-        Self::Rejected(rejected)
-    }
-}
-
 impl From<Failure> for Stopped {
     fn from(failure: Failure) -> Self {
         Self::Failed(failure)
@@ -120,6 +116,10 @@ pub struct Episode<'a, C> {
     pub(super) profiles: &'a Value,
     pub(super) profile: &'a Value,
     pub(super) name: &'a Text,
+    pub(super) lane_profile: Text,
+    pub(super) lane_role: Text,
+    /// Whether the profile's attachment mode is `multi-attach-one`.
+    pub(super) multi_attach: bool,
     pub(super) section: Section,
     pub(super) observer: Observer,
     pub(super) receipt: PathBuf,
@@ -146,14 +146,20 @@ impl<'a, C> Episode<'a, C> {
     /// timeouts; the observer log of the role `fis` under the lane's profile; the receipt's path
     /// `<artifacts>/fis-<name>-<episode>.json`; the marks and the marker; the deadline rules of the
     /// poll and the call's seconds; the lane's close seconds; and the profiles file's least latency.
+    /// A kernel timeout that cannot be read is null in the section.
+    ///
+    /// The caller admits `profiles` with [`check_manifest`](super::check_manifest) before it builds
+    /// an episode: the constructor reads the members it names and makes none of that check's
+    /// refusals.
     ///
     /// # Errors
     ///
     /// [`Stopped::Rejected`] for a link at the observer log's path, then at the receipt's path;
-    /// [`close_seconds`]'s errors; [`Failure::Unreadable`] for a profiles file without the profile,
-    /// or a member the section, the lane or [`least_latency`] reads; the system error of a link's
-    /// check, of the kernel timeout's read or of the resolve; [`Failure::Refused`] for seconds that
-    /// [`Deadlines::new`] refuses.
+    /// [`close_seconds`]'s errors, a rejection among them as [`Stopped::Rejected`];
+    /// [`Failure::Unreadable`] for a profiles file without the profile, a member the section, the
+    /// lane or [`least_latency`] reads, or a kernel timeout that is no UTF-8; the system error of a
+    /// link's check or of the resolve; [`Failure::Refused`] for seconds that [`Deadlines::new`]
+    /// refuses.
     pub fn new(
         files: &impl Files,
         invocation: Invocation<'a>,
@@ -187,6 +193,8 @@ impl<'a, C> Episode<'a, C> {
             production_timeout_io_us: field(profiles, "production_timeout_io_us")?.clone(),
             kernel_nvme_io_timeout: kernel_timeout(Path::new(NVME_IO_TIMEOUT))?,
         };
+        let multi_attach =
+            matches!(&opening.attachment, Value::String(mode) if *mode == ATTACHMENT_MODES[1]);
         let section = Section::new(opening);
         let (lane_profile, lane_role) = lane(profile)?;
         let observer = observer(
@@ -199,18 +207,12 @@ impl<'a, C> Episode<'a, C> {
         {
             return Err(linked("the observer log ", log));
         }
-        let mut file = b"fis-".to_vec();
-        let shown = name.to_os().ok_or_else(|| {
+        let mut stem = name.to_os().ok_or_else(|| {
             Failure::Unreadable(text!("the profile name ", name.repr(), " names no file"))
         })?;
-        file.extend_from_slice(shown.as_bytes());
-        file.push(b'-');
-        file.extend_from_slice(invocation.episode.as_bytes());
-        file.extend_from_slice(b".json");
-        let receipt = PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(&paths::join(
-            invocation.artifacts.as_bytes(),
-            &file,
-        ))));
+        stem.push("-");
+        stem.push(invocation.episode);
+        let receipt = episode_file(invocation.artifacts.as_bytes(), &stem, ".json");
         if is_symlink(files, &receipt)? {
             return Err(linked("the receipt path ", &receipt));
         }
@@ -220,8 +222,8 @@ impl<'a, C> Episode<'a, C> {
         let marker = Marker::new(
             invocation.custody,
             invocation.episode,
-            lane_profile,
-            lane_role,
+            lane_profile.clone(),
+            lane_role.clone(),
             PathBuf::from(BOOT_ID),
         );
         let deadlines = Deadlines::new(invocation.poll, invocation.aws_seconds)?;
@@ -231,6 +233,9 @@ impl<'a, C> Episode<'a, C> {
             profiles,
             profile,
             name,
+            lane_profile,
+            lane_role,
+            multi_attach,
             section,
             observer,
             receipt,
@@ -256,20 +261,8 @@ impl<'a, C> Episode<'a, C> {
         &self.section
     }
 
-    pub fn observer(&self) -> &Observer {
-        &self.observer
-    }
-
     pub fn receipt(&self) -> &Path {
         &self.receipt
-    }
-
-    pub fn marks(&self) -> &Marks {
-        &self.marks
-    }
-
-    pub fn marker(&self) -> &Marker {
-        &self.marker
     }
 
     pub fn deadlines(&self) -> &Deadlines {
@@ -278,10 +271,6 @@ impl<'a, C> Episode<'a, C> {
 
     pub fn close_seconds(&self) -> f64 {
         self.close_seconds
-    }
-
-    pub fn least(&self) -> &Value {
-        &self.least
     }
 
     pub fn case(&self) -> Option<&C> {

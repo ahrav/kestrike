@@ -276,10 +276,29 @@ fn the_armed_marker_names_the_token_the_start_carries() {
     );
 }
 
+/// A start whose reply is lost goes out again under the same client token and tag, and the run
+/// records the experiment the resend names in the section and in the episode's state. The start's
+/// reading is the one taken before the first start: behind the end of the check after the creation,
+/// which takes 0.1 s, and ahead of the first start's request.
 #[test]
 fn a_lost_start_response_is_retried_with_one_client_token() {
     let mut scene = Scene::new("lost-start", "fis-read-latency");
-    lost_start(&mut scene);
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(Some(CREATED), 0.0),
+        describe(
+            Some(crate::fis_support::episode::described(
+                std::slice::from_ref(&eligible),
+            )),
+            0.1,
+        ),
+        start(None, 0.0),
+        describes(&eligible),
+        start(Some(STARTED), 0.0),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
     let ran = scene.run();
     assert_eq!(ran.stopped, None);
     assert_eq!(ran.verdict(), held());
@@ -300,9 +319,77 @@ fn a_lost_start_response_is_retried_with_one_client_token() {
     );
     assert_eq!(ran.text("experiment_id"), "EXP1");
     assert_eq!(
+        ran.experiment_id.as_ref().map(ToString::to_string),
+        Some("EXP1".to_owned()),
+        "the episode's state names the experiment"
+    );
+    assert_eq!(
         scene.plane.calls.left(),
         0,
         "every scripted reply was taken"
+    );
+    let log = &scene.plane.calls.log;
+    let (check, first, resend) = (&log[3], &log[4], &log[6]);
+    let reading = ran.requested_ns.expect("a start was requested");
+    assert!(
+        check.at + 100_000_000 <= reading && reading < first.at,
+        "the reading stands behind the check's end and ahead of the first start: {} {reading} {}",
+        check.at,
+        first.at
+    );
+    assert!(
+        first.at < resend.at,
+        "the resend is later than the first start, so its reading would be too"
+    );
+}
+
+/// A creation and a start that are sent again are sent in the window their first request opened:
+/// with a 2 s effect timeout under calls of 10 s, each first request's limit is the whole window,
+/// and each resend, a lost reply of 1 s and a poll later, gets what that window leaves.
+#[test]
+fn a_resent_creation_and_a_resent_start_keep_their_one_effect_window() {
+    let mut scene = Scene::new("one-window", "fis-read-latency");
+    scene.aws_seconds = 10.0;
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(None, 1.0),
+        create(Some(CREATED), 0.0),
+        describes(&eligible),
+        start(None, 1.0),
+        describes(&eligible),
+        start(Some(STARTED), 0.0),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(ran.verdict(), held());
+    assert_eq!(
+        scene.calls(),
+        [
+            DESCRIBE, DESCRIBE, CREATE, CREATE, DESCRIBE, START, DESCRIBE, START
+        ]
+    );
+    let limit = |at: usize| scene.plane.calls.log[at].limit.as_secs_f64();
+    for (what, first, resend) in [("creation", 2, 3), ("start", 5, 7)] {
+        let (first, resend) = (limit(first), limit(resend));
+        assert!(
+            (1.9..=2.0).contains(&first),
+            "the first {what} takes the effect window, not the call's 10 s: {first}"
+        );
+        assert!(
+            (0.8..1.0).contains(&resend),
+            "the resent {what} takes what the first window leaves: {resend}"
+        );
+    }
+    assert_eq!(
+        scene.sent("create-experiment-template", "--client-token"),
+        [ran.text("template_token"), ran.text("template_token")]
+    );
+    assert_eq!(
+        scene.sent("start-experiment", "--client-token"),
+        [ran.text("start_token"), ran.text("start_token")]
     );
 }
 
@@ -420,9 +507,19 @@ fn a_stale_regular_mark_is_removed_before_the_case_starts() {
         fs::write(scene.mark(suffix), "3").expect("the stale mark is written");
     }
     lost_start(&mut scene);
+    scene.plane.starts.watched = ["started", "ended", "abandoned"]
+        .map(|suffix| scene.mark(suffix))
+        .into_iter()
+        .chain([scene.path("mappings")])
+        .collect();
     let ran = scene.run();
     assert_eq!(ran.stopped, None);
     assert_eq!(scene.plane.starts.log.len(), 1, "the case started");
+    assert_eq!(
+        scene.plane.starts.stood,
+        [[false, false, false, true]],
+        "no mark stood when the case started, beside the mappings file, which did"
+    );
     for suffix in ["started", "ended", "abandoned"] {
         assert!(
             fs::symlink_metadata(scene.mark(suffix)).is_err(),
@@ -454,11 +551,39 @@ fn a_case_that_exits_after_readiness_gets_no_fault() {
         ("INCONCLUSIVE", "FAILED_TO_INJECT")
     );
     assert!(reason.contains("the case ended before"), "{reason}");
-    assert!(
-        !scene.calls().iter().any(|call| call == START),
-        "no fault for a dead case"
+    assert_eq!(
+        scene.calls(),
+        [DESCRIBE, DESCRIBE, CREATE, DESCRIBE],
+        "the run reached the start and sent none: no fault for a dead case"
     );
+    assert_eq!(scene.plane.calls.left(), 0, "every reply was taken");
     assert_eq!(ran.requested_ns, None, "no start was requested");
+}
+
+/// A case that ends before it posts its readiness ends the wait at the next turn, well inside the
+/// readiness window of 300 s: the run records the stall and creates nothing.
+#[test]
+fn a_case_that_ends_before_its_readiness_ends_the_wait() {
+    let mut scene = Scene::new("ends-unready", "fis-read-latency");
+    scene.replies(vec![describes(&volume(&[]))]);
+    let handle = scene.case();
+    handle.end_at(T0 + 0.2, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INCONCLUSIVE".to_owned(),
+            "the case ended or stalled before its readiness".to_owned()
+        )
+    );
+    assert_eq!(ran.status(), "NOT_STARTED");
+    assert_eq!(scene.calls(), [DESCRIBE], "nothing was created or started");
+    let waited = scene.plane.clock.now() as f64 / 1e9 - T0;
+    assert!(
+        (0.2..1.0).contains(&waited),
+        "the wait ended at the case's end, not at its window: {waited}"
+    );
 }
 
 /// The row "failed to inject": every start is refused, the resend checks the targets, and the start
@@ -520,6 +645,49 @@ fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_rec
     }
 }
 
+/// The mappings lose their volume, or the file goes, once the case has started and before it is
+/// ready: the launch identity holds the facts of the file as the case started under it, and the check
+/// after readiness reads the file anew and refuses the target as INVALID with nothing created.
+#[test]
+fn a_mapping_that_goes_missing_behind_the_case_s_start_is_read_anew_after_readiness() {
+    for (post, reason) in [
+        (Post::Replace(Vec::new()), "the mappings record no volume"),
+        (Post::Remove, "the mappings file cannot be read"),
+    ] {
+        let mut scene = Scene::new("mapping-gone-late", "fis-read-latency");
+        scene.replies(vec![describes(&volume(&[]))]);
+        let facts =
+            kestrike_tools::hardware_host::mappings_facts(scene.path("mappings").as_os_str())
+                .expect("the mappings file has facts");
+        scene.plane.starts.watched = vec![scene.path("mappings")];
+        scene
+            .plane
+            .clock
+            .post_at(T0 + 0.2, scene.path("mappings"), post);
+        scene.ready_at(T0 + 0.5, 1);
+        let ran = scene.run();
+        assert_eq!(ran.stopped, None);
+        assert_eq!(
+            scene.plane.starts.stood,
+            [[true]],
+            "the mapping stood when the case started"
+        );
+        let Some(Value::Object(identity)) = &ran.launch_identity else {
+            panic!("the launch identity is recorded: {:?}", ran.launch_identity);
+        };
+        assert_eq!(
+            identity.get("mappings"),
+            Some(&Value::Object(facts)),
+            "the identity holds the file's facts as the case started under it"
+        );
+        let (verdict, first) = ran.verdict();
+        assert_eq!(verdict, "INVALID");
+        assert!(first.contains(reason), "{first}");
+        assert_eq!(scene.calls(), [DESCRIBE], "nothing was created or started");
+        assert!(ran.started, "the case had started");
+    }
+}
+
 /// The case starts with the lane's words, the five variables, the reservation and its output in
 /// `fis-<episode>.case.log`, truncated at the start; the launch identity names the lane profile and
 /// role, the episode, the checkout's revision and the mappings file's facts; the run's deadline is
@@ -536,7 +704,20 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
             .expect("the reservation opens")
             .expect("the host is free"),
     );
-    lost_start(&mut scene);
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describe(
+            Some(crate::fis_support::episode::described(
+                std::slice::from_ref(&eligible),
+            )),
+            1.0,
+        ),
+        describes(&eligible),
+        create(Some(CREATED), 0.0),
+        describes(&eligible),
+        start(Some(STARTED), 0.0),
+    ]);
+    scene.ready_at(T0 + 2.0, 1);
     let handle = scene.case();
     let ran = scene.run();
     assert_eq!(ran.stopped, None);
@@ -544,6 +725,11 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
         scene.plane.starts.log,
         [scene.launch()],
         "one start, of the script's launch"
+    );
+    assert_eq!(
+        scene.plane.starts.log[0].words[..3],
+        ["/usr/bin/env", "lane stand-in", ""],
+        "the lane is split by the shell's rules: a quoted space and an empty word"
     );
     assert!(
         scene.plane.starts.log[0].reserved,
@@ -557,15 +743,6 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
         fs::read_to_string(&log).expect("reads"),
         "the case writes\n"
     );
-    let revision = std::process::Command::new("/usr/bin/git")
-        .arg("-C")
-        .arg(crate::fis_support::tree().join("scripts"))
-        .args(["rev-parse", "HEAD"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .expect("git runs");
-    let revision = String::from_utf8(revision.stdout).expect("UTF-8");
     let facts = kestrike_tools::hardware_host::mappings_facts(scene.path("mappings").as_os_str())
         .expect("the mappings file has facts");
     let mut identity = kestrike_tools::json::Object::new();
@@ -576,7 +753,7 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
     ] {
         identity.insert(key, Value::String(text.into()));
     }
-    identity.insert("revision", Value::String(revision.trim().into()));
+    identity.insert("revision", Value::String(Scene::revision().into()));
     identity.insert("mappings", Value::Object(facts));
     assert_eq!(ran.launch_identity, Some(Value::Object(identity)));
     let contract =
@@ -586,8 +763,9 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
         .expect("the bound sums");
     let behind = ran.run_deadline.expect("the run's deadline is set") - bound - T0;
     assert!(
-        (0.0..0.1).contains(&behind),
-        "the deadline is one reading behind the start plus the run's bound: {behind}"
+        (1.0..1.01).contains(&behind),
+        "the deadline's reading is behind the first check, which takes 1 s, and ahead of the \
+         readiness a second on: {behind}"
     );
 }
 
