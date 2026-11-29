@@ -3,6 +3,10 @@
 //! line of a declared `check!` of its kernel file and the run's own error graph.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -15,7 +19,8 @@ use super::refusal::{
 use crate::classes::{SPACE, compiled};
 use crate::json::{Integer, Text, Value};
 use crate::ownership::status;
-use crate::python::{decimal, equal, less, repr, str_of};
+use crate::paths::pure_bytes;
+use crate::python::{DIGIT, decimal, equal, less, repr, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
 
@@ -28,27 +33,40 @@ static ABORTS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-static ERROR_EVENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"^\((\d+), (\d+)\): ERROR ({NONSPACE}+):(\d+)$")));
+static ERROR_EVENT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"^\(({d}+), ({d}+)\): ERROR ({NONSPACE}+):({d}+)$",
+        d = *DIGIT
+    ))
+});
 
-static GRAPH_EVENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r#"(?m)^{SPACE}*"\((\d+), (\d+)\)" \[label="#)));
+static GRAPH_EVENT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r#"(?m)^{SPACE}*"\(({d}+), ({d}+)\)" \[label="#,
+        d = *DIGIT
+    ))
+});
 
 static GRAPH_ERROR: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r#"(?m)^{SPACE}*"\((\d+), (\d+)\)" \[label=<ERROR <FONT COLOR="gray"> ({NONSPACE}+):(\d+)</FONT>>"#
+        r#"(?m)^{SPACE}*"\(({d}+), ({d}+)\)" \[label=<ERROR <FONT COLOR="gray"> ({NONSPACE}+):({d}+)</FONT>>"#,
+        d = *DIGIT
     ))
 });
 
 static TEXT_EVENT: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"(?m)^{SPACE}*\((\d+), (\d+)\): ")));
+    LazyLock::new(|| compiled(&format!(r"(?m)^{SPACE}*\(({d}+), ({d}+)\): ", d = *DIGIT)));
 
 static COMPILATION: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\*\*\* Compilation complete\.$"));
 static TRANSFORMATION: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\*\*\* Transformation complete\.$"));
-static EXECUTIONS: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"^Number of complete executions explored: (\d+)$"));
+static EXECUTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"^Number of complete executions explored: ({d}+)$",
+        d = *DIGIT
+    ))
+});
 static COMPLETE: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\*\*\* Verification complete\.$"));
 static NO_ERRORS: LazyLock<Regex> = LazyLock::new(|| compiled(r"^No errors were detected\.$"));
 static SAFETY: LazyLock<Regex> = LazyLock::new(|| compiled(r"^Error: Safety violation!$"));
@@ -127,10 +145,39 @@ fn events(pattern: &Regex, text: &str, skipped: [&str; 2]) -> BTreeSet<(String, 
         .collect()
 }
 
-/// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, its one
-/// `ERROR` node is `event` at `at`, and its events are the events `text` prints after its violation
-/// line. The lookup of the path decides whether it is a nonempty regular file, so an empty file is no
-/// graph whether or not it can be opened.
+/// The text of the graph file at `graph`, decoded with each ill-formed sequence as U+FFFD and read
+/// through the file `open` gives. The path is taken with its empty and `.` components dropped. The
+/// graph is a nonempty regular file: the lookup of the path decides it first, and `open` is called
+/// only for a path the lookup reports as one, so an empty file is no graph whether or not it can be
+/// opened; the opened file must be nonempty too, since the name can lead elsewhere by then.
+///
+/// # Errors
+///
+/// `graph_text` returns the tool failure `<name> left no error graph` for a path that names no nonempty
+/// regular file, and [`Error::Os`] for a failed lookup, open or read.
+fn graph_text(
+    name: &str,
+    graph: &Path,
+    open: impl FnOnce(&Path) -> io::Result<Option<File>>,
+) -> Result<String, Error> {
+    let absent = || tool_failure(format!("{name} left no error graph"));
+    let graph = PathBuf::from(OsStr::from_bytes(&pure_bytes(graph.as_os_str().as_bytes())));
+    let nonempty = status(&graph)
+        .map_err(|error| Error::Os(error.into_error()))?
+        .is_some_and(|found| found.is_file() && found.len() > 0);
+    if !nonempty {
+        return Err(absent());
+    }
+    let file = open(&graph).map_err(Error::Os)?.ok_or_else(absent)?;
+    if file.metadata().map_err(Error::Os)?.len() == 0 {
+        return Err(absent());
+    }
+    replaced(file).map_err(Error::Os)
+}
+
+/// Checks that the graph file at `graph` is the run's own: it is a nonempty regular file, as
+/// [`graph_text`] reads it, its one `ERROR` node is `event` at `at`, and its events are the events
+/// `text` prints after its violation line.
 ///
 /// # Errors
 ///
@@ -143,15 +190,7 @@ pub fn check_graph(
     event: (&str, &str),
     at: (&str, &Integer),
 ) -> Result<(), Error> {
-    let nonempty = status(graph)
-        .map_err(|error| Error::Os(error.into_error()))?
-        .is_some_and(|found| found.is_file() && found.len() > 0);
-    let file = match open_file(graph).map_err(Error::Os) {
-        Ok(Some(file)) if nonempty => file,
-        Err(error) if nonempty => return Err(error),
-        _ => return Err(tool_failure(format!("{name} left no error graph"))),
-    };
-    let dot = replaced(file).map_err(Error::Os)?;
+    let dot = graph_text(name, graph, open_file)?;
     let errors: Vec<[String; 4]> = GRAPH_ERROR
         .captures_iter(&dot)
         .map(|found| [1, 2, 3, 4].map(|group| found[group].to_owned()))
@@ -214,14 +253,18 @@ fn integer(digits: &str) -> Result<Integer, Error> {
     decimal(digits).map_err(Error::Value)
 }
 
-/// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, in the order
-/// Python's `sorted` gives them by [`less`]: texts by code point, numbers (a boolean as 0 or 1) by exact
-/// value, and arrays member by member.
+/// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, sorted by
+/// [`less`]: texts by code point, numbers (a boolean as 0 or 1) by exact value, and arrays member by
+/// member. Where the members have one order the result is the list Python's `sorted` gives, equal
+/// members in their first order.
 ///
-/// The members compare in the sequence CPython's sort compares a list of fewer than 64: the run at the
-/// start, which is reversed where it strictly descends, then each later member placed by a binary
-/// search for the last position it is not below. A list of 64 or more whose members have one order
-/// sorts to that order.
+/// A `NaN` is below and above no number, so with one among the members the result depends on which
+/// pairs are compared, and so does whether two members without an order ever meet. The members compare
+/// in the sequence CPython's sort compares a list of fewer than 64: the run at the start, which is
+/// reversed where it strictly descends, then each later member placed by a binary search for the last
+/// position it is not below. A list of fewer than 64 members therefore gets CPython's result, `NaN`
+/// or not. CPython merges runs from 64 members on, so a longer list that holds a `NaN` can get another
+/// order here, and where its members are arrays a type error CPython's merge passes by, or the reverse.
 ///
 /// # Errors
 ///

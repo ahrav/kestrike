@@ -413,23 +413,32 @@ fn an_exit_file_reads_as_an_integer_or_none() {
             "{written:?}"
         );
     }
-    // Python 3.9.25's `int` reads 650 code points as one digit, the decimal digits of Unicode 13.0, and
-    // refuses the 110 of the crate's tables that Unicode assigned later.
+    // Python 3.9.25's `int` reads 650 code points as one digit, the decimal digits of Unicode 13.0, in
+    // 65 runs of ten from zero to nine, and refuses the 110 of the crate's tables that Unicode assigned
+    // later. Each run's zero below is the code point `c` for which Python gives `int(chr(c)) == 0`.
+    #[rustfmt::skip]
+    let zeros: [u32; 65] = [
+        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+        0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16b50,
+        0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
+    ];
     let (mut read, mut refused) = (0, 0);
-    for digit in (0..=0x10_ffff_u32)
-        .filter_map(char::from_u32)
-        .filter(|&c| crate::classes::is_digit(c))
-    {
+    for code in 0..=0x10_ffff_u32 {
+        let Some(digit) = char::from_u32(code).filter(|&c| crate::classes::is_digit(c)) else {
+            continue;
+        };
+        let wanted = zeros
+            .iter()
+            .find(|&&zero| (zero..zero + 10).contains(&code))
+            .map(|zero| (code - zero).to_string());
         fs::write(&exit, digit.to_string()).expect("the exit writes");
-        match case_exit(&scratch.0, CASE) {
-            Some(code) => {
-                assert_eq!(
-                    Some(code.to_string()),
-                    crate::python::digit_value(digit).map(|value| value.to_string()),
-                    "{digit:?}"
-                );
-                read += 1;
-            }
+        let found = case_exit(&scratch.0, CASE).map(|code| code.to_string());
+        assert_eq!(found, wanted, "{digit:?}");
+        match found {
+            Some(_) => read += 1,
             None => refused += 1,
         }
     }
@@ -690,6 +699,9 @@ not {'CASE': 'join-production', 'RUSTUP_TOOLCHAIN': 'nightly-2026-07-27', 'RUSTC
         ("an exit in a Kawi digit", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{11f50}"), kill, &[], &[]), no_exit.clone()),
         ("an exit in a Tangsa digit", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{16ac0}"), kill, &[], &[]), no_exit.clone()),
         ("an exit in a Nag Mundari digit", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{1e4f0}"), kill, &[], &[]), no_exit.clone()),
+        ("a count in an Arabic-Indic digit", judge(&Lane::new(&POSITIVE.replace("explored: 3", "explored: \u{663}"), POSITIVE_GRAPH, "0"), kill, &[], &[]), survived.clone()),
+        ("a count in a Kawi digit", judge(&Lane::new(&POSITIVE.replace("explored: 3", "explored: \u{11f53}"), POSITIVE_GRAPH, "0"), kill, &[], &[]),
+         (Verdict::NoVerdict, "join-production prints 0 execution count lines; join-production prints 0 execution count lines".to_owned(), None)),
         ("an exit in two Kawi digits", judge(&Lane::new(POSITIVE, POSITIVE_GRAPH, "\u{11f54}\u{11f52}"), kill, &[], &[]), no_exit.clone()),
     ];
     for (row, found, wanted) in rows {
@@ -913,7 +925,8 @@ fn a_genmc_failure_that_is_no_text_is_the_kill_attempt_s_check_as_it_stands() {
 /// run survives.
 #[test]
 fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
-    use crate::genmc::case::tests::{fifo_at, in_time, socket_at};
+    use crate::genmc::case::tests::{in_time, socket_at};
+    use crate::red_green::evidence::tests::mkfifo;
     let declared = declaration();
     let (killing, killing_graph) = named_violation(DEPARTURE);
     let kill = Some((DEPARTURE, KERNEL));
@@ -938,7 +951,7 @@ fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
     let plants: [Plant; 3] = [
         ("a socket", socket_at),
         ("a directory", directory),
-        ("a fifo", fifo_at),
+        ("a fifo", mkfifo),
     ];
     for (entry, plant) in plants {
         for (name, positive, wanted) in [
@@ -972,29 +985,208 @@ fn a_lane_entry_that_is_no_regular_file_reads_as_no_file() {
 }
 
 /// The exit file is opened by its name and read to its end, so a FIFO at its path holds the read until
-/// a writer has opened and closed it: after a second with no writer the read still waits, and the
-/// empty text a writer leaves is no exit code.
+/// a writer has opened and closed it: after a second with no writer the read still waits, it still
+/// waits while a writer that has written `42` holds the FIFO open, and it gives 42 once that writer
+/// closes. The empty text of a writer that writes nothing is no exit code.
 #[test]
 fn an_exit_file_that_is_a_fifo_is_read_once_a_writer_closes_it() {
-    use crate::genmc::case::tests::fifo_at;
+    use crate::red_green::evidence::tests::mkfifo;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::mpsc::{RecvTimeoutError, channel};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let scratch = Scratch::new("case-exit-fifo");
     let exit = scratch.0.join(format!("genmc-{CASE}.exit"));
-    fifo_at(&exit);
-    let (sender, receiver) = channel();
-    let evidence = scratch.0.clone();
-    std::thread::spawn(move || sender.send(case_exit(&evidence, CASE)));
-    assert_eq!(
-        receiver.recv_timeout(Duration::from_secs(1)),
-        Err(RecvTimeoutError::Timeout),
-        "the read waits for a writer"
+    mkfifo(&exit);
+    // A writer's open without blocking fails with ENXIO until a reader has the FIFO open.
+    let writer = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let opened = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&exit);
+            match opened {
+                Ok(writer) => return writer,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(Instant::now() < deadline, "a reader opens the FIFO in time");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("the FIFO opens for writing: {error}"),
+            }
+        }
+    };
+    for (written, wanted) in [("42\n", Some("42")), ("", None)] {
+        let (sender, receiver) = channel();
+        let evidence = scratch.0.clone();
+        std::thread::spawn(move || {
+            sender.send(case_exit(&evidence, CASE).map(|code| code.to_string()))
+        });
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Timeout),
+            "the read waits for a writer"
+        );
+        let mut held = writer();
+        held.write_all(written.as_bytes())
+            .expect("the exit is written");
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_millis(500)),
+            Err(RecvTimeoutError::Timeout),
+            "the read waits for the writer to close"
+        );
+        drop(held);
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(10)),
+            Ok(wanted.map(str::to_owned)),
+            "{written:?}"
+        );
+    }
+}
+
+/// A number of the judged texts is read in the decimal digits of Unicode 13.0. A count, an `ERROR`
+/// line, an event's ids, a graph's error node and a panic's line, thread id and column match in
+/// Arabic-Indic digits and do not match in Kawi digits, which Unicode assigned later: a line that does
+/// not match is no count, no event and no panic, so the run it stands in earns no verdict from it, and
+/// a text event or a graph node written in Kawi ids is no event of either set.
+#[test]
+fn a_digit_assigned_after_unicode_13_is_no_digit_of_a_judged_line() {
+    let declared = declaration();
+    let line = line_of(DEPARTURE);
+    let (killing, graph) = named_violation(DEPARTURE);
+    let digits = |zero: u32, number: usize| -> String {
+        number
+            .to_string()
+            .bytes()
+            .map(|digit| char::from_u32(zero + u32::from(digit - b'0')).expect("a digit"))
+            .collect()
+    };
+    let (arabic, kawi) = (|n| digits(0x660, n), |n| digits(0x11f50, n));
+    let at = format!("join_kernel.rs:{line}");
+    let event = |zero: u32| format!("({}, {})", digits(zero, 0), digits(zero, 4));
+    let extra = |zero: u32| format!("({}, {})", digits(zero, 1), digits(zero, 2));
+    let with_text_event = |zero: u32| {
+        killing.replace(
+            "*** Verification unsuccesful.",
+            &format!("\t{}: W x\n*** Verification unsuccesful.", extra(zero)),
+        )
+    };
+    let killed = (
+        Verdict::Killed,
+        "judge_case accepts the violation declaration".to_owned(),
+        Some(0),
     );
-    drop(
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&exit)
-            .expect("the fifo opens for writing while a reader waits"),
+    let positive = "join-production exited 42, declared positive";
+    let none = |reason: &str| (Verdict::NoVerdict, format!("{positive}; {reason}"), None);
+    let judge =
+        |text: &str, graph: &str| judged(&Lane::new(text, graph, "42"), &declared, Some(KERNEL));
+    #[rustfmt::skip]
+    let rows: Vec<(&str, Counted, Counted)> = vec![
+        ("an ERROR line in Arabic-Indic digits", judge(&killing.replace(&at, &format!("join_kernel.rs:{}", arabic(line))), &graph), killed.clone()),
+        ("an ERROR line in Kawi digits", judge(&killing.replace(&at, &format!("join_kernel.rs:{}", kawi(line))), &graph),
+         none("join-production reports 0 ERROR events")),
+        ("a graph's error node in Arabic-Indic digits", judge(&killing, &graph.replace(&at, &format!("join_kernel.rs:{}", arabic(line)))),
+         none(&format!("join-production's graph marks errors [('0', '4', 'join_kernel.rs', '{}')], the run reported ('0', '4') at {at}", arabic(line)))),
+        ("a graph's error node in Kawi digits", judge(&killing, &graph.replace(&at, &format!("join_kernel.rs:{}", kawi(line)))),
+         none(&format!("join-production's graph marks errors [], the run reported ('0', '4') at {at}"))),
+        ("event ids in Arabic-Indic digits", judge(&killing.replace("(0, 4): ERROR", &format!("{}: ERROR", event(0x660))),
+            &graph.replace("\"(0, 4)\" [label", &format!("\"{}\" [label", event(0x660)))), killed.clone()),
+        ("event ids in Kawi digits", judge(&killing.replace("(0, 4): ERROR", &format!("{}: ERROR", event(0x11f50))),
+            &graph.replace("\"(0, 4)\" [label", &format!("\"{}\" [label", event(0x11f50)))),
+         none("join-production reports 0 ERROR events")),
+        ("a text event in Arabic-Indic ids that the graph lacks", judge(&with_text_event(0x660), &graph),
+         none("join-production's graph holds other events than the run reported")),
+        ("a text event in Kawi ids that the graph lacks", judge(&with_text_event(0x11f50), &graph), killed.clone()),
+        ("a graph node in Kawi ids that the text lacks",
+         judge(&killing, &graph.replace("}\n", &format!("\t\"{}\" [label=<W x>]\n}}\n", extra(0x11f50)))), killed),
+    ];
+    for (row, found, wanted) in rows {
+        assert_eq!(found, wanted, "{row}");
+    }
+    let failed = "running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured\n";
+    let site = Some((FILL_MODEL, 333));
+    let loom = |text: &str| {
+        loom_result(text, Some(101), RUN_FAILURE, true, site).expect("the run is read")
+    };
+    let kill = (
+        Verdict::Killed,
+        format!("failed with '{RUN_FAILURE}' at {FILL_MODEL}:333"),
     );
-    assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(None));
+    let other = (
+        Verdict::NoVerdict,
+        "failed with another text or at another assertion".to_owned(),
+    );
+    for (zero, wanted) in [(0x30, &kill), (0x660, &kill), (0x11f50, &other)] {
+        let number = digits(zero, 333);
+        let at_line =
+            format!("thread 't' panicked at {FILL_MODEL}:{number}:9:\n{RUN_FAILURE}\n{failed}");
+        assert_eq!(loom(&at_line), *wanted, "a panic's line from U+{zero:X}");
+        let beside = format!(
+            "thread 't' ({number}) panicked at {FILL_MODEL}:333:{number}:\n{RUN_FAILURE}\n{failed}"
+        );
+        assert_eq!(
+            loom(&beside),
+            *wanted,
+            "a panic's thread id and column from U+{zero:X}"
+        );
+    }
+    for (zero, wanted) in [
+        (0x30, "the test crashed: its run ended without a summary"),
+        (0x660, "the test crashed: its run ended without a summary"),
+        (0x11f50, "a build failure"),
+    ] {
+        let running = format!("running {} test\n", digits(zero, 1));
+        assert_eq!(
+            loom(&running),
+            (Verdict::NoVerdict, wanted.to_owned()),
+            "a running line from U+{zero:X}"
+        );
+    }
+}
+
+/// A graph argument that resolves to the declared graph's components under the root `//` is another
+/// path than the declared graph, so the command is not the declared one and the positive run earns no
+/// verdict.
+#[test]
+fn a_graph_argument_under_a_double_slash_root_gives_no_verdict() {
+    let declared = declaration();
+    let scratch = Scratch::new("genmc-root");
+    let evidence = &scratch.0;
+    let graph = evidence.join(format!("genmc-{CASE}.dot"));
+    std::os::unix::fs::symlink("loop", evidence.join("loop")).expect("the link is made");
+    std::os::unix::fs::symlink(
+        format!("loop//{}", graph.display()),
+        evidence.join("bridge"),
+    )
+    .expect("the link is made");
+    let mut argv = default_argv(evidence, &declared);
+    argv[3] = format!("--dump-error-graph={}/bridge", evidence.display());
+    let lane = Lane {
+        argv: Some(argv),
+        ..Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+    };
+    lane.write(evidence, &declared);
+    let code = case_exit(evidence, CASE);
+    let outcome = genmc_result(
+        &root(),
+        &declared,
+        CASE,
+        None,
+        evidence,
+        true,
+        code.as_ref(),
+    )
+    .expect("the evidence is judged");
+    let reason = format!(
+        "the lane's build or command is not the declared one: join-production ran \
+         ['/genmc/build/bin/genmc', '-rc11', '--disable-estimation', '--dump-error-graph={}/bridge', ",
+        evidence.display()
+    );
+    assert_eq!(outcome.verdict(), Verdict::NoVerdict);
+    assert!(
+        outcome.reason().starts_with(&reason),
+        "{}",
+        outcome.reason()
+    );
+    assert_eq!(outcome.executions(), None);
 }

@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
@@ -395,10 +396,11 @@ fn compare(left: &Number, right: &Number) -> Option<Ordering> {
     }
 }
 
-/// `equal` is Python's `left == right` for JSON values: integers, floats and booleans by exact value
-/// across the three kinds, so `1`, `1.0` and `true` are equal and `NaN` is unequal to every value;
-/// texts by code point; arrays member by member in order; objects by their members in any key order;
-/// `null` to itself. Members of arrays and objects compare by [`same`]. Values of two kinds are unequal.
+/// `equal` is Python's `left == right` for JSON values. Integers, floats and booleans are numbers and
+/// compare by exact value, so `1`, `1.0` and `true` are equal, and `NaN` is unequal to every value.
+/// Texts compare by code point, arrays member by member in order, objects by their members in any key
+/// order, and `null` equals itself. Members of arrays and objects compare by [`same`]. Two values of
+/// different groups among number, text, array, object and `null` are unequal.
 pub fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
@@ -432,10 +434,11 @@ pub fn same(left: &Value, right: &Value) -> bool {
 }
 
 /// `less` is Python's `left < right` for JSON values, `None` where Python raises its type error. Texts
-/// order by code point. Integers, floats and booleans order by exact value across the three kinds, and
-/// a comparison with `NaN` is false. Arrays order by their first pair of members that differ under
-/// [`same`], and where every pair is the same the shorter array is the lesser. An object, `null` and
-/// values of two of these kinds raise the type error.
+/// order by code point. Integers, floats and booleans are numbers and order by exact value, and a
+/// comparison with `NaN` is false. Arrays order by their first pair of members that differ under
+/// [`same`], which is then the pair ordered, and where every pair is the same the shorter array is the
+/// lesser. A pair with an object or `null` on either side, and a pair of two different groups among
+/// number, text and array, raise the type error.
 pub fn less(left: &Value, right: &Value) -> Option<bool> {
     match (left, right) {
         (Value::String(left), Value::String(right)) => Some(left < right),
@@ -530,6 +533,16 @@ const LATER_DIGITS: [(u32, u32); 10] = [
     (0x1e4f0, 0x1e4f9),
     (0x1e5f1, 0x1e5fa),
 ];
+
+/// The regular-expression class of the decimal digits of Unicode 13.0, which `\d` matches in a `str`
+/// pattern of Python 3.9: the crate's `\d` without the digits assigned later.
+pub(crate) static DIGIT: LazyLock<String> = LazyLock::new(|| {
+    let later: String = LATER_DIGITS
+        .iter()
+        .map(|(low, high)| format!(r"\x{{{low:x}}}-\x{{{high:x}}}"))
+        .collect();
+    format!(r"[\d--[{later}]]")
+});
 
 /// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no
 /// digit.

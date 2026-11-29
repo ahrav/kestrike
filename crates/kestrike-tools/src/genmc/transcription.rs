@@ -18,6 +18,7 @@ use super::refusal::{
 use crate::classes::{WORD, compiled, is_word};
 use crate::genmc::{bodies, normalized, read_source};
 use crate::json::{Integer, Text, Value};
+use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
 use crate::paths::joined;
 use crate::python::{equal, repr, same, str_of, truthy};
 
@@ -87,37 +88,29 @@ fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
     }
 }
 
-/// The first code points of two disjoint private-use ranges, each as long as the surrogate range, that
-/// stand for the surrogates in [`normalized_text`].
-const STAND_INS: [u32; 2] = [0xe000, 0xe800];
-
 /// The [`normalized`] form of a declared text, whose code points may include lone surrogates. A
 /// surrogate is neither white space nor a word character and opens no comment or literal, and a comment
 /// or a literal that holds one is replaced whole; a surrogate outside them stays in the result, which
 /// then equals no text of a source file.
 ///
-/// The text is normalized twice, with each surrogate read as the private-use code point at its offset
-/// in one of the [`STAND_INS`] ranges; the rules read those code points as they read a surrogate. The
-/// two results differ exactly where a surrogate stays, and there the result takes the surrogate.
+/// The two forms [`normal_forms`] gives, with each surrogate read as a private-use code point of one
+/// plane and then of another, differ exactly where a surrogate stays, and there the result takes the
+/// surrogate. A private-use code point of the text itself is the same in both forms and stays.
 fn normalized_text(text: &Text) -> Text {
     if let Some(plain) = text.to_str() {
         return Text::from(normalized(plain));
     }
-    let through = |base: u32| {
-        let read: String = text
-            .code_points()
-            .filter_map(|code| {
-                char::from_u32(code).or_else(|| char::from_u32(base + code - 0xd800))
-            })
-            .collect();
-        normalized(&read)
-    };
-    let [one, other] = STAND_INS.map(through);
+    let [one, other] = normal_forms(text);
+    assert_eq!(
+        one.chars().count(),
+        other.chars().count(),
+        "the two stand-ins of a surrogate are read alike, so the forms have one length"
+    );
     let restored = one.chars().zip(other.chars()).map(|(one, other)| {
         if one == other {
             u32::from(one)
         } else {
-            u32::from(one) - STAND_INS[0] + 0xd800
+            u32::from(one) - (STAND_IN_PLANES[0] << 16) + 0xd800
         }
     });
     Text::from_code_points(restored).expect("scalar values and surrogates are code points")
@@ -324,34 +317,27 @@ fn locate(
                 orderings.push(ordering.clone());
                 constants.insert(name.to_owned());
             } else {
-                operands.push(arg);
+                operands.push(Text::from(arg));
             }
         }
         candidates.push((operands, orderings, constants, offset));
     }
     let matching: Vec<usize> = (0..candidates.len())
-        .filter(|&index| {
-            let operands = &candidates[index].0;
-            operands.len() == bound.len()
-                && operands
-                    .iter()
-                    .zip(&bound)
-                    .all(|(operand, bound)| *bound == operand.as_str())
-        })
+        .filter(|&index| candidates[index].0 == bound)
         .collect();
     if !count_is(matching.len(), lookup(site, "matching")?) {
+        let listed =
+            |texts: &[Text]| Value::Array(texts.iter().cloned().map(Value::String).collect());
         let found_operands = Value::Array(
             candidates
                 .iter()
-                .map(|candidate| strings(&candidate.0))
+                .map(|candidate| listed(&candidate.0))
                 .collect(),
         );
         return Ok(Err(format!(
             "{id}: the {side} {call_text} operands are {}, bound {}",
             repr(&found_operands),
-            repr(&Value::Array(
-                bound.into_iter().map(Value::String).collect()
-            ))
+            repr(&listed(&bound))
         )));
     }
     let Some(&first) = matching.first() else {
@@ -405,9 +391,9 @@ fn anchor_drift(
                     ));
                     continue;
                 };
-                let same = equal(other_file, file)
+                let together = equal(other_file, file)
                     && equal(member(other_site, "scope")?, member(site, "scope")?);
-                if !same {
+                if !together {
                     drift.push(format!(
                         "{name}: the {side} anchor entry {} sits in another scope",
                         str_of(anchor)
@@ -516,6 +502,9 @@ pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>,
             if !holds(method) {
                 drift.push(format!("{}: the {side} {call} is no {kind}", str_of(id)));
                 continue;
+            }
+            if matches!(file, Value::Array(_) | Value::Object(_)) {
+                return Err(Error::Type("a site's file is unhashable".into()));
             }
             let path = str_of(&file).to_string();
             let located = match locate(

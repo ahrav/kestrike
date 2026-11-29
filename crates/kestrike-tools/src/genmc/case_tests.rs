@@ -393,13 +393,12 @@ fn a_message_outside_every_check_invocation_sits_in_none() {
     }
 }
 
-/// A FIFO at the graph path is no graph and is not opened: it has no writer, so an open that waited
-/// for one would pass the time limit.
+/// A FIFO with no writer at the graph path is no graph, and the check returns within the time limit.
 #[test]
 fn a_graph_that_is_a_fifo_is_no_graph_and_is_read_without_waiting() {
     let scratch = Scratch::new("check-graph-fifo");
     let path = scratch.0.join("graph.dot");
-    fifo_at(&path);
+    crate::red_green::evidence::tests::mkfifo(&path);
     let line = Integer::from(line_of(DEPARTURE));
     let checked =
         in_time(move || check_graph("c", "", &path, ("0", "4"), ("join_kernel.rs", &line)));
@@ -594,8 +593,16 @@ fn a_case_is_judged_by_the_lines_its_rules_read() {
 /// intrinsics mismatch, its reason naming the members in Python's sorted order and repr; a list Python
 /// cannot sort ends the judgment with a type error. Members that are equal as Python values are passed
 /// over inside arrays whatever their JSON kinds and key order, an integer orders against a float by
-/// exact value, and a list that holds a `NaN` takes the order CPython's comparisons give it: the last
-/// row of each loop places its last member by the binary search, past the `NaN`.
+/// exact value, and a list of fewer than 64 members that holds a `NaN` takes the order CPython's
+/// comparisons give it. In the rows of eight members the last member is placed by the binary search,
+/// past the `NaN`; in the two rows of four the whole list is the run at the start and stays as it is,
+/// where a binary search from the second member on would move the last member, or compare `[1, 2]`
+/// with `[1, "a"]`.
+///
+/// A list of 64 members with a `NaN` is sorted by the same run and search, where CPython merges runs:
+/// the rows after the 81 members hold the order and the type error that sequence gives. CPython's own
+/// list for the first is `[1, 3, 4, 6, ..., 30, 63, nan, 5, 7, ..., 31, 32, 33, ..., 63]`, and for the
+/// second it sorts the list with `[1]` first.
 #[test]
 fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() {
     let declared = declaration();
@@ -651,6 +658,11 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
         (
             "[1, 5, NaN, 9, 10, 11, 12, 3]",
             "[1, 3, 5, nan, 9, 10, 11, 12]",
+        ),
+        ("[NaN, 2, NaN, 1]", "[nan, 2, nan, 1]"),
+        (
+            r#"[[NaN], [1, "a"], [NaN], [1, 2]]"#,
+            "[[nan], [1, 'a'], [nan], [1, 2]]",
         ),
     ] {
         assert_eq!(
@@ -721,6 +733,35 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
         ),
         "the list of 81 pairs"
     );
+    let mut long: Vec<String> = (0..64).map(|at| at.to_string()).collect();
+    long[0] = "63".to_owned();
+    long[2] = "NaN".to_owned();
+    let evens: Vec<String> = (4..=62).step_by(2).map(|even| even.to_string()).collect();
+    let odds: Vec<String> = (5..=63).step_by(2).map(|odd| odd.to_string()).collect();
+    assert_eq!(
+        refusal(judge(&format!("[{}]", long.join(", ")))),
+        (
+            2,
+            format!(
+                "join-production's bitcode calls [], declared [1, 3, {}, 63, nan, {}]",
+                evens.join(", "),
+                odds.join(", ")
+            ),
+            "tool failure"
+        ),
+        "the list of 64 members with a NaN"
+    );
+    let mut nested = vec![r#"[5, "x"]"#; 32];
+    nested.extend(["[1]", "[NaN]", "[5, 0]", "[NaN]"]);
+    nested.extend(["[0]"; 28]);
+    assert_eq!(nested.len(), 64);
+    assert!(
+        matches!(
+            judge(&format!("[{}]", nested.join(", "))),
+            Err(Error::Type(_))
+        ),
+        "the list of 64 arrays with a NaN"
+    );
     for intrinsics in [
         r#"["a", 7]"#,
         "[null, null]",
@@ -738,21 +779,25 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
     }
 }
 
-/// Binds a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`. The socket is
-/// bound under the short name `s` beside `path` and renamed, so the bound address stays within the
-/// length a socket address holds.
+/// Binds a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`. On Linux the
+/// socket is bound under the name `s` in `path`'s directory, named through a descriptor of that
+/// directory, so the bound address has the same short length wherever the directory stands, and is then
+/// renamed to `path`. On another host the address is the directory's path and `s`.
 pub(crate) fn socket_at(path: &Path) {
-    let short = path.parent().expect("the socket has a directory").join("s");
-    drop(std::os::unix::net::UnixListener::bind(&short).expect("the socket binds"));
+    let directory = path.parent().expect("the socket has a directory");
+    let short = directory.join("s");
+    #[cfg(target_os = "linux")]
+    let bound = {
+        let held = fs::File::open(directory).expect("the directory opens");
+        let address = format!("/proc/self/fd/{}/s", std::os::fd::AsRawFd::as_raw_fd(&held));
+        std::os::unix::net::UnixListener::bind(address)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let bound = std::os::unix::net::UnixListener::bind(&short);
+    drop(bound.expect("the socket binds"));
     fs::rename(&short, path).expect("the socket takes its name");
-}
-
-pub(crate) fn fifo_at(path: &Path) {
-    let made = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success());
+    let kind = fs::symlink_metadata(path).expect("the socket is looked up");
+    assert!(std::os::unix::fs::FileTypeExt::is_socket(&kind.file_type()));
 }
 
 /// The result of `work`, run on a thread of its own, or a panic once `work` has run for ten seconds:
@@ -765,21 +810,30 @@ pub(crate) fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'stat
         .expect("the work ends within ten seconds")
 }
 
-/// The graph is the nonempty regular file the lookup of its path names. A socket, a directory, a link
-/// to nothing and an empty file that no one may read are no graph. A nonempty file that may not be
-/// read is the open's error, for every user but root, who reads it and finds no event.
-#[test]
-fn an_entry_that_is_no_nonempty_regular_file_is_no_graph() {
+fn closed_file(path: &Path, text: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("check-graph-entry");
-    let line = Integer::from(line_of(DEPARTURE));
-    let checked = |path: &Path| check_graph("c", "", path, ("0", "4"), ("join_kernel.rs", &line));
-    let closed = |path: &Path, text: &str| {
-        fs::write(path, text).expect("the file writes");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    fs::write(path, text).expect("the file writes");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+}
+
+/// The graph is the nonempty regular file the lookup of its path names: for an absent path, a FIFO, a
+/// socket, a directory, a link to nothing and an empty file that no one may read, the lookup refuses
+/// the graph and the opener is never called. For a nonempty regular file the opener is called once
+/// with the path: its error is the check's error, no file from it is no graph, and an empty file from
+/// it is no graph, as where the name leads to another file between the lookup and the open.
+#[test]
+fn a_graph_is_opened_only_where_the_lookup_finds_a_nonempty_regular_file() {
+    let scratch = Scratch::new("graph-text");
+    let refused = |result: Result<String, Error>, row: &str| match result {
+        Err(Error::Refusal(refusal)) => {
+            assert_eq!(refusal.reason(), "c left no error graph", "{row}");
+        }
+        other => panic!("{row}: a refusal, not {other:?}"),
     };
     type Plant<'a> = (&'a str, &'a dyn Fn(&Path));
-    let plants: [Plant<'_>; 4] = [
+    let plants: [Plant<'_>; 6] = [
+        ("an absent path", &|_| {}),
+        ("a fifo", &crate::red_green::evidence::tests::mkfifo),
         ("a socket", &socket_at),
         ("a directory", &|path| {
             fs::create_dir(path).expect("the directory is made");
@@ -787,32 +841,89 @@ fn an_entry_that_is_no_nonempty_regular_file_is_no_graph() {
         ("a link to nothing", &|path| {
             std::os::unix::fs::symlink("absent", path).expect("the link is made");
         }),
-        ("an empty file closed to all", &|path| closed(path, "")),
+        ("an empty file closed to all", &|path| closed_file(path, "")),
     ];
     for (entry, plant) in plants {
         let path = scratch.0.join(entry.replace(' ', "-"));
         plant(&path);
-        match checked(&path) {
-            Err(Error::Refusal(refusal)) => {
-                assert_eq!(refusal.reason(), "c left no error graph", "{entry}");
-            }
-            other => panic!("{entry}: a refusal, not {other:?}"),
-        }
+        let unopened = |_: &Path| -> std::io::Result<Option<fs::File>> {
+            panic!("{entry}: the lookup refused the graph, so nothing opens it")
+        };
+        refused(super::graph_text("c", &path, unopened), entry);
     }
-    let path = scratch.0.join("closed.dot");
-    closed(&path, "x\n");
-    match checked(&path) {
-        Err(Error::Os(error)) if crate::ownership::real_uid() != 0 => {
+    let graph = scratch.0.join("graph.dot");
+    fs::write(&graph, "x\n").expect("the graph writes");
+    let empty = scratch.0.join("empty.dot");
+    fs::write(&empty, "").expect("the file writes");
+    let mut opened = Vec::new();
+    let denied = super::graph_text("c", &graph, |path| {
+        opened.push(path.to_owned());
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    assert!(
+        matches!(&denied, Err(Error::Os(error)) if error.kind() == std::io::ErrorKind::PermissionDenied),
+        "{denied:?}"
+    );
+    assert_eq!(opened, std::slice::from_ref(&graph));
+    refused(super::graph_text("c", &graph, |_| Ok(None)), "no file");
+    refused(
+        super::graph_text("c", &graph, |_| fs::File::open(&empty).map(Some)),
+        "an empty file",
+    );
+    let read = super::graph_text("c", &graph, |path| fs::File::open(path).map(Some));
+    assert_eq!(read.ok().as_deref(), Some("x\n"));
+}
+
+/// A graph path names its file with a trailing `/` or `/.` as without one, and a nonempty graph that
+/// may not be read is the open's error where this process is refused the open; where it may open
+/// every file, the graph is read and holds no event.
+#[test]
+fn a_graph_path_is_read_with_its_empty_and_dot_components_dropped() {
+    let scratch = Scratch::new("check-graph-spelling");
+    let line = line_of(DEPARTURE);
+    let at = Integer::from(line);
+    let text = violation(line);
+    let checked = |path: &Path| check_graph("c", &text, path, ("0", "4"), ("join_kernel.rs", &at));
+    let graph = scratch.0.join("graph.dot");
+    fs::write(&graph, violation_graph(line)).expect("the graph writes");
+    for spelling in ["graph.dot", "graph.dot/", "graph.dot/.", "./graph.dot//./"] {
+        let path = format!("{}/{spelling}", scratch.0.display());
+        let found = checked(Path::new(&path));
+        assert!(found.is_ok(), "{spelling}: {found:?}");
+    }
+    let closed = scratch.0.join("closed.dot");
+    closed_file(&closed, "x\n");
+    match (fs::File::open(&closed), checked(&closed)) {
+        (Err(_), Err(Error::Os(error))) => {
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         }
-        Err(Error::Refusal(refusal)) if crate::ownership::real_uid() == 0 => assert_eq!(
-            refusal.reason(),
-            format!(
-                "c's graph marks errors [], the run reported ('0', '4') at join_kernel.rs:{line}"
-            )
-        ),
-        other => panic!("the open's error, not {other:?}"),
+        (Ok(_), Err(Error::Refusal(refusal))) => {
+            eprintln!(
+                "this process opens a file of mode 000, so the open's error has no witness here"
+            );
+            assert_eq!(
+                refusal.reason(),
+                format!(
+                    "c's graph marks errors [], the run reported ('0', '4') at join_kernel.rs:{line}"
+                )
+            );
+        }
+        other => panic!("the open's error, or a graph without events, not {other:?}"),
     }
+}
+
+/// A scratch checkout whose kernel package holds `kernel` as `src/k.rs`, and the package's `src`.
+fn kernel_scratch(label: &str, kernel: &str) -> (Scratch, PathBuf) {
+    let scratch = Scratch::new(label);
+    let package = scratch.0.join("verification/genmc/packages/kernels/src");
+    fs::create_dir_all(&package).expect("the package is made");
+    fs::write(
+        scratch.0.join("verification/genmc/expected.json"),
+        r#"{"package": "verification/genmc/packages/kernels"}"#,
+    )
+    .expect("the declaration writes");
+    fs::write(package.join("k.rs"), kernel).expect("the kernel writes");
+    (scratch, package)
 }
 
 /// A failure that is a list is searched as the text [`crate::python::str_of`] gives it, which writes
@@ -821,14 +932,7 @@ fn an_entry_that_is_no_nonempty_regular_file_is_no_graph() {
 /// six characters `\u0378` does not. A failure that is a text is searched as it stands.
 #[test]
 fn a_list_failure_with_an_unassigned_code_point_is_searched_as_the_library_writes_it() {
-    let scratch = Scratch::new("check-line-unassigned");
-    let package = scratch.0.join("verification/genmc/packages/kernels/src");
-    fs::create_dir_all(&package).expect("the package is made");
-    fs::write(
-        scratch.0.join("verification/genmc/expected.json"),
-        r#"{"package": "verification/genmc/packages/kernels"}"#,
-    )
-    .expect("the declaration writes");
+    let (scratch, package) = kernel_scratch("check-line-unassigned", "");
     let file = parse(r#"{"file": "src/k.rs"}"#).expect("JSON");
     let failure = parse(r#"["\u0378"]"#).expect("JSON");
     assert_eq!(crate::python::str_of(&failure).len(), 5);
@@ -850,19 +954,10 @@ fn a_list_failure_with_an_unassigned_code_point_is_searched_as_the_library_write
 /// characters `\ud800` included; the message of those six characters stands in that kernel.
 #[test]
 fn a_surrogate_message_is_not_the_ascii_spelling_of_its_escape() {
-    let scratch = Scratch::new("check-line-surrogate");
-    let package = scratch.0.join("verification/genmc/packages/kernels/src");
-    fs::create_dir_all(&package).expect("the package is made");
-    fs::write(
-        scratch.0.join("verification/genmc/expected.json"),
-        r#"{"package": "verification/genmc/packages/kernels"}"#,
-    )
-    .expect("the declaration writes");
-    fs::write(
-        package.join("k.rs"),
+    let (scratch, _) = kernel_scratch(
+        "check-line-surrogate",
         "fn f() {\n    check!(a, c\"\\ud800\");\n}\n",
-    )
-    .expect("the kernel writes");
+    );
     let file = parse(r#"{"file": "src/k.rs"}"#).expect("JSON");
     let surrogate = Value::String(Text::from_code_points([0xd800]).expect("a code point"));
     let found = check_line(&scratch.0, &file, &surrogate);

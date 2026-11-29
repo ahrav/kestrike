@@ -942,9 +942,12 @@ fn surrogates_in(text: &Text, plane: u32) -> String {
 
 /// The [`normalized`] form of `text` with its lone surrogates written in private use plane 15, then in
 /// plane 16. A surrogate inside a comment or a literal leaves the two forms equal.
-fn normal_forms(text: &Text) -> [String; 2] {
-    [15, 16].map(|plane| normalized(&surrogates_in(text, plane)))
+pub(crate) fn normal_forms(text: &Text) -> [String; 2] {
+    STAND_IN_PLANES.map(|plane| normalized(&surrogates_in(text, plane)))
 }
+
+/// The two private use planes whose code points stand for lone surrogates in [`normal_forms`].
+pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 
 /// The name that finds loom test `test`'s model source: its modules, each `::` they end in, and an empty
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.

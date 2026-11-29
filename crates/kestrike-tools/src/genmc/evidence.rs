@@ -168,7 +168,7 @@ fn ran_declared(
     let Some(path) = graph_option.strip_prefix(OPTION) else {
         return Ok(false);
     };
-    Ok(resolved(Path::new(path))? == graph
+    Ok(resolved(Path::new(path))?.as_os_str() == graph.as_os_str()
         && resolved(Path::new(manifest_argument))?.as_os_str() == manifest.as_os_str())
 }
 
@@ -178,7 +178,8 @@ fn ran_declared(
 /// holds exactly the case's five pinned entries.
 ///
 /// The checkout root is resolved before the manifest's path is built from it, and the graph and manifest
-/// arguments are resolved before they are compared.
+/// arguments are resolved before they are compared. Each comparison is of the resolved spellings, byte
+/// for byte, so a path with the root `//` differs from the same components under `/`.
 ///
 /// # Errors
 ///

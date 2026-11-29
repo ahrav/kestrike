@@ -77,20 +77,6 @@ pub fn lookup<'v>(value: &'v Value, key: &str) -> Result<Option<&'v Value>, Erro
     }
 }
 
-/// The text of the string `value`, which `what` names in an error.
-///
-/// # Errors
-///
-/// `string` returns [`Error::Type`] for non-string values and for a string with a lone surrogate.
-pub fn string<'v>(value: &'v Value, what: &str) -> Result<&'v str, Error> {
-    match value {
-        Value::String(text) => text
-            .to_str()
-            .ok_or_else(|| Error::Type(format!("{what} holds a lone surrogate"))),
-        _ => Err(Error::Type(format!("{what} is no string"))),
-    }
-}
-
 /// The text of the string `value`, with every lone surrogate it holds; `what` names it in an error.
 ///
 /// # Errors
@@ -101,6 +87,17 @@ pub(crate) fn text<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> 
         Value::String(text) => Ok(text),
         _ => Err(Error::Type(format!("{what} is no string"))),
     }
+}
+
+/// The text of the string `value`, which `what` names in an error.
+///
+/// # Errors
+///
+/// `string` returns [`Error::Type`] for non-string values and for a string with a lone surrogate.
+pub fn string<'v>(value: &'v Value, what: &str) -> Result<&'v str, Error> {
+    text(value, what)?
+        .to_str()
+        .ok_or_else(|| Error::Type(format!("{what} holds a lone surrogate")))
 }
 
 /// A path that holds a NUL byte names no file, and a read of one is [`Error::Value`] with the text

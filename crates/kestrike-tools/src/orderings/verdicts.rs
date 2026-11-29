@@ -16,7 +16,7 @@ use crate::genmc::refusal::{
     Error, lines, member, open_file, parse_json, read_replaced, read_strict, replaced, strict,
 };
 use crate::json::{Integer, Object, Text, Value};
-use crate::python::{ascii_digits, decimal, int, str_of, truthy};
+use crate::python::{DIGIT, ascii_digits, decimal, int, str_of, truthy};
 
 static LOOM_PASS: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;"));
@@ -26,9 +26,13 @@ static LOOM_IGNORED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^test result: ok\. 0 passed; 0 failed; 1 ignored;"));
 static LOOM_ABSENT: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^test result: ok\. 0 passed; 0 failed; 0 ignored;"));
-static LOOM_RUNNING: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^running \d+ tests?$"));
+static LOOM_RUNNING: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?m)^running {d}+ tests?$", d = *DIGIT)));
 static PANIC: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(r"(?m)^thread '[^']*'(?: \(\d+\))? panicked at ([^\n]*?):(\d+):\d+:\n(.*)$")
+    compiled(&format!(
+        r"(?m)^thread '[^']*'(?: \({d}+\))? panicked at ([^\n]*?):({d}+):{d}+:\n(.*)$",
+        d = *DIGIT
+    ))
 });
 
 /// The Cargo status line of a build that compiled the `kestrike` crate, the evidence that a plant took
@@ -128,7 +132,9 @@ pub fn loom_result(
 
 /// The exit the lane recorded for `case` in `genmc-<case>.exit`, read as Python 3.9's `int` reads a
 /// string, or `None` for a file that does not read or holds no integer. The digits are the decimal
-/// digits of Unicode 13.0, so a digit assigned later makes the text no integer.
+/// digits of Unicode 13.0, so a digit assigned later makes the text no integer. The file is opened by
+/// its name and read to its end with no check of its type and no deadline, so a FIFO at the path holds
+/// the call until a writer has opened and closed it.
 pub fn case_exit(evidence: &Path, case: &str) -> Option<Integer> {
     let text = read_text(&evidence.join(format!("genmc-{case}.exit"))).ok()?;
     let digits = ascii_digits(&text);

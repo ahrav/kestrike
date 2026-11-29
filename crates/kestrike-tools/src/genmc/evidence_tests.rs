@@ -456,7 +456,7 @@ not {'CASE': 'join-production', 'RUSTUP_TOOLCHAIN': 'nightly-2026-07-27', 'RUSTC
 /// back to that link is kept unread, so a NUL there is cancelled with its component by a later `..`,
 /// and the command is the declared one. Each row is the graph argument under the evidence directory,
 /// which holds the self-link `loop`, the two-link loop `a` and `b`, `to-loop` to the self-link and
-/// `here` to the directory itself.
+/// `here` to the directory itself. Of two components with a NUL the first decides.
 #[test]
 fn a_nul_in_a_recorded_path_counts_where_the_resolution_looks_its_name_up() {
     use std::os::unix::fs::symlink;
@@ -508,6 +508,8 @@ fn a_nul_in_a_recorded_path_counts_where_the_resolution_looks_its_name_up() {
         ("a NUL part after a missing part, cancelled", format!("/missing/x\0y/../../{dot}"), nul.clone()),
         ("a NUL alone as the part after the self-link, cancelled", format!("/loop/\0/../../{dot}"), None),
         ("the self-link twice and a NUL part, cancelled", format!("/loop/loop/x\0y/../../../{dot}"), None),
+        ("two NUL parts, the first read and the second behind the self-link", format!("/x\0y/../loop/z\0w/../../{dot}"), nul.clone()),
+        ("two NUL parts behind the self-link, both cancelled", format!("/loop/x\0y/../z\0w/../../{dot}"), None),
     ];
     for (row, rest, wanted) in rows {
         let argument = format!("--dump-error-graph={}{rest}", evidence.display());
@@ -542,4 +544,42 @@ fn a_nul_in_a_recorded_path_counts_where_the_resolution_looks_its_name_up() {
         nul,
         "the manifest with a NUL part after the self-link, kept"
     );
+}
+
+/// The graph argument is the declared graph where the two resolved spellings are equal byte for byte.
+/// A link whose target leads to a self-link and then spells the graph's absolute path leaves that path
+/// unread, with the slashes the target gives it: behind one slash or three it resolves to the graph,
+/// and behind exactly two it keeps the root `//`, which is another path, with or without a cancelled
+/// NUL part after the link.
+#[test]
+fn a_graph_argument_under_a_double_slash_root_is_not_the_declared_graph() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("check-command-root");
+    let evidence = &scratch.0;
+    let graph = evidence.join("genmc-join-production.dot");
+    symlink("loop", evidence.join("loop")).expect("the link is made");
+    for (link, slashes) in [("single", ""), ("bridge", "/"), ("triple", "//")] {
+        let target = format!("loop/{slashes}{}", graph.display());
+        symlink(target, evidence.join(link)).expect("the link is made");
+    }
+    let checked = |rest: &str| {
+        let mut command = command(evidence);
+        command.argv[3] = format!("--dump-error-graph={}{rest}", evidence.display());
+        commanded(evidence, &command).map_err(|reason| {
+            reason
+                .split_once(", not genmc ")
+                .map(|(_, declared)| declared.to_owned())
+        })
+    };
+    let manifest = root().join("verification/genmc/packages/run-join-production/Cargo.toml");
+    let declared = Some(format!(
+        "-rc11 --disable-estimation --dump-error-graph=<EV>/genmc-join-production.dot {}",
+        manifest.display()
+    ));
+    for rest in ["/single", "/triple", "/single/x\0y/.."] {
+        assert_eq!(checked(rest), Ok(()), "{rest:?}");
+    }
+    for rest in ["/bridge", "/bridge/x\0y/.."] {
+        assert_eq!(checked(rest), Err(declared.clone()), "{rest:?}");
+    }
 }
