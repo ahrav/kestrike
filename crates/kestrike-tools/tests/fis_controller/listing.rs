@@ -377,3 +377,62 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
         }
     }
 }
+
+/// The listing returns the experiments of every answered page in order and the reason it stopped,
+/// for its caller to read: a token that repeats a page's start ends it with the token written as
+/// the script writes a string, and a last page ends it with no reason.
+#[test]
+fn the_listing_returns_every_answered_page_and_the_reason_it_stopped() {
+    let read = |label: &str, later: Vec<Reply>| {
+        let mut scene = scene(label, 60.0);
+        let ended = scene.behind(
+            |run| {
+                let mut replies = vec![page(
+                    None,
+                    Some(experiments(
+                        &[run.own("running"), foreign()],
+                        r#"{"nextToken": "p2"}"#,
+                    )),
+                    0.0,
+                )];
+                replies.extend(later);
+                replies
+            },
+            |episode, plane, record, _| {
+                let deadline = plane.clock.now() as f64 / 1e9 + 3.0;
+                episode.template_experiments(plane, record, &"EXT1".into(), deadline)
+            },
+        );
+        assert_eq!(scene.plane.calls.left(), 0, "{label}");
+        ended.outcome.expect("the listing is read")
+    };
+    let repeated = read(
+        "returned-repeat",
+        vec![page(
+            Some((NEXT, "p2")),
+            Some(experiments(&[], r#"{"nextToken": "p2"}"#)),
+            0.0,
+        )],
+    );
+    let ids = |listing: &kestrike_tools::fis_controller::Experiments| -> Vec<Value> {
+        listing
+            .found()
+            .iter()
+            .map(|found| crate::fis_support::member(found, &["id"]).clone())
+            .collect()
+    };
+    assert_eq!(ids(&repeated), [value(r#""EXP1""#), value(r#""EXP0""#)]);
+    assert_eq!(
+        repeated.incomplete().map(ToString::to_string).as_deref(),
+        Some(
+            "the template's experiment listing returned the continuation token 'p2' again or in \
+             another shape, so its pages may be incomplete"
+        )
+    );
+    let whole = read(
+        "returned-whole",
+        vec![page(Some((NEXT, "p2")), Some(experiments(&[], "{}")), 0.0)],
+    );
+    assert_eq!(ids(&whole).len(), 2);
+    assert_eq!(whole.incomplete(), None);
+}

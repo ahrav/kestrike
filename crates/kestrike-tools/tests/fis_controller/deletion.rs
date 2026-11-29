@@ -507,6 +507,18 @@ fn a_failed_template_deletion_is_retried_and_a_retained_template_earns_no_credit
     );
     assert_eq!(ended.text("template_retained"), "EXT1");
     assert_eq!(ended.get("fault_end_unconfirmed"), Some(&Value::Bool(true)));
+    let confirmation = scene
+        .plane
+        .calls
+        .log
+        .iter()
+        .rfind(|call| call.words[1] == "list-experiment-templates")
+        .map(|call| call.limit.as_secs_f64())
+        .expect("the deletion was confirmed by a listing");
+    assert!(
+        confirmation < 60.0 && confirmation > 59.0,
+        "the confirmation has one call's seconds past the window's end: {confirmation}"
+    );
     assert_eq!(scene.plane.calls.left(), 0);
 }
 

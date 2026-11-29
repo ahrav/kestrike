@@ -126,10 +126,12 @@ struct Bound {
     fault_end_unconfirmed: Option<Value>,
 }
 
-/// Runs `late_start` on an episode whose section holds the token `start-unit`, the status
-/// `FAILED_TO_INJECT` and then the change `before` makes, over a listing of the one live start
-/// under the token, with FIS accepting the stop.
-fn bind(before: impl FnOnce(&mut Episode<'_, Unstarted>)) -> Bound {
+/// Hands `body` an episode of the profile `fis-read-latency` whose section holds the token
+/// `start-unit` and the status `FAILED_TO_INJECT`, after `before` changed it.
+fn with_episode<T>(
+    before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    body: impl FnOnce(&mut Episode<'_, Unstarted>) -> T,
+) -> T {
     let parent = std::env::temp_dir()
         .canonicalize()
         .expect("the temporary directory resolves");
@@ -174,30 +176,42 @@ fn bind(before: impl FnOnce(&mut Episode<'_, Unstarted>)) -> Bound {
     episode.insert("start_token", Value::String(Text::from("start-unit")));
     episode.section.set_status(Status::FailedToInject);
     before(&mut episode);
-    let mut plane = Plane {
+    body(&mut episode)
+}
+
+fn plane(replies: &[&str]) -> Plane {
+    Plane {
         clock: Still,
-        replies: VecDeque::from([Some(value(r#"{"experiment": {}}"#))]),
+        replies: replies.iter().map(|reply| Some(value(reply))).collect(),
         log: Vec::new(),
-    };
-    let quiet = Delivered::new();
-    let mut record = Record::new(&quiet);
-    let bound = episode
-        .late_start(
-            &mut plane,
-            &mut record,
-            &[listed("EXP1", "running", "start-unit")],
-        )
-        .expect("the late start is read");
-    let section = &episode.section;
-    Bound {
-        bound,
-        stops: plane.log,
-        experiment_id: section.get("experiment_id").cloned(),
-        status: section.get("status").cloned(),
-        abort: section.get("abort").cloned(),
-        unconfirmed: section.get("unconfirmed_experiments").cloned(),
-        fault_end_unconfirmed: section.get("fault_end_unconfirmed").cloned(),
     }
+}
+
+/// Runs `late_start` over a listing of the one live start under the token, with FIS accepting the
+/// stop.
+fn bind(before: impl FnOnce(&mut Episode<'_, Unstarted>)) -> Bound {
+    with_episode(before, |episode| {
+        let mut plane = plane(&[r#"{"experiment": {}}"#]);
+        let quiet = Delivered::new();
+        let mut record = Record::new(&quiet);
+        let bound = episode
+            .late_start(
+                &mut plane,
+                &mut record,
+                &[listed("EXP1", "running", "start-unit")],
+            )
+            .expect("the late start is read");
+        let section = &episode.section;
+        Bound {
+            bound,
+            stops: plane.log,
+            experiment_id: section.get("experiment_id").cloned(),
+            status: section.get("status").cloned(),
+            abort: section.get("abort").cloned(),
+            unconfirmed: section.get("unconfirmed_experiments").cloned(),
+            fault_end_unconfirmed: section.get("fault_end_unconfirmed").cloned(),
+        }
+    })
 }
 
 fn stop(id: &str) -> Vec<OsString> {
@@ -251,5 +265,63 @@ fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
             fault_end_unconfirmed: Some(Value::Bool(true)),
         },
         "a live start beside one left unconfirmed"
+    );
+}
+
+/// Where the episode holds no experiment of its own and a start was requested, the section's
+/// `experiment_id`, which a discovery of the start records, is the controller's own: the deleted
+/// template's listing that names it binds no late start, sends no stop and leaves nothing
+/// unconfirmed. Without that member the same listing binds the start by its token and stops it.
+#[test]
+fn the_section_s_experiment_is_the_controller_s_own_behind_the_deletion() {
+    let delete = |recorded: bool| {
+        with_episode(
+            |episode| {
+                episode.template_id = Some(Text::from("EXT1"));
+                episode.requested_ns = Some(1);
+                if recorded {
+                    episode.insert("experiment_id", Value::String(Text::from("EXP1")));
+                }
+            },
+            |episode| {
+                let listing = r#"{"experiments": [{"id": "EXP1", "state": {"status": "running"},
+                    "tags": {"request": "start-unit"}}]}"#;
+                let mut plane = plane(&[
+                    r#"{"experimentTemplate": {"id": "EXT1"}}"#,
+                    listing,
+                    r#"{"experiment": {}}"#,
+                ]);
+                let quiet = Delivered::new();
+                let mut record = Record::new(&quiet);
+                episode
+                    .delete_template(&mut plane, &mut record)
+                    .expect("the deletion ends");
+                let verbs: Vec<OsString> = plane.log.iter().map(|words| words[1].clone()).collect();
+                (
+                    verbs,
+                    episode.section.get("unconfirmed_experiments").cloned(),
+                )
+            },
+        )
+    };
+    let verbs = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+    assert_eq!(
+        delete(true),
+        (
+            verbs(&["delete-experiment-template", "list-experiments"]),
+            None
+        )
+    );
+    assert_eq!(
+        delete(false),
+        (
+            verbs(&[
+                "delete-experiment-template",
+                "list-experiments",
+                "stop-experiment"
+            ]),
+            Some(value(r#"["EXP1"]"#))
+        ),
+        "with no recorded experiment the listed start is bound and stopped"
     );
 }
