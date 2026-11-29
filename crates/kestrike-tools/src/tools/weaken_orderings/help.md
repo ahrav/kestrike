@@ -176,7 +176,14 @@ keyword loads nothing. A module name may be a raw identifier.
   name `include` in a package source's code, or a scoped file whose
   production text names `include` or holds a path attribute or a `mod`
   keyword, whether it declares a file or opens an inline module (the raw
-  identifier `r#mod` is a name); the
+  identifier `r#mod` is a name); a source of the kernel package that the
+  token reader refuses, whose `check!` sites read by tokens differ from
+  the pattern scan's in message, line or count, or where one of the two
+  readings credits a message the other does not; a path attribute that
+  the tokens and the shared include scanner read on other lines or with
+  other text; and a GenMC case whose `expect` is other than `positive`
+  whose `file` is no source the token comparison reads, or names a file
+  whose name another source of the package shares; the
   report lists the files declared only in test-only items under
   `excluded`;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
@@ -220,6 +227,26 @@ keyword loads nothing. A module name may be a raw identifier.
   outside the four, a key outside the row's fields, both a `binding` and a
   `scope`, or an `id`, `path`, `find`, `replace`, `binding` or `scope`
   value of the wrong type.
+
+The token comparison reads each Rust source of the kernel package as its
+bytes decode, line ends and a byte order mark as they stand, once more with
+the token reader of the tools library. A macro invocation is a path, `!`
+and a group, where the path's last name is raw or no strict or reserved
+keyword, or `macro_rules`, `!`, a name and a group; its line is that of
+the path's first entry. A site is an invocation named `check` among no
+other invocation's tokens whose last argument is one C string literal,
+cooked or raw, with one trailing comma allowed. A message is credited
+where one site carries it, no other invocation stands on its line and
+none among its tokens. The pattern scan's rules for the first line and
+for another name of `check` count on its side, so a kernel that opens
+with `#!` and not `#![`, or gives `check` another name, is refused where
+the tokens credit its messages. A path attribute is `#`, an optional `!`
+and a bracket group opening with `path`, or with `cfg_attr` and an entry
+opening with `path` behind its first comma, at any depth; it is compared
+by the line of its `#` and the text of its string literal. Each such
+sentence opens with the package's name, the source's path in it and the
+line. A check inactive under `cfg` counts on both sides, and neither
+reading sees a direct call of the function the macro expands to.
 
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
@@ -399,7 +426,9 @@ pass, which outlasts the lane's own 30-second grace.
   names the case family's kernel file and the entry's `failure` as its one
   `check!`: the violation stands at the line of the one `check!`
   invocation outside comments and literals that carries the failure as its
-  last argument, counted by line feeds. The call is read by its text:
+  last argument, counted by line feeds. `check` refuses a kernel on which
+  the token comparison above reads this rule otherwise, so such a copy
+  stops the run with exit 2 before any row. The call is read by its text:
   `check`, `!` and `(`, `[` or `{`, with white space and comments between
   them, and the failure as a `c"..."` literal with only white space,
   comments and one comma between it and the bracket that closes the call

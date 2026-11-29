@@ -65,6 +65,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::check_guard::{self, Guard};
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
     INCLUDE, PackageWalk, Reader, References, confined_text, diagnostics, include_defects,
@@ -1295,11 +1296,25 @@ pub fn check(
         }
     }
     let mut refusals = Refusals::default();
+    let guard = package.as_ref().map_or_else(Guard::default, |(_, path)| {
+        check_guard::guard(
+            path,
+            &references.sources,
+            references.kernels(),
+            &references.unproven,
+        )
+    });
+    for sentence in &guard.checks {
+        refusals.refuse("scope file", Text::from(sentence.as_str()));
+    }
     let scope = match package {
         None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
         Some((_, package)) => include_defects(&package, references.kernels()).and_then(|defects| {
             for defect in defects {
                 refusals.refuse(defect.name(), Text::from(defect.message()));
+            }
+            for sentence in &guard.paths {
+                refusals.refuse("scope file", Text::from(sentence.as_str()));
             }
             let walk =
                 |at: &Path, root: &Path| kernel_walk(at, root, references.kernels(), package_walk);

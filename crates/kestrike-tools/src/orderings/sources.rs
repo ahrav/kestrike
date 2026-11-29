@@ -1516,6 +1516,9 @@ pub struct References {
     bindings: BTreeMap<Text, Value>,
     kernels: BTreeMap<String, String>,
     messages: BTreeMap<String, Vec<String>>,
+    /// The kernel package's texts as [`kernel_sources`] returns them.
+    pub(super) sources: BTreeMap<String, String>,
+    pub(super) unproven: Vec<(Text, Option<Value>)>,
 }
 
 impl References {
@@ -1672,8 +1675,18 @@ pub fn references(
         })
         .collect();
     let kernels = sources
-        .into_iter()
-        .map(|(path, text)| (path, newlines(text)))
+        .iter()
+        .map(|(path, text)| (path.clone(), newlines(text.clone())))
+        .collect();
+    let unproven = cases
+        .iter()
+        .filter_map(|&(name, case)| match case {
+            Value::Object(case) => match case.get("expect") {
+                Some(Value::String(expect)) if *expect == "positive" => None,
+                _ => Some((name.clone(), case.get("file").cloned())),
+            },
+            _ => None,
+        })
         .collect();
     Ok(References {
         positive,
@@ -1681,6 +1694,8 @@ pub fn references(
         bindings,
         kernels,
         messages,
+        sources,
+        unproven,
     })
 }
 
