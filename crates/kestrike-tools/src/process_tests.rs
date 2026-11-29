@@ -1438,12 +1438,15 @@ fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
     assert!(matches!(late, Err(Stays::Late(_))), "{late:?}");
 }
 
+/// A watch is refused where its fixture's start stands [`WATCH_BEGINS`] before the watch's own instant,
+/// the bound itself.
 #[test]
 fn a_watch_that_begins_late_is_refused() {
     let scratch = crate::paths::tests::Scratch::new("late-watch");
     let (mut child, worker) = worker_group(&scratch.0, true);
-    let late = Instant::now()
-        .checked_sub(WATCH_BEGINS + Duration::from_secs(1))
+    let late = worker
+        .since
+        .checked_sub(WATCH_BEGINS)
         .expect("the clock reads past the bound");
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.began(late)));
     drop(scratch);
