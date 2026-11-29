@@ -6,13 +6,18 @@
 //!
 //! [`Episode::await_end`] makes one `fis get-experiment` call a turn within one effect window, caps
 //! each call at the window's end and waits one poll interval between calls. The first reply that
-//! [`observed`] accepts with a status in [`TERMINAL`] ends the wait: the stop is attributed, the
-//! experiment bound, the episode marked terminal and the restoration confirmed, and an experiment its
-//! binding finds unbound keeps the fault's end unconfirmed.
+//! [`observed`] accepts with a status in [`TERMINAL`](super::TERMINAL) ends the wait: the stop is
+//! attributed, the experiment bound, the episode marked terminal and the restoration poll run, which
+//! may find the volumes unrestored; an experiment its binding finds unbound keeps the fault's end
+//! unconfirmed. The wait's `Some` reports the observed end alone; the poll's outcome stands in
+//! [`Episode::restoration`] and `fault_end_unconfirmed`.
 //!
-//! [`Episode::restored`] polls once an episode and keeps the result, which a later caller gets with
-//! the poll's calls already made. The poll sets `fault_end_unconfirmed` first, so a step that ends the
-//! poll early leaves it set, then makes one `ec2 describe-volume-status --volume-ids <volumes>` call
+//! [`Episode::restored`] keeps the result of a poll that completed, true or false, once the episode
+//! has observed its experiment's end, and a later caller gets that result with no call and no edit
+//! of the section. A poll that fails or is interrupted, or that runs before the end, leaves no
+//! result, and a later call polls again in a new effect window. The poll sets
+//! `fault_end_unconfirmed` first, so a step that ends the poll early leaves it set, then makes one
+//! `ec2 describe-volume-status --volume-ids <volumes>` call
 //! a turn within one effect window. Each answered call records its reply's statuses as
 //! `volume_status`. The poll confirms the restoration on a reply whose `VolumeStatuses` holds exactly
 //! one row for each target, named by its volume ID, whose status reads `ok`; past the window it
@@ -20,7 +25,7 @@
 //!
 //! The poll maps each `VolumeId` to its last reported status, with keys compared as Python's
 //! dictionary compares them: strings by code point, numbers by exact value with a boolean as 0 or 1,
-//! null equal to null, and `nan` unequal to every key. A `VolumeId` that is an array or an object
+//! null equal to null, and each `nan` a key of its own. A `VolumeId` that is an array or an object
 //! fails the poll with [`Failure::Unreadable`] and leaves its result unset.
 //!
 //! Each step reads the signal record before it records `abort`, `volume_status` or a failure from a
@@ -48,18 +53,27 @@ const RESTORED: &str = "ok";
 
 impl<C: Case> Episode<'_, C> {
     /// Stops the experiment the run's start acknowledged and waits for its end, as the module states;
-    /// returns the terminal experiment it observed, or none once the wait's window has passed.
+    /// returns the terminal experiment it observed, or none once the wait's window has passed. A
+    /// returned experiment reports the observed end alone: the restoration's outcome stands in
+    /// [`Episode::restoration`] and `fault_end_unconfirmed`.
     ///
     /// # Errors
     ///
-    /// [`Failure::Refused`] for an episode whose run acknowledged none, before any call; a clock's
-    /// read, the restoration poll's failure, and a call's or a sleep's signal.
+    /// [`Failure::Refused`] for an episode whose run acknowledged none, or that has observed its
+    /// experiment's end, before any call; a clock's read, the restoration poll's failure, and a
+    /// call's or a sleep's signal. A failure behind the request leaves the experiment as the step
+    /// left it, with `abort` and `fault_end_unconfirmed` recorded; the caller reconciles it.
     pub fn stop<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
     ) -> Result<Option<Value>, Failure> {
         let request = self.by_id("stop-experiment")?;
+        if self.terminal {
+            return Err(Failure::Refused(Text::from(
+                "the episode has observed its experiment's end",
+            )));
+        }
         let accepted = self.ask(seam, record, request.as_deref(), None)?;
         let abort = if accepted.as_ref().is_some_and(truthy) {
             "issued"
@@ -72,7 +86,8 @@ impl<C: Case> Episode<'_, C> {
     }
 
     /// Waits one effect window for the acknowledged experiment's end, as the module states, and
-    /// returns the terminal experiment, or none once the window has passed.
+    /// returns the terminal experiment, or none once the window has passed. A returned experiment
+    /// reports the observed end alone, restored or not.
     ///
     /// # Errors
     ///
@@ -94,6 +109,8 @@ impl<C: Case> Episode<'_, C> {
                     let unbound = self.unbound(experiment);
                     self.terminal = true;
                     self.restored(seam, record)?;
+                    // The poll reads the contract's volumes alone, and an unbound experiment may
+                    // have faulted other targets, so its end stays unconfirmed whatever the poll found.
                     if unbound {
                         self.insert("fault_end_unconfirmed", Value::Bool(true));
                     }
@@ -154,8 +171,9 @@ impl<C: Case> Episode<'_, C> {
             .unbound(&mut self.section, &template, &self.least, experiment)
     }
 
-    /// Whether the volumes' I/O is restored, as the module states: the recorded result, or the
-    /// poll's for an episode that holds none. A restored result removes `fault_end_unconfirmed`.
+    /// Whether the volumes' I/O is restored, as the module states: the recorded result with no call,
+    /// or the poll's for an episode that holds none, recorded once the episode has observed its
+    /// experiment's end. A restored poll removes `fault_end_unconfirmed`.
     ///
     /// # Errors
     ///
@@ -166,16 +184,12 @@ impl<C: Case> Episode<'_, C> {
         seam: &mut S,
         record: &mut Record<'_>,
     ) -> Result<bool, Failure> {
-        let restored = match self.restoration {
-            Some(restored) => restored,
-            None => {
-                let restored = self.poll_restored(seam, record)?;
-                self.restoration = Some(restored);
-                restored
-            }
-        };
-        if restored {
-            self.remove("fault_end_unconfirmed");
+        if let Some(restored) = self.restoration {
+            return Ok(restored);
+        }
+        let restored = self.poll_restored(seam, record)?;
+        if self.terminal {
+            self.restoration = Some(restored);
         }
         Ok(restored)
     }

@@ -139,6 +139,7 @@ pub struct Episode<'a, C> {
     pub(super) experiment_id: Option<Text>,
     pub(super) terminal: bool,
     pub(super) restoration: Option<bool>,
+    pub(super) watched: bool,
     pub(super) binding: Binding,
 }
 
@@ -251,6 +252,7 @@ impl<'a, C> Episode<'a, C> {
             experiment_id: None,
             terminal: false,
             restoration: None,
+            watched: false,
             binding: Binding::new(),
         })
     }
@@ -338,7 +340,8 @@ impl<C> Episode<'_, C> {
         self.terminal
     }
 
-    /// The restoration poll's result, once one ran.
+    /// The restoration poll's result, once a poll completed behind the experiment's observed end;
+    /// none before that, and none behind a poll that failed or was interrupted.
     pub fn restoration(&self) -> Option<bool> {
         self.restoration
     }

@@ -8,7 +8,7 @@ use kestrike_tools::fis_controller::Failure;
 use kestrike_tools::host_stop::{Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::Value;
 
-use crate::fis_support::episode::Scene;
+use crate::fis_support::episode::{STARTED, Scene};
 use crate::fis_support::fis::{LanePlan, Lost, Plan, Watched};
 use crate::fis_support::{delivered, value};
 
@@ -53,7 +53,7 @@ fn an_episode_with_its_timeout_and_restoration_reaches_the_fault_end_mark() {
         "{:?}",
         watched.section
     );
-    assert!(watched.terminal && watched.bound);
+    assert!(watched.terminal && watched.binding_checked);
     assert_eq!(watched.restoration, Some(true));
     assert!(!watched.unconfirmed());
     assert!(watched.started.is_some() && watched.ended.is_some());
@@ -503,7 +503,9 @@ fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
 
 /// A signal stored during the last call of the reading that returns no experiment raises behind that
 /// reading, in the reading's last wait: the watch returns the interruption with no failure of lost
-/// telemetry and no stop. The control arm, the same lost readings with no signal, records the loss and stops.
+/// telemetry and no stop, and a second watch of that episode, with the record armed again, refuses
+/// before any call and records nothing. The control arm, the same lost readings with no signal,
+/// records the loss and stops.
 #[test]
 fn a_signal_stored_during_a_lost_reading_records_no_failure_of_it() {
     for signalled in [true, false] {
@@ -520,16 +522,25 @@ fn a_signal_stored_during_a_lost_reading_records_no_failure_of_it() {
             fis.signal = Some(("get-experiment", 3, store));
         }
         let marks = (scene.mark("started"), scene.mark("ended"));
-        let watched = scene.staged(
-            &mut fis,
-            r#"{"experiment": {"id": "EXP1"}}"#,
-            |episode, stage, _| {
-                let mut record = Record::new(store);
-                record.arm();
-                let watched = episode.watch(stage, &Disk, &mut record);
-                Watched::of(marks, episode, watched)
-            },
-        );
+        let (watched, again) = scene.staged(&mut fis, STARTED, |episode, stage, _| {
+            let mut record = Record::new(store);
+            record.arm();
+            let watched = episode.watch(stage, &Disk, &mut record);
+            let watched = Watched::of(marks.clone(), episode, watched);
+            let (calls, section) = (stage.fis.log.len(), episode.section().clone());
+            let mut record = Record::new(store);
+            record.arm();
+            let again = signalled.then(|| episode.watch(stage, &Disk, &mut record));
+            let unchanged = stage.fis.log.len() == calls && *episode.section() == section;
+            (watched, again.map(|again| (again, unchanged)))
+        });
+        if let Some((again, unchanged)) = again {
+            assert!(matches!(again, Err(Failure::Refused(_))), "{again:?}");
+            assert!(
+                unchanged,
+                "the refused watch makes no call and records nothing"
+            );
+        }
         if signalled {
             let interrupted = Err(Failure::Interrupted(Interrupted(Signal::Terminate)));
             assert_eq!(watched.watched, interrupted);
@@ -621,7 +632,7 @@ fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_acti
         };
         let mut fis = scene.fis(plan, lane);
         let marks = (scene.mark("started"), scene.mark("ended"));
-        let watched = scene.staged(&mut fis, STARTED_EXP1, |episode, stage, record| {
+        let watched = scene.staged(&mut fis, STARTED, |episode, stage, record| {
             assert_eq!(episode.requested_ns(), Some(REQUESTED), "the run's reading");
             let watched = episode.watch(stage, &Disk, record);
             Watched::of(marks, episode, watched)
@@ -648,8 +659,6 @@ fn a_stop_counts_as_proven_under_the_fault_only_below_the_lift_and_with_the_acti
         }
     }
 }
-
-const STARTED_EXP1: &str = r#"{"experiment": {"id": "EXP1"}}"#;
 
 /// A case that ends inside the first-timeout window, with no timeout observed, halts the watch and
 /// stops the experiment at the next turn, well before the window's end; the control arm keeps the
@@ -713,7 +722,7 @@ fn the_terminal_window_ends_with_the_run_deadline() {
         crate::fis_support::clock::nanoseconds(RUN_DEADLINE - 0.3),
     ));
     let marks = (scene.mark("started"), scene.mark("ended"));
-    let watched = scene.staged(&mut fis, STARTED_EXP1, |episode, stage, record| {
+    let watched = scene.staged(&mut fis, STARTED, |episode, stage, record| {
         assert_eq!(episode.deadlines().run(), Some(RUN_DEADLINE));
         let watched = episode.watch(stage, &Disk, record);
         Watched::of(marks, episode, watched)
@@ -771,7 +780,7 @@ fn a_second_watch_of_one_episode_is_refused() {
     let mut scene = Scene::new("watch-twice", "fis-read-latency");
     let mut fis = scene.fis(Plan::default(), LanePlan::default());
     let (first, second, before, after, calls) =
-        scene.staged(&mut fis, STARTED_EXP1, |episode, stage, record| {
+        scene.staged(&mut fis, STARTED, |episode, stage, record| {
             let first = episode.watch(stage, &Disk, record);
             let before = episode.section().clone();
             let calls = stage.fis.log.len();
@@ -848,7 +857,7 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 }
             }
             let marks = (scene.mark("started"), scene.mark("ended"));
-            let watched = scene.staged(&mut fis, STARTED_EXP1, |episode, stage, _| {
+            let watched = scene.staged(&mut fis, STARTED, |episode, stage, _| {
                 let mut record = Record::new(store);
                 record.arm();
                 let watched = episode.watch(stage, &Disk, &mut record);
@@ -876,5 +885,45 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
                 watched.section
             );
         }
+    }
+}
+
+/// A stop reads its reply by its truth: under a contract that names a stop alarm, an empty object
+/// answered by an accepted stop records `refused`, which the experiment's `stopped` end leaves as it
+/// is, where the control arm's reply naming the experiment records `issued`, made `stopped` at that
+/// end. A second stop of the episode that observed that end refuses before any call and changes
+/// nothing.
+#[test]
+fn a_falsy_stop_reply_is_refused_and_a_stop_behind_the_end_is_refused() {
+    for (reply, abort) in [("{}", "refused"), (STARTED, "stopped")] {
+        let mut scene = Scene::new("stop-reply", "fis-read-latency");
+        scene.contract = alarmed(scene.contract.clone());
+        let plan = Plan {
+            stop_raw: Some(value(reply)),
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (ended, again, terminal, restoration, unchanged) =
+            scene.staged(&mut fis, STARTED, |episode, stage, record| {
+                let ended = episode.stop(stage, record);
+                let (calls, section) = (stage.fis.log.len(), episode.section().clone());
+                let again = episode.stop(stage, record);
+                let unchanged = stage.fis.log.len() == calls && *episode.section() == section;
+                let abort = episode.section().get("abort").cloned();
+                (
+                    ended.map(|ended| (ended.is_some(), abort)),
+                    again,
+                    episode.terminal(),
+                    episode.restoration(),
+                    unchanged,
+                )
+            });
+        assert_eq!(ended, Ok((true, Some(string(abort)))), "{reply}");
+        assert!(terminal, "{reply}");
+        assert_eq!(restoration, Some(true), "{reply}");
+        assert!(matches!(again, Err(Failure::Refused(_))), "{again:?}");
+        assert!(unchanged, "{reply}: the refused stop makes no call");
+        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1"], "{reply}");
     }
 }

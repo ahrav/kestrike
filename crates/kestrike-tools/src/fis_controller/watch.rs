@@ -24,9 +24,15 @@
 //! A turn that finds no timeout ends the watch as `HALTED` with a stop where the window has passed or
 //! the case has ended, and else waits one poll interval.
 //!
-//! An episode is watched once: a watch refuses an episode whose binding has run or that holds an
-//! `abort`, an `effect_window` or a first timeout, since each of those stands only behind a watch
-//! or a stop, so a second call opens no second window and writes no second mark.
+//! An episode is watched once: a watch refuses an episode that an earlier watch entered, whatever
+//! that watch's outcome, and one whose binding has run, that observed its end, that holds a
+//! restoration result, or whose section holds an `abort`, an `effect_window` or a first timeout, so
+//! a second call opens no second window and writes no second mark.
+//!
+//! A step's failure ends the watch at that step and stops nothing behind it: the acknowledged
+//! experiment may still run, and `fault_end_unconfirmed` stands only where a stop or the
+//! restoration poll set it. The caller reconciles the experiment from [`Episode::terminal`], the
+//! section's `abort` and [`Episode::restoration`].
 //!
 //! The terminal window is the profile's `duration_seconds` plus one effect timeout, cut at the run's
 //! deadline. Each turn reads the experiment the same way: a lost reading inside the window is
@@ -74,7 +80,9 @@ impl<C: Case> Episode<'_, C> {
     /// # Errors
     ///
     /// [`Failure::Refused`] for an episode whose run acknowledged no experiment or took no start
-    /// reading, or that a watch or a stop has already reached, before any call; a clock's read, a
+    /// reading, or that a watch or a stop has already reached, before any call. Behind the start of
+    /// the watch, each of these ends it at its step with the experiment as that step left it, as the
+    /// module states: a clock's read, a
     /// profile whose `duration_seconds` is no number, the observer log's read or append, the marks'
     /// writes, a case event's `monotonic_ns` that is no number, the restoration poll's failure, a
     /// look at the case's end, and a call's or a sleep's signal.
@@ -93,11 +101,13 @@ impl<C: Case> Episode<'_, C> {
         let reached = ["effect_window", "first_timeout"]
             .iter()
             .any(|key| self.section.contains(key));
-        if self.binding.checked() || self.terminal || !self.abort_is_null() || reached {
+        let ended = self.terminal || self.restoration.is_some();
+        if self.watched || self.binding.checked() || ended || !self.abort_is_null() || reached {
             return Err(Failure::Refused(Text::from(
                 "the episode's experiment has already been watched",
             )));
         }
+        self.watched = true;
         let Some(timeout) = self.first_timeout(seam, files, record, &id)? else {
             return Ok(());
         };
@@ -268,6 +278,8 @@ impl<C: Case> Episode<'_, C> {
                     "the case's stop event holds no number monotonic_ns",
                 ))
             })?;
+        // A stop read before the start request's reading plus the duration came before the fault
+        // action could have run its course; the fresh reading then shows the action still running.
         if reading.order(&self.lift(requested)?) != Some(std::cmp::Ordering::Less) {
             return Ok(None);
         }
@@ -281,8 +293,8 @@ impl<C: Case> Episode<'_, C> {
         self.stop(seam, record)
     }
 
-    /// Records the end of the terminal experiment `experiment` of `id` and confirms the restoration,
-    /// as the module states; `after` is the first timeout's ordinal.
+    /// Records the end of the terminal experiment `experiment` of `id` and runs the restoration
+    /// poll, as the module states; `after` is the first timeout's ordinal.
     fn conclude<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -365,7 +377,7 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
-    /// Records the failure behind a read of the record, then confirms the restoration.
+    /// Records the failure behind a read of the record, then runs the restoration poll.
     fn settle<S: Seam>(
         &mut self,
         seam: &mut S,

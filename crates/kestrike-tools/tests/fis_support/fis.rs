@@ -70,6 +70,8 @@ pub(crate) struct Plan {
     pub(crate) stop_refused: bool,
     /// A stop is accepted and its reply lost.
     pub(crate) stop_lost: bool,
+    /// A stop is accepted and answers this reply.
+    pub(crate) stop_raw: Option<Value>,
     /// Fields of the snapshot another principal's update changed: `actionId`, `parameters` (merged
     /// into the fault's), `resourceArns` (of the `Volumes` group), or any field of the experiment.
     pub(crate) mutated: Vec<(&'static str, Value)>,
@@ -101,6 +103,7 @@ impl Default for Plan {
             action_lag_seconds: 0.0,
             stop_refused: false,
             stop_lost: false,
+            stop_raw: None,
             mutated: Vec::new(),
             impaired_samples: 0,
             volume_status: "ok",
@@ -468,6 +471,9 @@ impl Fis {
         if self.plan.stop_lost {
             return None;
         }
+        if let Some(raw) = &self.plan.stop_raw {
+            return Some(raw.clone());
+        }
         Some(value(r#"{"experiment": {"id": "EXP1"}}"#))
     }
 
@@ -487,13 +493,12 @@ impl Fis {
         let requested = at.map_or(Value::Null, |at| {
             Value::String(Text::from(shown(&words[at + 1])))
         });
-        let volume = requested;
         let rows = if self.plan.no_status {
             "[]".to_owned()
         } else {
             format!(
                 r#"[{{"VolumeId": {}, "VolumeStatus": {{"Status": "{status}"}}}}]"#,
-                json::line(&volume)
+                json::line(&requested)
             )
         };
         Some(value(&format!(r#"{{"VolumeStatuses": {rows}}}"#)))
@@ -710,7 +715,7 @@ pub(crate) struct Watched {
     pub(crate) watched: Result<(), Failure>,
     pub(crate) terminal: bool,
     pub(crate) restoration: Option<bool>,
-    pub(crate) bound: bool,
+    pub(crate) binding_checked: bool,
     pub(crate) started: Option<String>,
     pub(crate) ended: Option<String>,
 }
@@ -734,7 +739,7 @@ impl Watched {
             watched,
             terminal: episode.terminal(),
             restoration: episode.restoration(),
-            bound: episode.binding().checked(),
+            binding_checked: episode.binding().checked(),
             started: read(&scene_marks.0),
             ended: read(&scene_marks.1),
         }
