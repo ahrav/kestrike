@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Usage: bash scripts/tool.sh <tool> [argument ...]
+#        bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 set -euo pipefail
 
 # The preparation runs in a command substitution: its variables, its working directory and the environment
 # it gives rustup and Cargo stay in that subshell, and the shell that execs the binary keeps the caller's.
-# Its last step prints the path of the binary it built, under the top level; a failure exits before that
-# step and writes its reason to standard error.
+# `prepare` prints the shared binary's path under `$top/target/tools`.
 # The preparation reads its standard input from /dev/null, so rustup, rustc and Cargo read no byte the
 # caller wrote for the binary, such as Git's ref lines on the pre-push hook's standard input.
 
@@ -18,6 +18,7 @@ prepare() {
   local +x source directory top workflow line value at pin='' pins=0 rustup entry rest shown host='' hosts=0
   local +x installed toolchain found cargo rustc wrapper log extra cache built
   local +x chunks=() fields=() lines=()
+  local +x output=${1-}
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
   while [[ -L $source ]]; do
@@ -75,6 +76,15 @@ prepare() {
       esac
     fi
   done
+
+  # `--fresh-build` requires an empty directory, so Cargo starts with a clean build state. The launcher
+  # rejects the directory if the subshell cannot verify that it is empty: a directory without read
+  # permission and a glob setting the subshell cannot make can each hide an entry.
+  if [[ -n $output ]]; then
+    [[ -d $output && ! -L $output ]] || fail "$output is not a directory"
+    ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
+      set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
+  fi
 
   # rustup and Cargo run in the top level. Before changing to it, the preparation resolves a relative
   # RUSTUP_HOME and CARGO_HOME, and finds `rustup` on PATH, in the caller's physical directory. The
@@ -189,15 +199,22 @@ prepare() {
   # under a set RUSTUP_HOME to fingerprint rustc for that cache.
   export RUSTUP_TOOLCHAIN=$pin-$host RUSTC=$rustc RUSTC_WRAPPER=$wrapper RUSTC_WORKSPACE_WRAPPER=$wrapper \
     CARGO_BUILD_BUILD_DIR=target/tools
+  # With `--fresh-build`, Cargo uses the supplied directory for both intermediate artifacts and final
+  # binaries.
+  if [[ -n $output ]]; then
+    export CARGO_BUILD_BUILD_DIR=$output
+  else
+    output=$top/target/tools
+  fi
 
   # Cargo can reuse cached `rustc -vV` output for an unchanged rustc executable. The preparation starts
   # the pinned rustc itself, in the build's environment, so a rustc that cannot start fails the call.
-  cache=$top/target/tools/.rustc_info.json
+  cache=$output/.rustc_info.json
   built=
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
     log=$("$cargo" build --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
-      --target-dir "$top/target/tools" 2>&1) && built=yes
+      --target-dir "$output" 2>&1) && built=yes
   fi
   if [[ -z $built ]]; then
     printf '%s\n' "$log" >&2 || true
@@ -210,6 +227,13 @@ prepare() {
   printf '%s' "$top/target/tools/$host/debug/kestrike-tools"
 }
 
+# `--fresh-build` isolates Cargo's intermediate artifacts and final binaries in the supplied directory.
+if [[ ${1-} == --fresh-build ]]; then
+  [[ ${2-} == /* ]] || fail "--fresh-build names no absolute path"
+  set -- "$(prepare "$2" < /dev/null)" "${@:2}"
+  [[ -n $1 ]] || exit 127
+  exec "$2/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:3}"
+fi
 set -- "$(prepare < /dev/null)" "$@"
 [[ -n $1 ]] || exit 127
 exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"

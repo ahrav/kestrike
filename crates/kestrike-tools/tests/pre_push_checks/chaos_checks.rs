@@ -1,8 +1,3 @@
-//! The hook's cases of the chaos checks and the two self-tests, started through the tool: which tip runs
-//! the contract check, the receipt replay, the judges' test, the game-day self-test and the host stop
-//! controller's cases, that each failure fails the push, and that the four checks that start as
-//! `python3 -I` pass `-I`, which the stand-in records apart.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -107,42 +102,51 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     );
 }
 
-/// A change to a file the game-day judge reads runs nothing at a tip without its self-test; at a tip that
-/// holds it, with a base or with none, it runs the self-test as `python3 -I` and its failure fails the push;
-/// a push that removes the self-test runs it and fails on the missing file.
+/// The line the stand-in `cargo` logs for the game-day judge's row.
+pub const GAMEDAY_RUN: &str =
+    "cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::";
+
 #[test]
 fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
     let fx = Fixture::new();
-    let gameday = "test-gameday-judge.py";
+    let cases = "crates/kestrike-tools/tests/gameday_judge.rs";
+    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
     let head = fx.commit(&[("verification/readiness/gamedays.json", "{}\n")]);
     assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
     assert!(
-        !fx.ran().iter().any(|line| line == gameday),
+        !fx.ran().iter().any(|line| line.starts_with("cargo")),
         "{:?}",
         fx.ran()
     );
-    let held = fx.commit(&[("scripts/test-gameday-judge.py", STUB)]);
+    let held = fx.commit(&[(cases, "")]);
     let tip = fx.commit(&[("verification/readiness/gamedays.json", "{}\n\n")]);
     for remote in [held.as_str(), ZERO] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
         }
-        let run = fx.push_with(&[(&tip, remote)], &[("test_gameday_judge", 1)]);
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let cargo: Vec<String> = fx
+            .ran()
+            .into_iter()
+            .filter(|line| line.starts_with("cargo"))
+            .collect();
+        assert_eq!(cargo, [GAMEDAY_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        let own = fs::canonicalize(fx.top.join("target/pre-push.d"))
+            .expect("the tool's directory under the checkout resolves");
+        let dirs = fx.cargo_dirs();
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        let dir = Path::new(&dirs[0]);
+        assert_eq!(dir.parent(), Some(own.as_path()), "{dirs:?}");
         assert!(
-            fx.ran().iter().any(|line| line == gameday),
-            "{:?}",
-            fx.ran()
+            dir.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("kestrike-pre-push-")),
+            "{dirs:?}"
         );
         assert!(
-            fx.isolated().iter().any(|line| line == gameday),
-            "{:?}",
-            fx.isolated()
-        );
-        assert!(
-            run.stderr
-                .contains("failed: python3 -I scripts/test-gameday-judge.py"),
+            run.stderr.contains(&format!("failed: {GAMEDAY_RUN}")),
             "{}",
             run.stderr
         );
@@ -153,16 +157,22 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
             run.stderr
         );
     }
-    fx.git(&["rm", "-q", "--", "scripts/test-gameday-judge.py"]);
+    fx.git(&["rm", "-q", "--", cases]);
     fx.git(&["commit", "-q", "-m", "remove"]);
     let removed = fx.git(&["rev-parse", "HEAD"]);
+    fx.clear();
     let run = fx.push(&[(&removed, &tip)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
         run.stderr
-            .contains("failed: python3 -I scripts/test-gameday-judge.py"),
+            .contains("blocks case-removed:crates/kestrike-tools/tests/gameday_judge.rs"),
         "{}",
         run.stderr
+    );
+    assert!(
+        !fx.ran().iter().any(|line| line.starts_with("cargo")),
+        "{:?}",
+        fx.ran()
     );
 }
 
