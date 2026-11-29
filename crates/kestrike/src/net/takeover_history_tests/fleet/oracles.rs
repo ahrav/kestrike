@@ -60,7 +60,7 @@ pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than 
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
 pub(crate) const NO_WAIT: &str =
-    "no untouched shard's standby ran a view period of its wait during a recovery";
+    "no untouched shard's standby read a record in a view period of its wait during a recovery";
 pub(crate) const REFUSED: &str = "an untouched shard did not serve a request its object's bytes";
 pub(crate) const NO_NEIGHBOUR: &str = "no request reached an untouched shard during a recovery";
 pub(crate) const NO_WATCH: &str = "a request reached a shard that no watch covers";
@@ -483,9 +483,12 @@ pub(crate) fn untouched(
     if requests.is_empty() {
         return Verdict::Unrun(NO_NEIGHBOUR);
     }
-    // A run with hosts needs one view period of a watched standby's wait to judge the standby's bound.
+    // A run with hosts needs one view period of a watched standby's wait with a read to judge the standby's bound.
+    // A period inside a store outage of the standby's host counts no read: the outage answers before the counting
+    // store sees the request.
     let hosted = watched.iter().any(|watch| watch.waits.is_some());
-    let waited = (watched.iter()).any(|watch| watch.waits.is_some_and(|waits| waits.periods > 0));
+    let waited =
+        (watched.iter()).any(|watch| watch.waits.is_some_and(|waits| waits.most_reads > 0));
     if hosted && !waited {
         return Verdict::Unrun(NO_WAIT);
     }

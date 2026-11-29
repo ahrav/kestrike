@@ -1357,8 +1357,9 @@ pub(crate) struct HostLog {
     /// Each change of a host's accepted report in its attachments, workers and recovery gauges: the round since the
     /// hosts started, the host and the three gauges, the host's first accepted report included.
     pub(crate) headrooms: Vec<(u64, u64, [Gauge; 3])>,
-    /// Each start of a host's held entry: the round since the hosts started, the host and the shard, at the first
-    /// accepted report of the host's boot that carries the shard's entry in phase `Held` after one that did not.
+    /// Each start of a host's held entry: the round since the hosts started, the host and the shard, at each accepted
+    /// report of the host's boot that carries the shard's entry in phase `Held` when the boot's previous accepted
+    /// report did not, the boot's first accepted report included.
     pub(crate) held: Vec<(u64, u64, u32)>,
     /// The recovery each entry of [`HostLog::held`] carried in that report, at the same index: its kind, outcome,
     /// refusing check and next step, as the report reader accepted them.
