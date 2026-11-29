@@ -5,8 +5,10 @@
 //! target directory `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
 //! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
 //! changes. The verdict check is the staged helper's own: once the helpers are copied, and after each
-//! rerun that exits 0 or 1, the run asks the helper, loaded with its selector from the bytes the setup
-//! read once. A setup that fails, an apply or a reset of the proof's
+//! rerun that exits 0 or 1, the run asks the helper, loaded from the bytes the setup read once; a
+//! selector the helper loads by its path through `SourceFileLoader` comes from those bytes too, and
+//! every other read of a staged file, each rerun's start of the helper by its name included, takes
+//! the file as it stands. A setup that fails, an apply or a reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
 //! rerun that prints no UTF-8 text gets that no verdict first, and the next proof still reruns.
@@ -23,7 +25,7 @@ use super::entry::Entry;
 use super::git::{CallError, Done};
 use super::record::Plant;
 use super::rerun::{HelperVerdict, Rerun, judge_rerun};
-use super::run::{Run, write_new};
+use super::run::{Judge, Run, write_new};
 use super::verdict::{Kind, NoVerdict};
 use crate::text::{Text, text};
 
@@ -185,20 +187,25 @@ impl Run<'_> {
                 ))
             })
         };
-        let held = [copied(HELPER[0])?, copied(HELPER[1])?];
+        let (helper, selector) = (copied(HELPER[0])?, copied(HELPER[1])?);
         self.interrupt.check()?;
-        let (helper, selector) = (self.helper(), self.selector());
+        let paths = (self.helper(), self.selector());
         let staged = Staged {
             env: self.inputs.env(),
             dir: &place,
-            helper: (&helper, &held[0]),
-            selector: (&selector, &held[1]),
+            helper: (&paths.0, &helper),
+            selector: (&paths.1, &selector),
         };
         let answer = verdict_texts(&staged, self.interrupt);
-        self.held = held;
         self.interrupt.check()?;
         match answer {
-            Ok(results) => self.results = Some(results),
+            Ok(results) => {
+                self.judge = Some(Judge {
+                    helper,
+                    selector,
+                    results,
+                });
+            }
             Err(why) => {
                 return Err(Step::NoVerdict(NoVerdict::plain(text!(
                     "the head's scripts/",
@@ -304,19 +311,19 @@ impl Run<'_> {
             code,
             out: &out,
         };
-        let results = self
-            .results
+        let judge = self
+            .judge
             .as_ref()
             .expect("a rerun follows the helper's setup");
-        let (helper, selector) = (self.helper(), self.selector());
+        let paths = (self.helper(), self.selector());
         let staged = Staged {
             env: self.inputs.env(),
             dir: &place,
-            helper: (&helper, &self.held[0]),
-            selector: (&selector, &self.held[1]),
+            helper: (&paths.0, &judge.helper),
+            selector: (&paths.1, &judge.selector),
         };
         let judged = judge_rerun(&rerun, |code, line| {
-            let expected = results[usize::from(code == 1)].clone();
+            let expected = judge.results[usize::from(code == 1)].clone();
             match counts(&staged, code, line, self.interrupt) {
                 Ok(true) => Ok(HelperVerdict::Counted),
                 Ok(false) => Ok(HelperVerdict::Uncounted { expected }),

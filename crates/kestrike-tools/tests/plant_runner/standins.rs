@@ -926,21 +926,42 @@ fn verdict_text(results: &[(i32, String)], code: i32) -> &str {
 
 /// `python` answers the question to the staged helper, or runs the helper.
 fn python(args: &[String], out: &mut File) -> i32 {
-    if args.first().is_some_and(|arg| arg == "-B") && args.get(1).is_some_and(|arg| arg == "-c") {
-        return question(&args[2], &args[3..], out);
+    if args.first().is_some_and(|arg| arg == "-B") {
+        match args.get(1).map(String::as_str) {
+            Some("-") => {
+                let mut asked = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut asked)
+                    .expect("the question's text is read from standard input");
+                return question(&asked, &args[2..], out);
+            }
+            Some("-c") if Path::new("linecache.py").exists() => {
+                eprintln!("Traceback (most recent call last):");
+                eprintln!("RuntimeError: a linecache of the invoking directory was imported");
+                return 1;
+            }
+            _ => {}
+        }
     }
     helper(args, out)
 }
 
+/// The statement of a question that serves a staged path's loads from the bytes it was sent.
+const SERVES: &str = "loader.get_data, loader.get_code = get_data, get_code\n";
+
 /// `question` answers the question `asked`, whose arguments are the helper's path, the descriptor of
-/// its source, the selector's path, the descriptor of its source and, for a rerun, the exit; standard
-/// input holds the rerun's last line. A steering line acts from either source. A helper that holds
-/// [`READS_LOADER`] loads only where the text of `asked` builds the module from its file's location, and
-/// a `json.py` in the stand-in's directory shadows the question's `json` unless `asked` starts with
-/// [`UNSHADOWED`].
+/// its source, the selector's path, the descriptor of its source, the descriptor of the rerun's last
+/// line and, for a rerun, the exit. Where `asked` holds [`SERVES`], each source is the bytes on its
+/// descriptor; otherwise it is the staged file as it stands, and a staged file that is gone fails the
+/// question as a load by name does. A steering line acts from either source. A helper that holds
+/// [`READS_LOADER`] loads only where the text of `asked` builds the module from its file's location,
+/// and a `json.py` in the stand-in's directory shadows the question's `json` unless `asked` starts
+/// with [`UNSHADOWED`]. An interpreter started with its program as an argument imports `linecache`
+/// before that program runs, so [`python`] fails such a start where the directory holds a
+/// `linecache.py`.
 fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
-    let held = |at: usize| {
-        let descriptor: i32 = args[at].parse().expect("a source's descriptor is a number");
+    let sent = |at: usize| {
+        let descriptor: i32 = args[at].parse().expect("a sent descriptor is a number");
         assert_ne!(
             descriptor, 3,
             "the wrapper took descriptor 3 for the stand-in's output"
@@ -951,14 +972,22 @@ fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
         let mut text = String::new();
         source
             .read_to_string(&mut text)
-            .expect("a source is read as text");
+            .expect("a sent file is read as text");
         text
     };
-    let (helper, selector) = (held(1), held(3));
-    let mut given_line = String::new();
-    std::io::stdin()
-        .read_to_string(&mut given_line)
-        .expect("the rerun's line is read as text");
+    let (helper, selector, given_line) = (sent(1), sent(3), sent(4));
+    let (helper, selector) = if asked.contains(SERVES) {
+        (helper, selector)
+    } else {
+        match (fs::read_to_string(&args[0]), fs::read_to_string(&args[2])) {
+            (Ok(helper), Ok(selector)) => (helper, selector),
+            _ => {
+                eprintln!("Traceback (most recent call last):");
+                eprintln!("FileNotFoundError: [Errno 2] No such file or directory");
+                return 1;
+            }
+        }
+    };
     let steered = |line: &str| helper.contains(line) || selector.contains(line);
     let place = PathBuf::from(var("STANDIN_LOG").expect("the call log is named"))
         .parent()
@@ -966,7 +995,7 @@ fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
         .to_path_buf();
     seen_replacement(&place, "question");
     append(&place.join("helpers"), &format!("question {}\n", args[0]));
-    let planted = args.get(4).is_some_and(|code| code == "1");
+    let planted = args.get(5).is_some_and(|code| code == "1");
     if steered(HOLDS) || (planted && steered(HOLDS_PLANTED)) {
         write(&place.join("question-ready"), "");
         let release = place.join("question-release");
@@ -1009,7 +1038,7 @@ fn question(asked: &str, args: &[String], out: &mut File) -> i32 {
         return 1;
     }
     let results = results(&helper);
-    match args.get(4) {
+    match args.get(5) {
         None => {
             let texts = Value::Array(vec![
                 string(verdict_text(&results, 0)),
@@ -1050,8 +1079,23 @@ fn listed(name: &str, test: &str) -> bool {
     matches!(parsed(name, "[]"), Value::Array(items) if items.iter().any(|item| matches!(item, Value::String(found) if found == &test)))
 }
 
-/// `helper` runs the staged helper `args[0]` in the tree it is started in.
+/// `helper` runs the staged helper `args[0]` in the tree it is started in. It loads the selector
+/// beside that helper by its name first, as the helper does when it starts: a selector that is gone
+/// or that holds [`BROKEN_SELECTOR`] ends the rerun with exit 1 and its error, and no line.
 fn helper(args: &[String], out: &mut File) -> i32 {
+    match fs::read_to_string(Path::new(&args[0]).with_file_name("select-tests.py")) {
+        Ok(selector) if selector.contains(BROKEN_SELECTOR) => {
+            eprintln!("Traceback (most recent call last):");
+            eprintln!("RuntimeError: a selector that does not load");
+            return 1;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("Traceback (most recent call last):");
+            eprintln!("FileNotFoundError: {error}");
+            return 1;
+        }
+    }
     let results = results(&read(Path::new(&args[0])));
     let full = |code: i32| {
         let detail = DETAILS

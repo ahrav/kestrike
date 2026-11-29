@@ -14,8 +14,10 @@ pub const SLICE: usize = 512;
 const PAUSE: Duration = Duration::from_millis(20);
 
 /// `writable` returns once `stream` can take a write, polling it every 20 ms and calling `check`
-/// between polls. A stream that reports an error or a hang-up, and a failed poll, return at once, so
-/// the write that follows reports the failure.
+/// between polls. A stream that reports an error or a hang-up, a failed poll, and a descriptor opened
+/// for reading alone, which a poll never reports ready, return at once, so the write that follows
+/// reports the failure. On Linux a pipe reports room once one of its buffer slots is free, so a pipe
+/// whose slots are all taken waits here even where its last slot could take a short write.
 ///
 /// # Errors
 ///
@@ -25,6 +27,11 @@ pub fn writable<E>(
     mut check: impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     let timeout = libc::c_int::try_from(PAUSE.as_millis()).expect("the pause fits c_int");
+    // SAFETY: `fcntl` with `F_GETFL` takes a descriptor and touches no memory of the caller.
+    let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
+    if flags >= 0 && flags & libc::O_ACCMODE == libc::O_RDONLY {
+        return Ok(());
+    }
     loop {
         let mut polled = libc::pollfd {
             fd: stream.as_raw_fd(),

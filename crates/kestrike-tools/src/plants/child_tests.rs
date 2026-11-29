@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    Halt, Logged, QUESTION_BOUND, Staged, Stopped, counts, filled, logged, sampled, verdict_texts,
+    Halt, Logged, QUESTION_BOUND, Staged, Stopped, counts, filled, last_line, logged, sampled,
+    verdict_texts,
 };
 use crate::paths::tests::Scratch;
 use crate::plants::tests::Opens;
@@ -126,7 +127,7 @@ fn the_question_reads_the_helper_s_answer_or_its_last_error_line() {
     let script = r#"#!/bin/sh
 case "$#" in
 7) echo '["held", "failed"]' ;;
-*) read -r line; if [ "$line" = yes ]; then echo true; else echo 'Traceback' >&2; echo 'TypeError: no' >&2; exit 1; fi ;;
+*) read -r line < "/dev/fd/$7"; if [ "$line" = yes ]; then echo true; else echo 'Traceback' >&2; echo 'TypeError: no' >&2; exit 1; fi ;;
 esac
 "#;
     let env = stand_in(&scratch.0, script);
@@ -155,16 +156,18 @@ esac
     );
 }
 
-/// The question passes the helper's source and the selector's source on two descriptors and the
-/// rerun's line on standard input, each as the bytes given, and names both paths; the stand-in, shell
-/// builtins alone, writes what it reads beside itself.
+/// The question passes the helper's source, the selector's source and the rerun's line on three
+/// descriptors, each as the bytes given, names both paths, and gives its own text on standard input,
+/// which starts with `import sys`; the stand-in, shell builtins alone, writes what it reads beside
+/// itself.
 #[test]
 fn the_question_passes_each_source_on_a_descriptor_of_its_own() {
     let scratch = Scratch::new("question-sources");
     let script = r#"#!/bin/sh
-IFS= read -r helper < "/dev/fd/$5" && IFS= read -r selector < "/dev/fd/$7" || exit 1
-IFS= read -r line
-printf '%s\n' "$4" "$6" "$helper" "$selector" "$line" > "${0%/*}/seen" || exit 1
+IFS= read -r helper < "/dev/fd/$4" && IFS= read -r selector < "/dev/fd/$6" || exit 1
+IFS= read -r line < "/dev/fd/$7"
+IFS= read -r first
+printf '%s\n' "$2" "$3" "$5" "$helper" "$selector" "$line" "$first" > "${0%/*}/seen" || exit 1
 echo true
 "#;
     let env = stand_in(&scratch.0, script);
@@ -176,7 +179,7 @@ echo true
     assert_eq!(
         std::fs::read_to_string(scratch.0.join("seen")).expect("the stand-in's copy reads"),
         format!(
-            "{}\n{}\nthe helper\nthe selector\nthe line\n",
+            "-\n{}\n{}\nthe helper\nthe selector\nthe line\nimport sys\n",
             names[0].display(),
             names[1].display()
         )
@@ -195,16 +198,18 @@ fn stream(scratch: &Scratch, bytes: &[u8]) -> File {
     file
 }
 
-/// A stream is read from its start to its length whatever its offset, which stays where it stands.
-/// One whose length passes the bound is refused by its measured length, before a byte of it is
-/// reserved: the file is sparse and holds no block.
+/// A stream is read from its start to its length whatever its offset, which stays where it stands,
+/// away from the start and from the end. One whose length passes the bound is refused by its measured
+/// length; where the file system and the file size limit take a length of 4 TiB, that length is
+/// refused too, before a byte of it is reserved.
 #[test]
 fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
     use std::io::Seek;
     let scratch = Scratch::new("question-stream");
     let mut file = stream(&scratch, b"an answer");
+    file.seek(std::io::SeekFrom::Start(3)).expect("an offset");
     assert_eq!(sampled(&file).expect("the stream reads"), b"an answer");
-    assert_eq!(file.stream_position().expect("an offset"), 9);
+    assert_eq!(file.stream_position().expect("an offset"), 3);
     file.set_len(QUESTION_BOUND).expect("the length is set");
     assert_eq!(
         sampled(&file).expect("a stream at the bound reads").len() as u64,
@@ -215,11 +220,32 @@ fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
         sampled(&file).expect_err("past the bound").to_string(),
         format!("its output holds more than {QUESTION_BOUND} bytes")
     );
-    file.set_len(1 << 42).expect("the length is set");
-    assert_eq!(
-        sampled(&file).expect_err("past the bound").to_string(),
-        format!("its output holds more than {QUESTION_BOUND} bytes")
-    );
+    if crate::fixtures::fits(1 << 42).is_ok() && file.set_len(1 << 42).is_ok() {
+        assert_eq!(
+            sampled(&file).expect_err("past the bound").to_string(),
+            format!("its output holds more than {QUESTION_BOUND} bytes")
+        );
+    }
+}
+
+/// The last line of a stream is the text after its last line break once its outer white space is
+/// stripped, for every line break `str.splitlines` knows, and a stream of white space has none.
+#[test]
+fn the_last_line_of_a_stream_is_what_stripping_and_splitting_gives() {
+    for text in [
+        "Traceback\nValueError: no\n",
+        "one\r\ntwo\r\n\r\n",
+        "one\rtwo",
+        "one\u{1c}two\u{1d}three\u{1e}four",
+        "one\u{85}two\u{2028}three\u{2029}four  \n",
+        "\n\n first\n\n\n\n last \u{b}\u{c}",
+        "alone",
+        " \n\t\u{1f}\u{85}",
+        "",
+    ] {
+        let expected = Text::from(text).strip().splitlines().last().cloned();
+        assert_eq!(last_line(text).map(Text::from), expected, "{text:?}");
+    }
 }
 
 /// A stream that ends before the length measured for it is a read error, and its prefix is no answer.

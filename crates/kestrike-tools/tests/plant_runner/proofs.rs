@@ -1329,10 +1329,18 @@ fn a_rerun_that_rewrites_the_staged_helper_changes_later_reruns_and_not_their_ju
     assert!(out.starts_with("broken"), "{out}");
 }
 
-/// `selector_changed_by_a_head_rerun` runs `p-miss` with a head rerun that writes `text` to the staged selector, or removes it
-/// for `None`, and returns the fixture after the run with its exit and error output asserted.
-fn selector_changed_by_a_head_rerun(text: Option<&str>) -> Fixture {
+/// `selector_changed_by_the_last_rerun` commits a selector whose one line makes the question count
+/// every rerun, a line the helper lacks, and runs `p-swapfail` with a head rerun that prints a line
+/// of no verdict, so each of the two reruns counts through the selector's bytes alone. The plant's
+/// rerun, the last one, writes `text` to the staged selector, or removes it for `None`, after it has
+/// started. It returns the fixture once the run's proof exits show both reruns counted.
+fn selector_changed_by_the_last_rerun(text: Option<&str>) -> Fixture {
     let mut fx = Fixture::new();
+    super::repository::write(
+        &fx.repo.join("scripts/select-tests.py"),
+        super::standins::COUNTS_EVERY,
+    );
+    fx.commit("a selector that counts every rerun");
     let staged = fx.work.join("proof/scripts/select-tests.py");
     let pair = format!(
         "[{}, {}]",
@@ -1340,27 +1348,32 @@ fn selector_changed_by_a_head_rerun(text: Option<&str>) -> Fixture {
         text.map_or_else(|| "null".to_owned(), super::fixture::json_text)
     );
     let done = fx.run(
-        &["p-miss"],
-        &[("STANDIN_REWRITE", &pair), ("STANDIN_REWRITE_IN", "base")],
+        &["p-swapfail"],
+        &[
+            ("STANDIN_REWRITE", &pair),
+            ("STANDIN_REWRITE_IN", "swapfail"),
+            (
+                "STANDIN_HEAD_LINES",
+                r#"{"a::test": "a line of no verdict"}"#,
+            ),
+        ],
     );
-    assert_eq!(done.code, 0, "{}", done.stderr);
-    assert!(
-        done.stderr
-            .contains("p-miss: proof {'head': 0, 'plant': 1}\n"),
+    let (_, plants) = fx.results();
+    assert_eq!(
+        shown(plants["p-swapfail"].get("proof_exits")),
+        r#"{"head":0,"plant":1}"#,
         "{}",
         done.stderr
     );
-    fx.verdict("p-miss", "missed", "each expected profile reached");
     fx
 }
 
-/// A head rerun that rewrites the staged selector with one that does not load changes no judgment: the
-/// question of that rerun and of the plant's rerun load the selector's bytes read at the setup, so both
-/// reruns count and the plant goes on to its sweeps. The staged file holds the rewritten text after
-/// the run.
+/// A rerun that rewrites the staged selector with one that does not load changes no judgment: the
+/// question of that rerun loads the selector's bytes read at the setup, whose line counts it, as it
+/// counted the head's rerun. The staged file holds the rewritten text after the run.
 #[test]
 fn a_rerun_that_rewrites_the_staged_selector_changes_no_judgment() {
-    let fx = selector_changed_by_a_head_rerun(Some(super::standins::BROKEN_SELECTOR));
+    let fx = selector_changed_by_the_last_rerun(Some(super::standins::BROKEN_SELECTOR));
     assert_eq!(
         std::fs::read_to_string(fx.work.join("proof/scripts/select-tests.py"))
             .expect("the staged selector reads"),
@@ -1368,12 +1381,46 @@ fn a_rerun_that_rewrites_the_staged_selector_changes_no_judgment() {
     );
 }
 
-/// A head rerun that removes the staged selector changes no judgment: each later question loads the
-/// selector's bytes read at the setup, and the staged file stays removed.
+/// A rerun that removes the staged selector changes no judgment: its question loads the selector's
+/// bytes read at the setup, and the staged file stays removed.
 #[test]
 fn a_rerun_that_removes_the_staged_selector_changes_no_judgment() {
-    let fx = selector_changed_by_a_head_rerun(None);
+    let fx = selector_changed_by_the_last_rerun(None);
     assert!(!fx.work.join("proof/scripts/select-tests.py").exists());
+}
+
+/// Each rerun starts the staged helper by its name, and that helper loads the staged selector by its
+/// name when it starts. A head rerun that rewrites the staged selector with one that does not load is
+/// still judged by the setup's bytes and counts; the plant's rerun then ends at its start with exit 1
+/// and no verdict line, so the plant has no verdict and no archive is built.
+#[test]
+fn a_head_rerun_that_rewrites_the_staged_selector_breaks_the_next_rerun_s_start_and_not_its_judge()
+{
+    let mut fx = Fixture::new();
+    let staged = fx.work.join("proof/scripts/select-tests.py");
+    let pair = format!(
+        "[{}, {}]",
+        super::fixture::json_text(&staged.display().to_string()),
+        super::fixture::json_text(super::standins::BROKEN_SELECTOR)
+    );
+    let done = fx.run(
+        &["p-miss"],
+        &[("STANDIN_REWRITE", &pair), ("STANDIN_REWRITE_IN", "base")],
+    );
+    assert_eq!(done.code, 3, "{}", done.stderr);
+    fx.verdict(
+        "p-miss",
+        "no verdict",
+        "the rerun of the proof a::test exited 1 without the verdict `reproduced`; its output is in \
+         proof/plant-p-miss.out",
+    );
+    let err = std::fs::read_to_string(fx.work.join("proof/plant-p-miss.err"))
+        .expect("the plant rerun's error log reads");
+    assert!(
+        err.ends_with("RuntimeError: a selector that does not load\n"),
+        "{err}"
+    );
+    assert!(fx.calls(&[]).is_empty(), "no archive is built");
 }
 
 /// A head whose selector does not load gives no verdict check: the question loads the selector the
@@ -1447,9 +1494,9 @@ fn a_helper_that_reads_its_loader_at_its_load_judges_its_reruns() {
 /// The length of the padded helper of the file size cases, the longest file their runs write.
 const PADDED: usize = 1 << 20;
 
-/// `judged_under_a_file_size_limit` runs `p-miss` on a head whose helper holds [`PADDED`] bytes, under
-/// a soft file size limit of `more` bytes past that length, and asserts that the setup's question and
-/// both reruns' questions are answered and the plant is judged.
+/// `judged_under_a_file_size_limit` runs `p-miss` on a head whose helper holds [`PADDED`] bytes and
+/// whose selector holds 11, under a soft file size limit of `more` bytes past the helper's length, and
+/// asserts that the setup's question and both reruns' questions are answered and the plant is judged.
 fn judged_under_a_file_size_limit(more: u64) {
     let mut fx = Fixture::new();
     let mut helper = String::from(super::fixture::HELPER);
@@ -1457,7 +1504,8 @@ fn judged_under_a_file_size_limit(more: u64) {
     helper.push('\n');
     assert_eq!(helper.len(), PADDED);
     std::fs::write(fx.repo.join("scripts/reproduce-test.py"), helper).expect("written");
-    fx.commit("a helper of 1 MiB");
+    std::fs::write(fx.repo.join("scripts/select-tests.py"), "# selector\n").expect("written");
+    fx.commit("a helper of 1 MiB and a selector of 11 bytes");
     let limit = PADDED as u64 + more;
     let (code, err) = fx
         .spawn_with(&["p-miss"], &[], false, |command| {
@@ -1473,7 +1521,7 @@ fn judged_under_a_file_size_limit(more: u64) {
 }
 
 /// A helper as long as the soft file size limit is asked its questions: the limit judges the helper's
-/// source in a file of its own.
+/// source in a file of its own, apart from the selector's 11 bytes and the rerun's line.
 #[test]
 fn a_helper_as_long_as_the_file_size_limit_is_asked_its_questions() {
     judged_under_a_file_size_limit(0);
@@ -1486,13 +1534,16 @@ fn a_helper_and_a_rerun_s_line_that_each_fit_the_file_size_limit_are_judged() {
     judged_under_a_file_size_limit(13);
 }
 
-/// A file of the invoking directory named like a module the question imports shadows none: the
-/// question drops that directory from its module path before its first import. The `python3` stand-in
-/// reads the question's text for that.
+/// A file of the invoking directory named like a module the question imports, or like one an
+/// interpreter imports itself before a program given as an argument, shadows none: the question comes
+/// on standard input and drops the entry the interpreter adds for that directory before its first
+/// import. The `python3` stand-in reads how the question is given and its text for that.
 #[test]
 fn a_file_of_the_invoking_directory_named_like_a_module_shadows_none() {
     let mut fx = Fixture::new();
-    std::fs::write(fx.repo.join("json.py"), "").expect("written");
+    for name in ["json.py", "linecache.py"] {
+        std::fs::write(fx.repo.join(name), "").expect("written");
+    }
     let done = fx.run(&["p-miss"], &[]);
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert!(

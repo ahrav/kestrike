@@ -864,9 +864,10 @@ pub fn defaults(command: &mut Command) {
 /// unblocked, and a soft file size limit of `bytes`, or of the hard limit where that is lower.
 pub fn limit_file_size(command: &mut Command, bytes: u64) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, `sigemptyset`,
-    // `sigaddset`, `sigprocmask`, `getrlimit` and `setrlimit`, which are async-signal-safe; it writes
-    // only locals that it initializes first.
+    // SAFETY: the hook runs in the forked child before `exec`. `signal`, `sigemptyset`, `sigaddset`
+    // and `sigprocmask` are async-signal-safe; `getrlimit` and `setrlimit` are in glibc each one
+    // system call that takes no lock and allocates nothing. The hook writes only locals that it
+    // initializes first.
     unsafe {
         command.pre_exec(move || {
             libc::signal(libc::SIGXFSZ, libc::SIG_DFL);

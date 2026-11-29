@@ -39,15 +39,21 @@ pub struct Run<'a> {
     /// The head's committer date in strict ISO 8601.
     pub(super) date: String,
     trees: Vec<PathBuf>,
-    /// The staged helper's verdict texts of exits 0 and 1, once the proof's setup stands.
-    pub(super) results: Option<[Text; 2]>,
-    /// The sources of the staged helper and of the selector it loads, as read once at the proof's
-    /// setup, which every question loads.
-    pub(super) held: [Vec<u8>; 2],
+    /// The judge of the proof's reruns, once the proof's setup stands.
+    pub(super) judge: Option<Judge>,
     pub(super) on_head: Vec<(Text, Result<u8, NoVerdict>)>,
     pub(super) proof_tree: Option<PathBuf>,
     pub(super) proof_failure: Option<NoVerdict>,
     pub(super) base: Option<Result<(PathBuf, Pins), NoVerdict>>,
+}
+
+/// The staged helper as the proof's setup left it: the source of the helper and the source of the
+/// selector it loads, each as read once, which every question loads, and the helper's verdict texts
+/// of exits 0 and 1.
+pub(super) struct Judge {
+    pub(super) helper: Vec<u8>,
+    pub(super) selector: Vec<u8>,
+    pub(super) results: [Text; 2],
 }
 
 /// Why [`Run::add_tree`] added no worktree: the step's ending, or a failure before Git answered,
@@ -155,8 +161,7 @@ impl<'a> Run<'a> {
             interrupt,
             date: crate::text::strip_str(&shown.stdout).to_owned(),
             trees: Vec::new(),
-            results: None,
-            held: [Vec::new(), Vec::new()],
+            judge: None,
             on_head: Vec::new(),
             proof_tree: None,
             proof_failure: None,
@@ -455,7 +460,11 @@ impl Progress for io::Stderr {
 ///
 /// `Halt::Interrupted` for a signal recorded while the stream could not take a write; `Halt::Failed`
 /// for a write or a flush that fails.
-fn progress(err: &mut impl Progress, line: &Text, interrupt: &Interrupt) -> Result<(), Halt> {
+pub(crate) fn progress(
+    err: &mut impl Progress,
+    line: &Text,
+    interrupt: &Interrupt,
+) -> Result<(), Halt> {
     let failed = |error: io::Error| {
         Halt::Failed(text!(
             "a progress line cannot be written: ",

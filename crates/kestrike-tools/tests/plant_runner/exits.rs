@@ -877,14 +877,20 @@ fn ended(child: &mut std::process::Child, what: &str) -> std::process::ExitStatu
 /// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, each
 /// plant's worktree removed and unlisted, and no score. The line is that of `p-stale`, whose patch
 /// does not apply; `p-miss`, whose patch applies, waits for its proof, and the run starts no proof
-/// rerun and no `campaign` call after the refused line.
+/// rerun and no `campaign` call after the refused line. The case closes its end of the pipe once the
+/// run holds its first apply check, which follows the work line, so the line it reads is in the pipe
+/// and the write that is refused is a progress line's.
 #[test]
 fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
     let mut fx = Fixture::new();
-    let gate = fx.scratch.join("gate");
+    let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
     let (name, path) = fx.git_shim(
         "--check",
-        &format!("while [ ! -e '{}' ]; do sleep 0.02; done", gate.display()),
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+            arrived.display(),
+            gate.display()
+        ),
     );
     let env = fx.environment(&[(name, path.as_str())]);
     let args = fx.args(&["p-miss", "p-stale"], &[], None);
@@ -895,6 +901,11 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the tool starts");
+    marked(&mut child, &arrived, &|| true);
+    assert!(
+        fx.work.join("plants/p-miss/tree").exists(),
+        "the run holds its first apply check, with that plant's worktree added"
+    );
     let mut err = std::io::BufReader::new(child.stderr.take().expect("a pipe"));
     let mut line = String::new();
     std::io::BufRead::read_line(&mut err, &mut line).expect("the work line reads");
@@ -937,11 +948,62 @@ fn filled(path: &std::path::Path) -> usize {
     count
 }
 
+/// `fifo` makes a FIFO in the fixture's scratch directory for the tool's standard error and opens
+/// both of its ends at once through one descriptor that waits for nothing, which the case holds so
+/// the pipe keeps a reader that reads only when the case does.
+fn fifo(fx: &Fixture) -> (std::path::PathBuf, std::fs::File) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let pipe = fx.scratch.join("tool.err.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "the FIFO is made");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("a FIFO opens for both ends at once");
+    (pipe, held)
+}
+
+/// `drained` reads what the pipe behind `held` holds.
+fn drained(held: &mut std::fs::File) -> Vec<u8> {
+    use std::io::Read;
+    let mut written = Vec::new();
+    match held.read_to_end(&mut written) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => written,
+        other => panic!("the pipe is read until it is empty: {other:?}"),
+    }
+}
+
 /// `childless` holds once the process `pid` has no child, read from the kernel's list of its main
-/// thread's children; on a host without that list it holds at once.
+/// thread's children; a list that cannot be read fails the case.
 fn childless(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
-        .map_or(true, |children| children.trim().is_empty())
+        .expect("the kernel lists the children of the tool's main thread")
+        .trim()
+        .is_empty()
+}
+
+/// `marked` waits at most 20 s until `path` stands and `ready` holds; where the tool exits first or
+/// the time passes, it kills and reaps the tool and fails.
+fn marked(child: &mut std::process::Child, path: &std::path::Path, ready: &dyn Fn() -> bool) {
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + BOUND;
+    while !(path.exists() && ready()) {
+        let exited = child.try_wait().expect("the wait succeeds");
+        if exited.is_some() || std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "no {} within {BOUND:?}: the tool {exited:?}",
+                path.display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// A progress line that finds standard error full waits for room and reads the signal record while
@@ -952,10 +1014,6 @@ fn childless(pid: u32) -> bool {
 /// step is the plant's progress line.
 #[test]
 fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup() {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::time::{Duration, Instant};
-    const BOUND: Duration = Duration::from_secs(20);
     let mut fx = Fixture::new();
     let (arrived, gate, checked) = (
         fx.scratch.join("arrived"),
@@ -972,18 +1030,7 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
             checked.display()
         ),
     );
-    let pipe = fx.scratch.join("tool.err.fifo");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&pipe)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success(), "the FIFO is made");
-    let mut held = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&pipe)
-        .expect("a FIFO opens for both ends at once");
+    let (pipe, mut held) = fifo(&fx);
     let env = fx.environment(&[(name, path.as_str())]);
     let args = fx.args(&["p-stale"], &[], None);
     let repo = fx.repo.clone();
@@ -998,27 +1045,12 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
         )
         .spawn()
         .expect("the tool starts");
-    let waited =
-        |child: &mut std::process::Child, path: &std::path::Path, ready: &dyn Fn() -> bool| {
-            let end = Instant::now() + BOUND;
-            while !(path.exists() && ready()) {
-                if let Some(status) = child.try_wait().expect("the wait succeeds") {
-                    panic!("the tool exited {status} before {}", path.display());
-                }
-                if Instant::now() > end {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("no {} within {BOUND:?}", path.display());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-    waited(&mut child, &arrived, &|| true);
+    marked(&mut child, &arrived, &|| true);
     let fill = filled(&pipe);
     assert!(fill > 0, "the pipe took the fill");
     std::fs::write(&gate, "").expect("the gate opens");
     let pid = child.id();
-    waited(&mut child, &checked, &|| childless(pid));
+    marked(&mut child, &checked, &|| childless(pid));
     let tree = fx.work.join("plants/p-stale/tree");
     assert!(
         tree.exists(),
@@ -1039,11 +1071,7 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
     let listed = fx.git(&["worktree", "list", "--porcelain"]);
     assert!(!listed.contains("p-stale"), "{listed}");
     assert!(!fx.score.exists());
-    let mut written = Vec::new();
-    match held.read_to_end(&mut written) {
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-        other => panic!("the pipe is read until it is empty: {other:?}"),
-    }
+    let written = drained(&mut held);
     let work = format!("work: {}\n", fx.work.display());
     assert_eq!(
         String::from_utf8_lossy(&written[..work.len()]),
@@ -1054,6 +1082,92 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
         written[work.len()..],
         vec![b'x'; fill][..],
         "the pipe holds the fill alone after the work line: no progress line was written"
+    );
+}
+
+/// The line of a failure that ends the run waits for room on standard error once the cleanup has run,
+/// and a signal ends that wait: the run exits 143 within the bound and the line is not written. A
+/// proof rerun leaves at the proof's target a link into a directory the run cannot search, which
+/// fails the run at the proof's release and again in the cleanup; a `git` shim holds the release's
+/// worktree removal, after the plant's proof line, until the pipe is full to its last byte. The signal
+/// goes once both worktrees are gone and the tool has no child, when the tool's next step is the
+/// failure's line. Root searches a directory of mode 0, so the case returns early for root.
+#[test]
+fn a_failure_line_that_waits_on_a_full_pipe_ends_on_a_signal() {
+    if super::repository::is_root() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    let locked = fx.scratch.join("locked");
+    std::fs::create_dir(&locked).expect("made");
+    super::repository::chmod(&locked, 0);
+    let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
+    let (name, path) = fx.git_shim(
+        "remove",
+        &format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done",
+            arrived.display(),
+            gate.display()
+        ),
+    );
+    let (pipe, mut held) = fifo(&fx);
+    let inside = locked.join("inside").display().to_string();
+    let env = fx.environment(&[
+        (name, path.as_str()),
+        ("STANDIN_LINK_TARGET_IN", "pass"),
+        ("STANDIN_LINK_TARGET_TO", &inside),
+    ]);
+    let args = fx.args(&["p-miss"], &[], None);
+    let repo = fx.repo.clone();
+    let mut child = fx
+        .command(&args, &env, &repo)
+        .stdout(std::process::Stdio::null())
+        .stderr(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&pipe)
+                .expect("the FIFO opens for the tool's writes"),
+        )
+        .spawn()
+        .expect("the tool starts");
+    marked(&mut child, &arrived, &|| true);
+    let fill = filled(&pipe);
+    assert!(fill > 0, "the pipe took the fill");
+    std::fs::write(&gate, "").expect("the gate opens");
+    let pid = child.id();
+    let trees = [
+        fx.work.join("plants/p-miss/tree"),
+        fx.work.join("proof/tree"),
+    ];
+    marked(&mut child, &gate, &|| {
+        trees.iter().all(|tree| !tree.exists()) && childless(pid)
+    });
+    // SAFETY: `kill` takes two integers and touches no memory of the caller; the child is held
+    // unreaped, so its process id names it alone.
+    let sent = unsafe {
+        libc::kill(
+            libc::pid_t::try_from(pid).expect("a pid fits"),
+            libc::SIGTERM,
+        )
+    };
+    assert_eq!(sent, 0, "the signal is sent");
+    let status = ended(&mut child, "the tool ends after the signal");
+    assert_eq!(status.code(), Some(143), "{status:?}");
+    assert!(!fx.score.exists());
+    let lines = format!(
+        "work: {}\np-miss: proof {{'head': 0, 'plant': 1}}\n",
+        fx.work.display()
+    );
+    let written = drained(&mut held);
+    assert_eq!(
+        String::from_utf8_lossy(&written[..lines.len()]),
+        lines,
+        "the work line and the proof's line stand first"
+    );
+    assert_eq!(
+        written[lines.len()..],
+        vec![b'x'; fill][..],
+        "the pipe holds the fill alone after them: the failure's line was not written"
     );
 }
 

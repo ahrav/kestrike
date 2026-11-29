@@ -523,6 +523,11 @@ fn a_link_at_the_proof_s_target_whose_status_cannot_be_read_ends_the_run_at_the_
     );
     assert!(!fx.score.exists());
     assert!(fx.calls(&[]).is_empty(), "no archive is built");
+    let listed = fx.git(&["worktree", "list", "--porcelain"]);
+    for tree in ["plants/p-miss/tree", "proof/tree"] {
+        assert!(!fx.work.join(tree).exists(), "{tree} is removed");
+        assert!(!listed.contains(tree), "{tree} is unlisted: {listed}");
+    }
 }
 
 /// When the HEAD commit subject contains invalid UTF-8, the runner reports `no verdict` for `p-miss`

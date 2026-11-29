@@ -3,7 +3,9 @@
 //! The run reads `GIT_NO_REPLACE_OBJECTS=1` into the environment of every child and changes no variable
 //! of its own process. It installs the handlers of SIGINT, SIGTERM and SIGHUP once its work directory
 //! stands; a signal recorded before the score's write ends the run, after its cleanup, with 128 plus
-//! the signal and no score, and one recorded once the write has begun changes nothing.
+//! the signal and no score, and one recorded once the write has begun changes nothing. A progress line
+//! and the line of a failure after the cleanup wait for room on standard error with the signal record
+//! read; the work line and the cleanup's lines are plain writes.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -12,8 +14,8 @@ use std::os::fd::{AsFd, BorrowedFd, FromRawFd, RawFd};
 use std::path::Path;
 
 use crate::plants::{
-    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, publish,
-    said, score, umask,
+    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, progress,
+    publish, said, score, umask,
 };
 use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
@@ -114,6 +116,18 @@ fn failed(halt: &Halt, err: &mut impl Write) -> u8 {
     halt.code()
 }
 
+/// `failed_after` writes the line of a failure that ended the run, once the cleanup has run, as a
+/// progress line is written: it waits for room in `err` and a recorded signal ends that wait. It
+/// returns 128 plus a signal recorded by then, or the halt's own exit.
+fn failed_after(halt: &Halt, err: &mut impl Progress) -> u8 {
+    if let Halt::Failed(reason) = halt {
+        let _ = progress(err, &text!("plant-runner: ", reason), &INTERRUPT);
+    }
+    INTERRUPT
+        .recorded()
+        .map_or_else(|| halt.code(), |signal| Halt::Interrupted(signal).code())
+}
+
 /// `started` reads the head's date and the umask the score's file takes, before any worktree, and
 /// installs the handlers.
 fn started(inputs: &Inputs) -> Result<(Run<'_>, u32), Halt> {
@@ -189,7 +203,7 @@ fn finished(
         return Halt::Interrupted(signal).code();
     }
     let (entries, remained) = match (stored, cleaned) {
-        (Err(halt), _) | (Ok(_), Err(halt)) => return failed(&halt, err),
+        (Err(halt), _) | (Ok(_), Err(halt)) => return failed_after(&halt, err),
         (Ok(entries), Ok(remained)) => (entries, remained),
     };
     if remained {
