@@ -308,10 +308,19 @@ pub(crate) struct HostUse {
     pub(crate) host: Host,
     pub(crate) roles: u32,
     pub(crate) shares: Vec<HostShare>,
-    /// The sum, over the shards the host owns, of the largest peak window bytes any recovery of the shard reported.
+    /// The sum, over the shards with a load on the host, of each shard's largest load there. A load counts the larger
+    /// of its storage's peak window bytes and the read bytes its device double accepted from the attach on, over
+    /// every share window of the load.
     pub(crate) peak_bytes: u64,
 }
 
+/// Judges each host's recovery share. `ROLES` fails a host whose load attached under fewer owners than the host's
+/// roles, `READS` fails a host whose [`HostUse::peak_bytes`] passed twice a share's `bytes`, and a run whose hosts
+/// all sum to zero is `Unrun`. `READS` compares `peak_bytes`, the sum of each shard's largest load on the host, with
+/// twice the bytes of one share interval, and judges no single window. A shard that loads twice on the host adds
+/// only its larger load. `READS` passes a limiter that admits every charge while that sum stays within twice the
+/// share, and it fails a correct run whose sum on one host is above twice `Shape::share_bytes`. The doc of `Shape`
+/// gives the sum under `Config::limited`.
 pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     for HostUse {
         host,

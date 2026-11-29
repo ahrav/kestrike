@@ -3801,16 +3801,21 @@ fn h3_takeovers(report: &Report) -> [Recovered; 2] {
 /// passes for both. Both takeovers serve their full sweeps. Roots 1 and 2 give the same result. H3's two loads
 /// overlap: the second bring-up starts while the first is in progress (`overlapped`), and the round loop steps both
 /// in the same rounds. Each owner's limiter drains its own part of the host's share, so each load meets its own
-/// refused charges.
+/// refused charges. H3 loads s0, s1 and s3 once each and its sum of largest loads is 65,536 bytes, twice its share,
+/// and no host's sum is larger. The boot loads of s4 on H2 and s5 on H4, each its host's one owner with the whole
+/// 32 KiB as its part, report a refused window too.
 #[test]
 fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_and_still_loads_warm()
  {
+    const H2: u64 = 1003;
+    const H4: u64 = 1005;
     for root in [1, 2] {
         let limited = passing(&Config::limited(root));
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
         let loads = h3_takeovers(&limited);
         for (at, recovery) in loads.iter().enumerate() {
             assert_eq!(recovery.share.bytes, 32_768, "root {root} s{at}");
+            assert!(recovery.saturated > 0, "root {root} s{at}: {recovery:?}");
             assert!(
                 recovery
                     .sweep
@@ -3822,6 +3827,17 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert_eq!(met, Verdict::Pass, "root {root}");
         let within = &limited.verdicts.within_share;
         assert_eq!(within, &Verdict::Pass, "root {root}");
+        let used = &limited.evidence.host_use;
+        let h3 = used.iter().find(|used| used.host.get() == H3);
+        assert_eq!(h3.map(|used| used.peak_bytes), Some(65_536), "root {root}");
+        let most = used.iter().map(|used| used.peak_bytes).max();
+        assert_eq!(most, Some(65_536), "root {root}: {used:?}");
+        for (at, host) in [(4, H2), (5, H4)] {
+            let boot = limited.shards[at].recoveries[0];
+            let alone = (boot.host.get(), boot.share.owners);
+            assert_eq!(alone, (host, 1), "root {root} s{at}");
+            assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+        }
     }
 }
 
@@ -4326,20 +4342,28 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
 }
 
 /// Under `Config::host_loss`'s 4 MiB share the limiter admits every charge of the same two takeovers, so each
-/// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. The check
+/// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. A list
+/// that holds one of them beside a refused load of the limited shape fails by the same rule with the unrefused load
+/// first and with it last, and the failure names that load's 4 MiB share, not the refused load's 32 KiB. The check
 /// is unrun over no load.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
     for root in [1, 2] {
         let unlimited = passing(&Config::host_loss(root));
+        let [refused, _] = h3_takeovers(&passing(&Config::limited(root)));
+        assert_eq!(refused.share.bytes, 32_768, "root {root}");
+        assert!(refused.saturated > 0, "root {root}: {refused:?}");
+        let rule = Verdict::Fail(unrefused, format!("host {H3} share 4194304 over 3"));
         for (at, free) in h3_takeovers(&unlimited).iter().enumerate() {
-            assert_eq!(free.share.bytes, SHARE_BYTES, "root {root} s{at}");
+            assert_eq!(free.share.bytes, 4_194_304, "root {root} s{at}");
             assert_eq!(free.saturated, 0, "root {root} s{at}: {free:?}");
             let failed = oracles::meets_limiter(std::slice::from_ref(free));
-            let at_host = format!("host {H3} share {SHARE_BYTES} over 3");
-            let rule = Verdict::Fail(unrefused, at_host);
             assert_eq!(failed, rule, "root {root} s{at}");
+            let last = oracles::meets_limiter(&[refused, *free]);
+            assert_eq!(last, rule, "root {root} s{at} after a refused load");
+            let first = oracles::meets_limiter(&[*free, refused]);
+            assert_eq!(first, rule, "root {root} s{at} before a refused load");
         }
     }
     let unrun = Verdict::Unrun("no recovery load was judged against its limiter");
