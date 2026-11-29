@@ -1,18 +1,19 @@
 //! [`Files`] exposes each file operation used for mark writes, evidence locking, probes, lookups,
 //! and seal reads and syncs. Each default method but [`Files::read_synced`] calls the corresponding
-//! system call; `read_synced` reads a file and syncs it through [`Files::fsync`]. A test
-//! implements [`Files`] to fail or observe one step and keeps the defaults for the rest; [`Disk`]
-//! keeps every default. Every descriptor opens with `O_CLOEXEC`.
+//! system call; `read_synced` reads a file, syncs it through [`Files::fsync`] and reads it again past
+//! the page cache through [`Files::read_at`]. A test implements [`Files`] to fail or observe one step
+//! and keeps the defaults for the rest; [`Disk`] keeps every default. Every descriptor opens with
+//! `O_CLOEXEC`.
 
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::gameday::{ReadError, read_file_with};
+use crate::gameday::{ReadError, SyncSteps, read_file_with};
 use crate::text::Text;
 
 /// Whether [`Files::open_directory`] follows a link at the path's last component.
@@ -54,6 +55,12 @@ pub trait Files {
     /// `fsync(2)` of a file.
     fn fsync(&self, file: &File) -> io::Result<()> {
         file.sync_all()
+    }
+
+    /// One `pread(2)` of `file` at `offset` into `buffer`, which may return fewer bytes than the
+    /// buffer holds. A read of a file whose status flags hold `O_DIRECT` passes the page cache.
+    fn read_at(&self, file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+        file.read_at(buffer, offset)
     }
 
     /// `fsync(2)` of an open directory, which makes its entries durable on storage that honors it.
@@ -106,17 +113,19 @@ pub trait Files {
     }
 
     /// The bytes of the regular file `name`, opened relative to the open `directory`, at most
-    /// `limit` of them, read as [`read_file`](crate::gameday::read_file) reads them and then synced
-    /// through [`Files::fsync`]. `directory` anchors a relative `name` and confines nothing: an
-    /// absolute `name` ignores it and `..` reaches its parent, and only the last component opens
-    /// with `O_NOFOLLOW`, so a caller that reads a direct child passes one normal component. Within
-    /// this default, only the sync goes through another method of [`Files`]. Every refusal names
-    /// `what`.
+    /// `limit` of them, read and synced as [`read_file`](crate::gameday::read_file) reads them with
+    /// its sync: synced through [`Files::fsync`], then read again on the same open file past the page
+    /// cache through [`Files::read_at`], and returned only when that read holds the same bytes.
+    /// `directory` anchors a relative `name` and confines nothing: an absolute `name` ignores it and
+    /// `..` reaches its parent, and only the last component opens with `O_NOFOLLOW`, so a caller that
+    /// reads a direct child passes one normal component. Within this default, only the sync and the
+    /// reads past the cache go through other methods of [`Files`]. Every refusal names `what`.
     ///
     /// # Errors
     ///
-    /// Each failure of [`read_file`](crate::gameday::read_file), a failed sync worded
-    /// `<what> cannot be read and synced: <reason>`.
+    /// Each failure of [`read_file`](crate::gameday::read_file) with its sync: a failed read, sync or
+    /// read past the cache worded `<what> cannot be read and synced: <reason>; <remedy>`, and other
+    /// bytes read back worded `<what> reads back other bytes after its sync, ...`.
     fn read_synced(
         &self,
         name: &Path,
@@ -125,7 +134,10 @@ pub trait Files {
         limit: u64,
     ) -> Result<Vec<u8>, ReadError> {
         let sync = |file: &File| self.fsync(file);
-        read_file_with(name, Some(directory.as_fd()), what, limit, Some(&sync))
+        let read_at =
+            |file: &File, buffer: &mut [u8], offset: u64| self.read_at(file, buffer, offset);
+        let steps = SyncSteps::new(&sync, &read_at);
+        read_file_with(name, Some(directory.as_fd()), what, limit, Some(&steps))
     }
 }
 
