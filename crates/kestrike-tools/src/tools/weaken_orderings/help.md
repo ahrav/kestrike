@@ -234,8 +234,8 @@ the token reader of the tools library. A macro invocation is a path, `!`
 and a group, where the path's last name is raw or no strict or reserved
 keyword, or `macro_rules`, `!`, a name and a group; its line is that of
 the path's first entry. A site is an invocation named `check` among no
-other invocation's tokens and inside no attribute's brackets, whose last
-argument is one C string literal,
+other invocation's tokens, inside no attribute's brackets and no `macro`
+item's groups, whose last argument is one C string literal,
 cooked or raw, with one trailing comma allowed. A message is credited
 where one site carries it, no other invocation stands on its line and
 none among its tokens. The pattern scan's rules for the first line and
@@ -243,7 +243,8 @@ for another name of `check` count on its side, so a kernel that opens
 with `#!` and not `#![`, or gives `check` another name, is refused where
 the tokens credit its messages. A path attribute is `#`, an optional `!`
 and a bracket group opening with `path`, or with `cfg_attr` and an entry
-opening with `path` behind its first comma, at any depth; it is compared
+opening with `path` behind its first comma, at any depth, either name raw
+or not; it is compared
 by the line of its `#` and the text of its string literal. Each such
 sentence opens with the package's name, the source's path in it and the
 line. A check inactive under `cfg` counts on both sides, and neither

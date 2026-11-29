@@ -116,6 +116,7 @@ impl<'t> Reading<'t> {
                     held.insert(group);
                     attributes.extend(paths.into_iter().map(|path| (line, path)));
                 }
+                held.extend(macro_body(text, &list, at));
             }
         }
         held.extend(invocations.iter().map(|found| found.group));
@@ -263,6 +264,22 @@ fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocat
     })
 }
 
+fn macro_body(text: &str, list: &[(usize, &Entry)], at: usize) -> Vec<usize> {
+    let named = |offset: usize| {
+        list.get(at + offset)
+            .and_then(|(_, entry)| word(text, entry))
+    };
+    if named(0) != Some(("macro", false)) || named(1).is_none() {
+        return Vec::new();
+    }
+    list[at + 2..]
+        .iter()
+        .take(2)
+        .take_while(|(_, entry)| is_group(entry, None))
+        .map(|&(group, _)| group)
+        .collect()
+}
+
 fn attribute(
     text: &str,
     tokens: &Tokens,
@@ -291,7 +308,7 @@ fn attribute(
 
 fn meta(text: &str, tokens: &Tokens, segment: &[(usize, &Entry)], paths: &mut Vec<Option<String>>) {
     match segment {
-        [(_, name), rest @ ..] if word(text, name) == Some(("path", false)) => {
+        [(_, name), rest @ ..] if matches!(word(text, name), Some(("path", _))) => {
             paths.push(match rest {
                 [(_, equals), (_, literal), ..] if is_sign(text, equals, "=") => {
                     match literal.kind() {
@@ -306,7 +323,7 @@ fn meta(text: &str, tokens: &Tokens, segment: &[(usize, &Entry)], paths: &mut Ve
             });
         }
         [(_, name), (group, inner), ..]
-            if word(text, name) == Some(("cfg_attr", false))
+            if matches!(word(text, name), Some(("cfg_attr", _)))
                 && is_group(inner, Some(Bracket::Parenthesis)) =>
         {
             let entries = direct(tokens, Some(*group));

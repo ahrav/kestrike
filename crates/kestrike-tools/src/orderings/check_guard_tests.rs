@@ -249,6 +249,11 @@ fn each_agreement_shape_reads_the_same_sites_and_passes() {
             "// note\rcheck!(a, c\"m\");\n",
             0,
         ),
+        (
+            "a line feed behind a line comment",
+            "// note\ncheck!(a, c\"m\");\n",
+            1,
+        ),
         ("a negated condition", "if !(a) { check!(b, c\"m\"); }\n", 1),
     ];
     for (label, text, count) in shapes {
@@ -278,6 +283,8 @@ fn a_suffixed_string_or_a_raw_identifier_before_a_raw_string_reads_apart() {
     for (text, built, scanned) in rows {
         assert_eq!(token_sites(text), [(built.to_owned(), 2)], "{text:?}");
         assert_eq!(check_sites(text), [(scanned.to_owned(), 2)], "{text:?}");
+        let spaced = text.replacen("r\"", " r\"", 1);
+        assert!(rust_tokens::read(&spaced).is_err(), "{spaced:?}");
     }
 }
 
@@ -285,7 +292,7 @@ fn a_suffixed_string_or_a_raw_identifier_before_a_raw_string_reads_apart() {
 fn each_disagreement_is_refused_beside_a_control_that_passes() {
     let inner = "an invocation stands inside its group";
     let first_line = "the text starts with `#!` and not with `#![`";
-    let rows: [(&str, &str, Vec<String>, &str); 10] = [
+    let rows: [(&str, &str, Vec<String>, &str); 11] = [
         (
             "two pattern sites against one token site",
             "check!(a, c\"m\"); stringify!(check!(b, c\"m\"));\n",
@@ -344,7 +351,13 @@ fn each_disagreement_is_refused_beside_a_control_that_passes() {
             "a macro_rules body",
             "macro_rules! verify { () => { check!(a, c\"m\") }; }\n",
             vec![counted(1, 1, 0, "m")],
-            "macro_rules! verify { () => { check!(a, $m) }; }\n",
+            "macro_rules! verify { () => {}; }\ncheck!(a, c\"m\");\n",
+        ),
+        (
+            "a macro item's body",
+            "macro m() { check!(a, c\"m\") }\n",
+            vec![counted(1, 1, 0, "m")],
+            "macro m() {}\ncheck!(a, c\"m\");\n",
         ),
     ];
     for (label, row, expected, control) in rows {
@@ -378,7 +391,7 @@ fn one_file_under_two_keys_is_compared_under_each() {
 #[test]
 fn each_path_attribute_shape_reads_its_line_and_text() {
     let some = |path: &str| Some(path.to_owned());
-    let rows: [(&str, Attributes); 14] = [
+    let rows: [(&str, Attributes); 16] = [
         ("#[path = \"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
         ("#[path=\"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
         ("#[path = r\"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
@@ -395,6 +408,11 @@ fn each_path_attribute_shape_reads_its_line_and_text() {
         ("#[cfg_attr(path = \"x.rs\", allow(x))]\nmod s;\n", vec![]),
         (
             "m! { #[path = \"x.rs\"] mod s; }\n",
+            vec![(1, some("x.rs"))],
+        ),
+        ("#[r#path = \"x.rs\"]\nmod s;\n", vec![(1, some("x.rs"))]),
+        (
+            "#[r#cfg_attr(a, r#path = \"x.rs\")]\nmod s;\n",
             vec![(1, some("x.rs"))],
         ),
         ("#[path = concat!(\"x.rs\")]\nmod s;\n", vec![(1, None)]),
@@ -455,7 +473,7 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
     };
     let key = "src/planted.rs";
     let missed = "kernels/src/planted.rs:1: a path attribute the include scanner misses".to_owned();
-    let rows: [(&str, &str, Vec<String>, &str); 4] = [
+    let rows: [(&str, &str, Vec<String>, &str); 6] = [
         (
             "a lone carriage return ahead of it",
             "mod a {}\r#[path = \"spare.rs\"]\nmod m0;\n",
@@ -482,6 +500,18 @@ fn a_path_attribute_the_two_readings_read_apart_is_refused_beside_a_control_that
             "#[path = \"spare.rs\"] mod m0; #[path = \"spare.rs\"] mod m1;\n",
             vec![attributes(key, 1, 1, 2, "spare.rs")],
             "#[path = \"spare.rs\"] mod m0;\n#[path = \"spare.rs\"] mod m1;\n",
+        ),
+        (
+            "a raw name",
+            "#[r#path = \"spare.rs\"]\nmod m0;\n",
+            vec![attributes(key, 1, 0, 1, "spare.rs")],
+            "#[path = \"spare.rs\"]\nmod m0;\n",
+        ),
+        (
+            "a raw conditional attribute",
+            "#[r#cfg_attr(all(), path = \"spare.rs\")]\nmod m0;\n",
+            vec![attributes(key, 1, 0, 1, "spare.rs")],
+            "#[path = \"spare.rs\"]\nmod m0;\n",
         ),
     ];
     for (label, row, expected, control) in rows {
@@ -628,7 +658,62 @@ fn a_second_source_with_the_file_name_of_a_case_is_refused() {
         })
         .collect();
     assert_eq!(scope(&report), expected);
+    let no_family = |report: &Value| -> Vec<String> {
+        let Value::Object(report) = report else {
+            panic!("the report is an object");
+        };
+        let Some(Value::Array(refusals)) = report.get("refusals") else {
+            panic!("the report lists refusals");
+        };
+        refusals
+            .iter()
+            .filter_map(|refusal| match refusal {
+                Value::Object(refusal) => match refusal.get("message") {
+                    Some(Value::String(message))
+                        if message
+                            .to_string()
+                            .ends_with("has no kernel file of its family") =>
+                    {
+                        Some(message.to_string())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(no_family(&report).len(), 4, "{report:?}");
     let (report, code) = planted("extra/join_other.rs");
     assert_eq!(code, 0, "{report:?}");
     assert!(scope(&report).is_empty(), "{report:?}");
+    assert!(no_family(&report).is_empty(), "{report:?}");
+}
+
+#[test]
+fn the_refusals_list_the_check_and_case_sentences_first_and_the_path_sentences_behind_the_include_defects()
+ {
+    let scratch = planted_package(
+        &[],
+        Some("check!(state == c\"w\");\n#[path = r\"spare.rs\"]\nmod m0;\n"),
+    );
+    write(&package_of(&scratch).join("src/spare.rs"), "");
+    let (report, code) = checked(
+        &scratch,
+        vec![(
+            GENMC,
+            declared_with(Some(Value::String(Text::from("../k.rs")))),
+        )],
+    );
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        scope(&report),
+        [
+            counted(1, 1, 0, "w"),
+            format!(
+                "the GenMC case '{CASE}' names the kernel file '../k.rs', which is no source the token comparison reads"
+            ),
+            "kernels/src/planted.rs:2: a path attribute the include scanner misses".to_owned(),
+            attributes("src/planted.rs", 2, 0, 1, "spare.rs"),
+        ]
+    );
 }
