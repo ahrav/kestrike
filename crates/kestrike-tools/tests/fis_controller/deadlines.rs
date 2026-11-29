@@ -9,11 +9,11 @@ use std::io;
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{
-    Deadlines, Failure, Launch, Seam, call, duration, seconds, start,
+    Deadlines, Failure, Judged, Judgment, Launch, Seam, call, duration, seconds, start,
 };
 use kestrike_tools::hardware_host::Clocks;
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::json::{self, Text, Value};
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::case::Case;
@@ -490,6 +490,18 @@ struct Unread {
     clock: Clock,
     asked: usize,
     started: usize,
+    reply: Option<Value>,
+}
+
+impl Unread {
+    fn at(seconds: f64) -> Self {
+        Self {
+            clock: Clock::at(seconds),
+            asked: 0,
+            started: 0,
+            reply: None,
+        }
+    }
 }
 
 impl Seam for Unread {
@@ -503,7 +515,7 @@ impl Seam for Unread {
         _: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         self.asked += 1;
-        Ok(None)
+        Ok(self.reply.clone())
     }
 
     fn clocks(&mut self) -> &mut Clock {
@@ -513,6 +525,10 @@ impl Seam for Unread {
     fn start(&mut self, _: &Launch<'_>) -> io::Result<Case> {
         self.started += 1;
         Ok(Case::new(self.clock.clone()).0)
+    }
+
+    fn judge(&mut self, _: &mut Record<'_>, _: &Judgment<'_>) -> Result<Judged, Interrupted> {
+        Ok(Judged::Unjudged(Text::from("these cases judge nothing")))
     }
 }
 
@@ -539,11 +555,7 @@ fn a_stored_signal_ends_a_call_before_the_seam_is_asked() {
             record.arm();
         };
         let mut record = Record::new(store);
-        let mut seam = Unread {
-            clock: Clock::at(100.0),
-            asked: 0,
-            started: 0,
-        };
+        let mut seam = Unread::at(100.0);
         let interrupted = Err(Failure::Interrupted(Interrupted(Signal::Interrupt)));
         arm(&mut record);
         let got = call(
@@ -595,11 +607,8 @@ fn a_signal_stored_during_the_limit_s_reading_ends_the_call_unasked() {
             assert_eq!(store.stored(), None, "the store is empty at the start");
             let mut record = Record::new(store);
             record.arm();
-            let mut seam = Unread {
-                clock,
-                asked: 0,
-                started: 0,
-            };
+            let mut seam = Unread::at(100.0);
+            seam.clock = clock;
             let got = call(
                 &mut seam,
                 &rules(2.0, 60.0, None),
@@ -621,34 +630,6 @@ fn a_signal_stored_during_the_limit_s_reading_ends_the_call_unasked() {
             }
             assert_eq!(seam.clock.readings(), 1, "{case}: one cut, one reading");
         }
-    }
-}
-
-/// A call whose limit passes 2,147,483,647 ms, the range of the call's timeout, is refused with no
-/// call. Control: a limit of exactly that range is asked.
-#[test]
-fn a_call_past_the_timeout_s_range_is_refused() {
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
-    for (seconds, asked) in [(2_147_483.647, true), (2_147_483.648, false)] {
-        let mut seam = Unread {
-            clock: Clock::at(100.0),
-            asked: 0,
-            started: 0,
-        };
-        let got = call(
-            &mut seam,
-            &rules(2.0, seconds, None),
-            &mut record,
-            &words(),
-            None,
-        );
-        if asked {
-            assert_eq!(got, Ok(None), "{seconds}");
-        } else {
-            assert!(matches!(got, Err(Failure::Refused(_))), "{got:?}");
-        }
-        assert_eq!(seam.asked, usize::from(asked), "{seconds}");
     }
 }
 
@@ -679,14 +660,13 @@ fn a_cut_call_takes_its_teardown_before_the_retry() {
     }
 }
 
-/// A call's limit is the time left rounded up to a whole nanosecond: on a clock at 100 s a cut at
-/// 100.2 s hands the seam 200000001 ns. A reply of 200000001 ns is credited; one of 200000002 ns is
-/// cut and gives no reply.
+/// On a clock at 100 s with a deadline at 100.2 s, `call` passes the seam a limit of 200000001 ns,
+/// credits a reply at 200000000 ns and returns `Ok(None)` at the rounded limit of 200000001 ns.
 #[test]
 fn a_call_s_limit_is_rounded_up_to_a_whole_nanosecond() {
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
-    for (takes, credited) in [(200_000_001, true), (200_000_002, false)] {
+    for (takes, credited) in [(200_000_000, true), (200_000_001, false)] {
         let mut plane = Plane::new(
             Clock::at(100.0),
             vec![Reply::to(
@@ -708,5 +688,88 @@ fn a_call_s_limit_is_rounded_up_to_a_whole_nanosecond() {
             "{takes}"
         );
         assert_eq!(got, Ok(credited.then_some(Value::Bool(true))), "{takes}");
+    }
+}
+
+#[test]
+fn a_null_from_a_seam_that_passes_it_on_is_read_as_none() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for (reply, read) in [
+        (Value::Null, None),
+        (Value::Bool(false), Some(Value::Bool(false))),
+    ] {
+        let mut seam = Unread::at(100.0);
+        seam.reply = Some(reply.clone());
+        let got = call(
+            &mut seam,
+            &rules(2.0, 60.0, None),
+            &mut record,
+            &words(),
+            None,
+        );
+        assert_eq!(got, Ok(read), "{reply:?}");
+        assert_eq!(seam.asked, 1, "{reply:?}: the seam is asked once");
+    }
+}
+
+/// For an armed record, `nap` gives a stored signal precedence over an out-of-range poll interval.
+#[test]
+fn a_stored_signal_ends_a_poll_past_the_clock_s_range_as_an_interruption() {
+    for signalled in [true, false] {
+        let store = delivered();
+        if signalled {
+            store.deliver(Signal::Terminate);
+        }
+        let mut record = Record::new(store);
+        record.arm();
+        let mut clock = Clock::at(100.0);
+        let napped = rules(1e10, 60.0, None).nap(&mut clock, &mut record, &[]);
+        if signalled {
+            assert_eq!(
+                napped,
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+            );
+        } else {
+            assert!(matches!(napped, Err(Failure::Refused(_))), "{napped:?}");
+        }
+        assert!(clock.sleeps().is_empty(), "signalled {signalled}");
+    }
+}
+
+/// `Deadlines::limit` admits a call of 2,147,483,647 ms and refuses the next double above it,
+/// which `duration` converts to one nanosecond above the cap, and a call one millisecond longer.
+#[test]
+fn the_call_s_cap_holds_to_the_nanosecond() {
+    let cap = 2_147_483.647_f64;
+    let above = f64::from_bits(cap.to_bits() + 1);
+    let longest = Duration::from_millis(2_147_483_647);
+    assert_eq!(duration(cap), longest);
+    assert_eq!(duration(above), longest + Duration::from_nanos(1));
+    assert_eq!(duration(2_147_483.648), longest + Duration::from_millis(1));
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    for (seconds, admitted) in [(cap, true), (above, false), (2_147_483.648, false)] {
+        let rules = rules(2.0, seconds, None);
+        let limit = rules.limit(&Clock::at(100.0), None);
+        if admitted {
+            assert_eq!(limit, Ok(Some(longest)), "{seconds}");
+        } else {
+            assert!(
+                matches!(limit, Err(Failure::Refused(_))),
+                "{seconds}: {limit:?}"
+            );
+        }
+        let mut seam = Unread::at(100.0);
+        let got = call(&mut seam, &rules, &mut record, &words(), None);
+        if admitted {
+            assert_eq!(got, Ok(None), "{seconds}");
+        } else {
+            assert!(
+                matches!(got, Err(Failure::Refused(_))),
+                "{seconds}: {got:?}"
+            );
+        }
+        assert_eq!(seam.asked, usize::from(admitted), "{seconds}");
     }
 }

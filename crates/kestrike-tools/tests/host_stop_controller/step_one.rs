@@ -5,10 +5,11 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use super::started::{LIMIT, bounded};
+use super::started::LIMIT;
 use super::{COPY, Case, expect_child, listing, listing_top, started_again, unclaimed};
 use crate::host_stop_support::step_one::{Change, Evidence, ROWS, Reader};
 use crate::host_stop_support::{Scratch, gd2_mut, json, met, package, past_limit};
+use crate::restart::bounded;
 
 const CASE: &str =
     "host_stop_controller::step_one::each_refusal_of_step_1_sends_no_call_and_writes_nothing";

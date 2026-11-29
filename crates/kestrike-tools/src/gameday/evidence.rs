@@ -60,6 +60,26 @@ impl Evidence {
     }
 }
 
+/// Each replacement preserves the existing digests and anchors.
+#[cfg(test)]
+impl Evidence {
+    pub(super) fn replace_file(&mut self, rel: &str, value: Value) {
+        let slot = self
+            .files
+            .get_mut(&Text::from(rel))
+            .unwrap_or_else(|| panic!("{rel} is no loaded file"));
+        *slot = value;
+    }
+
+    pub(super) fn replace_member(&mut self, key: &str, value: Value) {
+        let slot = self
+            .package
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} is no package member"));
+        *slot = value;
+    }
+}
+
 /// # Errors
 ///
 /// Each refusal of [`parsed`]; `package.json is no object`; each refusal of [`check_package`].
@@ -229,6 +249,23 @@ fn spelled(root: &Path) -> PathBuf {
 ///
 /// A `root` with a NUL byte yields [`ReadError::Nul`].
 pub fn read_evidence(root: &Path, limit: u64, bounds: &FleetBounds) -> Result<Evidence, ReadError> {
+    read_evidence_with(root, limit, bounds, || {})
+}
+
+/// `read_evidence_with` reads as [`read_evidence`] does and runs `step` once, after the admission of
+/// the listing and before the reads of the remaining files. It serves the test case that changes the
+/// tree between the listing and the reads.
+///
+/// # Errors
+///
+/// `read_evidence_with` checks refusal conditions in the same order as [`read_evidence`] and returns
+/// the first refusal.
+pub(crate) fn read_evidence_with(
+    root: &Path,
+    limit: u64,
+    bounds: &FleetBounds,
+    step: impl FnOnce(),
+) -> Result<Evidence, ReadError> {
     if root.as_os_str().is_empty() {
         return Err(Refusal::new(said!("no evidence directory is named")).into());
     }
@@ -264,6 +301,7 @@ pub fn read_evidence(root: &Path, limit: u64, bounds: &FleetBounds) -> Result<Ev
         false,
     )?;
     admit(&package_of(&package, bounds)?.0, &listed)?;
+    step();
     let mut files = BTreeMap::new();
     for (rel, (dir, name)) in place {
         if rel != manifest {
