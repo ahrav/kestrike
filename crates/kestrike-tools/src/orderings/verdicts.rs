@@ -3,7 +3,9 @@
 //! and the checkout root it names. [`genmc_result`] treats files under both as trusted input, builds
 //! each evidence path from the case's name, which its caller holds to
 //! [`is_case_name`](crate::genmc::is_case_name), and reads the kernel file a kill names where
-//! [`check_line`](crate::genmc::case::check_line) finds it under the root.
+//! [`check_line`](crate::genmc::case::check_line) finds it under the root. Its caller's predicate on
+//! the [`Roots`] of a passed command check decides, ahead of every read of the judgment, whether the case
+//! is judged or gets the refusal of [`Outcome::moved`].
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -261,31 +263,21 @@ fn checked_command(
 /// [`case_exit`] of the same directory and case; this function checks that the exit file is present and
 /// judges with `code`. A lane that passed its own deadline is the caller's to refuse before this call.
 ///
+/// `admit` decides whether the case is judged under the [`Roots`] its command check returned. It is
+/// asked once, directly behind a passed command check and ahead of every read of the case's judgment,
+/// and never for a case whose command check gave no roots. A case whose roots `admit` refuses gets the
+/// outcome of [`Outcome::moved`] with those roots and no executions.
+///
 /// # Errors
 ///
 /// A refusal, an OS error, a value error or a missing member of the configuration and command check,
 /// and a refusal or an OS error of each attempt, become a no-verdict reason. `genmc_result` returns
 /// every other error: a link loop at the graph path or the checkout root, nesting past
 /// [`crate::json::MAX_DEPTH`] in the identity record, a type error of the declaration, and a failed read
-/// or bytes that are no UTF-8 in the intrinsics file.
-pub fn genmc_result(
-    root: &Path,
-    declared: &Value,
-    case: &str,
-    kill: Option<(&Value, &str)>,
-    evidence: &Path,
-    planted: bool,
-    code: Option<&Integer>,
-) -> Result<Outcome, Error> {
-    admitted_result(root, declared, case, kill, evidence, planted, code, |_| {
-        true
-    })
-}
-
-/// [`genmc_result`] with the roots of a passed command check held to `admit`: a case whose roots `admit`
-/// refuses gets the outcome of [`Outcome::moved`] ahead of every read of its judgment.
+/// or bytes that are no UTF-8 in the intrinsics file. A case whose roots `admit` refuses meets no error
+/// of its judgment, since none of the judgment's reads takes place.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn admitted_result(
+pub fn genmc_result(
     root: &Path,
     declared: &Value,
     case: &str,
@@ -318,7 +310,8 @@ pub(crate) fn admitted_result(
     Ok(judged(root, declared, case, kill, evidence, planted, code)?.under(roots))
 }
 
-/// The judgment of case `case` behind its passed command check, as [`genmc_result`] gives it.
+/// The judgment of case `case` behind its passed command check and its admitted roots, as
+/// [`genmc_result`] gives it.
 fn judged(
     root: &Path,
     declared: &Value,

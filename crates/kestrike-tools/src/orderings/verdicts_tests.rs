@@ -202,6 +202,7 @@ fn judged_after(
         &scratch.0,
         true,
         code.as_ref(),
+        |_| true,
     )?;
     let evidence = scratch.0.display().to_string();
     Ok((
@@ -479,8 +480,17 @@ fn a_lane_without_a_file_or_an_exit_code_gives_no_verdict() {
     let scratch = Scratch::new("genmc-missing");
     Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write(&scratch.0, &declared);
     fs::remove_file(scratch.0.join("identity.json")).expect("the record is removed");
-    let outcome = genmc_result(&root(), &declared, CASE, None, &scratch.0, true, None)
-        .expect("the evidence is judged");
+    let outcome = genmc_result(
+        &root(),
+        &declared,
+        CASE,
+        None,
+        &scratch.0,
+        true,
+        None,
+        |_| true,
+    )
+    .expect("the evidence is judged");
     assert_eq!(
         (outcome.verdict(), outcome.reason(), outcome.executions()),
         (Verdict::NoVerdict, "the lane left no output", None)
@@ -495,6 +505,7 @@ fn a_lane_without_a_file_or_an_exit_code_gives_no_verdict() {
         &scratch.0,
         true,
         code.as_ref(),
+        |_| true,
     )
     .expect("the evidence is judged");
     assert_eq!(
@@ -509,6 +520,7 @@ fn a_lane_without_a_file_or_an_exit_code_gives_no_verdict() {
         &scratch.0,
         false,
         Some(&Integer::from(0_u64)),
+        |_| true,
     )
     .expect("the evidence is judged");
     assert_eq!(
@@ -538,6 +550,7 @@ fn each_file_the_lane_leaves_is_needed_for_a_verdict() {
             &scratch.0,
             true,
             Some(&Integer::from(0_u64)),
+            |_| true,
         )
         .expect("the evidence is judged");
         assert_eq!(
@@ -586,6 +599,7 @@ fn a_planted_run_needs_the_kernel_package_compiled_and_an_unplanted_run_does_not
             &scratch.0,
             planted,
             Some(&code),
+            |_| true,
         )
         .expect("the evidence is judged")
     };
@@ -619,6 +633,7 @@ fn a_graph_path_that_loops_ends_the_judgment() {
         &scratch.0,
         true,
         Some(&Integer::from(0_u64)),
+        |_| true,
     );
     assert!(
         matches!(result, Err(crate::genmc::refusal::Error::Runtime(_))),
@@ -856,6 +871,7 @@ fn a_genmc_command_check_quotes_its_key_and_value_errors() {
             &scratch.0,
             true,
             code.as_ref(),
+            |_| true,
         )
         .expect("the evidence is judged");
         assert_eq!(
@@ -914,6 +930,7 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
             &scratch.0,
             true,
             code.as_ref(),
+            |_| true,
         )
         .expect("the evidence is judged");
         assert!(
@@ -941,6 +958,63 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
             "{row}: moved"
         );
     }
+}
+
+/// The predicate on the roots is asked once, with the roots of the passed command check, ahead of every
+/// read of the judgment: a case whose intrinsics file is no UTF-8 and whose roots the predicate refuses
+/// gets the outcome of [`Outcome::moved`] with its roots and no executions. The control arm differs in
+/// the predicate alone: the same evidence under a predicate that admits its roots ends with the
+/// judgment's value error.
+#[test]
+fn a_case_whose_roots_the_predicate_refuses_gets_the_moved_outcome_ahead_of_its_judgment() {
+    let declared = declaration();
+    let scratch = Scratch::new("genmc-admit");
+    Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write(&scratch.0, &declared);
+    fs::write(
+        scratch.0.join("genmc-join-production.intrinsics"),
+        b"\xff\n",
+    )
+    .expect("the intrinsics write");
+    let code = case_exit(&scratch.0, CASE);
+    let roots =
+        checked_command(&root(), &declared, CASE, &scratch.0).expect("the command check passes");
+    let judge = |admitted: bool| {
+        let mut asked = Vec::new();
+        let result = genmc_result(
+            &root(),
+            &declared,
+            CASE,
+            Some((&Value::String(DEPARTURE.into()), KERNEL)),
+            &scratch.0,
+            true,
+            code.as_ref(),
+            |held| {
+                asked.push(held.clone());
+                admitted
+            },
+        );
+        (result, asked)
+    };
+    let (refused, asked) = judge(false);
+    let refused = refused.expect("the refused case is judged");
+    assert_eq!(asked, std::slice::from_ref(&roots));
+    assert_eq!(
+        (refused.verdict(), refused.executions(), refused.roots()),
+        (Verdict::NoVerdict, None, Some(&roots))
+    );
+    assert_eq!(
+        refused.reason(),
+        format!(
+            "the lane's build or command is not the declared one: {CASE} ran under another \
+             evidence directory or checkout than the cases before it"
+        )
+    );
+    let (admitted, asked) = judge(true);
+    assert_eq!(asked, std::slice::from_ref(&roots));
+    assert!(
+        matches!(admitted, Err(crate::genmc::refusal::Error::Value(_))),
+        "{admitted:?}"
+    );
 }
 
 /// The loom rules read the whole output: a summary counts without a `running` line, the first
@@ -1007,6 +1081,7 @@ fn a_genmc_failure_that_is_no_text_is_the_kill_attempt_s_check_as_it_stands() {
             &scratch.0,
             true,
             code.as_ref(),
+            |_| true,
         )
         .expect("the evidence is judged")
     };
@@ -1344,6 +1419,7 @@ fn a_graph_argument_under_a_double_slash_root_gives_no_verdict() {
         evidence,
         true,
         code.as_ref(),
+        |_| true,
     )
     .expect("the evidence is judged");
     let reason = format!(
