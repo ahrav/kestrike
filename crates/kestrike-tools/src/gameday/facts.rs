@@ -2,18 +2,21 @@
 //! end of observation, the budgets, facts about the stop, each shard and each witness key, and the reach.
 //! [`reading`] returns these rule inputs or the judge's first refusal.
 //!
-//! [`inside`] compares timestamps as decimal values.
+//! The module compares timestamps as exact decimals. [`later`] compares timestamps from different writers
+//! using the package's clock error. The rules read the evidence cut at the end of observation
+//! ([`Observed`]); [`reach`] reads the evidence as loaded, so a version the cut drops still counts toward
+//! the reach.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::evidence::{Evidence, layout_of};
-use super::order::{ends_observation, later};
+use super::order::{ends_observation, later, time};
 use super::package::{number, shards};
 use super::reach::roles_reach;
 use super::refusal::{Refusal, need, said};
 use super::schema::{
-    Names, Scalar, Schema, checked_field, checked_list, checked_member, checked_object,
-    checked_text, conform, sorted,
+    Names, Scalar, checked_field, checked_list, checked_member, checked_object, checked_text,
+    sorted,
 };
 use crate::decimal::Decimal;
 use crate::json::{Object, Value};
@@ -23,9 +26,10 @@ use crate::text::Text;
 /// The budgets that bound GD-2's hypothesis clauses, in the clauses' order.
 pub const BUDGETS: [&str; 2] = ["re-enrollment-drain", "origin-load"];
 
-/// `Observed` is a loaded evidence directory cut at [`end`](Self::end): it retains a row of another
-/// `.jsonl` file, and an activation in `activations.jsonl`, when its time is below the end. Other files
-/// retain their loaded values.
+/// `Observed` is a loaded evidence directory cut at [`end`](Self::end). Every host row of
+/// `activations.jsonl` stays and holds the activations stamped strictly before the end; each other
+/// `.jsonl` file retains the rows stamped strictly before the end. All other files retain their loaded
+/// values.
 #[derive(Debug)]
 pub struct Observed<'a> {
     evidence: &'a Evidence,
@@ -37,7 +41,7 @@ pub struct Observed<'a> {
 }
 
 impl<'a> Observed<'a> {
-    pub fn evidence(&self) -> &'a Evidence {
+    pub(super) fn evidence(&self) -> &'a Evidence {
         self.evidence
     }
 
@@ -138,20 +142,38 @@ pub fn observed(evidence: &Evidence) -> Observed<'_> {
     }
 }
 
-fn time(row: &Value) -> Decimal {
-    number(checked_field(row, "time"))
+fn members(value: &Value) -> BTreeMap<&Text, &Value> {
+    checked_object(value)
+        .iter()
+        .map(|(key, item)| (key, item))
+        .collect()
 }
 
+/// # Panics
+///
+/// `inside` panics if `t` or a `span` bound it evaluates fails the finite JSON number check.
 pub fn inside(t: &Value, span: &Value) -> bool {
     let t = number(t);
     number(checked_field(span, "start")) <= t && t < number(checked_field(span, "end"))
 }
 
-/// `in_run` preserves input order.
+/// `in_run` applies only the package's run window: rows a rule takes from [`Observed::file`] are already
+/// cut at the end of observation.
+///
+/// # Panics
+///
+/// When a row lacks a finite numeric top-level `time`, as a host row of `activations.jsonl` does.
 pub fn in_run<'v>(observed: &Observed<'_>, rows: &'v [Value]) -> Vec<&'v Value> {
     let run = checked_member(observed.package(), "run");
+    let (start, end) = (
+        number(checked_field(run, "start")),
+        number(checked_field(run, "end")),
+    );
     rows.iter()
-        .filter(|row| inside(checked_field(row, "time"), run))
+        .filter(|row| {
+            let t = time(row);
+            start <= t && t < end
+        })
         .collect()
 }
 
@@ -181,18 +203,23 @@ impl Budget {
 ///
 /// Each [`BUDGETS`] entry of `budgets` must be an object whose `value` is null or positive; `bounds`
 /// refuses the first budget that breaks this.
+///
+/// # Panics
+///
+/// `bounds` panics if `p["working_budgets"]` fails the required-object check, which [`load_evidence`]
+/// enforces.
+///
+/// [`load_evidence`]: super::load_evidence
 pub fn bounds(budgets: &Object, p: &Object) -> Result<Vec<(&'static str, Budget)>, Refusal> {
     let working = checked_object(checked_member(p, "working_budgets"));
-    let positive = Schema::scalar(Scalar::Positive);
     let mut used = Vec::new();
     for budget in BUDGETS {
         let value = match budgets.get(budget) {
             Some(Value::Object(entry)) => entry.get("value"),
             _ => None,
         };
-        let value = value.filter(|value| {
-            **value == Value::Null || conform(value, &positive, &Text::new(), &Names::new()).is_ok()
-        });
+        let value = value
+            .filter(|value| **value == Value::Null || Scalar::Positive.holds(value, &Names::new()));
         let value = value.ok_or_else(|| {
             Refusal::new(said!(
                 "the catalog holds no budget ",
@@ -237,6 +264,7 @@ pub struct Facts {
     error: Decimal,
     requested: BTreeSet<Text>,
     first_hit: Object,
+    undecided: BTreeSet<Text>,
     budgets: Vec<(&'static str, Budget)>,
     never: Vec<Text>,
     write: Vec<(Text, Vec<Value>)>,
@@ -272,13 +300,21 @@ impl Facts {
         &self.first_hit
     }
 
+    pub fn undecided(&self) -> &BTreeSet<Text> {
+        &self.undecided
+    }
+
     pub fn budgets(&self) -> &[(&'static str, Budget)] {
         &self.budgets
     }
 
+    /// # Panics
+    ///
+    /// `bound` panics if `self.budgets` has no entry named `name`.
     pub fn bound(&self, name: &str) -> Option<&Value> {
         let found = self.budgets.iter().find(|(budget, _)| *budget == name);
-        found.and_then(|(_, budget)| budget.value())
+        let (_, budget) = found.unwrap_or_else(|| panic!("{name} is a budget of BUDGETS"));
+        budget.value()
     }
 
     pub fn never(&self) -> &[Text] {
@@ -306,13 +342,21 @@ impl Facts {
 
     /// `after_ref` compares stamp `t` with `stop` when the roles read is at or after `stop`, and
     /// otherwise with the roles read, which `t` must strictly follow; it preserves `None` from [`later`].
+    ///
+    /// # Panics
+    ///
+    /// `after_ref` panics where [`later`] panics on `t`.
     pub fn after_ref(&self, t: &Value) -> Option<bool> {
-        match &self.stop {
-            Some(stop) if number(&self.read) >= number(stop) => later(t, stop, &self.error),
-            _ => later(t, &self.read, &self.error)
+        match reference_stop(&self.read, self.stop.as_ref()) {
+            Some(stop) => later(t, stop, &self.error),
+            None => later(t, &self.read, &self.error)
                 .map(|after| after && number(t) > number(&self.read)),
         }
     }
+}
+
+fn reference_stop<'v>(read: &Value, stop: Option<&'v Value>) -> Option<&'v Value> {
+    stop.filter(|stop| number(read) >= number(stop))
 }
 
 pub(super) fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
@@ -344,35 +388,47 @@ pub(super) fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
     checked_field(checked_field(roles, "shards"), shard)
 }
 
+fn pins(evidence: &Evidence) -> BTreeMap<&Text, &Value> {
+    members(checked_field(roles(evidence), "shards"))
+}
+
 /// `history` gives the reference versions of `shard` in the cut evidence, in commit order, and the
-/// versions surely after them. With no stop, or a roles read before it, the reference is the roles mark's
-/// entry and the later versions follow the shard's anchor, every version where the shard has no anchor.
-/// Under a roles read at or after the stop, the reference runs from the last version surely before the
-/// stop, or the first version where none is, through each version within the clock error of the stop.
-/// A shard with no version gives the roles mark's entry and no later version.
-pub fn history(observed: &Observed<'_>, facts: &Facts, shard: &Text) -> History {
+/// versions surely after them. For `None`, the reference is the roles mark's entry `pin` and the later
+/// versions follow the shard's anchor; with no anchor, they are every version. For `Some(stop)`, the
+/// reference starts at the last version surely before `stop`, or at the first version if none qualifies,
+/// and extends through the versions whose stamps [`later`] cannot order relative to `stop`. A shard with
+/// no version gives `pin` and no later version.
+fn history(
+    observed: &Observed<'_>,
+    pin: &Value,
+    stop: Option<&Value>,
+    error: &Decimal,
+    shard: &Text,
+) -> History {
     let rows = records(observed, shard);
-    let pin = || vec![role(observed.evidence, shard).clone()];
-    let stop = facts
-        .stop
-        .as_ref()
-        .filter(|stop| number(&facts.read) >= number(stop));
     let Some(stop) = stop else {
         let anchor = observed.evidence.anchors().get(shard).copied().flatten();
         let from = anchor.map_or(0, |at| at.saturating_add(1));
+        // The cut must preserve a prefix of the commit sequence for the anchor index to identify the
+        // same record.
         let after = rows.get(from..).unwrap_or_default().to_vec();
-        return History { refs: pin(), after };
+        return History {
+            refs: vec![pin.clone()],
+            after,
+        };
     };
     if rows.is_empty() {
         return History {
-            refs: pin(),
+            refs: vec![pin.clone()],
             after: Vec::new(),
         };
     }
     let sides: Vec<Option<bool>> = rows
         .iter()
-        .map(|v| later(checked_field(v, "time"), stop, &facts.error))
+        .map(|v| later(checked_field(v, "time"), stop, error))
         .collect();
+    // Using counts as slice boundaries requires `sides` to group records in order: surely before,
+    // undecided, then surely after.
     let count = |side| sides.iter().filter(|found| **found == Some(side)).count();
     let first = count(false).saturating_sub(1);
     let after = (rows.len() - count(true)).max(first + 1);
@@ -386,8 +442,7 @@ pub fn history(observed: &Observed<'_>, facts: &Facts, shard: &Text) -> History 
 /// version whose stamp follows the roles read and whose owner differs from the target. If no version
 /// qualifies, `takeover_write` returns an empty list.
 pub fn takeover_write(observed: &Observed<'_>, shard: &Text) -> Vec<Value> {
-    let roles = roles(observed.evidence);
-    let read = number(checked_field(roles, "time"));
+    let read = time(roles(observed.evidence()));
     let target = checked_field(checked_member(observed.package(), "target"), "host");
     let rows = records(observed, shard);
     let from = rows
@@ -429,7 +484,7 @@ pub fn placed(
     (sure, unsure)
 }
 
-/// `Word` represents a rule's verdict.
+/// A rule's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word {
     Held,
@@ -449,7 +504,6 @@ impl Word {
 
 pub type Verdict = (Word, Vec<Text>, bool);
 
-/// `found_or_held` returns a rule's verdict, supporting text, and whether the rule meets its guardrail.
 pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> Verdict {
     if !found.is_empty() {
         (Word::Disproven, found, met)
@@ -494,7 +548,6 @@ pub fn reach(evidence: &Evidence) -> Reach {
     let error = number(checked_member(p, "clock_error_seconds"));
     let stop = evidence.file("injection/stop.json");
     let read = checked_field(roles, "time");
-    let run = checked_member(p, "run");
     let mut unshown = Vec::new();
     match stop.filter(|stop| checked_field(stop, "instance") == instance) {
         None => unshown.push(said!(
@@ -513,42 +566,50 @@ pub fn reach(evidence: &Evidence) -> Reach {
         }
         Some(stop) => unshown.extend(between(evidence, read, checked_field(stop, "time"), &error)),
     }
-    if let Some(stopped) = stopped_report(evidence) {
-        let request = checked_field(stopped, "request");
-        let matched = stop.filter(|stop| {
-            let (asked, at) = (number(checked_field(request, "time")), time(stop));
-            ["instance", "identity"]
-                .iter()
-                .all(|key| checked_field(request, key) == checked_field(stop, key))
-                && &asked - &at <= error
-                && &at - &asked <= error
-        });
-        match matched {
-            None => unshown.push(said!(
-                "the control plane's record of the stop request names another instance or identity \
-                 than injection/stop.json, or a time beyond the clock error of its"
-            )),
-            Some(stop) => {
-                let seen = time(stopped);
-                if !(time(stop) <= seen && seen < number(checked_field(run, "end"))) {
-                    unshown.push(said!(
-                        "the report of the instance stopped was read at ",
-                        str_of(checked_field(stopped, "time")),
-                        ", outside [the stop, the run window's end)"
-                    ));
-                }
-            }
-        }
-    } else {
-        unshown.push(said!(
+    unshown.extend(report_problem(evidence, stop, &error));
+    let shown = unshown.is_empty();
+    unmet.extend(unshown);
+    Reach { unmet, shown }
+}
+
+/// `report_problem` returns the first failed check of the stopped report against the stop request `stop`
+/// in this order, or `None` if all checks pass: a report of the target's instance stopped; a record of the
+/// request with the request's instance and identity and a time within `error` of the request's; a report
+/// read in [the request, the run window's end).
+fn report_problem(evidence: &Evidence, stop: Option<&Value>, error: &Decimal) -> Option<Text> {
+    let p = evidence.package();
+    let Some(stopped) = stopped_report(evidence) else {
+        let instance = checked_field(checked_member(p, "target"), "instance");
+        return Some(said!(
             "injection/stopped.json shows no report of instance ",
             str_of(instance),
             " stopped"
         ));
-    }
-    let shown = unshown.is_empty();
-    unmet.extend(unshown);
-    Reach { unmet, shown }
+    };
+    let request = checked_field(stopped, "request");
+    let matched = stop.filter(|stop| {
+        let (asked, at) = (time(request), time(stop));
+        ["instance", "identity"]
+            .iter()
+            .all(|key| checked_field(request, key) == checked_field(stop, key))
+            && &asked - &at <= *error
+            && &at - &asked <= *error
+    });
+    let Some(stop) = matched else {
+        return Some(said!(
+            "the control plane's record of the stop request names another instance or identity \
+             than injection/stop.json, or a time beyond the clock error of its"
+        ));
+    };
+    let seen = time(stopped);
+    let end = number(checked_field(checked_member(p, "run"), "end"));
+    (!(time(stop) <= seen && seen < end)).then(|| {
+        said!(
+            "the report of the instance stopped was read at ",
+            str_of(checked_field(stopped, "time")),
+            ", outside [the stop, the run window's end)"
+        )
+    })
 }
 
 /// `between` reports coverage gaps before role mismatches. It checks each shard's coverage against the
@@ -556,12 +617,14 @@ pub fn reach(evidence: &Evidence) -> Reach {
 /// within the clock error of either end, against the owner and standby of the roles mark.
 fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> Vec<Text> {
     let p = evidence.package();
-    let coverage = evidence
-        .file("coverage.json")
-        .expect("the layout requires the coverage");
+    let coverage = members(
+        evidence
+            .file("coverage.json")
+            .expect("the layout requires the coverage"),
+    );
     let mut unmet = Vec::new();
     for shard in shards(p) {
-        let span = checked_field(coverage, &said!("records/", shard, ".jsonl").to_string());
+        let span = coverage[&said!("records/", shard, ".jsonl")];
         let (from, to) = (checked_field(span, "from"), checked_field(span, "to"));
         if number(from) > number(read) || number(to) < number(stop) {
             unmet.push(said!(
@@ -632,15 +695,22 @@ impl<'a> Reading<'a> {
     }
 }
 
+/// `reading` interprets the cut evidence using the supplied catalog budgets. `budgets` must come from a
+/// catalog that passed [`gd2_entry`]. `reading` checks `budgets` with [`bounds`].
+///
 /// # Errors
 ///
-/// `reading` checks `package_sha256` in `injection/roles.json` before calling [`bounds`], so a digest
-/// mismatch takes precedence over a budget refusal. `reading` returns the first refusal.
+/// `reading` returns the first applicable refusal in this order: `injection/roles.json` names another
+/// package digest; the first budget [`bounds`] refuses; package shards, in the package's order, whose
+/// every reference version names the target as owner and that have no witness key (a reference can
+/// differ from [`Facts::owned`] under a roles read at or after the stop); and, under a met reach alone,
+/// witness keys on shards the target did not own, sorted.
 ///
 /// # Panics
 ///
 /// When `evidence` holds a package or a file off the layout, which [`load_evidence`] refuses.
 ///
+/// [`gd2_entry`]: super::gd2_entry
 /// [`load_evidence`]: super::load_evidence
 pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'a>, Refusal> {
     let p = evidence.package();
@@ -651,9 +721,10 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
     )?;
     let target = checked_object(checked_member(p, "target"));
     let host = checked_member(target, "host");
+    let pins = pins(evidence);
     let given = |key: &str| -> Vec<Text> {
         shards(p)
-            .filter(|shard| checked_field(role(evidence, shard), key) == host)
+            .filter(|shard| checked_field(pins[shard], key) == host)
             .cloned()
             .collect()
     };
@@ -667,30 +738,20 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
     let seen = observed(evidence);
     let stop = stopped_report(evidence).map(|stopped| checked_field(stopped, "time").clone());
     let budgets = bounds(budgets, p)?;
-    let (requested, first_hit, never) = witness_facts(&seen, stop.as_ref(), &error);
+    let (requested, first_hit, undecided, never) = witness_facts(&seen, stop.as_ref(), &error);
     let write = owned
         .iter()
         .map(|s| (s.clone(), takeover_write(&seen, s)))
         .collect();
-    let mut facts = Facts {
-        target: checked_text(host).clone(),
-        stood: given("standby"),
-        owned,
-        stop,
-        read: checked_field(roles, "time").clone(),
-        error,
-        requested,
-        first_hit,
-        budgets,
-        never,
-        write,
-        history: Vec::new(),
-    };
-    facts.history = shards(p)
-        .map(|shard| (shard.clone(), history(&seen, &facts, shard)))
+    let read = checked_field(roles, "time");
+    let mark = reference_stop(read, stop.as_ref());
+    let history: Vec<(Text, History)> = shards(p)
+        .map(|shard| {
+            let found = history(&seen, pins[shard], mark, &error, shard);
+            (shard.clone(), found)
+        })
         .collect();
-    let held: Vec<Value> = facts
-        .history
+    let held: Vec<Value> = history
         .iter()
         .filter(|(shard, history)| {
             let theirs = |v: &Value| checked_field(v, "owner") == host;
@@ -698,6 +759,21 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         })
         .map(|(shard, _)| Value::String(shard.clone()))
         .collect();
+    let facts = Facts {
+        target: checked_text(host).clone(),
+        stood: given("standby"),
+        owned,
+        stop,
+        read: read.clone(),
+        error,
+        requested,
+        first_hit,
+        undecided,
+        budgets,
+        never,
+        write,
+        history,
+    };
     need(held.is_empty(), || {
         said!(
             "owned shards ",
@@ -726,47 +802,61 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
     })
 }
 
-/// For witness rows in the run window, `witness_facts` returns the keys a row surely after `stop`
-/// requests, less each undecided key; each key's first `hit` row among those rows, in file order; and a
-/// sentence for each package key never requested, in the package's order, then one for each undecided
-/// key, sorted.
+/// `witness_facts` reads the cut witness rows [`in_run`] keeps and returns, in order:
+///
+/// - the keys a row surely after `stop` requests, less each undecided key;
+/// - each key's first `hit` row surely after `stop`, in file order, including hits for undecided keys;
+/// - the undecided keys: those with a hit, or with their only GETs, within the clock error of `stop`;
+/// - a sentence for each package key never requested, in the package's order, then one for each
+///   undecided key.
+///
+/// With no stop, every row counts as surely after it.
 fn witness_facts(
     seen: &Observed<'_>,
     stop: Option<&Value>,
     error: &Decimal,
-) -> (BTreeSet<Text>, Object, Vec<Text>) {
+) -> (BTreeSet<Text>, Object, BTreeSet<Text>, Vec<Text>) {
     let witness = checked_list(checked_member(seen.package(), "witness"));
     let rows = checked_list(seen.file("witness.jsonl").expect("the layout requires it"));
-    let rows = in_run(seen, rows);
-    let side = |row: &Value| {
-        stop.map_or(Some(true), |stop| {
-            later(checked_field(row, "time"), stop, error)
+    let sides: Vec<(&Value, Option<bool>)> = in_run(seen, rows)
+        .into_iter()
+        .map(|row| {
+            let side = stop.map_or(Some(true), |stop| {
+                later(checked_field(row, "time"), stop, error)
+            });
+            (row, side)
         })
-    };
-    let key = |row: &Value| checked_text(checked_field(row, "key")).clone();
-    let hit = |row: &Value| *checked_text(checked_field(row, "outcome")) == "hit";
-    let asked: Vec<&Value> = rows
-        .iter()
-        .copied()
-        .filter(|row| side(row) == Some(true))
         .collect();
-    let surely: BTreeSet<Text> = asked.iter().map(|row| key(row)).collect();
-    let blurred: BTreeSet<Text> = rows
+    fn key(row: &Value) -> &Text {
+        checked_text(checked_field(row, "key"))
+    }
+    let hit = |row: &Value| *checked_text(checked_field(row, "outcome")) == "hit";
+    let asked = sides
         .iter()
-        .filter(|row| side(row).is_none() && (hit(row) || !surely.contains(&key(row))))
-        .map(|row| key(row))
+        .filter(|(_, side)| *side == Some(true))
+        .map(|(row, _)| *row);
+    let surely: BTreeSet<&Text> = asked.clone().map(key).collect();
+    let blurred: BTreeSet<Text> = sides
+        .iter()
+        .filter(|(row, side)| side.is_none() && (hit(row) || !surely.contains(key(row))))
+        .map(|(row, _)| key(row).clone())
         .collect();
     let mut first_hit = Object::new();
-    for row in asked.iter().filter(|row| hit(row)) {
-        if first_hit.get_text(&key(row)).is_none() {
-            first_hit.insert(key(row), (*row).clone());
+    let mut hits = BTreeSet::new();
+    for row in asked.filter(|row| hit(row)) {
+        if hits.insert(key(row)) {
+            first_hit.insert(key(row).clone(), row.clone());
         }
     }
-    let requested: BTreeSet<Text> = surely.difference(&blurred).cloned().collect();
+    let requested: BTreeSet<Text> = surely
+        .into_iter()
+        .filter(|key| !blurred.contains(*key))
+        .cloned()
+        .collect();
     let mut never: Vec<Text> = witness
         .iter()
         .map(key)
-        .filter(|key| !requested.contains(key) && !blurred.contains(key))
+        .filter(|key| !requested.contains(*key) && !blurred.contains(*key))
         .map(|key| said!("witness key ", key, " is never requested"))
         .collect();
     never.extend(blurred.iter().map(|key| {
@@ -776,7 +866,7 @@ fn witness_facts(
             " has a hit, or its only GETs, within the clock error of the stop"
         )
     }));
-    (requested, first_hit, never)
+    (requested, first_hit, blurred, never)
 }
 
 #[cfg(test)]
