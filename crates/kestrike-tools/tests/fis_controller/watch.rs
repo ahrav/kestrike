@@ -450,7 +450,8 @@ fn an_experiment_that_failed_with_a_failed_action_is_a_partial_injection() {
 }
 
 /// Every reading and every stop names the experiment the start acknowledged, `EXP7` here: on the
-/// window's halt, and on a stop the case proves under the fault.
+/// window's halt, and on a stop the case proves under the fault. The stop goes under the call's own
+/// 60 s limit, and every reading and listing under what its window leaves.
 #[test]
 fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
     let halted = (
@@ -498,6 +499,25 @@ fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
         assert_eq!(watched.text("abort"), "stopped", "{profile}");
         let proof = watched.get("stop_under_fault").is_some();
         assert_eq!(proof, profile == "fis-family-stop", "{profile}");
+        let allowance = std::time::Duration::from_secs(60);
+        assert_eq!(
+            fis.limits(STOP),
+            [allowance],
+            "{profile}: the call's own limit"
+        );
+        let window = std::time::Duration::from_secs(if proof { 12 } else { 2 });
+        for verb in [GET, STATUS] {
+            let limits = fis.limits(verb);
+            assert!(
+                limits.iter().all(|limit| *limit <= window),
+                "{profile} {verb}: {limits:?}"
+            );
+        }
+        assert_eq!(
+            scene.sent("stop-experiment", "--id"),
+            ["EXP7"],
+            "{profile}: the plane's log holds the stage's calls"
+        );
     }
 }
 
@@ -710,10 +730,10 @@ fn a_case_that_ends_before_its_timeout_halts_the_watch() {
     }
 }
 
-/// The terminal window ends with the run: the clock moves to 0.3 s before the run's deadline while
-/// the watch reads the experiment that brings the first timeout, so the terminal window opens cut at
-/// the run's deadline, every later reading comes at or before it, and the experiment outlives the
-/// window.
+/// The terminal window ends with the run: the clock stands 2.5 s before the run's deadline as the
+/// watch begins, so the terminal window of 3 s opens cut at the run's deadline, every reading comes
+/// at or before it, and the experiment outlives the window, where an uncut window would lose its
+/// readings past the run's deadline as the controller's loss.
 #[test]
 fn the_terminal_window_ends_with_the_run_deadline() {
     let mut scene = Scene::new("watch-terminal-run", "fis-read-latency");
@@ -722,13 +742,17 @@ fn the_terminal_window_ends_with_the_run_deadline() {
         ..Plan::default()
     };
     let mut fis = scene.fis(plan, LanePlan::default());
-    fis.jump = Some((
-        2,
-        crate::fis_support::clock::nanoseconds(RUN_DEADLINE - 0.3),
-    ));
     let marks = (scene.mark("started"), scene.mark("ended"));
     let watched = scene.staged(&mut fis, STARTED, |episode, stage, record| {
         assert_eq!(episode.deadlines().run(), Some(RUN_DEADLINE));
+        let target = crate::fis_support::clock::nanoseconds(RUN_DEADLINE - 2.5);
+        let quiet = kestrike_tools::host_stop::Delivered::new();
+        let left = std::time::Duration::from_nanos(target - stage.plane.clock.now());
+        stage
+            .plane
+            .clock
+            .pass(&mut Record::new(&quiet), left)
+            .expect("an unarmed pass raises nothing");
         let watched = episode.watch(stage, &Disk, record);
         Watched::of(marks, episode, watched)
     });

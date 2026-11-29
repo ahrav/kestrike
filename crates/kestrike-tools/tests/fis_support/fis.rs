@@ -24,6 +24,7 @@ use kestrike_tools::hardware_host::Observer;
 use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
 
+use super::calls::Called;
 use super::case::Case;
 use super::clock::{Clock, nanoseconds};
 use super::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
@@ -314,14 +315,14 @@ pub(crate) struct Fis {
     pub(crate) log: Vec<Vec<OsString>>,
     /// Each call's time on the clock, in nanoseconds, in order.
     times: Vec<u64>,
+    /// Each call's limit, in order.
+    limits: Vec<Duration>,
     /// The count of readings the plan lost.
     pub(crate) lost: usize,
     /// At each status sample, whether the fault-end mark stood.
     pub(crate) ended_at_samples: Vec<bool>,
     /// A signal to store during the call of this count, by verb, into this store.
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
-    /// During the reading of this count, the clock moves on to this time in nanoseconds.
-    pub(crate) jump: Option<(usize, u64)>,
 }
 
 impl Fis {
@@ -337,10 +338,10 @@ impl Fis {
             samples: 0,
             log: Vec::new(),
             times: Vec::new(),
+            limits: Vec::new(),
             lost: 0,
             ended_at_samples: Vec::new(),
             signal: None,
-            jump: None,
         }
     }
 
@@ -359,6 +360,16 @@ impl Fis {
             .zip(&self.times)
             .filter(|(made, _)| *made == call)
             .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// The limit of each call whose service and verb are `call`, in order.
+    pub(crate) fn limits(&self, call: &str) -> Vec<Duration> {
+        self.calls()
+            .iter()
+            .zip(&self.limits)
+            .filter(|(made, _)| *made == call)
+            .map(|(_, limit)| *limit)
             .collect()
     }
 
@@ -602,6 +613,7 @@ impl Seam for Stage<'_> {
         let now = self.plane.clock.now();
         fis.log.push(words.to_vec());
         fis.times.push(now);
+        fis.limits.push(limit);
         let verb = shown(&words[1]);
         if verb == "create-experiment-template" {
             let at = words.iter().position(|word| word == "--cli-input-json");
@@ -614,6 +626,12 @@ impl Seam for Stage<'_> {
         fis.lane.tick(&mut self.plane.clock, fis.started);
         let answer = match verb.as_str() {
             "get-experiment" | "stop-experiment" | "describe-volume-status" => {
+                self.plane.calls.log.push(Called {
+                    words: words.to_vec(),
+                    limit,
+                    seen: None,
+                    at: now,
+                });
                 record.read()?;
                 let count = fis
                     .log
@@ -630,16 +648,6 @@ impl Seam for Stage<'_> {
                     "get-experiment" => {
                         let got = fis.get(now);
                         fis.lost += usize::from(got.is_none());
-                        if let Some((at, to)) = fis.jump
-                            && at == count
-                        {
-                            let quiet = Delivered::new();
-                            let left = Duration::from_nanos(to.saturating_sub(now));
-                            self.plane
-                                .clock
-                                .pass(&mut Record::new(&quiet), left)
-                                .expect("an unarmed pass raises nothing");
-                        }
                         got
                     }
                     "stop-experiment" => fis.stop(now),

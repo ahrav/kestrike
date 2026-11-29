@@ -67,7 +67,7 @@ use super::replies::{experiment, faulting, object, partial, terminal};
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float, whole_sum};
 use super::section::{Status, Verdict};
-use super::stop::status;
+use super::stop::{Abort, status};
 use crate::host_stop::{Files, Record};
 use crate::json::{Integer, Object, Value};
 use crate::text::{Text, text};
@@ -225,7 +225,6 @@ impl<C: Case> Episode<'_, C> {
             }
             if running(&experiment)? {
                 if start.is_none() {
-                    record.read()?;
                     let ordinal = self.marks.start(
                         files,
                         &self.observer,
@@ -343,7 +342,7 @@ impl<C: Case> Episode<'_, C> {
         if !self.abort_is_null() {
             self.attribute_stop(&state);
         }
-        if state == "stopped" && !self.abort_is("stopped") {
+        if state == "stopped" && !self.abort_is(Abort::Stopped) {
             self.remove("stop_under_fault");
             let reason = "a stop condition ended the experiment, so its fault window is unknown";
             self.fail_read(record, Verdict::Inconclusive, reason, None)?;
@@ -351,7 +350,6 @@ impl<C: Case> Episode<'_, C> {
         if !self.restored(seam, record)? {
             return Ok(());
         }
-        record.read()?;
         self.marks.end(
             files,
             &self.observer,

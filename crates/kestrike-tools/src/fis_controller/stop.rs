@@ -48,6 +48,25 @@ use crate::json::{Object, Value};
 use crate::python::{repr, truthy};
 use crate::text::{Text, text};
 
+/// What the section's `abort` records of the controller's stop, once it sent one: the request's
+/// outcome, `issued` or `refused`, then `stopped` once the stop is attributed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Abort {
+    Issued,
+    Refused,
+    Stopped,
+}
+
+impl Abort {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Issued => "issued",
+            Self::Refused => "refused",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
 /// The status of a target whose I/O is restored.
 const RESTORED: &str = "ok";
 
@@ -76,11 +95,11 @@ impl<C: Case> Episode<'_, C> {
         }
         let accepted = self.ask(seam, record, request.as_deref(), None)?;
         let abort = if accepted.as_ref().is_some_and(truthy) {
-            "issued"
+            Abort::Issued
         } else {
-            "refused"
+            Abort::Refused
         };
-        self.insert("abort", Value::String(Text::from(abort)));
+        self.set_abort(abort);
         self.insert("fault_end_unconfirmed", Value::Bool(true));
         self.await_end(seam, record)
     }
@@ -152,12 +171,12 @@ impl<C: Case> Episode<'_, C> {
     /// abort, and a `refused` one where the experiment ended `stopped` and the contract names no stop
     /// alarm, so nothing else could have stopped it. Any other abort stays as it is.
     pub(super) fn attribute_stop(&mut self, state: &Text) {
-        let issued = self.abort_is("issued");
-        let unalarmed = self.abort_is("refused")
+        let issued = self.abort_is(Abort::Issued);
+        let unalarmed = self.abort_is(Abort::Refused)
             && *state == "stopped"
             && self.operator.stop_alarms().is_empty();
         if issued || unalarmed {
-            self.insert("abort", Value::String(Text::from("stopped")));
+            self.set_abort(Abort::Stopped);
         }
     }
 
@@ -265,9 +284,14 @@ impl<C: Case> Episode<'_, C> {
         self.section.get("abort") == Some(&Value::Null)
     }
 
-    /// Whether the section's `abort` is the string `text`.
-    pub(super) fn abort_is(&self, text: &str) -> bool {
-        matches!(self.section.get("abort"), Some(Value::String(abort)) if *abort == text)
+    /// Whether the section's `abort` is `abort`'s text.
+    pub(super) fn abort_is(&self, abort: Abort) -> bool {
+        matches!(self.section.get("abort"), Some(Value::String(held)) if *held == abort.as_str())
+    }
+
+    /// Records `abort`'s text as the section's `abort`.
+    fn set_abort(&mut self, abort: Abort) {
+        self.insert("abort", Value::String(Text::from(abort.as_str())));
     }
 
     pub(super) fn remove(&mut self, key: &str) {
