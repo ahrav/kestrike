@@ -275,10 +275,8 @@ impl Links {
                     Value::Null => None,
                     next => Some(string(next)?),
                 };
-                Some(Definitions {
-                    names: strings(names)?,
-                    next,
-                })
+                let names = strings(names)?;
+                (next.is_some() || names.is_empty()).then_some(Definitions { names, next })
             },
         )
     }
@@ -301,10 +299,11 @@ impl Links {
         self.answered(
             reply,
             |failed| {
-                matches!(
-                    failed,
-                    Failed::Exception { .. } | Failed::Exit { .. } | Failed::Type { .. }
-                )
+                asked != 0
+                    && matches!(
+                        failed,
+                        Failed::Exception { .. } | Failed::Exit { .. } | Failed::Type { .. }
+                    )
             },
             |value| list(value, strings).filter(|lists| lists.len() == asked),
         )
@@ -377,12 +376,14 @@ impl Links {
     }
 
     /// `close` closes the child's input, reads its answers to their end, which must hold no byte, and
-    /// waits, with no limit, for its exit.
+    /// waits, with no limit, for its exit. A copy of the request pipe's write end in another process,
+    /// such as a fork of the caller, keeps the child reading and this call waiting.
     ///
     /// # Errors
     ///
-    /// The child failed earlier, which gives that sentence again; it writes past its last answer; it
-    /// exits other than 0; or its exit cannot be read.
+    /// The call returns the earlier child error if the child already failed. The call also fails if
+    /// the child writes past its last answer; if it exits, at any status, while its answers' pipe
+    /// stays open ([`Broke::Held`]); if it exits other than 0; or if its exit cannot be read.
     pub fn close(mut self) -> Result<(), Failure> {
         if let Some(spent) = self.spent.take() {
             return Err(spent);
@@ -446,7 +447,7 @@ impl Links {
     fn answered<T>(
         &mut self,
         reply: Reply,
-        takes: fn(&Failed) -> bool,
+        takes: impl FnOnce(&Failed) -> bool,
         value: impl FnOnce(Value) -> Option<T>,
     ) -> Result<Result<T, Failed>, Failure> {
         let answer = match reply {
@@ -521,7 +522,7 @@ impl Links {
             }
             if let Some(end) = read[searched..].iter().position(|&byte| byte == b'\n') {
                 let end = searched + end;
-                if end + 1 != read.len() {
+                if past(end, read.len(), exited.map(|(_, left, _)| left)) {
                     return Err(Broke::Other(text!(PAST)));
                 }
                 read.truncate(end);
@@ -573,6 +574,11 @@ impl Links {
             if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) } == -1 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
+                    if let Some((status, 0, settled)) = exited
+                        && Instant::now() >= settled
+                    {
+                        return Err(Broke::Held(status));
+                    }
                     continue;
                 }
                 let reason = text!(
@@ -582,7 +588,7 @@ impl Links {
                 return Err(Broke::Other(reason));
             }
             let left = exited.map(|(_, left, _)| left);
-            if fds[0].revents & libc::POLLIN != 0 && left != Some(0) {
+            if readable(fds[0].revents, left) {
                 let take = left.map_or(CHUNK, |left| left.min(CHUNK));
                 match live.answers.read(&mut chunk[..take]) {
                     Ok(0) => {
@@ -725,6 +731,18 @@ impl Drop for Links {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The caller reads the answers' pipe on any poll event, a hangup alone included, while `left` is
+/// `None` or positive. Only a zero-byte read signals EOF.
+pub(super) fn readable(events: libc::c_short, left: Option<usize>) -> bool {
+    events != 0 && left != Some(0)
+}
+
+/// `past` reports whether bytes follow the answer line in the read buffer after `end` or remain
+/// queued at the child's exit.
+pub(super) fn past(end: usize, len: usize, left: Option<usize>) -> bool {
+    end + 1 != len || left.is_some_and(|left| left != 0)
 }
 
 /// `led` is `sentence` behind the sentence of the failed write that came first, where there is one.

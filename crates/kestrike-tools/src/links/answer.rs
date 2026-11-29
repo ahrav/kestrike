@@ -17,8 +17,8 @@ pub enum Failed {
     /// The call raised a `SystemExit`, a class that `except Exception` does not catch: its class name
     /// and `str(error)`.
     Exit { class: Text, text: Text },
-    /// The call raised an error whose `str()` raised in turn: the class name and the text of that
-    /// second error, the text empty where its own `str()` raised too.
+    /// The call raised an error whose `str()` raised in turn: the class name and `str()` of that
+    /// second error.
     Rendering { class: Text, text: Text },
     /// The call returned a value of another type than the check reads; `class` names that type.
     Type { class: Text },

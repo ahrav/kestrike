@@ -14,7 +14,8 @@
 /// `scripts/judge-verus.py` as `model_links_judge`, each entered in `sys.modules` before it runs,
 /// and answers with number 0: `ok`, or the file whose load raised an `Exception` or a `SystemExit`
 /// with `str(error)`; after a failed load it reads nothing. It then reads one JSON request a line and
-/// writes one JSON answer a line that repeats the request's `n`.
+/// writes one JSON answer a line that repeats the request's `n`. Each error text in an answer is
+/// `format(error)`, which returns `str(error)` when `object.__format__` handles the exception.
 ///
 /// At the end of its input the question exits 0; an interrupt ends it with exit status 130, and a
 /// closed answer descriptor or a request line without its line feed with exit status 1, each without
@@ -43,22 +44,34 @@ def say(answer):
     if paired(answer):
         answer = {'n': answer['n'], 'failed': {'kind': 'pair'}}
     data = (json.dumps(answer) + '\n').encode()
-    while data:
-        data = data[os.write(answers, data):]
+    try:
+        while data:
+            data = data[os.write(answers, data):]
+    except BrokenPipeError:
+        raise SystemExit(1)
 def raised(error, caught=True):
     if not caught:
-        text = str(error)
+        text = format(error)
     else:
         try:
-            text = str(error)
+            text = format(error)
         except (Exception, SystemExit) as second:
-            return {'kind': 'rendering', 'class': type(second).__name__, 'text': str(second)}
+            return {'kind': 'rendering', 'class': type(second).__name__, 'text': format(second)}
     kind = 'exception' if isinstance(error, Exception) else 'exit'
     return {'kind': kind, 'class': type(error).__name__, 'text': text}
 def reading(error):
-    return {'kind': 'reading', 'class': type(error).__name__, 'text': str(error)}
+    return {'kind': 'reading', 'class': type(error).__name__, 'text': format(error)}
 def typed(value):
     return {'kind': 'type', 'class': type(value).__name__}
+def hashed(found):
+    if type(found) is dict:
+        return [*found], set(found)
+    names = []
+    def each():
+        for name in found:
+            names.append(name)
+            yield name
+    return names, set(each())
 def module_of(relative, name):
     spec = importlib.util.spec_from_file_location(name, root / relative)
     if spec is None or spec.loader is None:
@@ -88,13 +101,13 @@ def shown(found):
     if 'Next' not in found:
         return {'ok': {'names': [], 'next': None}}
     entry = found['Next']
-    if not isinstance(entry, (tuple, list)) or len(entry) < 3:
+    if not isinstance(entry, (tuple, list)):
         return {'failed': typed(entry)}
     body = entry[2]
     if not isinstance(body, str):
         return {'failed': typed(body)}
-    names = [*found]
-    set(names) - {'Next'}
+    names, held = hashed(found)
+    held - {'Next'}
     for name in names:
         if not isinstance(name, str):
             return {'failed': typed(name)}
@@ -119,9 +132,7 @@ def identifiers(request):
     for text in request['texts']:
         try:
             found = identifier.findall(text)
-            names = [*found] if isinstance(found, list) else None
-            if names is not None:
-                set(names)
+            names = hashed(found)[0] if isinstance(found, list) else None
         except (Exception, SystemExit) as error:
             return {'failed': raised(error, False)}
         if names is None:
@@ -180,6 +191,4 @@ try:
             say({'n': request['n'], **asks[request['ask']](request)})
 except KeyboardInterrupt:
     raise SystemExit(130)
-except BrokenPipeError:
-    raise SystemExit(1)
 "#;

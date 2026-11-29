@@ -257,7 +257,7 @@ fn each_request_is_answered_with_its_values() {
             "{\"n\": 2, \"ok\": [[\"Init\"], [], [\"B\", \"C\"]]}\n",
             "{\"n\": 3, \"ok\": [null, [\"A\", \"B\"], null]}\n",
             &file,
-            "{\"n\": 5, \"ok\": {\"names\": [\"Init\"], \"next\": null}}\n",
+            "{\"n\": 5, \"ok\": {\"names\": [], \"next\": null}}\n",
         ],
     );
     let (mut links, pid, started) = stand.loaded();
@@ -294,7 +294,7 @@ fn each_request_is_answered_with_its_values() {
     assert_eq!(
         links.definitions(&text("Init == 1")),
         Ok(Ok(Definitions {
-            names: texts(&["Init"]),
+            names: Vec::new(),
             next: None,
         }))
     );
@@ -340,69 +340,102 @@ fn a_request_longer_than_a_pipe_reaches_the_child_whole() {
     );
 }
 
-/// A failed step is an answer of its kind: an `Exception`, a `SystemExit`, an error whose rendering
-/// raised, or another type. The decoder reads a `TypeError` of the `cases` step as any exception.
-/// A failed step of a file names its half, and the child answers the next request.
+fn plain<T>(answer: Result<T, Failed>) -> Result<(), (Option<Half>, Failed)> {
+    answer.map(drop).map_err(|failed| (None, failed))
+}
+
+/// Each request accepts the failure kinds its step can produce. After an accepted failure, the child
+/// answers the next request.
 #[test]
 fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
+    let named = |kind: &str| format!("{{\"kind\": \"{kind}\", \"class\": \"X\", \"text\": \"t\"}}");
+    let (class, error) = (text("X"), text("t"));
+    let kinds = [
+        (named("exception"), raised("X", "t")),
+        (
+            named("exit"),
+            Failed::Exit {
+                class: class.clone(),
+                text: error.clone(),
+            },
+        ),
+        (
+            named("rendering"),
+            Failed::Rendering {
+                class: class.clone(),
+                text: error.clone(),
+            },
+        ),
+        (
+            "{\"kind\": \"type\", \"class\": \"X\"}".to_owned(),
+            Failed::Type {
+                class: class.clone(),
+            },
+        ),
+        (named("reading"), Failed::Reading { class, text: error }),
+    ];
+    let requests = [
+        ("definitions", None, [true, true, true, true, true]),
+        ("identifiers", None, [true, true, false, true, false]),
+        ("identifiers of no text", None, [false; 5]),
+        ("cases", None, [true, true, true, false, false]),
+        ("file", Some(Half::Read), [true, true, true, true, false]),
+        ("file", Some(Half::Mask), [true, true, true, true, false]),
+    ];
+    let next = "{\"n\": 2, \"ok\": []}\n";
+    for (request, half, takes) in requests {
+        for ((kind, failed), taken) in kinds.iter().zip(takes) {
+            let step = match half {
+                Some(Half::Read) => "\"step\": \"read\", ",
+                Some(Half::Mask) => "\"step\": \"mask\", ",
+                None => "",
+            };
+            let answer = format!("{{\"n\": 1, {step}\"failed\": {kind}}}\n");
+            let body = if taken { ANSWERS } else { ONE_THEN_STAY };
+            let stand = Stand::new("links-kinds", body, &[LOADED, &answer, next]);
+            let (mut links, pid, started) = stand.loaded();
+            let path = stand.scratch.0.join("root/a.rs");
+            let outcome = match request {
+                "definitions" => links.definitions(&text("x")).map(plain),
+                "identifiers" => links.identifiers(&texts(&["x"])).map(plain),
+                "identifiers of no text" => links.identifiers(&[]).map(plain),
+                "cases" => links.cases(&text("x")).map(plain),
+                _ => links.file(&text("a.rs"), &path).map(|answer| {
+                    answer
+                        .map(drop)
+                        .map_err(|(half, failed)| (Some(half), failed))
+                }),
+            };
+            if taken {
+                assert_eq!(outcome, Ok(Err((half, failed.clone()))), "{request} {kind}");
+                assert_eq!(
+                    links.cases(&text("x")),
+                    Ok(Ok(Vec::new())),
+                    "{request} {kind}: the child answers on"
+                );
+                assert_eq!(links.close(), Ok(()));
+            } else {
+                let refusal = Failure(text(&format!("{SHAPE}{KILLED}")));
+                assert_eq!(outcome, Err(refusal.clone()), "{request} {kind}");
+                assert_eq!(
+                    links.cases(&text("x")),
+                    Err(refusal),
+                    "{request} {kind}: the handle is spent"
+                );
+            }
+            assert!(
+                gone(&pid, &started),
+                "{request} {kind}: the child is reaped"
+            );
+        }
+    }
     let stand = Stand::new(
-        "links-failed",
+        "links-kinds",
         ANSWERS,
-        &[
-            LOADED,
-            "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"AttributeError\", \"text\": \"no definitions\"}}\n",
-            "{\"n\": 2, \"failed\": {\"kind\": \"exit\", \"class\": \"SystemExit\", \"text\": \"0\"}}\n",
-            "{\"n\": 3, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-            "{\"n\": 4, \"failed\": {\"kind\": \"exception\", \"class\": \"TypeError\", \"text\": \"a coverage name is a int\"}}\n",
-            "{\"n\": 5, \"step\": \"read\", \"failed\": {\"kind\": \"exception\", \"class\": \"Refusal\", \"text\": \"a.rs:2 opens\"}}\n",
-            "{\"n\": 6, \"step\": \"mask\", \"failed\": {\"kind\": \"type\", \"class\": \"NoneType\"}}\n",
-            "{\"n\": 7, \"failed\": {\"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n",
-            "{\"n\": 8, \"ok\": [[\"A\"]]}\n",
-            "{\"n\": 9, \"failed\": {\"kind\": \"reading\", \"class\": \"TypeError\", \"text\": \"unhashable type\"}}\n",
-        ],
+        &[LOADED, "{\"n\": 1, \"ok\": []}\n"],
     );
     let (mut links, ..) = stand.loaded();
-    assert_eq!(
-        links.definitions(&text("x")),
-        Ok(Err(raised("AttributeError", "no definitions")))
-    );
-    assert_eq!(
-        links.cases(&text("x")),
-        Ok(Err(Failed::Exit {
-            class: text("SystemExit"),
-            text: text("0"),
-        }))
-    );
-    let typed = |class: &str| Failed::Type { class: text(class) };
-    assert_eq!(links.definitions(&text("x")), Ok(Err(typed("list"))));
-    assert_eq!(
-        links.cases(&text("Lifecycle.tla")),
-        Ok(Err(raised("TypeError", "a coverage name is a int")))
-    );
-    let path = stand.scratch.0.join("root/a.rs");
-    assert_eq!(
-        links.file(&text("a.rs"), &path),
-        Ok(Err((Half::Read, raised("Refusal", "a.rs:2 opens"))))
-    );
-    assert_eq!(
-        links.file(&text("a.rs"), &path),
-        Ok(Err((Half::Mask, typed("NoneType"))))
-    );
-    assert_eq!(
-        links.cases(&text("x")),
-        Ok(Err(Failed::Rendering {
-            class: text("ValueError"),
-            text: text("bad str"),
-        }))
-    );
-    assert_eq!(links.cases(&text("x")), Ok(Ok(vec![Some(texts(&["A"]))])));
-    assert_eq!(
-        links.definitions(&text("x")),
-        Ok(Err(Failed::Reading {
-            class: text("TypeError"),
-            text: text("unhashable type"),
-        }))
-    );
+    assert_eq!(links.identifiers(&[]), Ok(Ok(Vec::new())));
     assert_eq!(links.close(), Ok(()));
 }
 
@@ -560,7 +593,10 @@ fn a_child_that_ends_on_its_own_gives_its_status() {
 /// the holder reads a line from `release` or its 20 s read times out.
 const HOLD: &str = "( exec 3<>\"$d/release\"; IFS= read -r -t 20 x <&3 ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\n";
 
-struct Holder<'a>(&'a Stand);
+struct Holder<'a> {
+    stand: &'a Stand,
+    released: std::cell::Cell<bool>,
+}
 
 impl<'a> Holder<'a> {
     fn new(stand: &'a Stand) -> Self {
@@ -568,30 +604,29 @@ impl<'a> Holder<'a> {
             .arg(stand.scratch.0.join("release"))
             .status();
         assert!(made.expect("mkfifo starts").success(), "the pipe is made");
-        Self(stand)
+        Self {
+            stand,
+            released: std::cell::Cell::new(false),
+        }
     }
 
     fn release(&self) {
-        let opened = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(self.0.scratch.0.join("release"));
-        if let Ok(mut pipe) = opened {
-            let _ = std::io::Write::write_all(&mut pipe, b"\n");
-        }
-    }
-
-    fn gone(&self) -> bool {
-        let pid = self.0.read("holder").trim().to_owned();
-        let started = field_22(&self.0.read("holder.stat")).expect("the holder's start time");
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !gone(&pid, &started) {
-            if Instant::now() >= deadline {
-                return false;
+        while !self.released.get() && Instant::now() < deadline {
+            let opened = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(self.stand.scratch.0.join("release"));
+            match opened {
+                Ok(mut pipe) => self
+                    .released
+                    .set(std::io::Write::write_all(&mut pipe, b"\n").is_ok()),
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => return,
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        true
     }
 }
 
@@ -599,6 +634,19 @@ impl Drop for Holder<'_> {
     fn drop(&mut self) {
         self.release();
     }
+}
+
+fn holder_ends(stand: &Stand) -> bool {
+    let pid = stand.read("holder").trim().to_owned();
+    let started = field_22(&stand.read("holder.stat")).expect("the holder's start time");
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while !gone(&pid, &started) && state(&pid) != Some('Z') {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
 }
 
 #[test]
@@ -616,12 +664,12 @@ fn a_child_whose_own_child_holds_its_answers_gives_its_status() {
     );
     assert!(stand.left(), "the child is reaped");
     holder.release();
-    assert!(holder.gone(), "the holder ends at its release");
+    assert!(holder_ends(&stand), "the holder ends at its release");
 }
 
 #[test]
 fn a_child_whose_own_child_keeps_its_answers_readable_gives_its_status() {
-    let body = "/bin/cat \"$d/0\"\nIFS= read -r request\n( i=0; while [ $i -lt 4000 ]; do printf x || exit 0; /bin/sleep 0.005; i=$((i + 1)); done ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\nexit 7\n";
+    let body = "/bin/cat \"$d/0\"\nIFS= read -r request\n( while [ $SECONDS -lt 20 ]; do printf x || exit 0; done ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\nexit 7\n";
     let stand = Stand::new("links-readable", body, &[LOADED]);
     let (mut links, pid, started) = stand.loaded();
     let asked = Instant::now();
@@ -636,9 +684,29 @@ fn a_child_whose_own_child_keeps_its_answers_readable_gives_its_status() {
     assert!(gone(&pid, &started), "the child is reaped");
     drop(links);
     assert!(
-        Holder(&stand).gone(),
+        holder_ends(&stand),
         "the writer ends once the answers close"
     );
+}
+
+#[test]
+fn a_hangup_with_bytes_queued_is_read_and_a_used_up_count_is_not() {
+    use super::child::readable;
+    assert!(readable(libc::POLLHUP, None), "the exit is not yet read");
+    assert!(readable(libc::POLLHUP, Some(3)), "counted bytes remain");
+    assert!(readable(libc::POLLIN | libc::POLLHUP, Some(1)));
+    assert!(!readable(libc::POLLHUP, Some(0)), "the count is used up");
+    assert!(!readable(libc::POLLIN, Some(0)), "the count is used up");
+    assert!(!readable(0, None), "no event");
+}
+
+#[test]
+fn bytes_queued_behind_an_answer_at_the_exit_are_past_it() {
+    use super::child::past;
+    assert!(past(4, 5, Some(1)), "a byte stays queued at the exit");
+    assert!(past(4, 6, None), "a byte follows the line in the buffer");
+    assert!(!past(4, 5, Some(0)), "the count is used up");
+    assert!(!past(4, 5, None), "the exit is not yet read");
 }
 
 #[test]
@@ -660,7 +728,7 @@ fn the_close_reports_answers_another_process_holds_open() {
     assert!(asked.elapsed() < ENDING, "the close reads the exit");
     assert!(gone(&pid, &started), "the child is reaped");
     holder.release();
-    assert!(holder.gone(), "the holder ends at its release");
+    assert!(holder_ends(&stand), "the holder ends at its release");
 }
 
 /// Once the answers end, the module closes the child's input: a child that closed its answers and
@@ -756,6 +824,11 @@ fn a_refused_answer_stops_and_reaps_the_child() {
         ('d', "{\"n\": 1, \"ok\": {\"names\": [\"A\"]}}\n", SHAPE),
         (
             'd',
+            "{\"n\": 1, \"ok\": {\"names\": [\"A\"], \"next\": null}}\n",
+            SHAPE,
+        ),
+        (
+            'd',
             "{\"n\": 1, \"ok\": {\"names\": \"A\", \"next\": null}}\n",
             SHAPE,
         ),
@@ -778,26 +851,6 @@ fn a_refused_answer_stops_and_reaps_the_child() {
             SHAPE,
         ),
         ('c', "{\"n\": 2}\n", NUMBER),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"reading\", \"class\": \"X\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
-        (
-            'i',
-            "{\"n\": 1, \"failed\": {\"kind\": \"rendering\", \"class\": \"X\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
-        (
-            'i',
-            "{\"n\": 1, \"failed\": {\"kind\": \"reading\", \"class\": \"X\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
         (
             'c',
             "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\", \"more\": 1}}\n",
@@ -850,7 +903,6 @@ fn a_file_answer_without_its_half_is_refused() {
         "{\"n\": 1, \"step\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
         "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
         "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exit\", \"class\": \"X\"}}\n",
-        "{\"n\": 1, \"step\": \"mask\", \"failed\": {\"kind\": \"reading\", \"class\": \"X\", \"text\": \"t\"}}\n",
         "{\"n\": 1, \"ok\": {\"code\": \"x\"}}\n",
         "{\"n\": 1, \"ok\": {\"code\": 1, \"masked\": \"x\"}}\n",
         "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"x\", \"more\": 1}}\n",
