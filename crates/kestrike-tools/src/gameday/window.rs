@@ -1,13 +1,14 @@
 //! The GD-2 rules of the game-day judge that read a window of the cut evidence: the provider's created
 //! volumes, the re-enrollment drain, the origin load from the stop on, the witness keys' first hits, the
 //! origin requests before them and the replacement receipts. Each rule takes the cut evidence and the
-//! facts that [`reading`](super::reading) returns, and gives what [`found_or_held`] gives: the result, its
-//! detail and whether the condition meets the rule's guardrail. A rule reads the end of observation and
-//! `restored` as [`Observed`] holds them and cuts no row itself.
+//! facts of one reading, both drawn from the rows of one evidence by [`reading`](super::reading), and
+//! gives what [`found_or_held`] gives: the result, its detail and whether the condition meets the rule's
+//! guardrail. A rule reads the end of observation and `restored` as [`Observed`] holds them and cuts no
+//! row itself.
 //!
 //! Every time compares as the exact decimal value its digits state, and every rate compares exactly. A
-//! detail writes a row's own time and a budget as Python's `str` writes the decoded JSON number, and a
-//! computed time, span or count through [`shown`].
+//! detail writes a row's own time and a budget as Python's `str` writes the decoded JSON number, a
+//! computed time or span through [`shown`], and a count of requests as a whole number in decimal digits.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,8 +149,8 @@ fn in_drain(
 /// stood by for. With no drain budget the rule reads `unobserved`. An owned shard with no takeover write
 /// is an unknown. A shard is satisfied by a version naming a standby other than null, the target and the
 /// version's own owner, or by a blocker of the shard, surely inside its drain; a mark
-/// possibly inside, or a drain whose end, plus the clock error when observation ends on the restoration,
-/// reaches the end of observation, makes the shard an unknown, and any other shard is a finding. A
+/// possibly inside, or a drain whose end, plus the clock error under `restored`, reaches the end of
+/// observation, makes the shard an unknown, and any other shard is a finding. A
 /// finding meets the guardrail.
 ///
 /// # Panics
@@ -199,7 +200,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             .filter(|b| equal(checked_field(b, "shard"), &shard_of))
             .map(time)
             .collect();
-        let inside = |sure| {
+        let marked = |sure| {
             in_drain(
                 sure,
                 write.as_ref(),
@@ -210,7 +211,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
                 &blockers,
             )
         };
-        if inside(true) {
+        if marked(true) {
             continue;
         }
         let drain_end = &start + &limit;
@@ -219,7 +220,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         } else {
             drain_end >= *observed.end()
         };
-        if inside(false) || open {
+        if marked(false) || open {
             unknown.push(said!(
                 shard,
                 " names no enrolled standby and no blocker surely inside [",
@@ -248,16 +249,21 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     found_or_held(late, held, true, unknown)
 }
 
-/// `origin_load` grades the origin load of `origin.jsonl` from the stop on, or from the run window's
-/// start with no stop, interval by interval of the package's `interval`. An interval whose origin request
-/// rate, less the baseline window's, is strictly above the origin-load budget on its requests surely at
-/// or after the stop is a finding, which meets the guardrail; one above it only with the requests within
-/// the clock error of the stop is an unknown. With no origin-load budget the rule reads `unobserved`.
+/// `origin_load` grades the origin load of `origin.jsonl` interval by interval of the package's
+/// `interval`, counted from the run window's start. Grading starts at the later of the stop and the run
+/// window's start, or at the run window's start with no stop. A stop strictly inside an interval other
+/// than the last joins the rest of that interval to the next one, which is graded from the stop; a stop
+/// on an interval's edge joins nothing, and a stop inside the last interval leaves its rest graded alone.
+/// Each graded span's rate is its requests over its own length. A span whose origin request rate, less
+/// the baseline window's, is strictly above the origin-load budget on its requests surely at or after the
+/// stop is a finding, which meets the guardrail; one above it only with the requests within a nonzero
+/// clock error of the stop, each counted in its own span or the first graded span, whichever is later, is
+/// an unknown. With no origin-load budget the rule reads `unobserved` and reads no row.
 ///
 /// # Panics
 ///
-/// When the cut evidence holds no `origin.jsonl`, which a package that names the origin outside its
-/// world leaves out.
+/// When the rule has an origin-load budget and the cut evidence holds no `origin.jsonl`, which a package
+/// that names the origin outside its world leaves out.
 pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let Some(bound) = facts.bound("origin-load") else {
         let detail = "the origin-load budget has neither a catalog value nor a working value";
@@ -279,9 +285,10 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// `bound` requests a second, from `since`: the later of the run window's start and `stop`. Interval `i`
 /// spans `[start + i * interval, start + (i + 1) * interval)` from the run window's `start`, and a row at
 /// or after `since` falls in the interval of the floor quotient of its offset by `interval`. The part of
-/// the stop's interval after the stop joins the next interval unless the stop's interval is the last. A
-/// row within the clock error `error` of the stop counts apart, as undecided, in the first graded
-/// interval at the earliest. An interval over the bound on its sure count is a finding, which meets the
+/// the stop's interval after the stop joins the next interval unless the stop's interval is the last; a
+/// stop on an interval's edge cuts no interval. A row within a nonzero clock error `error` of the stop
+/// counts apart, as undecided, in the first graded interval at the earliest; at a zero `error` a row at
+/// the stop is surely at or after it. An interval over the bound on its sure count is a finding, which meets the
 /// guardrail; one over it only with its undecided rows is an unknown.
 fn origin_rates(
     base: &Value,
@@ -420,10 +427,12 @@ fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Tex
 
 /// `witness_first_hit` grades the first hit of each witness key the facts hold requested, in the
 /// package's order. A first hit on another host than the standby the roles mark names for the key's
-/// shard, or with another digest than the key's pinned one, is a finding; so is one before the shard's
-/// takeover write, and one with no takeover write. Under `restored` a shard with no takeover write takes
-/// the end of observation as its write. A first hit within the clock error of the write is an unknown. A
-/// key never hit is a finding, and under `restored` an unknown. The facts' `never` sentences lead the
+/// shard, or with another digest than the key's pinned one, is a finding whatever its time. A first hit
+/// on that standby with the pinned digest is a finding when it is surely before the shard's takeover
+/// write, as [`later_exact`] compares, or when the shard has no takeover write; at a zero clock error a
+/// first hit at the write passes. Under `restored` a shard with no takeover write takes the end of
+/// observation as its write. Such a first hit within a nonzero clock error of the write, that bound
+/// included, is an unknown. A key never hit is a finding, and under `restored` an unknown. The facts' `never` sentences lead the
 /// unknowns. The rule meets no guardrail.
 ///
 /// The rule reads the takeover write of each requested key's shard, which the facts hold for each shard
@@ -498,10 +507,11 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 }
 
 /// `no_origin_before_hit` reads each row of `origin.jsonl` for a key the facts hold requested against the
-/// stop and the key's first hit, or the end of observation under `restored` when the key has none. A row
-/// surely after the stop and surely before that mark is a finding; a row within the clock error of
-/// either, and on neither wrong side, is an unknown. A requested key with neither mark reads every row
-/// after the stop as before it. Under `restored` each requested key never hit is an unknown, whether or
+/// stop and the key's first hit, or the end of observation under `restored` when the key has none, as
+/// [`later_exact`] compares. A row at or after the stop and before that mark is a finding: at a zero
+/// clock error a row at the stop is a finding and a row at the mark is not. A row within a nonzero clock
+/// error of either, that bound included, and on neither wrong side, is an unknown. A requested key with
+/// neither mark reads every row at or after the stop as before it. Under `restored` each requested key never hit is an unknown, whether or
 /// not an origin row names it. The facts' `never` sentences lead the unknowns, then the keys never hit,
 /// then the rows within the clock error. The rule meets no guardrail.
 ///
@@ -529,19 +539,19 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         let before = mark.map_or(Some(true), |mark| {
             later_exact(&at, &mark, error).map(|past| !past)
         });
-        let shown_at = str_of(checked_field(row, "time"));
+        let stamp = str_of(checked_field(row, "time"));
         if after == Some(true) && before == Some(true) {
             early.push(said!(
                 key,
                 " is requested from the origin at ",
-                shown_at,
+                stamp,
                 ", before its first hit"
             ));
         } else if after != Some(false) && before != Some(false) {
             unsure.push(said!(
                 key,
                 " is requested from the origin at ",
-                shown_at,
+                stamp,
                 ", within the clock error of the stop or its first hit"
             ));
         }

@@ -5,8 +5,8 @@
 
 use std::sync::LazyLock;
 
-use super::exact::exact;
-use super::test_support::{Edit, object, tree, value};
+use super::order::time;
+use super::test_support::{Edit, tree, value};
 use crate::json::{Object, Value, line};
 use crate::text::Text;
 
@@ -32,9 +32,7 @@ fn flood(start: u32, count: u32) -> String {
         row.insert("key", Value::String(Text::from(format!("img/flood-{i}"))));
         rows.push(Value::Object(row));
     }
-    rows.sort_by_key(|row| {
-        exact(object(row).get("time").expect("a row's time")).expect("a row's time is a number")
-    });
+    rows.sort_by_key(time);
     line(&Value::Array(rows))
 }
 

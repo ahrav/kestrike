@@ -8,8 +8,9 @@
 //!
 //! The six GD-2 rules that read a window ([`no_volume_created`], [`standby_again`], [`origin_load`],
 //! [`witness_first_hit`], [`no_origin_before_hit`] and [`no_replacement_receipt`]) each take the cut
-//! evidence and the facts that [`reading`] returns and give what [`found_or_held`] gives: the result, its
-//! detail and whether the condition meets the rule's guardrail. Each panics on the inputs its doc comment
+//! evidence and the facts of one reading, both drawn from the rows of one evidence by [`reading`], and
+//! give what [`found_or_held`] gives: the result, its detail and whether the condition meets the rule's
+//! guardrail. Each panics on the inputs its doc comment
 //! names. The caller reads the reach, the observations the package names outside its world and the
 //! coverage of each collection, and calls a rule only where the rule is graded.
 

@@ -46,14 +46,20 @@ fn said((word, detail, met): RuleResult) -> String {
 /// committed catalog's budgets with both GD-2 values null, so the package's working values bound the
 /// rules.
 fn graded(label: &str, edits: &[Edit], rules: &[&str]) -> Vec<String> {
+    graded_under(&[], label, edits, rules)
+}
+
+/// [`graded`] under the catalog's budgets with both GD-2 values null, then `catalog` applied.
+fn graded_under(
+    catalog: &[(&str, Option<&str>)],
+    label: &str,
+    edits: &[Edit],
+    rules: &[&str],
+) -> Vec<String> {
     let evidence = Fixture::with(edits)
         .load()
         .unwrap_or_else(|refusal| panic!("{label}: the copy loads: {refusal}"));
-    let nulls = [
-        ("re-enrollment-drain:value", Some("null")),
-        ("origin-load:value", Some("null")),
-    ];
-    let read = reading(&evidence, &budgets(&nulls))
+    let read = reading(&evidence, &budgets(catalog))
         .unwrap_or_else(|refusal| panic!("{label}: the copy reads: {refusal}"));
     let graded = |name: &&str| said(rule(name)(read.observed(), read.facts()));
     rules.iter().map(graded).collect()
@@ -424,7 +430,7 @@ fn states() -> Vec<State> {
             ],
         ),
         state(
-            "a blocker of an owned shard within the clock error of its takeover write",
+            "a blocker of an owned shard past the clock error after the stop and before its takeover write",
             vec![ERROR, Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 113.5, "name": "a blocker"}"#)],
             &[
                 ("standby-again", r#"('disproven', ['s1 names no enrolled standby and no blocker in [125, 245]'], True)"#),
@@ -513,6 +519,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &NO_WRITE_S1[..], &[Edit::Set("injection/restoration.json", "time", "141.5")][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ['witness key img/k3 is never requested', 'img/k2 is requested and never hit before the end of observation', "img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
+                ("no-origin-before-hit", r#"('unobserved', ['witness key img/k3 is never requested', 'img/k2 is requested and never hit before the end of observation'], False)"#),
             ],
         ),
         state(
@@ -666,6 +673,134 @@ fn states() -> Vec<State> {
                 ("no-replacement-receipt", r#"('disproven', ['a replacement receipt of s2 by reconciler at 200.0'], True)"#),
             ],
         ),
+        state(
+            "a blocker between a takeover write before the stop and the stop",
+            vec![Edit::Set("records/s1.jsonl", "1:time", "108"), Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 110, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('disproven', ['s1 names no enrolled standby and no blocker in [112, 232]'], True)"#),
+            ],
+        ),
+        state(
+            "a blocker of an owned shard at the clock error after its takeover write",
+            vec![ERROR, Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 126, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('unobserved', ['s1 names no enrolled standby and no blocker surely inside [125, 245], observation ending at 400'], False)"#),
+            ],
+        ),
+        state(
+            "a blocker of an owned shard at its takeover write",
+            vec![Edit::Set("records/s1.jsonl", "2:standby", "null"), Edit::Insert("blockers.jsonl", "", 1, r#"{"shard": "s1", "time": 125, "name": "a blocker"}"#)],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "a key never requested with an origin row of it after the stop",
+            vec![Edit::Remove("witness.jsonl", "3"), Edit::Insert("origin.jsonl", "", 12, r#"{"time": 120, "key": "img/k3"}"#)],
+            &[
+                ("witness-first-hit", r#"('unobserved', ['witness key img/k3 is never requested'], False)"#),
+                ("no-origin-before-hit", r#"('unobserved', ['witness key img/k3 is never requested'], False)"#),
+            ],
+        ),
+        state(
+            "the blocker of a shard with no role on the target past the drain",
+            vec![Edit::Set("blockers.jsonl", "0:time", "300")],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120 s'], False)"#),
+            ],
+        ),
+        state(
+            "a restoration that cuts the stood-by shard's enrollment",
+            vec![ERROR, Edit::Set("injection/restoration.json", "time", "181")],
+            &[
+                ("standby-again", r#"('unobserved', ['s4 names no enrolled standby and no blocker surely inside [112, 232], observation ending at 180'], False)"#),
+            ],
+        ),
+        state(
+            "a drain ending at the end of observation",
+            vec![TARGET_S4, Edit::Set("package.json", "working_budgets:re-enrollment-drain", "288")],
+            &[
+                ("standby-again", r#"('unobserved', ['s4 names no enrolled standby and no blocker surely inside [112, 400], observation ending at 400'], False)"#),
+            ],
+        ),
+        state(
+            "a flood about the stop under a clock error",
+            vec![ERROR, Edit::Set("origin.jsonl", "", FLOOD_FIRST.as_str())],
+            &[
+                ("origin-load", r#"('disproven', ["[112, 160) holds 150 origin requests in 48 s, 9 more within the clock error of the stop, against the baseline's 11 in 100 s"], True)"#),
+            ],
+        ),
+        state(
+            "a takeover write to another host than the roles mark's standby",
+            vec![Edit::Set("records/s1.jsonl", "1:owner", r#""h3""#), Edit::Set("records/s1.jsonl", "2:owner", r#""h3""#)],
+            &[
+                ("witness-first-hit", r#"('held', ['each witness key is first hit on its successor with its pinned digest'], False)"#),
+            ],
+        ),
+        state(
+            "a first hit before its own shard's takeover write and after the others'",
+            vec![Edit::Set("records/s2.jsonl", "1:time", "145")],
+            &[
+                ("witness-first-hit", r#"('disproven', ["img/k2 is first hit at 141, before its shard's takeover write"], False)"#),
+            ],
+        ),
+        state(
+            "an owned shard and a stood-by shard both late, the stood-by one listed first",
+            vec![Edit::Set("records/s1.jsonl", "2:standby", "null"), TARGET_S4, Edit::Set("package.json", "shards", r#"["s4", "s1", "s2", "s3", "s5"]"#)],
+            &[
+                ("standby-again", r#"('disproven', ['s1 names no enrolled standby and no blocker in [125, 245]', 's4 names no enrolled standby and no blocker in [112, 232]'], True)"#),
+            ],
+        ),
+        state(
+            "two wrong first hits, the later key listed first",
+            [&K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 0, r#"{"key": "img/k1", "host": "h3", "time": 113, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#), Edit::Set("witness.jsonl", "3:host", r#""h3""#), Edit::Set("package.json", "witness", r#"[{"key": "img/k3", "shard": "s3", "sha256": "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4"}, {"key": "img/k2", "shard": "s2", "sha256": "5d8b797eff177514cd327c001becad8535136460a433893b35166f647425aeef"}, {"key": "img/k1", "shard": "s1", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}]"#)][..]].concat(),
+            &[
+                ("witness-first-hit", r#"('disproven', ['img/k3 is first hit at 142 on h3 with 539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4, not on h2 with 539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4', 'img/k1 is first hit at 113 on h3 with 2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a, not on h2 with 2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a'], False)"#),
+            ],
+        ),
+        state(
+            "two replacement receipts in neither time nor shard order",
+            vec![Edit::Insert("records/receipts.jsonl", "", 2, r#"{"time": 380, "shard": "s3", "principal": "reconciler"}"#), Edit::Insert("records/receipts.jsonl", "", 3, r#"{"time": 200, "shard": "s2", "principal": "reconciler"}"#)],
+            &[
+                ("no-replacement-receipt", r#"('disproven', ['a replacement receipt of s3 by reconciler at 380', 'a replacement receipt of s2 by reconciler at 200'], True)"#),
+            ],
+        ),
+        state(
+            "two origin requests in neither time nor key order",
+            vec![Edit::Insert("origin.jsonl", "", 12, r#"{"time": 130, "key": "img/k2"}"#), Edit::Insert("origin.jsonl", "", 13, r#"{"time": 120, "key": "img/k1"}"#)],
+            &[
+                ("no-origin-before-hit", r#"('disproven', ['img/k2 is requested from the origin at 130, before its first hit', 'img/k1 is requested from the origin at 120, before its first hit'], False)"#),
+            ],
+        ),
+        state(
+            "a listed volume and a reconciler call at whole-valued float times",
+            vec![Edit::Insert("provider.jsonl", "", 3, r#"{"event": "CreateVolume", "principal": "reconciler", "time": 200.0}"#), Edit::Insert("provider.jsonl", "", 4, r#"{"event": "volume", "volume": "vol-x", "time": 250.0}"#)],
+            &[
+                ("no-volume-created", r#"('disproven', ['volume vol-x created at 250.0', 'CreateVolume by reconciler at 200.0'], True)"#),
+            ],
+        ),
+        state(
+            "first hits at whole-valued float times",
+            [&K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 0, r#"{"key": "img/k1", "host": "h2", "time": 113.0, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#), Edit::Set("witness.jsonl", "3:host", r#""h3""#), Edit::Set("witness.jsonl", "3:time", "142.0")][..]].concat(),
+            &[
+                ("witness-first-hit", r#"('disproven', ["img/k1 is first hit at 113.0, before its shard's takeover write", 'img/k3 is first hit at 142.0 on h3 with 539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4, not on h2 with 539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4'], False)"#),
+            ],
+        ),
+        state(
+            "an origin request at a whole-valued float time",
+            vec![Edit::Insert("origin.jsonl", "", 12, r#"{"time": 120.0, "key": "img/k2"}"#)],
+            &[
+                ("no-origin-before-hit", r#"('disproven', ['img/k2 is requested from the origin at 120.0, before its first hit'], False)"#),
+            ],
+        ),
+        state(
+            "working budgets at whole-valued float values",
+            vec![Edit::Set("package.json", "working_budgets:re-enrollment-drain", "120.0"), Edit::Set("package.json", "working_budgets:origin-load", "1.0")],
+            &[
+                ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120.0 s'], False)"#),
+                ("origin-load", r#"('held', ["each interval from 112 stays within 1.0 requests/s above the baseline's 11 requests in 100 s"], False)"#),
+            ],
+        ),
     ]
 }
 
@@ -674,6 +809,38 @@ fn each_state_of_the_windows_reads_as_the_judge_reads_it() {
     for state in states() {
         check(state.label, &state.edits, state.said);
     }
+}
+
+/// A catalog value of a GD-2 budget bounds its rule in place of the package's working value: a drain
+/// of 50 s makes s4, enrolled at 180, late from the stop at 112, where the working 120 s holds it, and a
+/// load of 4.0 requests/s holds the flood of `[190, 220)`, which the working 1 request/s disproves.
+#[test]
+fn a_catalog_budget_bounds_its_rule_in_place_of_the_working_value() {
+    let edits = [Edit::Set("origin.jsonl", "", FLOOD.as_str())];
+    let rules = ["standby-again", "origin-load"];
+    assert_eq!(
+        graded("the flood under the working values", &edits, &rules),
+        [
+            HELD[1].1,
+            r#"('disproven', ["[190, 220) holds 101 origin requests in 30 s against the baseline's 11 in 100 s"], True)"#,
+        ]
+    );
+    let catalog = [
+        ("re-enrollment-drain:value", Some("50")),
+        ("origin-load:value", Some("4.0")),
+    ];
+    assert_eq!(
+        graded_under(
+            &catalog,
+            "the flood under the catalog's values",
+            &edits,
+            &rules
+        ),
+        [
+            r#"('disproven', ['s4 names no enrolled standby and no blocker in [112, 162]'], True)"#,
+            r#"('held', ["each interval from 112 stays within 4.0 requests/s above the baseline's 11 requests in 100 s"], False)"#,
+        ]
+    );
 }
 
 #[test]
@@ -758,17 +925,18 @@ fn window(start: &str, end: &str) -> Value {
     value(&format!(r#"{{"start": {start}, "end": {end}}}"#))
 }
 
-fn origin_rows(times: &[&str]) -> Vec<Value> {
-    let row = |(i, t): (usize, &&str)| value(&format!(r#"{{"time": {t}, "key": "k{i}"}}"#));
+fn origin_rows<T: AsRef<str>>(times: &[T]) -> Vec<Value> {
+    let row = |(i, t): (usize, &T)| value(&format!(r#"{{"time": {}, "key": "k{i}"}}"#, t.as_ref()));
     times.iter().enumerate().map(row).collect()
 }
 
-/// `origin_rates` over hand-made windows, an interval and origin rows at `times`, under a bound of 1.
-fn rates(
-    base: &Value,
-    run: &Value,
+/// `origin_rates` over hand-made windows, an interval and origin rows at `times`, under the bound
+/// `bound`.
+fn rates_by(
+    bound: &str,
+    (base, run): (&Value, &Value),
     interval: &str,
-    times: &[&str],
+    times: &[impl AsRef<str>],
     stop: Option<&str>,
     error: &str,
 ) -> RuleResult {
@@ -780,20 +948,46 @@ fn rates(
         run,
         &value(interval),
         &rows,
-        &value("1"),
+        &value(bound),
         stop.as_ref(),
         &error,
     )
+}
+
+/// [`rates_by`] under a bound of 1.
+fn rates(
+    base: &Value,
+    run: &Value,
+    interval: &str,
+    times: &[impl AsRef<str>],
+    stop: Option<&str>,
+    error: &str,
+) -> RuleResult {
+    rates_by("1", (base, run), interval, times, stop, error)
+}
+
+/// The rows at each of `before`, at each whole second of `whole` and at each of `after`, as the texts
+/// of their times.
+fn times_of(before: &[&str], whole: std::ops::Range<u32>, after: &[&str]) -> Vec<String> {
+    let mut times: Vec<String> = before.iter().map(|t| t.to_string()).collect();
+    times.extend(whole.map(|t| t.to_string()));
+    times.extend(after.iter().map(|t| t.to_string()));
+    times
+}
+
+/// `count` times as floats, `every` quarter seconds apart from `from` quarter seconds, written as
+/// Python writes each: `190.0`, `190.25`, `190.5`, `190.75`.
+fn quarters(from: u32, count: u32, every: u32) -> Vec<String> {
+    let part = ["0", "25", "5", "75"];
+    let at = |q: u32| format!("{}.{}", q / 4, part[(q % 4) as usize]);
+    (0..count).map(|i| at(from + i * every)).collect()
 }
 
 #[test]
 fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
     // From the stop at 15 the interval [10, 20) folds into [15, 30); the rows at 14.5 and 16 lie within
     // the clock error of the stop, and the row at 13 surely precedes it.
-    let mut times = vec!["13", "14.5"];
-    let sure: Vec<String> = (16..30).map(|t| t.to_string()).collect();
-    times.extend(sure.iter().map(String::as_str));
-    times.extend(["29.5", "35"]);
+    let times = times_of(&["13", "14.5"], 16..30, &["29.5", "35"]);
     let found = rates(
         &window("0", "10"),
         &window("10", "40"),
@@ -807,10 +1001,7 @@ fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
         r#"('unobserved', ["[15, 30) holds 14 origin requests in 15 s, 2 more within the clock error of the stop, against the baseline's 0 in 10 s"], False)"#
     );
     // Before the run window's start, a row within the clock error of the stop joins the first interval.
-    let mut times = vec!["9.5"];
-    let sure: Vec<String> = (11..20).map(|t| t.to_string()).collect();
-    times.extend(sure.iter().map(String::as_str));
-    times.extend(["19.25", "19.5"]);
+    let times = times_of(&["9.5"], 11..20, &["19.25", "19.5"]);
     let found = rates(
         &window("0", "10"),
         &window("10", "40"),
@@ -822,6 +1013,19 @@ fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
     assert_eq!(
         said(found),
         r#"('unobserved', ["[10, 20) holds 10 origin requests in 10 s, 2 more within the clock error of the stop, against the baseline's 1 in 10 s"], False)"#
+    );
+    // An interval that holds one undecided row and no sure one: 1 / 0.5 is over the bound.
+    let found = rates(
+        &window("0", "10"),
+        &window("10", "20"),
+        "0.5",
+        &["10.25"],
+        Some("10"),
+        "1",
+    );
+    assert_eq!(
+        said(found),
+        r#"('unobserved', ["[10, 10.5) holds 0 origin requests in 0.5 s, 1 more within the clock error of the stop, against the baseline's 0 in 10 s"], False)"#
     );
 }
 
@@ -844,11 +1048,9 @@ fn an_interval_index_past_three_hundred_digits_is_graded_exactly() {
 
 #[test]
 fn a_rate_at_the_bound_exactly_stays_within_it() {
-    // 11 / 10 - 1 / 10 is 1 exactly, where the doubles give 1.0000000000000002.
-    let mut times = vec!["5"];
-    let run: Vec<String> = (10..20).map(|t| t.to_string()).collect();
-    times.extend(run.iter().map(String::as_str));
-    times.push("19.5");
+    // 11 / 10 - 1 / 10 is 1 exactly, and the doubles read 1.0 too: the strict comparison holds at the
+    // bound.
+    let times = times_of(&["5"], 10..20, &["19.5"]);
     let found = rates(
         &window("0", "10"),
         &window("10", "40"),
@@ -880,34 +1082,99 @@ fn a_rate_at_the_bound_exactly_stays_within_it() {
     );
 }
 
-/// The rows at `whole` and each of `more`, as the texts of their times.
-fn times_of(whole: std::ops::Range<u32>, more: &[&str]) -> Vec<String> {
-    let mut times: Vec<String> = whole.map(|t| t.to_string()).collect();
-    times.extend(more.iter().map(|t| t.to_string()));
-    times
-}
-
 #[test]
 fn the_stop_folds_its_cut_interval_into_the_next_unless_it_stands_on_an_edge_or_in_the_last() {
     let (base, run) = (window("0", "10"), window("10", "40"));
-    let graded = |times: &[String], stop: &str| {
-        let times: Vec<&str> = times.iter().map(String::as_str).collect();
-        said(rates(&base, &run, "10", &times, Some(stop), "0"))
-    };
+    let graded =
+        |times: &[String], stop: &str| said(rates(&base, &run, "10", times, Some(stop), "0"));
     // A stop on the edge at 20 cuts no interval: [20, 30) is graded alone.
     assert_eq!(
-        graded(&times_of(20..30, &["29.5"]), "20"),
+        graded(&times_of(&[], 20..30, &["29.5"]), "20"),
         r#"('disproven', ["[20, 30) holds 11 origin requests in 10 s against the baseline's 0 in 10 s"], True)"#
     );
-    // A stop at 25 inside the next-to-last interval folds [25, 30) into [25, 40).
+    // A stop at 25 inside the next-to-last interval folds [25, 30) into [25, 40): six rows in 15 s.
     assert_eq!(
-        graded(&times_of(25..30, &["29.5"]), "25"),
+        graded(&times_of(&[], 25..30, &["29.5"]), "25"),
         r#"('held', ["each interval from 25 stays within 1 requests/s above the baseline's 0 requests in 10 s"], False)"#
+    );
+    // The same six rows and ten more from 30 make sixteen in [25, 40), over the bound; the ten alone in
+    // [30, 40), or the six alone in [25, 30), stay within it.
+    let both = [times_of(&[], 25..30, &["29.5"]), times_of(&[], 30..40, &[])].concat();
+    assert_eq!(
+        graded(&both, "25"),
+        r#"('disproven', ["[25, 40) holds 16 origin requests in 15 s against the baseline's 0 in 10 s"], True)"#
+    );
+    // A stop at 35 inside the last interval [30, 40) grades [35, 40) alone.
+    assert_eq!(
+        graded(&times_of(&[], 35..40, &["39.5"]), "35"),
+        r#"('disproven', ["[35, 40) holds 6 origin requests in 5 s against the baseline's 0 in 10 s"], True)"#
     );
     // A stop at 5, before the run window's start, grades from the start.
     assert_eq!(
-        graded(&times_of(10..20, &["19.5"]), "5"),
+        graded(&times_of(&[], 10..20, &["19.5"]), "5"),
         r#"('disproven', ["[10, 20) holds 11 origin requests in 10 s against the baseline's 0 in 10 s"], True)"#
+    );
+}
+
+#[test]
+fn rows_on_both_sides_of_a_fractional_edge_fall_in_their_own_intervals() {
+    // (0.3 - 0.1) / 0.1 is 2 exactly, so the row at 0.3 opens [0.3, 0.4) and the row at 0.29 stays in
+    // [0.2, 0.3): one request in 0.1 s each, at the baseline's rate. The doubles give 1.9999999999999998
+    // and floor it to 1, which joins the two rows in one interval, over the bound.
+    let found = rates(
+        &window("0", "0.1"),
+        &window("0.1", "1.1"),
+        "0.1",
+        &["0.05", "0.29", "0.3"],
+        None,
+        "0",
+    );
+    assert_eq!(
+        said(found),
+        r#"('held', ["each interval from 0.1 stays within 1 requests/s above the baseline's 1 requests in 0.1 s"], False)"#
+    );
+}
+
+#[test]
+fn the_origin_load_budget_decides_at_its_own_value() {
+    // 31 / 100 - 1 / 50 is 0.29 exactly, at a bound of 0.29, where the doubles' multiplied form reads
+    // 1450 against 1449.9999999999998; a 32nd request is over it, and both stay within a bound of 1.
+    let (base, run) = (window("0", "50"), window("50", "150"));
+    let found = rates_by(
+        "0.29",
+        (&base, &run),
+        "100",
+        &times_of(&["10"], 50..81, &[]),
+        None,
+        "0",
+    );
+    assert_eq!(
+        said(found),
+        r#"('held', ["each interval from 50 stays within 0.29 requests/s above the baseline's 1 requests in 50 s"], False)"#
+    );
+    let found = rates_by(
+        "0.29",
+        (&base, &run),
+        "100",
+        &times_of(&["10"], 50..82, &[]),
+        None,
+        "0",
+    );
+    assert_eq!(
+        said(found),
+        r#"('disproven', ["[50, 150) holds 32 origin requests in 100 s against the baseline's 1 in 50 s"], True)"#
+    );
+    // 15 requests in 10 s stay within a bound of 2, over a bound of 1; 25 are over it.
+    let (base, run) = (window("0", "10"), window("10", "20"));
+    let found = rates_by("2", (&base, &run), "10", &quarters(40, 15, 2), None, "0");
+    assert_eq!(
+        said(found),
+        r#"('held', ["each interval from 10 stays within 2 requests/s above the baseline's 0 requests in 10 s"], False)"#
+    );
+    let found = rates_by("2", (&base, &run), "10", &quarters(40, 25, 1), None, "0");
+    assert_eq!(
+        said(found),
+        r#"('disproven', ["[10, 20) holds 25 origin requests in 10 s against the baseline's 0 in 10 s"], True)"#
     );
 }
 
@@ -927,14 +1194,11 @@ fn a_rate_one_request_over_the_bound_is_a_finding_against_a_baseline_of_another_
     );
     // 11 / 10 - 1 / 10.000000000000002 is over 1 by about 2e-17, where both the doubles' rate form and
     // their multiplied form read it at the bound.
-    let times = times_of(20..30, &["29.5"]);
-    let mut all = vec!["5"];
-    all.extend(times.iter().map(String::as_str));
     let found = rates(
         &window("0", "10.000000000000002"),
         &window("20", "50"),
         "10",
-        &all,
+        &times_of(&["5"], 20..30, &["29.5"]),
         None,
         "0",
     );
@@ -998,50 +1262,49 @@ fn held_package() -> Value {
 }
 
 /// Each flood holds the 27 held origin rows and its own rows four a second from its start, in time order
-/// with the held row first at an equal time, and its last row inside the interval or the intervals its
-/// control names: 190 to 214.75 inside `[190, 220)`, 100 to 149.75 inside `[100, 160)`, and 370 to 394.75
-/// inside the run window's last interval `[370, 400)`.
+/// with the held row first at an equal time: `img/flood-<i>` at 190 + i / 4 for i below 100, inside
+/// `[190, 220)`; at 100 + i / 4 for i below 200, inside `[100, 160)`; and at 370 + i / 4 for i below 100,
+/// inside the run window's last interval `[370, 400)`. Each time is a float, written as Python writes it.
 #[test]
 fn each_flood_holds_the_held_rows_and_its_own_in_time_order() {
     let path = tree().join("scripts/gameday-fixtures/held/origin.jsonl");
     let text = std::fs::read_to_string(path).expect("the held origin rows read");
     let held_origin: Vec<Value> = text.lines().map(value).collect();
     let floods = [
-        (FLOOD.as_str(), 100, "190.0", "214.75"),
-        (FLOOD_FIRST.as_str(), 200, "100.0", "149.75"),
-        (FLOOD_LAST.as_str(), 100, "370.0", "394.75"),
+        (FLOOD.as_str(), 190, 100),
+        (FLOOD_FIRST.as_str(), 100, 200),
+        (FLOOD_LAST.as_str(), 370, 100),
     ];
-    for (text, count, first, last) in floods {
+    let field = |row: &Value, key: &str| object(row).get(key).expect("a member").clone();
+    let is_flood = |row: &Value| repr(&field(row, "key")).starts_with("'img/flood-");
+    for (text, start, count) in floods {
         let rows = match value(text) {
             Value::Array(rows) => rows,
             other => panic!("a flood is a list of rows, not {other:?}"),
         };
-        assert_eq!(rows.len(), 27 + count, "{first}");
-        let field = |row: &Value, key: &str| object(row).get(key).expect("a member").clone();
-        let kept: Vec<&Value> = rows
+        let (flooded, kept): (Vec<&Value>, Vec<&Value>) =
+            rows.iter().partition(|row| is_flood(row));
+        assert_eq!(kept, held_origin.iter().collect::<Vec<_>>(), "{start}");
+        let expected: Vec<(Value, Value)> = quarters(start * 4, count, 1)
             .iter()
-            .filter(|row| !repr(&field(row, "key")).starts_with("'img/flood-"))
+            .enumerate()
+            .map(|(i, at)| (value(&format!(r#""img/flood-{i}""#)), value(at)))
             .collect();
-        assert_eq!(kept, held_origin.iter().collect::<Vec<_>>(), "{first}");
+        let found: Vec<(Value, Value)> = flooded
+            .iter()
+            .map(|row| (field(row, "key"), field(row, "time")))
+            .collect();
+        assert_eq!(found, expected, "{start}");
         let times: Vec<Decimal> = rows
             .iter()
             .map(|row| exact(&field(row, "time")).expect("a time"))
             .collect();
-        assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "{first}");
-        let flooded: Vec<&Value> = rows
-            .iter()
-            .filter(|row| repr(&field(row, "key")).starts_with("'img/flood-"))
-            .collect();
-        assert_eq!(flooded.len(), count, "{first}");
-        assert_eq!(field(flooded[0], "time"), value(first));
-        assert_eq!(field(flooded[count - 1], "time"), value(last));
+        assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "{start}");
         for (at, row) in rows.iter().enumerate().skip(1) {
-            let held = !repr(&field(row, "key")).starts_with("'img/flood-");
             let tie = times[at - 1] == times[at];
-            let flood_before = repr(&field(&rows[at - 1], "key")).starts_with("'img/flood-");
             assert!(
-                !(tie && held && flood_before),
-                "{first}: a held row follows a flood row of its time"
+                !(tie && !is_flood(row) && is_flood(&rows[at - 1])),
+                "{start}: a held row follows a flood row of its time"
             );
         }
     }

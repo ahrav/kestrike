@@ -43,8 +43,7 @@ impl Decimal {
 
     /// `normal` strips leading and trailing zeros from `digits`, moving the trailing ones into the exponent.
     fn normal(negative: bool, mut digits: Vec<u8>, exponent: i64) -> Self {
-        let lead = digits.iter().take_while(|&&digit| digit == 0).count();
-        digits.drain(..lead);
+        stripped(&mut digits);
         let trail = digits.iter().rev().take_while(|&&digit| digit == 0).count();
         digits.truncate(digits.len() - trail);
         if digits.is_empty() {
@@ -256,7 +255,6 @@ impl Decimal {
 }
 
 /// `digits` with its leading zeros removed, so zero is the empty list.
-#[cfg(target_os = "linux")]
 fn stripped(digits: &mut Vec<u8>) {
     let lead = digits.iter().take_while(|&&digit| digit == 0).count();
     digits.drain(..lead);

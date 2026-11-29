@@ -108,6 +108,17 @@ fn a_floor_quotient_by_zero_panics() {
     number("1").floor_quotient(&number("0"));
 }
 
+/// Squaring 1e-300 doubles its exponent each time: the 54th square, 1e-(300 * 2 ** 54), still has an
+/// exponent that fits an `i64`, and the 55th square's exponent sum does not.
+#[test]
+#[should_panic(expected = "a product's exponent fits an i64")]
+fn a_product_whose_exponent_passes_an_i64_panics() {
+    let mut square = number("1e-300");
+    for _ in 0..55 {
+        square = square.product(&square);
+    }
+}
+
 /// The decimal `mantissa * 10 ** exponent`, written as a JSON number.
 fn scaled(mantissa: i128, exponent: i32) -> Decimal {
     number(&format!("{mantissa}e{exponent}"))
