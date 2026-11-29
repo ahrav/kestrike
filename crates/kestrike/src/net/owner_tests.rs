@@ -935,6 +935,39 @@ pub(super) fn read_custody(buffers: &BufferArena<TestPlatform>) -> u32 {
     report.count - report.free - report.retired
 }
 
+/// Drives the scene from `turn`, for at most 2,000 turns, until the owner holds no live request, no read-response buffer is out of the free stack and the device holds no command, and requires all three. Returns the turn it reached. A scene calls it before its owner closes: `Owner::close` ends every live request and the volume's close ends its waiting reads, so a drain after the close cannot show what a request left held.
+fn settled_with_nothing_held<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    nets: &[Rc<RefCell<Net<'_>>>],
+    buffers: &BufferArena<TestPlatform>,
+    turn: u64,
+) -> u64 {
+    let held = |owner: &TestOwner<'_, '_, '_>| {
+        (
+            owner.census().live(),
+            read_custody(buffers),
+            control.outstanding(),
+        )
+    };
+    let mut turn = turn;
+    for _ in 0..2_000 {
+        if held(owner) == (0, 0, 0) {
+            break;
+        }
+        turn = drive(&mut [&mut *client], owner, control, nets, turn, 1, |_| {
+            false
+        });
+    }
+    assert_eq!(
+        held(owner),
+        (0, 0, 0),
+        "no request is live, no read buffer is in custody and the device holds no command"
+    );
+    turn
+}
+
 /// A chunk the receipt passed stays retained while the link holds a reference to it, so with every return withheld a read stops at two buffers, holding no more than two at any turn and taking no further command, whatever the client acknowledged. Once the link returns its references with no further ACK or receive, the owner drops the chunks in its next turns, grants the read's next command and finishes the GET with exact bytes and one version; the request then drains.
 #[test]
 fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
@@ -1266,10 +1299,52 @@ fn a_draining_request_waits_for_its_error_its_read_and_its_device_returns() {
     }
 }
 
-/// A read error with device references out ends the request with a queued ERROR; the request keeps draining while the ERROR waits and while the device holds the chunk, and drains once both end.
-#[test]
-fn a_read_error_with_device_references_out_keeps_the_request_draining() {
-    use super::link::TxRelease;
+/// The owner's requests and the client peer's share after one wait of a read-error run, with the transmit references the link withholds and the client's outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadErrorCheckpoint {
+    requests: super::requests::RequestCensus,
+    share: super::requests::PeerCensus,
+    withheld: usize,
+    outcome: Option<Outcome>,
+}
+
+/// What one read-error run showed: the checkpoint with the ERROR queued, the one after the ERROR was sent, the one after the link returned every transmit reference it withheld, and the read buffers the device or a request still held at the end.
+#[derive(Debug)]
+struct ReadErrorRun {
+    queued: ReadErrorCheckpoint,
+    sent: ReadErrorCheckpoint,
+    returned: ReadErrorCheckpoint,
+    read_custody: u32,
+}
+
+/// Drives the scene for 400 turns from `turn` and reads the checkpoint the wait reached.
+fn read_error_checkpoint<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    nets: &[Rc<RefCell<Net<'_>>>],
+    id: RequestId,
+    turn: &mut u64,
+) -> ReadErrorCheckpoint {
+    *turn = drive(
+        &mut [&mut *client],
+        owner,
+        control,
+        nets,
+        *turn,
+        400,
+        |_| false,
+    );
+    ReadErrorCheckpoint {
+        requests: owner.census(),
+        share: owner.peer_census(PeerId(0)),
+        withheld: nets[0].borrow().withheld(),
+        outcome: client.outcome(id),
+    }
+}
+
+/// Serves the first chunk of a multi-chunk object under `release`, fails the read's next command with `Kernel(-EIO)` while both link directions block, and reads the three checkpoints, each after 400 turns. The run drops every fixture before it returns, so a test asserts with none alive.
+fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     let object = payload(45_000, 52);
     let storage = storage(8);
     let buffers = arena(8);
@@ -1287,8 +1362,8 @@ fn a_read_error_with_device_references_out_keeps_the_request_draining() {
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
     let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    nets[0].borrow_mut().set_tx_release(TxRelease::Withheld);
-    client
+    nets[0].borrow_mut().set_tx_release(release);
+    let id = client
         .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
     let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
@@ -1306,52 +1381,121 @@ fn a_read_error_with_device_references_out_keeps_the_request_draining() {
         Fault::Status(crate::storage::DeviceStatus::Kernel(-libc::EIO)),
     );
     control.release(second);
-    let turn = drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        400,
-        |_| false,
-    );
-    assert_eq!(
-        owner.census().draining,
-        1,
-        "the ERROR is queued and the device holds the first chunk"
-    );
-    let queued = owner.census().live();
+    let mut turn = turn;
+    let queued = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
     nets[0].borrow_mut().set_faults(0, Faults::default());
-    let turn = drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        400,
-        |_| false,
+    let sent = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    nets[0].borrow_mut().release_tx();
+    let returned = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    ReadErrorRun {
+        queued,
+        sent,
+        returned,
+        read_custody: read_custody(&buffers),
+    }
+}
+
+/// The census of one draining request and the peer share it holds, or with `draining` 0 the census of no live request and a free share.
+fn read_error_census(
+    draining: u32,
+) -> (super::requests::RequestCensus, super::requests::PeerCensus) {
+    (
+        super::requests::RequestCensus {
+            active: 0,
+            draining,
+            retired: 0,
+        },
+        super::requests::PeerCensus {
+            active: 0,
+            draining,
+        },
+    )
+}
+
+/// Whether a GET ended with the device error, after the first chunk's bytes or before any.
+fn ended_device_error(outcome: Option<Outcome>) -> bool {
+    matches!(
+        outcome,
+        Some(Outcome::Incomplete(Status::DeviceError) | Outcome::Failed(Status::DeviceError))
+    )
+}
+
+/// A read error with device references out ends the request with a queued ERROR; the request keeps draining while the ERROR waits and while the device holds the chunk, and drains once both end. With the NIC's references to the first chunk's DATA withheld, the request keeps its slot and its peer's share while its ERROR is queued and after the ERROR was sent, and frees both once the NIC returns them.
+#[test]
+fn a_read_error_with_device_references_out_keeps_the_request_draining() {
+    let seen = read_error_run(super::link::TxRelease::Withheld);
+    assert!(
+        seen.queued.withheld > 0 && seen.sent.withheld > 0,
+        "the NIC holds the first chunk's DATA while the ERROR is queued and after it was sent: {seen:?}"
     );
     assert_eq!(
-        owner.census().draining,
-        1,
-        "the ERROR went out; the device still holds the chunk"
+        seen.queued.outcome, None,
+        "the ERROR is queued: the client has no ending yet"
     );
-    let sent = owner.census().live();
-    nets[0].borrow_mut().release_tx();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        400,
-        |_| false,
+    assert!(
+        ended_device_error(seen.sent.outcome),
+        "the ERROR was sent: the client's GET ended with the device error: {seen:?}"
     );
-    assert_eq!(owner.census().draining + owner.census().active, 0);
-    let verdict =
-        super::oracle_endpoint_tests::draining_share([queued, sent, owner.census().live()]);
+    assert_eq!(
+        (seen.queued.requests, seen.queued.share),
+        read_error_census(1),
+        "the ERROR is queued and the device holds the first chunk: the request drains with its slot and share"
+    );
+    assert_eq!(
+        (seen.sent.requests, seen.sent.share),
+        read_error_census(1),
+        "the ERROR went out; the device still holds the chunk: the request keeps its slot and share"
+    );
+    assert_eq!(
+        seen.returned.withheld, 0,
+        "the link returned every reference"
+    );
+    assert_eq!(
+        (seen.returned.requests, seen.returned.share),
+        read_error_census(0),
+        "the NIC returned the chunk: the request drained and its share is free"
+    );
+    let verdict = super::oracle_endpoint_tests::draining_share([
+        seen.queued.requests.live(),
+        seen.sent.requests.live(),
+        seen.returned.requests.live(),
+    ]);
     assert!(verdict.satisfies(&[Resources]), "{verdict:?}");
-    assert_eq!(read_custody(&buffers), 0);
+    assert_eq!(seen.read_custody, 0, "no read buffer is held at the end");
+}
+
+/// The sibling of the run above: with each transmit reference returned at delivery, no device holds the chunk once the ERROR was sent, and the request drains then. The share the first run keeps after its ERROR is therefore held for the NIC's reference.
+#[test]
+fn an_errored_read_whose_data_returned_drains_once_its_error_is_sent() {
+    let seen = read_error_run(super::link::TxRelease::AtDelivery);
+    assert_eq!(
+        (seen.queued.withheld, seen.sent.withheld),
+        (0, 0),
+        "the link withholds no reference"
+    );
+    assert_eq!(
+        seen.queued.outcome, None,
+        "the ERROR is queued: the client has no ending yet"
+    );
+    assert_eq!(
+        (seen.queued.requests, seen.queued.share),
+        read_error_census(1),
+        "the request drains with its slot and share while its ERROR is queued"
+    );
+    assert!(
+        ended_device_error(seen.sent.outcome),
+        "the ERROR was sent: the client's GET ended with the device error: {seen:?}"
+    );
+    assert_eq!(
+        (seen.sent.requests, seen.sent.share),
+        read_error_census(0),
+        "the ERROR was sent and no device holds the chunk: the request drained"
+    );
+    assert_eq!(
+        (seen.returned.requests, seen.returned.share),
+        read_error_census(0)
+    );
+    assert_eq!(seen.read_custody, 0, "no read buffer is held at the end");
 }
 
 /// One controller round at `turn`: the link, the client, the device and the owner, in that order. Returns the kinds of the frames queued toward the owner after the client's poll, which the owner's poll receives later in the same round, and the read the owner's poll submitted, if any; holding that read before the device's next tick keeps it outstanding.
@@ -2710,7 +2854,7 @@ fn a_read_before_invalidation_finishes_and_the_next_get_looks_up_afresh() {
     assert_eq!(bytes, object, "the acquired version");
 }
 
-/// An empty object completes with no bytes, and a header corrupted on its way from the device ends the GET with an integrity error and no byte exposed.
+/// An empty object completes with no bytes, and a header corrupted on its way from the device ends the GET with an integrity error and no byte exposed, counted as neither a false positive nor a defect. The refused entry stays in the index: the next GET of the key, its read unharmed, completes with the object's bytes. Each GET retires after its outcome. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command, so the refusal left nothing held; the owner then closes, drains and shuts down.
 #[test]
 fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     let storage = storage(8);
@@ -2748,6 +2892,7 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     );
     assert_eq!(client.outcome(empty), Some(Outcome::Complete));
     assert!(bytes.is_empty());
+    assert!(client.retire(empty), "the GET retires after its outcome");
     let corrupt = client
         .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
@@ -2755,7 +2900,7 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     control.fault(token, Fault::CorruptSuccess);
     control.release(token);
     let mut bytes = Vec::new();
-    drive(
+    let turn = drive(
         &mut [&mut client],
         &mut owner,
         &control,
@@ -2774,7 +2919,42 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     assert!(bytes.is_empty(), "no byte of a corrupt record is exposed");
     assert_eq!(
         (owner.report().false_positives, owner.report().defects),
+        (0, 0),
+        "the corrupted header is refused for a cause other than its key"
+    );
+    assert!(client.retire(corrupt), "the GET retires after its outcome");
+    let again = client
+        .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut bytes = Vec::new();
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        5_000,
+        |clients| {
+            collect(clients[0], again, &mut bytes);
+            clients[0].outcome(again).is_some()
+        },
+    );
+    assert_eq!(client.outcome(again), Some(Outcome::Complete));
+    assert!(
+        bytes == object,
+        "the second GET, its read unharmed, completes with the object's bytes"
+    );
+    assert_eq!(
+        (owner.report().false_positives, owner.report().defects),
         (0, 0)
+    );
+    assert!(client.retire(again), "the GET retires after its outcome");
+    // Before the close, which would end a request or a read the refusal left behind.
+    let turn = settled_with_nothing_held(&mut client, &mut owner, &control, &nets, &buffers, turn);
+    let _ = owner.close(turn * 100);
+    assert!(
+        shut_down(owner, &mut [&mut client], &control, &nets, turn).is_some(),
+        "the owner drained and shut down"
     );
 }
 
@@ -2789,15 +2969,27 @@ enum KeyRead {
     LaterExtentStranger,
     /// The same three-extent object with every header naming its key.
     EveryExtentOwnKey,
+    /// A three-extent object whose first extent is sealed under another allocation word, read under its own key, so its first header names the key and is refused for another cause.
+    FirstExtentAllocation,
 }
 
-/// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves one GET of the whole object. Returns the GET's outcome, the bytes the client was handed, the object on the device, and the owner's false-positive and defect counts.
-///
-/// Each test serves one GET, so one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+/// What one GET of a key read showed: its outcome, the bytes the client was handed, and the owner's false-positive and defect counts once it ended.
+type KeyGet = (Option<Outcome>, Vec<u8>, (u64, u64));
+
+/// [`key_reads`] for one GET: its outcome, the bytes the client was handed, the object on the device, and the owner's false-positive and defect counts.
 fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
+    let (mut gets, object) = key_reads(read, 1);
+    let (outcome, bytes, counted) = gets.remove(0);
+    (outcome, bytes, object, counted)
+}
+
+/// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves `gets` GETs of the whole object, one after the other, each retired once it ended. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command. Returns what each GET showed and the object on the device, after the owner closed, drained and shut down.
+///
+/// Each test serves its GETs from one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
     let sequence = matches!(
         read,
-        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey
+        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey | KeyRead::FirstExtentAllocation
     );
     let storage = if sequence {
         sequence_storage()
@@ -2822,9 +3014,18 @@ fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
                 (stranger, object)
             }
         }
-        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey => {
-            let plant = matches!(read, KeyRead::LaterExtentStranger)
-                .then_some(Plant::Identity(1, |identity| identity.key[0] ^= 1));
+        KeyRead::LaterExtentStranger
+        | KeyRead::EveryExtentOwnKey
+        | KeyRead::FirstExtentAllocation => {
+            let plant = match read {
+                KeyRead::LaterExtentStranger => {
+                    Some(Plant::Identity(1, |identity| identity.key[0] ^= 1))
+                }
+                KeyRead::FirstExtentAllocation => {
+                    Some(Plant::Identity(0, |identity| identity.allocation ^= 1))
+                }
+                _ => None,
+            };
             let object = publish_sequence(&storage, &mut device, &owner_key, 3, 0, plant);
             (owner_key, object)
         }
@@ -2855,39 +3056,67 @@ fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
     .unwrap();
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let id = client
-        .get(asked, 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        60_000,
-        |clients| {
-            collect(clients[0], id, &mut bytes);
-            clients[0].outcome(id).is_some()
-        },
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let mut seen = Vec::new();
+    for _ in 0..gets {
+        let id = client
+            .get(asked, 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            60_000,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        let outcome = client.outcome(id);
+        assert!(
+            outcome.is_none() || client.retire(id),
+            "the GET retires after its outcome"
+        );
+        let report = owner.report();
+        seen.push((outcome, bytes, (report.false_positives, report.defects)));
+    }
+    // Before the close, which would end a request or a read a GET left behind.
+    let turn = settled_with_nothing_held(&mut client, &mut owner, &control, &nets, &buffers, turn);
+    let _ = owner.close(turn * 100);
+    assert!(
+        shut_down(owner, &mut [&mut client], &control, &nets, turn).is_some(),
+        "the owner drained and shut down"
     );
-    let report = owner.report();
-    (
-        client.outcome(id),
-        bytes,
-        object,
-        (report.false_positives, report.defects),
-    )
+    (seen, object)
 }
 
-/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect.
+/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect. A second GET of the stranger key ends the same way and counts a second false positive.
 #[test]
 fn a_fingerprint_false_positive_answers_missing() {
-    let (outcome, bytes, _, counted) = key_read(KeyRead::FirstExtentStranger);
-    assert_eq!(outcome, Some(Outcome::Missing));
-    assert!(bytes.is_empty());
-    assert_eq!(counted, (1, 0));
+    let (gets, _) = key_reads(KeyRead::FirstExtentStranger, 2);
+    for (at, (outcome, bytes, counted)) in gets.into_iter().enumerate() {
+        assert_eq!(outcome, Some(Outcome::Missing), "GET {at}");
+        assert!(bytes.is_empty(), "GET {at}");
+        assert_eq!(counted, (at as u64 + 1, 0), "GET {at}");
+    }
+}
+
+/// A first-extent header sealed under another allocation word names the object's key and is refused for another cause: each of two GETs ends `IntegrityError` with no byte handed out, counted as neither a false positive nor a defect. Only a first header that names another key answers `Missing`.
+#[test]
+fn a_first_header_sealed_under_another_allocation_ends_integrity_error_twice() {
+    let (gets, _) = key_reads(KeyRead::FirstExtentAllocation, 2);
+    for (at, (outcome, bytes, counted)) in gets.into_iter().enumerate() {
+        assert_eq!(
+            outcome,
+            Some(Outcome::Failed(Status::IntegrityError)),
+            "GET {at}"
+        );
+        assert!(bytes.is_empty(), "GET {at}");
+        assert_eq!(counted, (0, 0), "GET {at}");
+    }
 }
 
 /// The same one-extent object with no forged fingerprint, read under its own key, completes with the whole object handed out and neither a false positive nor a defect counted.
@@ -3249,6 +3478,63 @@ fn storage_outcomes_map_to_their_wire_statuses() {
             ReadStatus::HeaderMismatch(HeaderMismatch::ForeignSession {
                 found: 1 << 32 | 6,
                 reader: 1 << 32 | 4,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Truncated { len: 8, needed: 64 }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Version { found: 9 }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Lengths {
+                metadata_len: 1,
+                body_len: 2,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ExtentLength {
+                expected: 4_096,
+                found: 512,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ChunkParameters {
+                chunk_len: 3,
+                chunk_count: 5,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc {
+                stored: 1,
+                computed: 2,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ExtentIndex {
+                expected: 0,
+                found: 1,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Offset {
+                expected: 0,
+                found: 4_096,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ContextCrc {
+                stored: 1,
+                computed: 2,
             }),
             Status::IntegrityError,
         ),
@@ -6747,6 +7033,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_draining_request_waits_for_its_error_its_read_and_its_device_returns,
     a_failed_transport_call_counts_its_frames_failed_and_retries_recover,
     a_fingerprint_false_positive_answers_missing,
+    a_first_header_sealed_under_another_allocation_ends_integrity_error_twice,
     a_get_whose_first_command_waits_still_reads_ahead_and_completes,
     a_hello_flood_delays_no_other_peer,
     a_local_fill_publishes_during_another_transfer,
@@ -6765,6 +7052,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_window_of_one_command_still_reads_ahead_and_delivers_every_byte,
     a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns,
     an_empty_object_completes_and_a_corrupt_header_succeeds_never,
+    an_errored_read_whose_data_returned_drains_once_its_error_is_sent,
     an_invalidated_and_republished_key_serves_each_version_whole,
     an_unreported_allowance_count_is_read_once_per_control_interval,
     an_unwound_turn_poisons_admission_and_keeps_custody,

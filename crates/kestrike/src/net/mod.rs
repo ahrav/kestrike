@@ -219,6 +219,8 @@ mod observe;
 mod orphan_lease_tests;
 #[cfg(test)]
 mod owner_put_begin_unavailable_tests;
+#[cfg(test)]
+mod owner_turn_write_commands_tests;
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_share_tests;
@@ -298,6 +300,8 @@ mod put;
 #[cfg(test)]
 mod put_at_get_row_tests;
 #[cfg(test)]
+mod put_attempt_serials_tests;
+#[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;
@@ -312,11 +316,25 @@ mod put_receipt_base_tests;
 #[cfg(test)]
 mod put_replay_tests;
 #[cfg(test)]
+mod put_retained_success_tests;
+#[cfg(test)]
+mod put_run_wait_end_tests;
+#[cfg(test)]
+mod put_terminal_window_tests;
+#[cfg(test)]
 pub(crate) mod put_tests;
+#[cfg(test)]
+mod put_waiter_bound_tests;
 #[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
+mod read_grant_bound_tests;
+#[cfg(test)]
 mod receipt_mask_tests;
+#[cfg(test)]
+mod refused_admission_slot_tests;
+#[cfg(test)]
+mod rekey_refusal_tests;
 #[cfg(test)]
 mod replacement_tests;
 #[cfg(test)]
@@ -366,6 +384,8 @@ mod session;
 mod session_bootstrap_floor_tests;
 #[cfg(test)]
 mod session_older_boot_hello_tests;
+#[cfg(test)]
+mod session_rekey_nonce_tests;
 #[cfg(test)]
 mod session_rekey_tests;
 #[cfg(test)]

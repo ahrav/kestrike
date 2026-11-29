@@ -814,7 +814,7 @@ impl<'s, 'm> Scene<'s, 'm> {
     }
 
     /// The DATA frame of fragment `index` of `object` from `peer` for key `name`.
-    fn fragment_from(
+    pub(super) fn fragment_from(
         &mut self,
         peer: usize,
         at: u64,
@@ -4088,24 +4088,19 @@ fn a_peer_takes_the_write_commands_an_idle_peer_leaves() {
     });
 }
 
-/// Peer 1's upload holds every write command the volume admits, more than
-/// the peer's share of one, and has a segment waiting when peer 0's upload
-/// has writes to submit. The first command the device accepts after one of
-/// peer 1's ends is peer 0's, whichever upload was admitted first and so
-/// whichever the progress pass visits first.
-#[test]
-fn a_freed_write_command_goes_to_the_peer_below_its_share() {
+/// What one run of the freed-command scene showed.
+struct FreedCommand {
+    /// The PUT core's count of command waits before peer 0's fragments could arrive.
+    waits: u64,
+    /// After each owner poll between the hold and the release: the count of command waits and whether the turn lent.
+    polls: Vec<(u64, bool)>,
+    /// The device ordinal of the first write command accepted after the release for peer 0's upload and for peer 1's.
+    next: [Option<u64>; 2],
+}
+
+/// Peer 1's upload holds every write command the volume admits, three times the peer's share of one, with a segment waiting, and the device holds those commands. With `borrower_fed` peer 0's upload then receives its fragments and finds no command; without it the upload is prepared and never fed. One held command is released and three turns pass. Peer 1's upload is admitted first with `lender_first`, and the progress pass visits the upload admitted first before the other, so the two admission orders cover both visit orders in the turn that sees the freed command.
+fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
     let at = request(1, 1);
-    let feed =
-        |scene: &mut Scene<'_, '_>, peer: usize, (name, serial): (u8, u64), object: &[u8]| {
-            for batch in [0..2, 2..6] {
-                for index in batch {
-                    let (header, body) = scene.fragment_from(peer, at, serial, name, object, index);
-                    scene.inject_edited(peer, &header, &body, |_| {});
-                }
-                scene.polls(3);
-            }
-        };
     let commands = |scene: &Scene<'_, '_>, serial: u64| {
         super::adapters::written_commands(
             scene.owner.volume_bound(),
@@ -4113,63 +4108,134 @@ fn a_freed_write_command_goes_to_the_peer_below_its_share() {
             serial,
         )
     };
-    // The progress pass visits the upload admitted first before the other, so the two admission orders cover both visit orders in the turn that sees the freed command.
-    for lender_first in [false, true] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it, and three fill records give the scene six receive-write buffers, so the uploads wait for commands with buffers to spare.
-        let storage = crate::storage::owner_fixture::storage_filling(6, 3);
-        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-            let objects = [21, 22].map(|seed| payload(6 * FRAGMENT_LEN as usize, seed));
-            let (borrower, lender) = if lender_first {
-                let lender = ready_upload_from(&mut scene, 1, at, 5, &objects[0]);
-                (ready_upload_from(&mut scene, 0, at, 6, &objects[1]), lender)
-            } else {
-                let borrower = ready_upload_from(&mut scene, 0, at, 6, &objects[1]);
-                (
-                    borrower,
-                    ready_upload_from(&mut scene, 1, at, 5, &objects[0]),
-                )
-            };
-            feed(&mut scene, 1, (5, lender), &objects[0]);
-            let held: Vec<_> = commands(&scene, lender)
-                .into_iter()
-                .filter(|command| command.delivered.is_none())
-                .collect();
-            assert_eq!(
-                held.len(),
-                3,
-                "peer 1 holds the write share and the idle metadata slot, three times its share, with segments waiting"
-            );
-            for command in &held {
-                scene
-                    .control
-                    .hold(crate::storage::CommandToken::from_raw(command.token));
+    let mut shown = None;
+    // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it, and three fill records give the scene six receive-write buffers, so the uploads wait for commands with buffers to spare.
+    let storage = crate::storage::owner_fixture::storage_filling(6, 3);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let objects = [21, 22].map(|seed| payload(6 * FRAGMENT_LEN as usize, seed));
+        let (borrower, lender) = if lender_first {
+            let lender = ready_upload_from(&mut scene, 1, at, 5, &objects[0]);
+            (ready_upload_from(&mut scene, 0, at, 6, &objects[1]), lender)
+        } else {
+            let borrower = ready_upload_from(&mut scene, 0, at, 6, &objects[1]);
+            (
+                borrower,
+                ready_upload_from(&mut scene, 1, at, 5, &objects[0]),
+            )
+        };
+        for batch in [0..2, 2..6] {
+            for index in batch {
+                let (header, body) = scene.fragment_from(1, at, lender, 5, &objects[0], index);
+                scene.inject_edited(1, &header, &body, |_| {});
             }
-            let waits = scene.owner.put_report().command_waits;
-            feed(&mut scene, 0, (6, borrower), &objects[1]);
-            assert!(commands(&scene, borrower).is_empty(), "no command is free");
-            assert!(
-                scene.owner.put_report().command_waits > waits,
-                "peer 0's upload waits for a command"
-            );
-            let last = held.iter().map(|command| command.ordinal).max();
+            scene.polls(3);
+        }
+        let held: Vec<_> = commands(&scene, lender)
+            .into_iter()
+            .filter(|command| command.delivered.is_none())
+            .collect();
+        assert_eq!(
+            held.len(),
+            3,
+            "peer 1 holds the write share and the idle metadata slot, three times its share, with segments waiting"
+        );
+        for command in &held {
             scene
                 .control
-                .release(crate::storage::CommandToken::from_raw(held[0].token));
-            scene.turns(3);
-            let next = |serial: u64| {
-                commands(&scene, serial)
-                    .iter()
-                    .map(|command| command.ordinal)
-                    .filter(|ordinal| Some(*ordinal) > last)
-                    .min()
-            };
-            let first = next(borrower).expect("peer 0's upload wrote");
-            assert!(
-                next(lender).is_none_or(|ordinal| ordinal > first),
-                "the freed command goes to the peer below its share"
-            );
+                .hold(crate::storage::CommandToken::from_raw(command.token));
+        }
+        let waits = scene.owner.put_report().command_waits;
+        let mut polls = Vec::new();
+        for batch in [0..2, 2..6] {
+            if borrower_fed {
+                for index in batch {
+                    let (header, body) =
+                        scene.fragment_from(0, at, borrower, 6, &objects[1], index);
+                    scene.inject_edited(0, &header, &body, |_| {});
+                }
+            }
+            for _ in 0..3 {
+                scene.polls(1);
+                polls.push((
+                    scene.owner.put_report().command_waits,
+                    scene.owner.put_lends(),
+                ));
+            }
+        }
+        assert!(
+            commands(&scene, borrower).is_empty(),
+            "peer 0's upload holds no command while peer 1's are held"
+        );
+        let last = held.iter().map(|command| command.ordinal).max();
+        scene
+            .control
+            .release(crate::storage::CommandToken::from_raw(held[0].token));
+        scene.turns(3);
+        let next = [borrower, lender].map(|serial| {
+            commands(&scene, serial)
+                .iter()
+                .map(|command| command.ordinal)
+                .filter(|ordinal| Some(*ordinal) > last)
+                .min()
         });
+        shown = Some(FreedCommand { waits, polls, next });
+    });
+    shown.expect("the scene ran its body")
+}
+
+/// Peer 1's upload holds every write command the volume admits, more than
+/// the peer's share of one, and has a segment waiting when peer 0's upload
+/// has writes to submit. The turn after the one in which peer 0's upload
+/// first finds no command lends nothing, and the first command the device
+/// accepts after one of peer 1's ends is peer 0's, whichever upload was
+/// admitted first and so whichever the progress pass visits first.
+#[test]
+fn a_freed_write_command_goes_to_the_peer_below_its_share() {
+    for lender_first in [false, true] {
+        let run = freed_command(lender_first, true);
+        let waited = run
+            .polls
+            .iter()
+            .position(|&(waits, _)| waits > run.waits)
+            .expect("peer 0's upload waits for a command");
+        let &(_, lent) = run
+            .polls
+            .get(waited + 1)
+            .expect("a turn follows the turn in which peer 0's upload waited");
+        assert!(
+            !lent,
+            "the turn after poll {waited}, in which a PUT of a peer below its share found no command, lends nothing"
+        );
+        let [below, over] = run.next;
+        let first = below.expect("peer 0's upload wrote");
+        assert!(
+            over.is_none_or(|ordinal| ordinal > first),
+            "the freed command goes to the peer below its share"
+        );
     }
+}
+
+/// The sibling without the wait: peer 0's upload is prepared and receives
+/// no fragment, so no PUT of a peer below its share has a write to submit.
+/// Every turn lends, and the freed command goes to peer 1's waiting segment
+/// although peer 1 holds more than its share.
+#[test]
+fn a_freed_command_goes_to_the_over_share_upload_while_no_peer_below_its_share_waits() {
+    let run = freed_command(true, false);
+    assert_eq!(
+        run.polls.iter().position(|&(_, lent)| !lent),
+        None,
+        "every turn lends while no PUT of a peer below its share has a write to submit"
+    );
+    let [below, over] = run.next;
+    assert!(
+        over.is_some(),
+        "peer 1's waiting segment takes the command that freed in a turn that lends"
+    );
+    assert_eq!(
+        below, None,
+        "peer 0's upload, with no fragment received, takes no command"
+    );
 }
 
 /// Two uploads, one a peer, hold the three write commands the volume admits,
@@ -6203,7 +6269,10 @@ mod oracle_writes {
     }
 
     impl Writes {
-        fn observe(&mut self, scene: &Scene<'_, '_>, rec: &mut Recorder) -> Vec<Write> {
+        /// Records the device's new writes and the volume's report, and
+        /// returns the device's writes with the write commands the volume
+        /// counts as submitted and not done.
+        fn observe(&mut self, scene: &Scene<'_, '_>, rec: &mut Recorder) -> (Vec<Write>, u64) {
             let writes = device_writes(scene);
             for write in &writes[self.seen..] {
                 match *write {
@@ -6218,12 +6287,13 @@ mod oracle_writes {
             self.seen = writes.len();
             let report = scene.owner.volume_report();
             assert_eq!(report.writes_failed, 0, "every write completes");
+            let counted = report.writes_submitted - report.writes_done;
             rec.report(
                 ResourceKind::Command,
                 ReportKind::Table,
-                ReportState::Value(report.writes_submitted - report.writes_done),
+                ReportState::Value(counted),
             );
-            writes
+            (writes, counted)
         }
     }
 
@@ -6236,7 +6306,11 @@ mod oracle_writes {
     /// A remote PUT whose two fragments start their writes, then `stop`: the
     /// fill drains, each accepted write command stays in storage custody
     /// until its terminal, and the drained owner reaches a released
-    /// checkpoint.
+    /// checkpoint. The device then holds one write: until that write's
+    /// terminal the stopped upload is the owner's one live request and the
+    /// volume counts exactly the writes the device's event ring shows in
+    /// flight, and after the release the owner holds no request and the
+    /// volume counts none.
     fn stopped_writes(stop: Stop) -> (Vec<Row>, Vec<Write>) {
         let mut rec = Recorder::new(1);
         let mut device = Vec::new();
@@ -6249,8 +6323,13 @@ mod oracle_writes {
                 scene.inject_edited(1, &header, &body, |_| {});
             }
             scene.polls(2);
-            let started = in_flight(&writes.observe(&scene, &mut rec));
+            let started = in_flight(&writes.observe(&scene, &mut rec).0);
             assert!(!started.is_empty(), "a write is in flight");
+            assert_eq!(
+                scene.live(),
+                1,
+                "the upload is the owner's one live request before the {stop:?}"
+            );
             match stop {
                 Stop::Cancel => {
                     let frame = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
@@ -6265,22 +6344,40 @@ mod oracle_writes {
                 }
             }
             scene.polls(2);
-            let early = in_flight(&writes.observe(&scene, &mut rec));
+            let (seen, counted) = writes.observe(&scene, &mut rec);
+            let early = in_flight(&seen);
             assert!(
                 early.len() > 1,
                 "two writes outlive the {stop:?}: {early:?}"
             );
+            assert_eq!(
+                counted,
+                early.len() as u64,
+                "the volume counts each write in flight after the {stop:?}"
+            );
             assert_eq!(scene.live(), 1, "the fill drains its writes");
             scene.control.hold(early[0]);
             scene.turns(4);
-            assert!(
-                !in_flight(&writes.observe(&scene, &mut rec)).contains(&early[1]),
-                "a later write completes before the held one"
+            let (seen, counted) = writes.observe(&scene, &mut rec);
+            assert_eq!(
+                in_flight(&seen),
+                [early[0]],
+                "{stop:?}: every later write completes before the held one"
+            );
+            assert_eq!(
+                (scene.live(), counted),
+                (1, 1),
+                "{stop:?}: the stopped upload is live, and its held write counted, until that write's terminal"
             );
             scene.control.release(early[0]);
             scene.turns(40);
-            device = writes.observe(&scene, &mut rec);
-            assert_eq!(scene.live(), 0);
+            let (seen, counted) = writes.observe(&scene, &mut rec);
+            device = seen;
+            assert_eq!(
+                (scene.live(), counted),
+                (0, 0),
+                "{stop:?}: after the last terminal the owner holds no request and the volume no command"
+            );
             assert!(in_flight(&device).is_empty());
             rec.checkpoint(Checkpoint::Released);
         });
@@ -6393,6 +6490,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact,
     a_fragment_above_the_grant_is_dropped,
     a_fragment_ahead_of_a_frame_a_replay_window_later_is_taken,
+    a_freed_command_goes_to_the_over_share_upload_while_no_peer_below_its_share_waits,
     a_freed_write_command_goes_to_the_peer_below_its_share,
     a_full_window_burst_acknowledges_only_the_window,
     a_get_progresses_while_an_upload_fills_its_window,
@@ -7667,8 +7765,9 @@ fn a_second_begin_of_the_waiting_peer_below_the_puts_cap_is_refused_by_the_peers
 
 /// A waiting PUT keeps its promise in escrow, so a one-extent PREPARE that
 /// the volume admitted before the waiter refuses `CleanReserve` beside it.
-/// The fixture's fill records admit two live PUTs, so one waiter stands for
-/// the several a larger owner holds.
+/// The refusal is the PREPARE's one reply, counts once and in no other part,
+/// and leaves the escrow as it was. The fixture's fill records admit two
+/// live PUTs, so one waiter stands for the several a larger owner holds.
 #[test]
 fn a_waiting_promise_makes_a_one_extent_prepare_refuse_clean_reserve() {
     run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
@@ -7681,6 +7780,7 @@ fn a_waiting_promise_makes_a_one_extent_prepare_refuse_clean_reserve() {
         scene.polls(1);
         assert_eq!(run_waiters(&scene), 1);
         let domain = scene.storage.domain_report().unwrap();
+        assert!(domain.escrow_units > 0, "the waiter's promise is in escrow");
         assert_eq!(before - domain.claimable_units, domain.escrow_units);
         // Two units past the claimable ones, so the charge passes them whatever
         // its record header rounds to.
@@ -7689,22 +7789,36 @@ fn a_waiting_promise_makes_a_one_extent_prepare_refuse_clean_reserve() {
             units <= 40 && u64::from(units) <= before,
             "{units} units fit a hole and the volume before the waiter"
         );
+        let promised = escrow(&scene);
+        assert_eq!(promised, domain.escrow_units);
         let at = request(2, 1);
         let serial = scene.begin(0, at, 12);
         let header = scene.frame(0, Kind::PutPrepare, at, 12, one_extent(serial, units));
         scene.inject(0, &header);
         scene.polls(1);
-        let errors: Vec<_> = scene.replies(0).iter().filter_map(error).collect();
-        assert_eq!(errors, [Status::StoragePressure]);
+        let replies: Vec<_> = (scene.replies(0).iter())
+            .map(|reply| (reply.kind, error(reply)))
+            .collect();
+        assert_eq!(replies, [(Kind::PutError, Some(Status::StoragePressure))]);
         let report = scene.owner.put_report();
-        assert_eq!(refusal_parts(&report), [0, 0, 1, 0], "{report:?}");
+        assert_eq!(
+            (refusal_parts(&report), report.reserve_refused),
+            ([0, 0, 1, 0], 1),
+            "the refusal is CleanReserve, counted once and in no other part: {report:?}"
+        );
+        assert_eq!(
+            escrow(&scene),
+            promised,
+            "the waiting PUT keeps its promise in escrow across the refusal"
+        );
         drop(pins);
     });
 }
 
-/// The control for the clean-reserve shift: on the same volume with no
-/// waiter, the one-extent PREPARE of the clean-reserve scene's size reaches
-/// READY.
+/// The control for the clean-reserve shift: on the same volume, once the
+/// waiter is cancelled and its promise has left the escrow, the one-extent
+/// PREPARE of the clean-reserve scene's size reaches READY and no
+/// reservation refusal is counted.
 #[test]
 fn without_a_waiter_the_same_one_extent_prepare_reaches_ready() {
     run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
@@ -7713,13 +7827,21 @@ fn without_a_waiter_the_same_one_extent_prepare_reaches_ready() {
             let ledger = scene.storage.pool_report().unwrap().ledger.unwrap();
             ledger.raw.resident.div_ceil(crate::storage::IO_UNIT) as u64
         };
-        let before = scene.storage.domain_report().unwrap().claimable_units + resident(&scene);
+        let claimable = scene.storage.domain_report().unwrap().claimable_units;
+        let before = claimable + resident(&scene);
         let at = request(1, 1);
         let serial = scene.begin(1, at, 10);
         let header = scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial));
         scene.inject(1, &header);
         scene.polls(1);
-        let units = scene.storage.domain_report().unwrap().claimable_units as u32 + 2;
+        let domain = scene.storage.domain_report().unwrap();
+        assert!(domain.escrow_units > 0, "the waiter's promise is in escrow");
+        assert_eq!(claimable - domain.claimable_units, domain.escrow_units);
+        let units = domain.claimable_units as u32 + 2;
+        assert!(
+            units <= 40 && u64::from(units) <= claimable,
+            "{units} units fit a hole and the volume before the waiter"
+        );
         let cancel = scene.frame(1, Kind::PutCancel, at, 10, cancel(serial));
         scene.inject(1, &cancel);
         scene.polls(2);
@@ -7729,6 +7851,15 @@ fn without_a_waiter_the_same_one_extent_prepare_reaches_ready() {
             before,
             "the cancel returns its claim; a resident the PREPARE evicted returns its units at once"
         );
+        assert_eq!(
+            (run_waiters(&scene), escrow(&scene)),
+            (0, 0),
+            "the cancel ended the waiter and returned its promise"
+        );
+        assert!(
+            u64::from(units) <= scene.storage.domain_report().unwrap().claimable_units,
+            "without the promise {units} units are claimable again"
+        );
         let at = request(2, 1);
         let serial = scene.begin(0, at, 12);
         let header = scene.frame(0, Kind::PutPrepare, at, 12, one_extent(serial, units));
@@ -7736,6 +7867,12 @@ fn without_a_waiter_the_same_one_extent_prepare_reaches_ready() {
         scene.polls(1);
         let kinds: Vec<_> = scene.replies(0).iter().map(|reply| reply.kind).collect();
         assert_eq!(kinds, [Kind::PutReady]);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (refusal_parts(&report), report.reserve_refused),
+            ([0; 4], 0),
+            "without a waiting promise no reservation is refused: {report:?}"
+        );
         drop(pins);
     });
 }
@@ -7854,59 +7991,80 @@ fn start_admits_a_run_waiter_cap_from_one_to_puts_and_any_cap_without_puts() {
     }
 }
 
-/// With the one waiter `W = 1` admits, a second three-extent PUT whose
-/// placement finds no run is refused `StoragePressure` in that poll, at its
-/// PREPARE when it placed nothing and on the progress turn after placing one
-/// extent. The PUT ERROR is the one frame that poll sends its peer. The
-/// refusal counts once in `run_wait_refused` and in
-/// `failed_other`, nowhere in `reserve_refused` or `run_waits`, sets no
-/// run-wait wake, and leaves the waiter count, the waiter's escrow and one
-/// live PUT; the waiter draws no reply. Once the waiter ends, service
-/// returns every placed extent and both fill records take new BEGINs.
-#[test]
-fn a_placement_at_the_cap_ends_its_put_in_its_turn_holding_nothing() {
-    for placed in [0, 1] {
-        run_wait_scene(fragmentable_storage(), capped(1), |mut scene| {
-            let mut pins = settled_holes(&mut scene);
-            let waiter = request(1, 1);
-            let waiting = scene.begin(1, waiter, 10);
-            let header = scene.frame(1, Kind::PutPrepare, waiter, 10, three_extents(waiting));
-            scene.inject(1, &header);
-            scene.polls(1);
-            assert_eq!(run_waiters(&scene), 1, "{placed}");
-            assert!(
-                scene.owner.run_wait_woke(),
-                "{placed}: a first registration wakes"
-            );
-            assert!(scene.replies(1).is_empty(), "{placed}: the PREPARE waits");
-            let charge = escrow(&scene);
-            assert!(charge > 0, "{placed}: the waiter's promise is in escrow");
-            let at = request(1, 1);
-            let serial = scene.begin(0, at, 11);
-            assert_eq!(
-                (run_waiters(&scene), scene.live(), escrow(&scene)),
-                (1, 2, charge),
-                "{placed}: the second PUT began beside the waiter"
-            );
-            for pin in pins.drain(..placed) {
-                pin.cancel().unwrap();
-            }
-            let free = free_units(scene.storage);
-            let before = scene.owner.put_report();
-            let header = scene.frame(0, Kind::PutPrepare, at, 11, three_extents(serial));
-            scene.inject(0, &header);
-            scene.polls(1);
-            let replies: Vec<_> = scene
-                .replies(0)
-                .iter()
-                .map(|reply| (reply.kind, error(reply)))
-                .collect();
+/// One three-extent PUT of peer 1 waits for a run under a run-waiter cap of
+/// `cap`, and a second three-extent PUT of peer 0 then finds no run: at its
+/// PREPARE with `placed` 0, or on the progress turn after one returned pin
+/// let it place one extent with `placed` 1. Under a cap of one the second
+/// PUT is refused in that poll, and with `placed` 0 a further PUT of peer 0
+/// meets the same cap; under a cap of two it becomes the second waiter.
+/// Once the waiters are cancelled, service returns every placed extent and
+/// both fill records take new BEGINs.
+fn placement_beside_a_waiter(cap: u32, placed: usize) {
+    let refused = cap == 1;
+    let tallies = |report: &PutReport| {
+        (
+            report.reserve_refused,
+            refusal_parts(report),
+            report.reserve_refused_bootstrapping,
+        )
+    };
+    run_wait_scene(fragmentable_storage(), capped(cap), |mut scene| {
+        let mut pins = settled_holes(&mut scene);
+        let waiter = request(1, 1);
+        let waiting = scene.begin(1, waiter, 10);
+        let header = scene.frame(1, Kind::PutPrepare, waiter, 10, three_extents(waiting));
+        scene.inject(1, &header);
+        scene.polls(1);
+        assert_eq!(
+            (run_waiters(&scene), scene.live()),
+            (1, 1),
+            "{cap} {placed}: one PUT waits for a run"
+        );
+        assert!(
+            scene.owner.run_wait_woke(),
+            "{cap} {placed}: a first registration wakes"
+        );
+        assert!(
+            scene.replies(1).is_empty(),
+            "{cap} {placed}: the PREPARE waits"
+        );
+        let charge = escrow(&scene);
+        assert!(
+            charge > 0,
+            "{cap} {placed}: the waiter's promise is in escrow"
+        );
+        let at = request(1, 1);
+        let serial = scene.begin(0, at, 11);
+        assert_eq!(
+            (run_waiters(&scene), scene.live(), escrow(&scene)),
+            (1, 2, charge),
+            "{cap} {placed}: the second PUT began beside the waiter"
+        );
+        for pin in pins.drain(..placed) {
+            pin.cancel().unwrap();
+        }
+        let free = free_units(scene.storage);
+        let before = scene.owner.put_report();
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, three_extents(serial));
+        scene.inject(0, &header);
+        scene.polls(1);
+        let replies: Vec<_> = scene
+            .replies(0)
+            .iter()
+            .map(|reply| (reply.kind, error(reply)))
+            .collect();
+        let report = scene.owner.put_report();
+        assert_eq!(
+            tallies(&report),
+            tallies(&before),
+            "{cap} {placed}: no reservation refusal counts, bootstrapping included: {report:?}"
+        );
+        if refused {
             assert_eq!(
                 replies,
                 [(Kind::PutError, Some(Status::StoragePressure))],
                 "{placed}: the refusal is the one frame the peer is sent"
             );
-            let report = scene.owner.put_report();
             assert_eq!(
                 (report.run_wait_refused, report.failed_other),
                 (before.run_wait_refused + 1, before.failed_other + 1),
@@ -7932,22 +8090,106 @@ fn a_placement_at_the_cap_ends_its_put_in_its_turn_holding_nothing() {
                 scene.replies(1).is_empty(),
                 "{placed}: the waiter draws no reply"
             );
-            let cancel = scene.frame(1, Kind::PutCancel, waiter, 10, cancel(waiting));
-            scene.inject(1, &cancel);
-            scene.polls(20);
-            let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
-            assert_eq!(errors, [Status::Cancelled], "{placed}");
-            assert_eq!((scene.live(), escrow(&scene)), (0, 0), "{placed}");
+        } else {
+            assert_eq!(replies, [], "the admitted waiter gets no reply");
             assert_eq!(
-                free_units(scene.storage),
-                free,
-                "{placed}: every extent returned"
+                (report.run_wait_refused, report.failed_other),
+                (before.run_wait_refused, before.failed_other),
+                "nothing is refused: {report:?}"
             );
-            scene.begin(0, request(2, 1), 12);
-            scene.begin(1, request(2, 1), 13);
-            drop(pins);
-        });
+            assert!(scene.owner.run_wait_woke(), "the second registration wakes");
+            assert_eq!(
+                (run_waiters(&scene), scene.live()),
+                (2, 2),
+                "under a cap of two the second PUT is the second waiter"
+            );
+        }
+        // A further placement that finds no run meets the same cap.
+        let further = refused && placed == 0;
+        if further {
+            let again = request(2, 1);
+            let serial = scene.begin(0, again, 12);
+            let before = scene.owner.put_report();
+            let header = scene.frame(0, Kind::PutPrepare, again, 12, three_extents(serial));
+            scene.inject(0, &header);
+            scene.polls(1);
+            let errors: Vec<_> = scene.replies(0).iter().filter_map(error).collect();
+            assert_eq!(
+                errors,
+                [Status::StoragePressure],
+                "a further placement is refused at the cap"
+            );
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (report.run_wait_refused, report.failed_other),
+                (before.run_wait_refused + 1, before.failed_other + 1),
+                "the further refusal counts once: {report:?}"
+            );
+            assert_eq!(
+                (run_waiters(&scene), escrow(&scene), scene.live()),
+                (1, charge, 1),
+                "the waiter count, the escrow and the live PUTs are the waiter's"
+            );
+        }
+        let cancelled = scene.frame(1, Kind::PutCancel, waiter, 10, cancel(waiting));
+        scene.inject(1, &cancelled);
+        if !refused {
+            let cancelled = scene.frame(0, Kind::PutCancel, at, 11, cancel(serial));
+            scene.inject(0, &cancelled);
+        }
+        scene.polls(20);
+        let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::Cancelled], "{cap} {placed}");
+        if !refused {
+            let errors: Vec<_> = scene.replies(0).iter().filter_map(error).collect();
+            assert_eq!(
+                errors,
+                [Status::Cancelled],
+                "the second waiter ends Cancelled"
+            );
+        }
+        assert_eq!(
+            (scene.live(), escrow(&scene), run_waiters(&scene)),
+            (0, 0, 0),
+            "{cap} {placed}"
+        );
+        assert_eq!(
+            free_units(scene.storage),
+            free,
+            "{cap} {placed}: every extent returned"
+        );
+        scene.begin(0, request(if further { 3 } else { 2 }, 1), 13);
+        scene.begin(1, request(2, 1), 14);
+        drop(pins);
+    });
+}
+
+/// With the one waiter `W = 1` admits, a second three-extent PUT whose
+/// placement finds no run is refused `StoragePressure` in that poll, at its
+/// PREPARE when it placed nothing and on the progress turn after placing one
+/// extent. The PUT ERROR is the one frame that poll sends its peer. The
+/// refusal counts once in `run_wait_refused` and in `failed_other`, nowhere
+/// in `reserve_refused`, its parts, `reserve_refused_bootstrapping` or
+/// `run_waits`, sets no run-wait wake, and leaves the waiter count, the
+/// waiter's escrow and one live PUT; the waiter draws no reply. A further
+/// PUT whose PREPARE finds no run is refused the same way. Once the waiter
+/// ends, service returns every placed extent and both fill records take new
+/// BEGINs.
+#[test]
+fn a_placement_at_the_cap_ends_its_put_in_its_turn_holding_nothing() {
+    for placed in [0, 1] {
+        placement_beside_a_waiter(1, placed);
     }
+}
+
+/// The sibling without the cap's refusal: the same steps under `W = 2`
+/// admit the second PUT as the second waiter. Its registration wakes, no
+/// PUT ERROR leaves, and neither `run_wait_refused`, `failed_other` nor a
+/// reservation refusal counts. Both waiters end `Cancelled` and return what
+/// they held.
+#[test]
+fn under_a_cap_of_two_the_second_put_waits_and_nothing_is_refused() {
+    placement_beside_a_waiter(2, 0);
 }
 
 /// Under `W = 1` the lone waiter's repeat no-run refusals leave the count at
