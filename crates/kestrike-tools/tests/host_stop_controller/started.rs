@@ -39,7 +39,7 @@ const ROLE: &str = "HOST_STOP_AWS_ROLE";
 /// The variable that names this test executable to the stand-in, which starts it by that path.
 const EXE: &str = "HOST_STOP_AWS_EXE";
 /// The longest run of the binary in a case.
-const LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const LIMIT: Duration = Duration::from_secs(120);
 /// The two files that declare the package's list bounds, which the scratch top holds.
 const BOUNDS: [&str; 2] = [
     "crates/kestrike/src/failover/zone_loop/directory.rs",
@@ -263,7 +263,7 @@ impl Started {
 /// child, which stays unreaped until both readers end; past the limit the child's group is killed
 /// while the child stands unreaped, and then the child is reaped. The child gets `SIGKILL` when the
 /// thread that started it ends, so a case's processes end with the test executable.
-fn bounded(mut command: Command, limit: Duration) -> Output {
+pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
     let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
     // SAFETY: the closure runs in the child between fork and exec and calls only `prctl` and
     // `getppid`, which are async-signal-safe and touch no memory of the parent.

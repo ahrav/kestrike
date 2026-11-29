@@ -233,7 +233,7 @@ impl Fed {
         let blocks = super::delta_tests::packed(0, records);
         let count = blocks.len() as u64;
         let prefix = crate::failover::records::Layout {
-            units: 1 + count,
+            units: crate::failover::records::FIRST_SLOT_UNIT + count,
             ..no_suffix()
         };
         let ancestry = [crate::failover::records::Suffix {
@@ -924,6 +924,91 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
     assert!(peak <= estimate, "peak {peak} within {estimate}");
     let refusal = super::LoadRefusal::Key;
     assert_eq!(load, super::GuardedLoad::Cold { entries, refusal });
+}
+
+/// The bytes every routing of the rows of a full slot of `units` units keeps the guards of `destinations`
+/// destinations within: per destination its slot and unit bitmaps and the four key words of a vector's least
+/// capacity, and per row three words, its key fingerprint word, that word's doubling slack and its sort scratch.
+/// `checkpoint::tests::the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps` holds the estimate's
+/// charge for the guards' buffers to this bound.
+pub(crate) fn guard_bound(units: usize, limits: &super::LoadLimits, destinations: usize) -> u128 {
+    let rows = (units as u128 - 1) * ROWS as u128;
+    let guard = guard_bytes(limits, destinations) as u128 + 4 * 8;
+    destinations as u128 * guard + rows * 3 * 8
+}
+
+/// A full slot whose rows all route to one destination, over 9 and over 69 destinations, and a slot of one entry per
+/// destination over 69, hold their guards' buffers within the charge [`guard_bound`] states for them: the bitmaps,
+/// key words and sort scratch every guard hands its runner after its seal, which the guards can hold at once, fit
+/// it, while the one guard's key words grow to twice its entries and each guard of one entry holds a vector's least
+/// capacity.
+#[test]
+fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() {
+    for (count, destinations, spread) in [
+        (41 * 2000, 9, false),
+        (41 * 2000, 69, false),
+        (69, 69, true),
+    ] {
+        let limits = super::LoadLimits {
+            payload_end: 8 * count as u64 + 8,
+            slot_count: count + 1,
+            n_max: count + 1,
+            ..limits()
+        };
+        let (hasher, _) = routing(destinations);
+        let route = |key: &[u8; 32]| {
+            let mut words = [0; crate::index::LANES];
+            hasher.fingerprints(std::slice::from_ref(key), &mut words);
+            crate::index::reduce(words[0], destinations)
+        };
+        let entries: Vec<CaptureEntry> = (0..count)
+            .map(|at| {
+                let mut entry = entry(at, 2, 8 * at as u64);
+                let dest = if spread { at } else { 0 };
+                for salt in 0u64.. {
+                    entry.key[8..16].copy_from_slice(&salt.to_le_bytes());
+                    if route(&entry.key) == dest {
+                        break;
+                    }
+                }
+                entry
+            })
+            .collect();
+        let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+        let mut decode = SlotDecode::new(
+            Crc32c::detect(),
+            checkpoint(5),
+            units.len() as u32,
+            SESSION,
+            limits,
+            routing(destinations),
+            (no_suffix(), 0, &[]),
+        )
+        .unwrap();
+        let (mut held, mut seals) = (0, 0);
+        for (at, unit) in units.iter().enumerate() {
+            let mut jobs = vec![decode.window(at as u32, 1, unit.to_vec())];
+            while let Some(job) = jobs.pop().or_else(|| decode.work()) {
+                let mut done = run(job);
+                let spent = done.spent();
+                seals += usize::from(!spent.is_empty());
+                held += spent
+                    .iter()
+                    .map(|buffer| buffer.capacity() * 8)
+                    .sum::<usize>();
+                decode.landed(done);
+            }
+        }
+        assert!(decode.done());
+        let load = whole(decode.finish().expect("no helper failed"));
+        assert_eq!(load, super::GuardedLoad::Warm(entries));
+        assert_eq!(seals, destinations, "every guard sealed");
+        let charge = guard_bound(units.len(), &limits, destinations);
+        assert!(
+            held as u128 <= charge,
+            "{destinations} guards of {count} entries hold {held} bytes against a charge of {charge}"
+        );
+    }
 }
 
 /// Extents that cross a 64-unit word of the guard's bitmap overlap exactly when the batch guard finds them

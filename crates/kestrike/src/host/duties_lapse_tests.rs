@@ -1,9 +1,9 @@
 //! LAPSE-UNVERIFIED at the host. A tenure whose deferral of an unrecorded, non-holding registrant lapses while its
 //! store reads fail withdraws with `Cause::Unverified` and no flip request, and its status shows the `unverified`
 //! label. The tenure keeps its periodic Report and its record view, and ends by one of three exits: `Deposed` on a
-//! shard read that shows a later tenure, `Retire` with one flip request on a volume-record read that does not enroll
+//! shard read that shows a later tenure, `Retire` with one flip request on a volume-record read that does not admit
 //! a pair a Report inside its window lists, and `Rerun(Withdrawn)` once a shard read naming the tenure meets a volume
-//! record that enrolls the pair or a Report that no longer lists it.
+//! record that admits the pair or a Report that no longer lists it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,7 +13,7 @@ use super::{Duties, Linked};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::records::{
-    AttachmentEvent, ERA, EventKind, Host, Record, RecordedPair, ShardRecord, VolumeRecord,
+    AttachmentEvent, ERA, EventKind, Host, Record, ShardRecord, VolumeRecord,
 };
 use crate::failover::report::{Phase, RecoveryStatus, VolumeEntry, Withdrawal};
 use crate::failover::restart::tests::{shard_now, volume_id};
@@ -80,9 +80,11 @@ fn register(registry: &Control, pair: Pair) {
         .push(crate::failover::fresh::tests::registrant(pair, 30, false));
 }
 
-/// Enrolls `pair` for `host` in the stored volume record, with an attach event of `host` that binds its instance,
-/// by a raw exact-version write: the reconciler's enrollment ahead of the host's Register (CAS-BEFORE-DEVICE).
-fn enroll(store: &Shared, host: Host, pair: Pair) {
+/// Enrolls a pair of `exhid` for `host` in the stored volume record, with an attach event of `host` that binds its
+/// instance, by a raw exact-version write of the record [`VolumeRecord::enroll`] returns: the reconciler's
+/// enrollment ahead of the host's Register (CAS-BEFORE-DEVICE). The pair's key is the attach's key
+/// (KEY-PER-ATTACH). Returns the enrolled pair.
+pub(super) fn enroll(store: &Shared, host: Host, exhid: Exhid) -> Pair {
     let key = Key::Volume(volume_id());
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut record = VolumeRecord::decode(&item.value).unwrap();
@@ -95,17 +97,21 @@ fn enroll(store: &Shared, host: Host, pair: Pair) {
         era: ERA,
         instance: Some(instance_of(host)),
     });
-    record.pairs.push(RecordedPair {
-        host,
-        pair,
-        attach: seq,
-    });
+    let pair = Pair {
+        exhid,
+        key: record.attach_key(host).expect("the attach derives a key"),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let record = (record.enroll(host, pair, &bounds))
+        .expect("the checked enrollment")
+        .expect("a pair the attach has not enrolled");
     let write = Write::Exact {
         expect: item.version,
         value: record.encode(),
     };
     let mut raw = store.clone();
     assert!(matches!(raw.write(&key, &write), Outcome::Committed(_)));
+    pair
 }
 
 /// What one scenario showed.
@@ -123,6 +129,8 @@ struct Run {
     last: Option<VolumeEntry>,
     /// The microseconds from the outage's end to the first turn on which a flip request stood.
     flipped_after: Option<u64>,
+    /// The `(g, owner, E)` that first flip request named.
+    flipped_to: Option<Target>,
 }
 
 /// Serves the stage's tenure with linked duties over an [`Outage`] store. One hundred rounds after the first turn,
@@ -167,7 +175,7 @@ fn run_slow<'w>(
     )
     .linked(Linked {
         link,
-        pid: 7,
+        run: crate::host::link::tests::run(7),
         status_us: TEST_VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
     });
@@ -180,6 +188,7 @@ fn run_slow<'w>(
         statuses: Vec::new(),
         last: None,
         flipped_after: None,
+        flipped_to: None,
     };
     let mut held_since = None::<u64>;
     let mut begin = None;
@@ -219,9 +228,11 @@ fn run_slow<'w>(
                 }
             }
             let exit = duties.turn(owner, now);
-            let flip = owner.authority_report().flip.is_some();
+            let requested = owner.authority_report().flip;
+            let flip = requested.is_some();
             if flip && run.flipped_after.is_none() {
                 run.flipped_after = Some(now.saturating_sub(up));
+                run.flipped_to = requested;
             }
             run.flips += u32::from(flip && !flipped);
             run.flipped_down |= flip && down.get();
@@ -250,8 +261,8 @@ fn showed_unverified(run: &Run) -> bool {
     })
 }
 
-/// B's takeover during the outage, as injected successor state: a raw write names B owner at `E + 1`, a raw write
-/// enrolls B's pair, and the pair registers, all while this tenure's store reads fail. The fixture writes the
+/// B's takeover during the outage, as injected successor state: a raw write names B owner at `E + 1`, a checked
+/// enrollment of B's pair under its attach's key, and the pair's Register, all while this tenure's store reads fail. The fixture writes the
 /// outcomes the takeover's checked writes leave; it does not run the takeover's sequence.
 fn take_over(store: &Shared, registry: &Control) {
     rewrite(store, |record| ShardRecord {
@@ -260,8 +271,8 @@ fn take_over(store: &Shared, registry: &Control) {
         standby: None,
         ..record
     });
-    enroll(store, b_host(), b_pair());
-    register(registry, b_pair());
+    let pair = enroll(store, b_host(), b_pair().exhid);
+    register(registry, pair);
 }
 
 /// A takeover during a store outage that outlasts the deferral window, by a successor that registered and had not
@@ -301,8 +312,8 @@ fn a_takeover_during_a_store_outage_past_the_window_ends_deposed_with_no_flip() 
 /// A persistent foreign non-holding pair at the tenure's unchanged target while the reads fail past the lapse: the
 /// tenure withdraws with `Cause::Unverified` and requests no flip while the reads fail. The first view after the
 /// outage reads a volume record that does not admit the pair beside a Report inside its window that lists it, and
-/// the tenure requests the flip once, at its own target, and parks `Retire`; its entry then shows the Report
-/// withdrawal and the flip. The scenario bounds the flip only by its stop, forty view periods after the outage.
+/// the tenure requests the flip once, at its own target, on that first view, and parks `Retire`; its entry then shows
+/// the Report withdrawal and the flip.
 /// Control: with `IGNORE_REPORTS` planted, no Report counts after the lapse, and the tenure stays withdrawn with no
 /// request until the scenario stops it.
 #[test]
@@ -332,6 +343,16 @@ fn a_foreign_pair_past_the_lapse_flips_once_after_a_read_recovers() {
         }
         assert_eq!(run.exit, Exit::Retire(run.target));
         assert_eq!(run.flips, 1, "one flip request stood, once");
+        assert!(
+            run.flipped_after.is_some_and(|after| after < TEST_VIEW_US),
+            "the first view after the outage requests the flip: {:?}",
+            run.flipped_after
+        );
+        assert_eq!(
+            run.flipped_to,
+            Some(run.target),
+            "the flip names the tenure's target"
+        );
         let last = run.last.expect("the entry at the exit");
         assert_eq!(
             (last.withdrawal, last.flip),
@@ -341,26 +362,27 @@ fn a_foreign_pair_past_the_lapse_flips_once_after_a_read_recovers() {
 }
 
 /// The verified exits: once the reads return, a shard read naming the tenure beside a volume record that enrolls
-/// the lapsed pair, or beside a Report that no longer lists it, ends the withdrawn tenure `Rerun(Withdrawn)` with no
+/// the lapsed pair, whose checked enrollment preceded its Register during the outage, or beside a Report that no
+/// longer lists the pair, ends the withdrawn tenure `Rerun(Withdrawn)` with no
 /// flip request ("A withdrawn tenure never resumes"). Each showed the `unverified` label while withdrawn.
 #[test]
 fn a_verified_lapse_reruns_withdrawn_with_no_flip() {
     type Ready = fn(&Shared, &Control);
-    let enrolls: Ready = |store, _| enroll(store, d_host(), stranger());
+    let enrolls: Ready =
+        |store, registry| register(registry, enroll(store, d_host(), stranger().exhid));
+    let registers: Ready = |_, registry| register(registry, stranger());
     let leaves: Ready = |_, registry| {
         registry
             .borrow_mut()
             .entries
             .retain(|entry| entry.pair != stranger())
     };
-    for (name, before_up) in [("enrolled", enrolls), ("unlisted", leaves)] {
-        let run = staged(|mut stage| {
-            run(
-                &mut stage,
-                |_, registry| register(registry, stranger()),
-                before_up,
-            )
-        });
+    let stays: Ready = |_, _| {};
+    for (name, arrive, before_up) in [
+        ("enrolled", enrolls, stays),
+        ("unlisted", registers, leaves),
+    ] {
+        let run = staged(|mut stage| run(&mut stage, arrive, before_up));
         assert_eq!(run.exit, Exit::Rerun(Rerun::Withdrawn), "{name}");
         assert_eq!(run.flips, 0, "{name}: no flip request");
         assert!(
@@ -373,6 +395,15 @@ fn a_verified_lapse_reruns_withdrawn_with_no_flip() {
             (Some(Withdrawal::Unverified), false),
             "{name}"
         );
+        let row = crate::failover::report::alarm_tests::controls::withdrawn_unverified();
+        let serving = (run.statuses.iter())
+            .find(|(phase, _)| *phase == Phase::Serving)
+            .map(|(_, entry)| entry.withdrawal);
+        assert_eq!(
+            (last.withdrawal, serving),
+            (row.fault, Some(row.clean)),
+            "{name}: the withdrawn-unverified row's fault and clean values"
+        );
     }
 }
 
@@ -384,7 +415,7 @@ fn a_verified_lapse_reruns_withdrawn_with_no_flip() {
 fn a_successor_that_preempts_during_the_outage_flips_at_once() {
     let preempts = |_: &Shared, registry: &Control| {
         for entry in &mut registry.borrow_mut().entries {
-            entry.holder = entry.pair == b_pair();
+            entry.holder = entry.pair.exhid == b_pair().exhid;
         }
     };
     let run = staged(|mut stage| run(&mut stage, take_over, preempts));
@@ -405,8 +436,9 @@ fn a_successor_that_preempts_during_the_outage_flips_at_once() {
 /// ends the store answers each view only after more than one deferral window, so every Report a view carries is
 /// older than a window when the duties adopt that view. The view was sent while its Report lay inside its window,
 /// and the volume record it read after that Report does not admit the pair, so the first view the slow store
-/// answers requests the flip, once, at the tenure's own target: the slow store delays the flip by its latency, by
-/// no more than one view period beyond the fast store's flip plus that latency. Control: with `AGE_AT_THE_POLL`
+/// answers requests the flip, once, at the tenure's own target: the fast store's first view after the outage
+/// requests it, and the slow store delays the flip by its latency, by no more than one view period beyond the fast
+/// store's flip plus that latency. Control: with `AGE_AT_THE_POLL`
 /// planted, the poll measures each Report's age when the view is adopted, every Report reads unread, and the slow
 /// store's tenure requests no flip before the scenario stops it, forty view periods after the outage.
 #[test]
@@ -423,8 +455,17 @@ fn a_store_slower_than_a_window_delays_the_lapse_s_flip_by_its_latency_alone() {
         );
         assert_eq!(run.exit, Exit::Retire(run.target), "{name}");
         assert_eq!(run.flips, 1, "{name}: one flip request");
+        assert_eq!(
+            run.flipped_to,
+            Some(run.target),
+            "{name}: the flip's target"
+        );
     }
     let (fast, slow) = (fast.flipped_after.unwrap(), slow.flipped_after.unwrap());
+    assert!(
+        fast < TEST_VIEW_US,
+        "the fast store's first view after the outage requests the flip: {fast} us"
+    );
     assert!(
         slow >= latency,
         "premise: the slow store's first answer comes a latency after the outage: {slow}"
@@ -444,8 +485,8 @@ fn a_store_slower_than_a_window_delays_the_lapse_s_flip_by_its_latency_alone() {
 }
 
 /// B's takeover during the outage through the checked sequence, on a second store client and a fencer over the
-/// shared reservation table: the reconciler's enrollment of B's pair and its designation of B are raw writes, as
-/// functions outside the cache hosts make them, and `Takeover::run` then commits B's compare-and-swap, takes
+/// shared reservation table: the reconciler's checked enrollment of B's pair under its attach's key and its
+/// designation of B are raw writes, as functions outside the cache hosts make them, and `Takeover::run` then commits B's compare-and-swap, takes
 /// Report #1, registers B's pair, rereads the shard record and issues its Preempt-and-Abort. With `completions`,
 /// the table delivers that many reservation completions to B, so a count of two leaves the preempt pending and the
 /// takeover holds after its Register; the pending command ends with a proven stop of B's device. Returns the
@@ -455,20 +496,23 @@ fn checked_takeover(
     registry: &Control,
     completions: Option<usize>,
 ) -> (Option<crate::failover::takeover::Check>, Vec<&'static str>) {
-    use crate::failover::takeover::tests::{designate, stored_b, takeover_of};
+    use crate::failover::restart::tests::Stored;
+    use crate::failover::takeover::tests::successor_record;
+    use crate::failover::takeover::tests::{designate, takeover_of};
     use crate::host::fencer::Release;
     use crate::host::fencer_tests::{commands, fencer_of, host, stop};
-    enroll(store, b_host(), b_pair());
+    let pair = enroll(store, b_host(), b_pair().exhid);
     designate(store, Some(b_host()));
     let before = commands(registry).len();
     registry.borrow_mut().budget = completions;
-    let (disk, control) = host(registry, b_pair(), 9);
+    let (disk, control) = host(registry, pair, 9);
     let arena = crate::storage::gate_fixture::arena_with(16, 9);
     let clock = crate::storage::gate_fixture::Ticking::default();
-    let mut fencer = fencer_of(disk, b_pair(), &arena, &clock);
+    let mut fencer = fencer_of(disk, pair, &arena, &clock);
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let stored = Stored(Ok(successor_record(b_host(), pair.key.encode(), 0x5b)));
     let refused = takeover_of(store, b_host())
-        .run(&mut client, &stored_b(), &mut fencer)
+        .run(&mut client, &stored, &mut fencer)
         .err()
         .map(|refused| refused.check);
     // The proven stop ends the pending command while the table still withholds its completion.

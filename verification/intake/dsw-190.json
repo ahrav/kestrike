@@ -13,33 +13,63 @@
     "pointer": "crates/kestrike/src/storage/writable.rs, module documentation"
   },
   "fix": {
-    "state": "not-delivered"
+    "state": "merged",
+    "pull_request": 2326,
+    "regression": {
+      "path": "crates/kestrike/src/net/put_tests.rs",
+      "tests": [
+        "net::put_tests::a_placement_promised_before_the_owner_closes_is_refused_closed_by_place",
+        "net::put_tests::a_waiting_placement_is_refused_closed_by_retry_once_runs_form_after_the_owner_closes",
+        "net::put_tests::a_placement_completed_before_the_owner_closes_is_refused_closed_by_its_shard_hold"
+      ]
+    }
   },
   "cause": "workload",
   "evidence": {
-    "steps": "No fault. Over a storage with a sequence arena, a fill of a two-extent object promises its placement with no extent placed (FillAttempt::promise_storage), the owner closes (Owner::close), and the kept placement then places both extents (PlacingFill::place) and takes its shard hold (PlacingFill::reserve_storage), which grants the fill. Owner::close closes the volume's readiness and leaves the storage's cutoff open, and the hold's revalidation reads only the cutoff. The history k9-placement-across-close (net/world_tests/histories/keyops.rs) runs these steps over Geometry::Sequenced.",
+    "steps": "No fault. Over a storage with a sequence arena, a fill of a two-extent object promises its placement with no extent placed (FillAttempt::promise_storage), the owner closes (Owner::close), and the kept placement then places both extents (PlacingFill::place) and takes its shard hold (PlacingFill::reserve_storage), which grants the fill. Owner::close closes the volume's readiness and leaves the storage's cutoff open, and the hold's revalidation reads only the cutoff. On the unfixed build the history k9-placement-across-close (net/world_tests/histories/keyops.rs) ran these steps over Geometry::Sequenced and ended in the rule's violation; on the fixed code the closed owner refuses the placement `Closed` with no extent placed, and the history passes. The control k9-placement-judged-open runs the history's steps without the owner's close, so the open owner grants the kept placement and the history's check fails that grant through the rule.",
     "sweep": "One sweep of cluster-swarm, cluster-pressure and upload on the unfixed build: root bsw-ct1-2101-probe-cluster-424e30371 under the campaign root, archive of head 424e30371 (build a22460533b6e3c6ed9968422d2fd549011e75c64e8393cc0301ac16c368bd18b, dirty false), campaign bsw-ct1-2101-probe-cluster-424e30371, 28 workers for 60 s; runs 0..6192 of cluster-swarm, 0..14407 of cluster-pressure and 0..158022 of upload, each run at its own root; suspects 0, new_suspects 0, replays 27, 1700 control runs caught and none missed, no alarm. cluster-swarm and cluster-pressure build their storage with storage_shaped_as over the fixture geometry (net/world_tests/cluster.rs), and upload runs UPLOAD_PLAN, which keeps QUIET's Geometry::Fixture, through Geometry::storage (net/world_tests.rs); the fixture geometry's storage has no sequence arena, so no fill of the three named profiles promises a placement of several extents: promise_storage refuses MultipleExtents without one. This claim covers those three profiles; the sweep's history batches, which list the pins, ran no SS2 or K9 history in this sweep (each at runs 0)."
   },
   "catch": {
     "history": "k9-placement-across-close",
+    "control": "k9-placement-judged-open",
     "rule": "a fill admitted after the cache closed",
     "tally": {
-      "build": "a22460533b6e3c6ed9968422d2fd549011e75c64e8393cc0301ac16c368bd18b",
-      "revision": "424e30371",
-      "campaign": "bsw-ct1-2101-probe-histories-424e30371",
-      "root": "bsw-ct1-2101-probe-histories-424e30371",
+      "build": "526491c1eab5cb31e44e0e73f3b5c8172b947b40189f2535d4a46369ec0307df",
+      "campaign": "fsw-ic1-2326-k9-placements",
+      "commit": "29b5ebcef",
+      "counts": {},
       "workers": 28,
-      "seconds": 120,
-      "runs": "0..57367",
-      "endings": {
-        "violation: a fill admitted after the cache closed": 57367,
-        "pass": 0,
-        "unsuccessful or inconclusive": 0
+      "seconds": 121,
+      "history": {
+        "name": "k9-placement-across-close",
+        "runs": 654048,
+        "run_range": "0..654047",
+        "ended": {
+          "pass": 654048,
+          "violation": 0,
+          "uncredited": 0
+        },
+        "missed": 0,
+        "suspects": 0,
+        "replays": 40
       },
-      "missed": 0,
-      "suspects": 0,
-      "replays": 3
+      "controls": [
+        {
+          "name": "k9-placement-judged-open",
+          "runs": 636426,
+          "run_range": "0..636425",
+          "ended": {
+            "pass": 0,
+            "violation": 636426,
+            "uncredited": 0
+          },
+          "missed": 0,
+          "suspects": 0,
+          "replays": 39,
+          "rule": "a fill admitted after the cache closed"
+        }
+      ]
     }
   },
-  "note": "Cause, evidence and catch are set by the unit of #297 that writes this family's history (M1-4). The record names the rule text \"a fill admitted after the cache closed\", arrays ORACLE and HISTORY_SHARED. The oracle reports it for an acknowledged fill whose action began after an acknowledged close (`closed_before` in crates/kestrike/src/oracle/candidates.rs); this defect's fill began before the close and its receive is refused, so that rule can hold while the defect occurs. disagreement-fill-after-close records the two texts on what close promises, this property as its first source; it stays open. A history needs a storage with a sequence arena. K9's module documentation names both texts. Siblings k9-promise-after-close and k9-placement-across-storage-close pass; controls k9-placement-judged-open, k9-promise-judged-kept, k9-grant-judged-refused and k9-promise-judged-open fail through the rule. Known-findings row for #298."
+  "note": "Cause, evidence and catch are set by the unit of #297 that writes this family's history (M1-4). The record names the rule text \"a fill admitted after the cache closed\", arrays ORACLE and HISTORY_SHARED. The oracle reports it for an acknowledged fill whose action began after an acknowledged close (`closed_before` in crates/kestrike/src/oracle/candidates.rs); this defect's fill began before the close and its receive is refused, so that rule can hold while the defect occurs. disagreement-fill-after-close records the two texts on what close promises, this property as its first source, which holds (#2326). A history needs a storage with a sequence arena. K9's module documentation names both texts. Siblings k9-promise-after-close and k9-placement-across-storage-close pass; controls k9-placement-judged-open, k9-promise-judged-kept, k9-grant-judged-refused and k9-promise-judged-open fail through the rule. The fix flips k9-placement-across-close to a pass and removes its known-findings row. The fix has a second site in another file: `Builder::place` of crates/kestrike/src/storage/builder.rs reads the readiness word under the pool gate before the hold's first write, which refuses the placements of PlacingFill::place and PlacingFill::retry; `check` of crates/kestrike/src/storage/writable.rs reads the word under the shard gate for PlacingFill::reserve_storage. The catch's tally is one sweep of the history and its control by name on the fixed code. The control plants no cache defect: it shows that the history's check still fails a grant to a kept placement through the rule."
 }

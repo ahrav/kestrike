@@ -918,7 +918,9 @@ fn fixed_seeds() -> Vec<(String, Vec<u8>)> {
 mod tests {
     //! The record target's literal parser against header verification and
     //! the volume read on each rejection, its wrong-precedence control, the
-    //! minimizer, and the two tail expectations.
+    //! minimizer, and the tail expectations: the producer's zero tail over
+    //! stale and zeroed buffers, the reader's acceptance of a resealed
+    //! nonzero tail, and its refusal of an unsealed one.
 
     use super::*;
 
@@ -1127,12 +1129,22 @@ mod tests {
         assert!(crate::sim::fuzz::minimized(&RECORD, &input).is_none());
     }
 
-    /// The producer writes a zero tail: sealing over a header buffer full
-    /// of stale bytes zeroes every chunk-table entry past the chunk count.
-    #[test]
-    fn the_producer_seals_a_zero_tail() {
-        let (layout, _) = valid();
-        let mut header = vec![0xee; layout.header_bytes()];
+    /// The metadata and body lengths of the records the producer seals: the
+    /// valid record, three chunks under four table entries, and a 3000-byte
+    /// payload, one chunk under two.
+    const TAILED: [(u32, u32); 2] = [(METADATA, BODY), (0, 3_000)];
+
+    /// Seals a header alone, and encodes a whole record, of `lengths` into
+    /// buffers whose every byte is `fill`: both leave every chunk-table
+    /// entry past the chunk count zero, and the encoded record verifies.
+    fn seals_a_zero_tail_over(lengths: (u32, u32), fill: u8) {
+        let layout = config().layout(lengths.0, lengths.1);
+        let tail = FIXED + 4 * layout.chunk_count() as usize;
+        assert!(
+            tail < layout.header_bytes(),
+            "premise: {lengths:?} has a table entry past its chunk count"
+        );
+        let mut header = vec![fill; layout.header_bytes()];
         seal_header(
             Crc32c::detect(),
             &layout,
@@ -1140,26 +1152,115 @@ mod tests {
             ExtentPosition::FIRST,
             &mut header,
         );
-        let tail = FIXED + 4 * layout.chunk_count() as usize;
-        assert!(tail < header.len());
-        assert!(header[tail..].iter().all(|&byte| byte == 0));
+        assert!(
+            header[tail..].iter().all(|&byte| byte == 0),
+            "{lengths:?} sealed over {fill:#04x}"
+        );
         assert_eq!(u64_at(&header, 0), HEADER_MAGIC);
         assert_eq!(u32_at(&header, 8), HEADER_VERSION);
+        let mut record = vec![fill; layout.record_units() as usize * IO_UNIT];
+        encode_header(
+            Crc32c::detect(),
+            &layout,
+            &IDENTITY,
+            ExtentPosition::FIRST,
+            &mut record,
+        )
+        .expect("premise: the buffer holds the record");
+        assert!(
+            record[tail..layout.header_bytes()]
+                .iter()
+                .all(|&byte| byte == 0),
+            "{lengths:?} encoded over {fill:#04x}"
+        );
+        let expected = Expected {
+            units: layout.record_units() as u32,
+            ..standalone()
+        };
+        assert_eq!(
+            verified(&record, &expected),
+            Ok(()),
+            "{lengths:?} encoded over {fill:#04x}"
+        );
+    }
+
+    /// The producer writes a zero tail: sealing over a header buffer full
+    /// of stale bytes zeroes every chunk-table entry past the chunk count,
+    /// through `seal_header` alone and through `encode_header`.
+    #[test]
+    fn the_producer_seals_a_zero_tail() {
+        for lengths in TAILED {
+            for fill in [0xee, 0x01, 0xff] {
+                seals_a_zero_tail_over(lengths, fill);
+            }
+        }
+    }
+
+    /// The same steps over a zeroed buffer leave the same zero tail, which
+    /// is zero there with or without the producer's write.
+    #[test]
+    fn a_zeroed_buffer_seals_to_a_zero_tail() {
+        for lengths in TAILED {
+            seals_a_zero_tail_over(lengths, 0);
+        }
+    }
+
+    /// `image`, a record under `chunk_len`-byte windows, with the first
+    /// table entry past the chunk count its header names set to a nonzero
+    /// value that differs from the one it held, under a fresh header crc32c
+    /// when `reseal` is set.
+    fn with_changed_tail(mut image: Vec<u8>, reseal: bool, chunk_len: u32) -> Vec<u8> {
+        let tail = FIXED + 4 * u32_at(&image, 84) as usize;
+        assert!(
+            tail + 4 <= header_len(claimed_payload(&image), chunk_len) as usize,
+            "premise: the record has a tail entry"
+        );
+        let changed = !u32_at(&image, tail) | 1;
+        image[tail..tail + 4].copy_from_slice(&changed.to_le_bytes());
+        apply(image, reseal, &[], chunk_len).expect("no op passes the bound")
     }
 
     /// The reader accepts a valid-crc nonzero tail: a tail entry changed
     /// and resealed verifies, and the published record with such a tail
     /// reads back whole, as the literal parser, which reads no tail entry,
     /// agrees. The reader's acceptance stands apart from the producer's
-    /// zero tail; the same change unsealed fails its crc32c.
+    /// zero tail; the same change unsealed fails its crc32c. The entry is
+    /// changed in its first byte and in all four.
     #[test]
     fn the_reader_accepts_a_resealed_nonzero_tail() {
-        let (layout, _) = valid();
+        let (layout, pristine) = valid();
         let expected = standalone();
         let tail = [2, layout.chunk_count() as u8, 0x40, 0];
         assert_eq!(verified(&mutated(true, &tail).unwrap(), &expected), Ok(()));
         let raw = verified(&mutated(false, &tail).unwrap(), &expected);
         assert!(matches!(raw, Err(HeaderMismatch::HeaderCrc { .. })));
+        let at = FIXED + 4 * layout.chunk_count() as usize;
+        assert_eq!(
+            verified(&pristine, &expected),
+            Ok(()),
+            "premise: the valid record verifies"
+        );
+        let resealed = with_changed_tail(pristine.clone(), true, CHUNK_LEN);
+        assert_ne!(
+            u32_at(&resealed, at),
+            0,
+            "premise: the changed tail entry is nonzero"
+        );
+        assert_ne!(
+            u32_at(&resealed, 12),
+            u32_at(&pristine, 12),
+            "premise: the change moved the header crc"
+        );
+        assert_eq!(
+            verified(&resealed, &expected),
+            Ok(()),
+            "the reader accepts a valid-crc nonzero tail"
+        );
+        let unsealed = verified(&with_changed_tail(pristine, false, CHUNK_LEN), &expected);
+        assert!(
+            matches!(unsealed, Err(HeaderMismatch::HeaderCrc { .. })),
+            "the same change unsealed fails its crc32c, found {unsealed:?}"
+        );
         let published = [2, 4, 0x40, 0];
         let (read, image, expected) =
             read_back(|image, chunk_len| apply(image, true, &published, chunk_len).unwrap());
@@ -1169,6 +1270,55 @@ mod tests {
             (Ok(()), None, PUBLISHED)
         );
         assert_eq!(read, literal(&image, &expected));
+        let (read, image, expected) =
+            read_back(|image, chunk_len| with_changed_tail(image, true, chunk_len));
+        let entry = u32_at(&image, FIXED + 4 * u32_at(&image, 84) as usize);
+        assert_eq!(
+            entry,
+            u32::MAX,
+            "premise: the published tail entry, zero as sealed, is changed to all ones"
+        );
+        let whole = Judgment {
+            header: Ok(()),
+            chunk: None,
+            exposed: content(PUBLISHED, 3),
+            other: None,
+        };
+        assert_eq!(
+            read, whole,
+            "the published record with a resealed nonzero tail reads back whole"
+        );
+        assert_eq!(
+            read,
+            literal(&image, &expected),
+            "the literal parser, which reads no tail entry, agrees"
+        );
+    }
+
+    /// A published record whose extent is rewritten with one tail entry
+    /// changed and the stored header crc left as it was ends at the header
+    /// crc and exposes no byte, as the literal parser agrees.
+    #[test]
+    fn an_unsealed_nonzero_tail_read_through_the_volume_exposes_nothing() {
+        let (read, image, expected) =
+            read_back(|image, chunk_len| with_changed_tail(image, false, chunk_len));
+        let entry = u32_at(&image, FIXED + 4 * u32_at(&image, 84) as usize);
+        assert_eq!(
+            entry,
+            u32::MAX,
+            "premise: the published tail entry, zero as sealed, is changed to all ones"
+        );
+        assert!(
+            matches!(read.header, Err(HeaderMismatch::HeaderCrc { .. })),
+            "the change unsealed fails its crc32c, found {:?}",
+            read.header
+        );
+        assert_eq!(read.exposed.len(), 0, "the unsealed record exposes no byte");
+        assert_eq!(
+            read,
+            literal(&image, &expected),
+            "the literal parser agrees on the unsealed record"
+        );
     }
 
     #[test]

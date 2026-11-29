@@ -1103,4 +1103,4 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 #[cfg(test)]
 mod successor_control_tests;
 #[cfg(test)]
-mod tally_saturation_tests;
+pub(super) mod tally_saturation_tests;

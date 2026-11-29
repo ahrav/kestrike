@@ -11,6 +11,7 @@ import io
 import json
 import math
 import shutil
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -352,7 +353,7 @@ class Evaluation(unittest.TestCase):
         attached = sum(OWNER[n] for n in ("shards_per_host", "standbys_per_host", "handoffs_per_host",
                                           "enrollments_per_host"))
         k = OWNER["concurrent_recoveries_per_host"]
-        prefix = (1 + OWNER["checkpoint_slots"] * (1 + math.ceil(E_MAX / 41)) + OWNER["delta_blocks"]) * 4096
+        prefix = (9 + OWNER["checkpoint_slots"] * (1 + math.ceil(E_MAX / 41)) + OWNER["delta_blocks"]) * 4096
         ram = HANDOFF["runtime_ram"] + (OWNER["shards_per_host"] + k) * (HANDOFF["index_bytes"] + HANDOFF["shard_ram"]) \
             + k * HANDOFF["recovery_ram"]
         expected = {"store_load": OWNER["concurrent_recoveries_per_az"] * MEASURED["store_requests"]
@@ -748,13 +749,17 @@ class Admission(unittest.TestCase):
 class Constants(unittest.TestCase):
     def crate(self, files):
         """The directory of one crate holding the Rust `files` by path, inside a temporary directory the frame module
-        reads as the repository."""
+        reads as the repository, a git checkout that tracks them."""
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)
         for path, text in {"Cargo.toml": "", **files}.items():
             target = root / "crate" / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
+        for args in (("init", "--quiet"), ("add", "--all")):
+            subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True)
+        mf.tracked.cache_clear()
+        self.addCleanup(mf.tracked.cache_clear)
         patch = mock.patch.object(mf, "ROOT", root)
         patch.start()
         self.addCleanup(patch.stop)

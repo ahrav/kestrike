@@ -45,11 +45,10 @@
 //!   one in turn 4. The first lands inside the receive that takes the waiter's fragment, which
 //!   returns its bytes and leaves the segment staged; the pass then finds the budget spent and
 //!   notes the wait, so turn 4 lends nothing. The second lands on the retry of the staged segment,
-//!   a refused receive (`TableFull`). `PutCore::receive_wait` notes a wait only for a spent budget,
-//!   so turn 5 lends and the borrower takes a fourth command while the waiter holds none: RULE. An
-//!   owner that notes the refused retry gives turn 5's command to the waiter, and the history
-//!   passes. The premise REFUSED records two scripted refusals taken, one refused receive counted,
-//!   the borrower at three commands, the waiter at none and turn 4 lending nothing.
+//!   a refused receive (`TableFull`) that `PutCore::receive_wait` counts as a wait for a command,
+//!   so turn 5 lends nothing and the waiter takes the command: the history passes. The premise
+//!   REFUSED records the two scripted refusals taken, one refused receive counted, the borrower at
+//!   three commands, the waiter at none and turn 4 lending nothing.
 //! - `lw1-waiter-submit-accepted`: the same steps with no refusal. The waiter takes turn 3's
 //!   command, the rule stops binding, and the borrower's fourth command in turn 4 is lawful.
 //! - `lw1-waiter-submit-refused-once`: one refusal, in turn 3. It lands inside the receive that
@@ -73,11 +72,11 @@
 //!   wait. Turn 2 lends nothing and the waiter writes its second segment. Turn 3 lends, the
 //!   borrower takes its third command and the waiter finds the budget spent. Turn 4 lends nothing:
 //!   the waiter's receive of its last fragment's tail is refused for an empty buffer pool
-//!   (`PoolExhausted`) while the volume admits a command. `PutCore::receive_wait` notes no wait
-//!   for it, so turn 5 lends and the borrower takes a fourth command while the waiter holds one:
-//!   RULE. An owner that notes the refused receive gives turn 5 no command, and the history passes.
-//!   The premise EXHAUSTED records one refused receive in turn 4, no scripted refusal, the
-//!   borrower at three commands, the waiter at one and turn 4 lending nothing.
+//!   (`PoolExhausted`) while the volume admits a command. `PutCore::receive_wait` calls
+//!   `wait_for_command` for every refused receive, so turn 5 lends nothing and gives no command,
+//!   and the history passes. The premise EXHAUSTED records one refused receive in turn 4, no
+//!   scripted refusal, the borrower at three commands, the waiter at one and turn 4 lending
+//!   nothing.
 //! - `lw2-waiter-fragments-one-turn-later`: the waiter's fragments reach the owner one turn
 //!   later. The borrower takes its fourth command in turn 4, a turn that lends after the waiter
 //!   wrote in turn 3, and the volume then admits no command, which the owner notes as a wait
@@ -85,19 +84,18 @@
 //! - `lw2-later-fragments-read-as-refused` falsifies EXHAUSTED: the sibling's steps under the
 //!   pin's premise end the run unsuccessful.
 //!
-//! LW3 runs LW2's sibling steps with one refusal. Its pin fails through the refused submit that
-//! `PutCore::receive` reports as no wait, and LW1's pin through the refused retry that
-//! `PutCore::receive_wait` notes as none.
+//! LW3 runs LW2's sibling steps with one refusal. LW3 judges a device refusal inside
+//! `PutCore::receive`, and LW1 a staged retry that returns `TableFull` to
+//! `PutCore::receive_wait`.
 //!
 //! - `lw3-waiter-submit-refused-inside-fragment`: the waiter's fragments reach the owner one turn
 //!   later, and the device refuses one submit (`QueueFull`) in turn 3, a turn that lends nothing.
 //!   The waiter's second segment ends inside its last fragment, so the receive of that fragment
 //!   takes the bytes up to the segment's end, the device refuses the segment's submit, and the
-//!   receive returns the bytes it took. `PutCore::receive` reports a refused submit only when the
-//!   budget refused it, and `PutCore::consume` ends the pass after a receive that takes part of a
-//!   fragment, so the owner notes no wait. Turn 4 lends and the borrower takes a fourth command
-//!   while the waiter holds none: RULE. An owner that notes the refused submit gives turn 4's
-//!   command to the waiter, and the history passes. The premise STOPPED records, for turn 3, one
+//!   receive returns the number of bytes taken and the `refused` flag. `PutCore::receive` sets
+//!   that flag for a submit the device refused as for one the budget refused, and on a partial
+//!   take `PutCore::consume` calls `wait_for_command` whenever `refused` is set, so turn 4 lends
+//!   nothing and the waiter takes its command. The premise STOPPED records, for turn 3, one
 //!   device refusal taken, no refused receive counted, copies that end inside a fragment, the
 //!   borrower at three commands, the waiter at none before and after, and no lending. Its
 //!   sibling is `lw2-waiter-fragments-one-turn-later`, the same steps with no refusal.
@@ -105,7 +103,7 @@
 //!   unsuccessful.
 //!
 //! The listing holds six of the ten histories, which the sweep and the fresh-process replay run:
-//! the three pins, `lw1-waiter-submit-accepted`, `lw2-waiter-fragments-one-turn-later` and the
+//! the three histories of a refusal, `lw1-waiter-submit-accepted`, `lw2-waiter-fragments-one-turn-later` and the
 //! control. The three falsifiers and `lw1-waiter-submit-refused-once` run in process under the
 //! pinned roots, in the seeded test of `SEEDED`.
 //!
@@ -113,8 +111,8 @@
 //! the owner lends the borrower a command on the owner's next turn. In turn 2 of the pin and
 //! turn 3 of the sibling the waiter's receive submits its second segment, finds no buffer for
 //! its last fragment's tail and returns the bytes it took. `PutCore::consume` notes a wait after
-//! a receive that takes part of a fragment when the budget refused a submit, and the volume
-//! accepts this receive's one submit. With a buffer free, the same receive takes the tail, the
+//! a receive that takes part of a fragment when a submit was refused, and the volume accepts
+//! this receive's one submit, so the waiter took a command in that turn. With a buffer free, the same receive takes the tail, the
 //! budget refuses the submit of the last segment, and the owner notes the wait. The borrower
 //! then takes its third command in the pin and its fourth in the sibling while the waiter holds
 //! the tail. [`Lending::turn`] binds RULE after a turn in which the waiter took no command, and
@@ -768,16 +766,16 @@ const fn lent_history(
     }
 }
 
-/// The listed LW histories: each pin, the passing sibling of each
-/// known-findings row, and the control of RULE. The sweep and the
-/// fresh-process replay run these.
+/// The listed LW histories: each pin, the sibling of LW1's and of LW2's
+/// pins, and the control of RULE. The sweep and the fresh-process replay
+/// run these.
 pub(super) const LENT_COMMANDS: [History; 6] = [
     control(
         lent_history(
             "lw1-waiter-submit-refused-twice",
             &REFUSED_TWICE,
             REFUSED_WITNESSES,
-            Expect::Violation(Obligation::Progress, RULE),
+            Expect::Pass,
         ),
         REFUSED_PREMISE,
     ),
@@ -802,7 +800,7 @@ pub(super) const LENT_COMMANDS: [History; 6] = [
                 "lw2-waiter-receive-finds-no-buffer",
                 &EXHAUSTING,
                 EXHAUSTED_WITNESSES,
-                Expect::Violation(Obligation::Progress, RULE),
+                Expect::Pass,
             ),
             LONG_SOURCE_BYTES,
         ),
@@ -823,7 +821,7 @@ pub(super) const LENT_COMMANDS: [History; 6] = [
                 "lw3-waiter-submit-refused-inside-fragment",
                 &STOPPING,
                 STOPPED_WITNESSES,
-                Expect::Violation(Obligation::Progress, RULE),
+                Expect::Pass,
             ),
             LONG_SOURCE_BYTES,
         ),

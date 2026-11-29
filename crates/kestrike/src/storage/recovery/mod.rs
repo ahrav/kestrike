@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE-QUALIFIED-WRITE-PER-BLOCK: the prefix `[0, M * IO_UNIT)` splits into blocks of the persistence profile's unit `U`, block 0 root slot A and block 1 root slot B; attach admits only a prefix that is a whole number of at least two blocks, each of whose ranges qualifies, and each metadata block reaches the device as one write of its whole range ([`Area`]).
+//! - ONE-QUALIFIED-WRITE-PER-BLOCK: the prefix `[0, M * IO_UNIT)` splits into blocks of the persistence profile's unit `U`, block 0 root slot A and block 1 root slot B; attach admits only a prefix that is a whole number of at least two blocks, each of whose ranges qualifies, with both root blocks inside the root area of the prefix's first [`ROOT_UNITS`](crate::failover::records::ROOT_UNITS) units and the activation unit inside the prefix, and each metadata block reaches the device as one write of its whole range ([`Area`]). The activation record, the checkpoint slots and the delta region lie past the root area, each unit one qualified 4096-byte write, so no write of theirs covers a byte of either root block.
 //! - EVIDENCE-ORDER: [`Persisted`] stands only for a successful write terminal of a mapped metadata command of that area; a write that depends on a block waits for its `Persisted`.
 //! - WHOLE-OR-ABSENT: a block decodes only when its magic, version, layout, crc32c, role, format ID, generation and self-index match, in the order `block` states.
 //! - NO-REISSUE: every RESET and format root, and every payload record header, carries the tenure's [`Session`] `g·2^32 + a`, taken from the shard record: `g` is the record's generation and `a = 2n + 2` the activated epoch of the attempt's own acknowledged `E` bump from `n`. The store raises `E` with every committed bump and `g` with every flip, so no two tenures of a shard share a session. The bootstrap refuses `StaleSession` when a valid root holds a generation at or above the session, so the roots it writes stay the highest. A stale write that lowers a root slot changes no later session, since no session input sits on the medium.
@@ -22,7 +22,8 @@
 //! |---|---|---|---|---|---|
 //! | `root-invalid` | Root block: block open and root decode | The block has another length, or its magic, crc, role, format ID, generation, self-index or a root payload field fails its check (`Undecodable::Invalid`). The slot holds no root, and the RESET goes over it. | `root-invalid` | recover | `recovery::root_tests::decode_checks_each_header_field_in_the_whole_or_absent_order`, `volume::bootstrap_tests::corrupting_one_slot_after_a_reset_still_admits_a_higher_session_and_corrupting_both_writes_nothing` |
 //! | `root-unformatted` | Root pair: decision | Both slots decode invalid. The bootstrap ends `Unformatted` and writes nothing before a format. | `root-unformatted` | refuse | `volume::bootstrap_tests::corrupting_one_slot_after_a_reset_still_admits_a_higher_session_and_corrupting_both_writes_nothing` |
-//! | `root-unsupported` | Root block: block open | The magic matches and the version differs (`Undecodable::Unsupported`). The bootstrap ends `Unsupported` with the slot and the version, and writes nothing. | `root-unsupported` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid` |
+//! | `root-unsupported` | Root block: block open | The magic matches and the version differs, and the role byte or the crc fails (`Undecodable::Unsupported`), or a whole root of another version lies beside a valid root. A cold bootstrap ends `Unsupported` with the slot and the version, and writes nothing; a warm bootstrap goes on to its load. | `root-unsupported` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid` |
+//! | `root-foreign` | Root pair: validation | A slot holds a root whose magic and role match, whose version differs and whose crc checks (`Undecodable::Foreign`), and neither slot holds a valid root of this version. The bootstrap, cold or warm, ends `ForeignFormat` with the slot and the version after its two root probes, and writes nothing. Where the other slot's read failed the pair is undecided, and the bootstrap, cold or warm, ends `SlotUnreadable` at that slot. | `root-foreign` | refuse | `volume::bootstrap_tests::a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported`, `volume::warm::read_tests::a_warm_attach_holds_at_an_unreadable_root_beside_a_whole_root_of_another_version` |
 //! | `root-format` | Root block and root pair | A slot records the layout of another prefix or block length (`Undecodable::ForeignLayout`), or the slots hold roots of two format IDs. The bootstrap ends `FormatMismatch` and writes nothing. | `root-format` | refuse | `volume::bootstrap_tests::format_refuses_and_writes_nothing_unless_both_slots_decode_invalid`, `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-tied` | Root pair: validation | Both slots hold roots of equal generation and root sequence whose other fields differ. The bootstrap ends `TiedRoots` and writes nothing. | `root-tied` | refuse | `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
 //! | `root-stale-session` | Root pair: decision | A valid root holds a generation at or above the tenure's session. The bootstrap ends `StaleSession` and writes no root. | `root-stale-session` | refuse | `volume::bootstrap_tests::foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write` |
@@ -126,6 +127,7 @@ pub(crate) use session_tests::{next_session, restart_sessions, session_at, upcom
 pub use block::FormatId;
 #[cfg(test)]
 pub(crate) use block::Layout;
+pub(crate) use block::VERSION as BLOCK_VERSION;
 pub(crate) use block::{field, zero};
 pub(crate) use durable::{LSN_LIMIT, NO_RECORD, reusable};
 #[cfg(all(test, loom))]
@@ -134,7 +136,7 @@ pub(crate) use journal::{JournalHold, JournalWords, PARKED_EPOCH, epoch_of};
 pub use layout::{Slot, TileRefusal};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
-pub(crate) use root::{Decision, Probed, Root, decide, decode, encode};
+pub(crate) use root::{Decision, Probed, Root, decide, decode, encode, warm_gate};
 pub use session::{Session, SessionRefusal};
 
 /// What the volume's metadata did: its attach bootstrap's progress or refusal, and whether a metadata write failed for good.
@@ -148,7 +150,9 @@ pub enum MetadataOutcome {
     Open,
     /// The read of `slot` ended in a failure or a stop, or the table refused its submit for good while the device stayed live.
     SlotUnreadable { slot: Slot },
-    /// `slot` holds a block of encoding version `version`, which this build reads as foreign.
+    /// `slot` holds a block of encoding version `version`, which this build reads as foreign: a block whose role byte
+    /// or crc does not check, such as a root whose version field was damaged, or a whole root of another version
+    /// beside a valid root of this version.
     Unsupported { slot: Slot, version: u16 },
     /// The slots hold roots of two format IDs, or a slot records the layout of another prefix or block length.
     FormatMismatch,
@@ -164,6 +168,10 @@ pub enum MetadataOutcome {
     MetadataFailed,
     /// Two restored keys share one fingerprint under this storage's hasher.
     Collided,
+    /// `slot` holds a whole root of encoding version `version`, which this build refuses, and neither slot holds a valid
+    /// root of this build's version: a volume another build formatted (FOREIGN-FORMAT in `recovery::root`). A cold or
+    /// a warm bootstrap ends so after its two root probes, before any other read and with no write.
+    ForeignFormat { slot: Slot, version: u16 },
     /// A warm load refused for the reason given before its readiness commit, with no device or record write: the guard's verdict, an unread unit or suffix block (`Unreadable`), damaged suffix history (`StaleWrite`), warm allocations past the engine budget (`Memory`), an extent, tail or slot past this storage's geometry, or a chunk or a place in its run that 32 bits cannot name (`Bounds`), an entry the install cannot restore, a slot or suffix entry the decode withheld, or a clock contract, reading or sample that withholds every pair (`Unrestorable`), overlapping restored extents (`Overlap`), or a restored slot the pool cannot take or an exhausted insertion clock (`Slot`).
     Unloadable(LoadRefusal),
 }

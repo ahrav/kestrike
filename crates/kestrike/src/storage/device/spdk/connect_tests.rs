@@ -1,6 +1,5 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use super::super::identify_tests::SERIAL;
@@ -41,20 +40,16 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     /// The directory sits under the home directory, since an authority directory refuses an ancestor that another
-    /// user can write. `prepare_state_dir` creates it, and each missing parent, with mode `0o700` under any umask
-    /// that keeps the owner bits.
+    /// user can write. `prepare_state_dir` creates each missing parent with mode `0o700`, and
+    /// [`own_dir`](crate::scratch::own_dir) creates the directory itself with mode `0o700` under a name no other
+    /// process holds; under any umask that keeps the owner bits, both stay private to the owner.
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::var_os("HOME")
+        let scratches = std::env::var_os("HOME")
             .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
-            .join(".tmp/kestrike-connect-tests")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-        let _ = std::fs::remove_dir_all(&root);
+            .join(".tmp/kestrike-connect-tests");
         let owner = std::fs::metadata("/proc/self").unwrap().uid();
+        crate::bind::prepare_state_dir(&scratches, owner).unwrap();
+        let root = crate::scratch::own_dir(&scratches, "scratch", 0o700);
         crate::bind::prepare_state_dir(&root, owner).unwrap();
         Self(root)
     }
@@ -197,8 +192,10 @@ fn fresh_acquisition() {
         let sectors = u64::try_from(IO_UNIT / 512).unwrap();
         assert_eq!(
             script.media.keys().copied().collect::<Vec<_>>(),
-            (0..sectors).collect::<Vec<_>>(),
-            "the activation record's write covers unit 0 and nothing else"
+            (crate::storage::activation::UNIT * sectors
+                ..(crate::storage::activation::UNIT + 1) * sectors)
+                .collect::<Vec<_>>(),
+            "the activation record's write covers its unit and nothing else"
         );
     });
     assert_eq!(
@@ -210,7 +207,7 @@ fn fresh_acquisition() {
     };
     assert!(
         !disk.medium_withheld(),
-        "the fresh fencer's gate pass admitted the unit-0 commands"
+        "the fresh fencer's gate pass admitted the activation-unit commands"
     );
     assert!(stop(disk, registration, Duration::from_secs(5)).is_ok());
     assert!(!super::disk::attached().contains(bdf));
