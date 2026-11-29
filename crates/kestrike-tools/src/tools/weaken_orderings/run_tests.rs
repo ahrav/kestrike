@@ -766,21 +766,35 @@ fn a_catalog_that_names_a_file_outside_the_copy_is_refused_before_the_plant() {
     assert_eq!(names_in(&scratch.0), ["outside.rs", "work"]);
 }
 
-struct Bomb;
+/// A panic payload whose drop panics: with a text payload, or where `nested` with a payload of its own
+/// kind whose drop panics with a text payload.
+struct Bomb {
+    nested: bool,
+}
 
 impl Drop for Bomb {
     fn drop(&mut self) {
+        if self.nested {
+            std::panic::panic_any(Bomb { nested: false })
+        }
         panic!("the payload's own drop panics");
     }
 }
 
+/// The payload of the body's panic under the plant.
+#[derive(Clone, Copy, Debug)]
+enum Payload {
+    Text,
+    Bomb,
+    NestedBomb,
+}
+
 /// `refused_under_panic` runs `scoped.planted` with a body that checks the plant is in place, runs
-/// `spoil`, and panics, with a payload whose drop panics where `bomb`. It returns the call's end once
-/// the body has reached its panic.
+/// `spoil`, and panics with `payload`. It returns the call's end once the body has reached its panic.
 fn refused_under_panic(
     scoped: &Scoped,
     row: &json::Object,
-    bomb: bool,
+    payload: Payload,
     spoil: impl FnOnce(),
 ) -> Result<(), Halt> {
     let path = scoped.copy.join("f.rs");
@@ -793,10 +807,11 @@ fn refused_under_panic(
             }
             spoil();
             reached.set(true);
-            if bomb {
-                std::panic::panic_any(Bomb)
+            match payload {
+                Payload::Text => panic!("the body's own panic"),
+                Payload::Bomb => std::panic::panic_any(Bomb { nested: false }),
+                Payload::NestedBomb => std::panic::panic_any(Bomb { nested: true }),
             }
-            panic!("the body's own panic")
         })
     }))
     .expect("the restore's refusal outranks the panic");
@@ -804,19 +819,22 @@ fn refused_under_panic(
     ended
 }
 
+/// A panic of the body under a plant that changed ends with the restore's refusal of exit 4 and the
+/// unweakened file in place, for each payload: a text, one whose drop panics with a text, and one whose
+/// drop panics with a payload whose drop panics in turn.
 #[test]
 fn a_panic_under_a_plant_that_changed_ends_with_the_restore_s_refusal() {
-    for bomb in [false, true] {
+    for payload in [Payload::Text, Payload::Bomb, Payload::NestedBomb] {
         let scratch = Scratch::new("weaken-panic-moved");
         let (scoped, row) = scoped_copy(&scratch.0, SCOPED, "x.load(Acquire)", "x.load(Relaxed)");
         let path = scratch.0.join("copy/f.rs");
-        let ended = refused_under_panic(&scoped, &row, bomb, || {
+        let ended = refused_under_panic(&scoped, &row, payload, || {
             fs::write(&path, "fn a() {}\n").expect("written");
         });
         assert!(
             matches!(&ended, Err(Halt::Stop { code: 4, reason })
                 if *reason == "the plant of f.rs changed while r's tests ran"),
-            "{bomb}: {ended:?}"
+            "{payload:?}: {ended:?}"
         );
         assert_eq!(fs::read_to_string(&path).expect("reads"), SCOPED);
         assert_eq!(staged(&scratch.0.join("copy")), Vec::<PathBuf>::new());
@@ -828,7 +846,7 @@ fn a_panic_under_a_plant_ends_with_a_failed_write_back_or_a_drifted_file() {
     let scratch = Scratch::new("weaken-panic-blocked");
     let (scoped, row) = scoped_copy(&scratch.0, SCOPED, "x.load(Acquire)", "x.load(Relaxed)");
     let path = scratch.0.join("copy/f.rs");
-    let ended = refused_under_panic(&scoped, &row, false, || {
+    let ended = refused_under_panic(&scoped, &row, Payload::Text, || {
         fs::remove_file(&path).expect("removed");
         fs::create_dir(&path).expect("made");
     });
@@ -852,7 +870,7 @@ fn a_panic_under_a_plant_ends_with_a_failed_write_back_or_a_drifted_file() {
     scoped
         .digests
         .insert(name, crate::python::hexdigest(b"fn g() {}\n"));
-    let ended = refused_under_panic(&scoped, &row, false, || {
+    let ended = refused_under_panic(&scoped, &row, Payload::Text, || {
         fs::write(&other, "fn g() { drifted(); }\n").expect("written");
     });
     assert!(
