@@ -378,11 +378,22 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
         )
         .expect("the check ends");
         if fifo {
-            let sentence = format!(
-                "the mappings file cannot be read: [Errno 22] not a regular file: {}",
-                Text::from_os(path.as_os_str()).repr()
+            let Target::Refused(Verdict::Invalid, sentence) = &checked else {
+                panic!("{checked:?} is the refusal");
+            };
+            let sentence = sentence.to_str().expect("the sentence is UTF-8");
+            let name = scratch.path().file_name().and_then(OsStr::to_str);
+            let name = name.expect("the scratch directory's name is text");
+            let quoted = crate::fis_support::window::role().as_deref() == Some("quoted");
+            let parent = scratch.path().parent().and_then(Path::file_name);
+            assert_eq!(parent == Some(OsStr::new("it's a \\ \"dir")), quoted);
+            let parent = if quoted { "/it\\'s a \\\\ \"dir" } else { "" };
+            let head = "the mappings file cannot be read: [Errno 22] not a regular file: '/";
+            assert!(sentence.starts_with(head), "{sentence}");
+            assert!(
+                sentence.ends_with(&format!("{parent}/{name}/mappings'")),
+                "{sentence}"
             );
-            assert_eq!(checked, Target::Refused(Verdict::Invalid, sentence.into()));
             assert!(
                 plane.calls.log.is_empty(),
                 "nothing was described or injected"

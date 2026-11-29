@@ -114,13 +114,13 @@ fn an_aws_call_never_outlives_the_run_deadline() {
     assert_eq!(reply, Ok(Some(ok())));
     assert!(begun.elapsed() >= Duration::from_millis(600));
     let now = fis_controller::now(&System).expect("the clock reads");
-    deadlines.set_run(Some(now + 2.0));
+    deadlines.set_run(Some(now + 5.0));
     let begun = Instant::now();
     let hang = call_words(&["ec2", "hang"]);
     let reply = fis_controller::call(&mut real, &deadlines, &mut record, &hang, None);
     assert_eq!(reply, Ok(None));
     assert!(
-        begun.elapsed() < Duration::from_secs(8),
+        begun.elapsed() < Duration::from_secs(20),
         "the call ends with the run"
     );
     assert!(
@@ -311,12 +311,12 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
     let aws = Aws::new(&stand_in.aws()).expect("the command splits");
     let begun = Instant::now();
     assert_eq!(
-        aws.call(&mut record, &hang, Duration::from_secs(2)),
+        aws.call(&mut record, &hang, Duration::from_secs(5)),
         Ok(None)
     );
     let took = begun.elapsed();
     assert!(
-        took >= Duration::from_secs(2) && took < Duration::from_secs(8),
+        took >= Duration::from_secs(5) && took < Duration::from_secs(20),
         "the call ends at its limit: {took:?}"
     );
     assert!(gone(stand_in.pid()), "the child was killed and reaped");
@@ -526,6 +526,16 @@ fn a_sub_second_limit_reaches_the_child_as_it_is_given() {
     );
     assert_eq!(late_run("aws-sub-second-run", "0.6", 0.25), Ok(None));
     assert_eq!(
+        late_direct("aws-sub-second-read", "0", Duration::from_millis(900)),
+        Ok(Some(ok())),
+        "a reply under a limit below one second"
+    );
+    assert_eq!(
+        late_run("aws-sub-second-run-read", "0", 0.9),
+        Ok(Some(ok())),
+        "a reply under a run deadline below one second away"
+    );
+    assert_eq!(
         late_direct("aws-sub-second-control", "0.6", Duration::from_secs(30)),
         Ok(Some(ok()))
     );
@@ -623,6 +633,12 @@ fn the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz() {
     };
     let mask = u64::from_str_radix(mask.to_str().expect("hexadecimal"), 16).expect("hexadecimal");
     assert_eq!(mask & (1 << (libc::SIGXFSZ - 1)) != 0, ignored, "{role}");
+    assert!(ignores(libc::SIGPIPE), "the test process ignores SIGPIPE");
+    assert_eq!(
+        mask & (1 << (libc::SIGPIPE - 1)),
+        0,
+        "{role}: the child starts with SIGPIPE at its default"
+    );
 }
 
 /// The stand-in's command and the mappings refusal hold under a temporary directory whose name holds

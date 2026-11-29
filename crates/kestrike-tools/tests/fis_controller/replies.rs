@@ -237,6 +237,7 @@ fn an_experiment_id_no_argument_can_carry_is_polled_three_times_with_no_call() {
             .expect("the tries end");
         assert_eq!(got.is_some(), calls == 1, "{point:#x}");
         assert_eq!(plane.calls.log.len(), calls, "{point:#x}");
+        assert_eq!(clock.readings(), 0, "{point:#x}: no try reads the clock");
         assert_eq!(
             clock.sleeps(),
             vec![Duration::from_millis(500); sleeps],
@@ -388,6 +389,11 @@ fn an_experiment_poll_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
         } else {
             assert!(matches!(got, Err(Failure::System(_))), "{got:?}");
         }
+        assert_eq!(
+            clock.readings(),
+            usize::from(!armed),
+            "armed {armed}: the poll's one reading"
+        );
         assert!(
             plane.calls.log.is_empty(),
             "an ID no argument can carry makes no call"
@@ -442,7 +448,7 @@ fn an_experiment_poll_reads_a_sample_that_names_another_experiment() {
 }
 
 #[test]
-fn every_row_of_the_file_stands_in_a_group_a_case_reads() {
+fn the_groups_hold_every_row_of_the_file_once() {
     let all = all();
     let total: usize = GROUPS
         .iter()
