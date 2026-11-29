@@ -43,6 +43,10 @@
 //! window has passed, and else makes the target check with the window's deadline and ends where a
 //! failure stands, the case has exited or the window has passed.
 //!
+//! Each failure the run records goes through [`Episode::fail`], which reads the signal record first:
+//! where a signal stands, the run returns the interruption and records nothing, neither the failure
+//! nor the signal.
+//!
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
 //! episode's state for the phases after it. A token's 16 bytes come from `/dev/urandom`, with the
 //! bits of a version 4 UUID set.
@@ -135,7 +139,8 @@ impl<C: Case> Episode<'_, C> {
             self.template_id.clone().map_or(Value::Null, Value::String),
         );
         let Some(template) = self.template_id.clone() else {
-            self.section.fail(
+            self.fail(
+                record,
                 Verdict::Inconclusive,
                 text!(
                     "the experiment template was not created; one tagged ",
@@ -143,7 +148,7 @@ impl<C: Case> Episode<'_, C> {
                     " may remain"
                 ),
                 Some(Status::FailedToInject),
-            );
+            )?;
             return Ok(());
         };
         if self.failed() || !self.checked(seam, record)? {
@@ -163,11 +168,12 @@ impl<C: Case> Episode<'_, C> {
             } else {
                 "the experiment did not start"
             };
-            self.section.fail(
+            self.fail(
+                record,
                 Verdict::Inconclusive,
                 Text::from(reason),
                 Some(Status::FailedToInject),
-            );
+            )?;
             return Ok(());
         };
         self.insert("experiment_id", Value::String(experiment.clone()));
@@ -335,11 +341,12 @@ impl<C: Case> Episode<'_, C> {
                 break;
             }
             if self.case_exited()? || now(seam.clocks())? > deadline {
-                self.section.fail(
+                self.fail(
+                    record,
                     Verdict::Inconclusive,
                     Text::from("the case ended or stalled before its readiness"),
                     None,
-                );
+                )?;
                 return Ok(false);
             }
             if multi && !unverified {
@@ -349,11 +356,12 @@ impl<C: Case> Episode<'_, C> {
                 .nap(seam.clocks(), record, &[Some(deadline)])?;
         }
         if unverified {
-            self.section.fail(
+            self.fail(
+                record,
                 Verdict::Inconclusive,
                 Text::from("the volumes were not described before the readiness deadline"),
                 None,
-            );
+            )?;
             return Ok(false);
         }
         Ok(true)
@@ -382,11 +390,28 @@ impl<C: Case> Episode<'_, C> {
         Ok(match checked {
             Target::Eligible => true,
             Target::Refused(verdict, reason) => {
-                self.section.fail(verdict, reason, None);
+                self.fail(record, verdict, reason, None)?;
                 false
             }
             Target::Cut => false,
         })
+    }
+
+    /// Reads the signal record, then records a failure in the section as [`Section::fail`] does. A
+    /// signal that stands returns with nothing recorded, so a failure the interrupted step was about
+    /// to record never stands beside the interruption, which the caller records once.
+    ///
+    /// [`Section::fail`]: super::section::Section::fail
+    pub(super) fn fail(
+        &mut self,
+        record: &mut Record<'_>,
+        verdict: Verdict,
+        reason: Text,
+        status: Option<Status>,
+    ) -> Result<(), Failure> {
+        record.read()?;
+        self.section.fail(verdict, reason, status);
+        Ok(())
     }
 
     /// Whether the section's `first_failure` is truthy.

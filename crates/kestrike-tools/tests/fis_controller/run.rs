@@ -5,7 +5,8 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use kestrike_tools::fis_controller::Stopped;
+use kestrike_tools::fis_controller::{Failure, Stopped};
+use kestrike_tools::host_stop::{Interrupted, Signal};
 use kestrike_tools::json::Value;
 
 use crate::fis_support::clock::Post;
@@ -751,4 +752,48 @@ fn a_link_at_the_observer_log_s_or_the_receipt_s_name_is_rejected_at_constructio
         Scene::new("construction", "fis-read-latency").refused(),
         None
     );
+}
+
+/// A signal that stands when the target check refuses its targets ends the run with the
+/// interruption and records nothing: the section holds no first failure, where the same refusal
+/// with no signal is recorded as INVALID.
+#[test]
+fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_failure() {
+    for signalled in [true, false] {
+        let mut scene = Scene::new("signal-at-refusal", "fis-read-latency");
+        fs::write(scene.path("mappings"), "format=3\nnvme.volume=vol-0ther\n")
+            .expect("the mappings name another volume");
+        if signalled {
+            let delivered = crate::fis_support::delivered();
+            scene.signals = Some(delivered);
+            scene
+                .plane
+                .clock
+                .signal_at(T0, Signal::Terminate, delivered);
+        }
+        let ran = scene.run();
+        assert!(
+            scene.calls().is_empty(),
+            "the refusal comes ahead of the describe"
+        );
+        assert!(scene.plane.starts.log.is_empty(), "no case started");
+        if signalled {
+            assert_eq!(
+                ran.stopped,
+                Some(Stopped::Failed(Failure::Interrupted(Interrupted(
+                    Signal::Terminate
+                ))))
+            );
+            assert_eq!(
+                ran.verdict(),
+                held(),
+                "nothing is recorded beside the interruption"
+            );
+        } else {
+            assert_eq!(ran.stopped, None);
+            let (verdict, reason) = ran.verdict();
+            assert_eq!(verdict, "INVALID");
+            assert!(reason.contains("unexpected targets"), "{reason}");
+        }
+    }
 }

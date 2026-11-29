@@ -137,6 +137,8 @@ pub(crate) struct Scene {
     pub(crate) poll: f64,
     pub(crate) environ: Environ,
     pub(crate) reservation: Option<Reservation>,
+    /// A signal store the run's record is armed over, where a case delivers a signal to the run.
+    pub(crate) signals: Option<&'static Delivered>,
     /// The handle of the case the next start hands out, once a case is held.
     pub(crate) handle: Option<Handle>,
 }
@@ -233,6 +235,7 @@ impl Scene {
             poll: 0.05,
             environ,
             reservation: None,
+            signals: None,
             handle: None,
         }
     }
@@ -379,7 +382,7 @@ impl Scene {
     }
 
     /// Builds the episode over the scene's inputs and hands it, or the error of its construction,
-    /// to `body` with the plane and an unarmed record. A case of a later phase runs the episode in
+    /// to `body` with the plane and a record: unarmed, or armed over [`Scene::signals`] where set. A case of a later phase runs the episode in
     /// `body` and then its own phase on the episode the run left.
     pub(crate) fn with_episode<T>(
         &mut self,
@@ -409,8 +412,11 @@ impl Scene {
         };
         let mut episode: Result<Episode<'_, Case>, Stopped> =
             Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract);
-        let delivered = Delivered::new();
-        let mut record = Record::new(&delivered);
+        let quiet = Delivered::new();
+        let mut record = Record::new(self.signals.unwrap_or(&quiet));
+        if self.signals.is_some() {
+            record.arm();
+        }
         body(
             episode.as_mut().map_err(|error| error.clone()),
             &mut self.plane,
