@@ -24,7 +24,13 @@ fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
         at_sync: Some(target.clone()),
         ..Steps::default()
     };
-    write_file(&files, &target, "one\n").expect("the file is written");
+    write_file(
+        &files,
+        &mut Record::new(&Delivered::new()),
+        &target,
+        "one\n",
+    )
+    .expect("the file is written");
     assert_eq!(fs::read_to_string(&target).expect("reads"), "one\n");
     assert_eq!(
         files.steps(scratch.path()),
@@ -52,7 +58,15 @@ fn a_file_is_written_whole_or_left_as_it_was_and_its_directories_are_synced() {
         probe: Some(target.with_file_name("file.json.partial")),
         ..Steps::default()
     };
-    assert!(write_file(&failing, &target, "two\n").is_err());
+    assert!(
+        write_file(
+            &failing,
+            &mut Record::new(&Delivered::new()),
+            &target,
+            "two\n"
+        )
+        .is_err()
+    );
     assert_eq!(
         fs::read_to_string(&target).expect("reads"),
         "one\n",

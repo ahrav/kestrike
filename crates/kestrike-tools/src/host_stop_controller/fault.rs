@@ -115,7 +115,7 @@ impl Fault {
 
 /// The class name Python 3 gives an `OSError` of the error number `code`: the subclass its fixed
 /// table maps the number to, else `OSError`.
-fn os_error_class(code: i32) -> &'static str {
+pub(crate) fn os_error_class(code: i32) -> &'static str {
     match code {
         libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
         libc::ECHILD => "ChildProcessError",

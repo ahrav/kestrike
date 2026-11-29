@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
-use kestrike_tools::host_stop::{Files, Links};
+use kestrike_tools::host_stop::{Delivered, Files, Links, Signal};
 
 /// What one call of [`Files::write`] does: pass at most this many bytes to the system, return a
 /// count of zero, or fail with this error number.
@@ -54,6 +54,7 @@ pub(crate) struct Steps {
     /// Each step, in order: `mkdir <path>`, `write <count>`, `fsync`, `open <path>` and
     /// `sync <path>`.
     pub(crate) log: RefCell<Vec<String>>,
+    pub(crate) signal_at_fsync: Option<&'static Delivered>,
 }
 
 impl Steps {
@@ -108,6 +109,9 @@ impl Files for Steps {
 
     fn fsync(&self, file: &File) -> io::Result<()> {
         self.note("fsync".to_owned());
+        if let Some(delivered) = self.signal_at_fsync {
+            delivered.deliver(Signal::Terminate);
+        }
         if self.file_sync {
             if let Some(probe) = &self.probe {
                 *self.probed.borrow_mut() = Some(fs::symlink_metadata(probe).is_ok());

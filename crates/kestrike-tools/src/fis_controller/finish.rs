@@ -275,7 +275,7 @@ fn abandon<C: Case>(
     effect: &Integer,
 ) -> Result<(), Failure> {
     record.read()?;
-    marks.abandon(files)?;
+    marks.abandon(files, record)?;
     let effect = duration(whole_float(effect).map_err(past)?);
     if case.wait(record, effect)?.is_none() {
         case.terminate().map_err(system)?;

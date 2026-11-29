@@ -8,6 +8,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::fis_controller::write_file;
+use kestrike_tools::host_stop::{Delivered, Record};
 
 use crate::fis_support::steps::{Steps, Write1};
 use crate::fis_support::{Scratch, listing};
@@ -52,7 +53,8 @@ fn place(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
 }
 
 fn written(files: &Steps, target: &Path) -> Result<(), String> {
-    write_file(files, target, "new\n").map_err(|error| error.to_string())
+    write_file(files, &mut Record::new(&Delivered::new()), target, "new\n")
+        .map_err(|error| error.to_string())
 }
 
 /// An absent name, a present file and a partial file a killed write left each end with the new text
