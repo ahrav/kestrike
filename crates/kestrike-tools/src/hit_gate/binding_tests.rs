@@ -1434,3 +1434,30 @@ fn a_plan_of_unequal_weights_and_its_own_slots_binds() {
         "sample 1's record is not the seeded draw"
     );
 }
+
+#[test]
+fn a_count_or_rate_that_is_null_is_a_fault() {
+    let requests =
+        |q: &mut Value| as_object_mut(at_mut(q, "protocol")).insert("requests", Value::Null);
+    let rate = |q: &mut Value| as_object_mut(q).insert("offered_rate", Value::Null);
+    let rows: [(&str, QEdit<'_>, &str, &str); 2] = [
+        (
+            "requests",
+            &requests,
+            "qualification.protocol.requests is no integer: None",
+            "the samples file holds another count than the protocol's None requests",
+        ),
+        (
+            "offered_rate",
+            &rate,
+            "qualification.offered_rate is no integer: None",
+            "the samples ran another rate, request count or seed than the protocol declares",
+        ),
+    ];
+    for (name, q, sentence, refused) in rows {
+        let setup = Setup { q, ..SETUP };
+        let name = format!("a_count_or_rate_that_is_null_is_a_fault/{name}");
+        assert_eq!(fault_of(&name, &setup), sentence, "{name}");
+        assert_eq!(as_text(at(recorded(&name), "refused")), refused, "{name}");
+    }
+}
