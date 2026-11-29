@@ -25,6 +25,8 @@ pub mod host_stop;
 #[cfg(target_os = "linux")]
 pub mod host_stop_controller;
 pub mod json;
+#[cfg(target_os = "linux")]
+pub mod measurement_frame;
 pub mod orderings;
 pub mod ownership;
 pub mod paths;
