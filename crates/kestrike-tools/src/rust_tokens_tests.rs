@@ -613,6 +613,29 @@ fn groups_hold_their_entries_three_deep() {
 }
 
 #[test]
+fn direct_entries_gives_each_groups_own_entries_three_deep() {
+    let Ok(tokens) = read("a(b[c{d}e])f") else {
+        panic!("a(b[c{{d}}e])f is refused");
+    };
+    let direct = |group| {
+        tokens.direct_entries(group).map(|entries| {
+            entries
+                .map(|(index, entry)| {
+                    assert_eq!(entry, &tokens.entries()[index]);
+                    index
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(direct(None), Some(vec![0, 1, 8]));
+    assert_eq!(direct(Some(1)), Some(vec![2, 3]));
+    assert_eq!(direct(Some(3)), Some(vec![4, 5, 7]));
+    assert_eq!(direct(Some(5)), Some(vec![6]));
+    assert_eq!(direct(Some(0)), None);
+    assert_eq!(direct(Some(9)), None);
+}
+
+#[test]
 fn lines_count_line_feeds_behind_a_mark_a_dropped_line_and_carriage_returns() {
     let expected: Vec<Row> = vec![(IDENT, 14..15, 2, None, 0), (IDENT, 19..20, 4, None, 1)];
     assert_eq!(rows("\u{feff}#!/bin/sh\r\na\r\n\r\nb"), expected);

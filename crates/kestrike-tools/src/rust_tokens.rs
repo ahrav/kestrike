@@ -19,6 +19,29 @@ impl Tokens {
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
+
+    pub fn direct_entries(
+        &self,
+        group: Option<usize>,
+    ) -> Option<impl Iterator<Item = (usize, &Entry)>> {
+        let (from, end) = match group {
+            None => (0, usize::MAX),
+            Some(index) => match self.entries.get(index) {
+                Some(entry) if matches!(entry.kind, Kind::Group { .. }) => {
+                    (index + 1, entry.range.end)
+                }
+                _ => return None,
+            },
+        };
+        Some(
+            self.entries[from..]
+                .iter()
+                .enumerate()
+                .take_while(move |(_, entry)| entry.range.start < end)
+                .filter(move |(_, entry)| entry.group == group)
+                .map(move |(offset, entry)| (from + offset, entry)),
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
