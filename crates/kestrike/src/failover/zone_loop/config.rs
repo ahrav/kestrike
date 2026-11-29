@@ -167,7 +167,9 @@ pub struct ZoneConfig {
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
     /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: at most that many enrollments
-    /// hold an attach entry, so their requests leave a call of every tick to the detaches and to a replacement.
+    /// hold an in-flight unit, so their requests leave a call of every tick to the detaches and to a replacement.
+    /// A named standby whose first attach request is `attach_stuck_us` old holds no unit and still takes one request
+    /// each settle time.
     pub calls_per_tick: u32,
 }
 
@@ -420,6 +422,21 @@ impl ZoneConfig {
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
+        self.validated(DETACH_SETTLE_FLOOR_US)
+    }
+
+    /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
+    /// duty periods (`host::duties::Periods::new`) hold a listing for less than `floor_us`.
+    #[cfg(test)]
+    pub(crate) fn validate_under_settle_floor(
+        self,
+        floor_us: u64,
+    ) -> Result<ZoneBounds, ConfigRefusal> {
+        self.validated(floor_us)
+    }
+
+    /// The checks of [`ZoneConfig::validate`], with `floor_us` the value `detach_settle_us` must exceed.
+    fn validated(self, floor_us: u64) -> Result<ZoneBounds, ConfigRefusal> {
         if !is_az(&self.name) {
             return Err(ConfigRefusal::Name);
         }
@@ -475,7 +492,7 @@ impl ZoneConfig {
         if self.attach_stuck_us <= self.attach_settle_us {
             return Err(ConfigRefusal::AttachStuck);
         }
-        if self.detach_settle_us <= DETACH_SETTLE_FLOOR_US {
+        if self.detach_settle_us <= floor_us {
             return Err(ConfigRefusal::DetachSettle);
         }
         if self.create_backoff_max_us < self.create_backoff_us {

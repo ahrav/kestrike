@@ -149,7 +149,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d39a54da9d11371a221acbf70c801a8bb065c78c591da7d4ecdd0353d4847f99"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d28ce20a93a3b40c4467e2405853c5fcac6978e5d74f5d94044497044c770a0d"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "ba01354523c25688e5162953924acf052d5638f9b23a16f80946391321cd6fb4"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY."
     },
@@ -167,8 +167,8 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "84e5ce04ce40a3b8354af445ce87cc1c3778a29ac4fe7b46b6695fd02f5ff0bd"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "470f0972b3ccdb579699d0ec055daa39c3261e4e7c3bf998079cf7f2492e7292"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a49c7a5e7d6b81f7b3694f70fc6c01d01944863ac98b0f911f7ca49690bcc29b"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"}
       ],
@@ -179,8 +179,8 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn publish<'s, 'a, C, P: Platform, D: Disk>(", "digest": "614b047361b30a6fed40da379bd1293833ecb476a692a7d6b5d49834cff1c605"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "3693674b3ace913c27f906bbfc0608cc6ace431edb3b3ac3838d900cf0dd7e32"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "5020943f270596eab6abdda9cfea424ac22be308b19d4d10aaeab9746a7ee1dc"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "c926b18861267629f6a9d80cff60cdebb26e3ae46dab8fb8bdb934828262a02c"}
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "39d3748f2e19883cafdc7374136ac609bf0df0f375951e7289a9f7d21d87e3a3"}
       ],
       "note": "The progress pass calls `PutCore::publish` once the fill `is_ready`; it rechecks the coverage. `WritableFill::publish` refuses a volume other than the fill's (`ForeignVolume`), a lost volume (`Lost`), stale authority (`Closed`) and an incomplete record (`Incomplete`), and `install` takes the shard gate, where `check` refuses a closed storage (`Closed`) and an attempt whose record was revoked, departed or taken by another serial or key (`Superseded`), applies the closure, authority and expiry cutoffs inside the visibility bracket, and stores and commits the mapping that replaces the incumbent. Some other refusals of the path, such as a torn-down storage or a missing index, also return `Superseded`; the rest keep their own errors, such as `Contended`, `BudgetExhausted`, `IndexFull`, `Expired` and `History`. On success the owner answers PUT RESULT and ends the PUT."
     },
@@ -247,8 +247,8 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.fingerprint.manifest().count() =>", "digest": "f486c7977aa0bb36ca1cec36ccf799fa1967e75a865c13663c2407d2f766ab9f"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "3693674b3ace913c27f906bbfc0608cc6ace431edb3b3ac3838d900cf0dd7e32"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "5020943f270596eab6abdda9cfea424ac22be308b19d4d10aaeab9746a7ee1dc"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "c926b18861267629f6a9d80cff60cdebb26e3ae46dab8fb8bdb934828262a02c"}
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "39d3748f2e19883cafdc7374136ac609bf0df0f375951e7289a9f7d21d87e3a3"}
       ],
       "note": "The progress pass's arm publishes the successor once its fill is ready, and `WritableFill::publish` replaces the incumbent object of the key through `install`, once `check` under the shard gate finds the successor's attempt current."
     },
@@ -283,19 +283,19 @@
       "anchors": [
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn read(", "digest": "d3ccda018d206034242bc7e442751719ed3757a7627997a56ccb320dc6f745d5"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn read_right(", "digest": "99f94760d46589bdf62a917ed8c59ca24752c898d743c2eed5820aada5227490"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn begin(", "digest": "c0a90ca86a05f67ca4ace93f5e31704626efe0b1adac3877b83202431cab3212"}
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn begin(", "digest": "d183bce7d56a438f6139d6356c58e249279450fd3069909650525f42ef4e8cd8"}
       ],
-      "note": "A lookup of a published object admits its read through `read_right`, which the owner's GET paths `read_key_prepared`, `read_or_join_prepared` and `read_joined` call, or through `Volume::read` with the object's extent lease. Both check admission and call `begin`, which records the read and submits its first command, or, when the submit finds no room, keeps the grant and leaves the first command waiting. The model admits without a command and issues it in `RIssue`. The Quint restatement `read.qnt` keeps this action as `admit`; no equivalence between the two was checked."
+      "note": "A lookup of a published object admits its read through `read_right`, which the owner's GET paths `read_key_prepared`, `read_or_join_prepared` and `read_joined` call, or through `Volume::read` with the object's extent lease. Both check admission and call `begin`, which records the read and submits its first command, or, when the submit finds no room or another read waits for a command of the read share, keeps the grant and leaves the first command waiting for the tick's waiting pass. The model admits without a command and issues it in `RIssue`. The Quint restatement `read.qnt` keeps this action as `admit`; no equivalence between the two was checked."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RIssue",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn grant_read(&mut self, op: ReadOp) -> Result<Grant, ControlRefusal>", "digest": "3fd738e9503ceeb97baaf2959645661bb4ba81f85aa647d0880be4d7c77cdc87"},
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission", "digest": "cbf786d25234b70f53887ce15e0653512a8425deb5e0de84471884f2b200bb4e"},
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn grant_read(&mut self, op: ReadOp) -> Result<Grant, ControlRefusal>", "digest": "110b89e1c84b79a865e9991db0b96103c7cd4af95db776a38502807a0c83db9d"},
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission", "digest": "399d9792ddb1aecc7cd19dbb10186c1b0ffbb46824032a02150ecd85f11eddf5"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub(super) fn can_read_ahead(&self, slot: u32) -> bool", "digest": "80dfd2366ec3e0f51c45910b4e78c10ebdaea173a72056a880bde000274aab5d"},
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn submit_next(&mut self, slot: u32) -> Submission", "digest": "8b75fad695c22f2a464b915a7e4e201cdc82a529b1934510b709423fbbc713a4"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn submit_next(&mut self, slot: u32) -> Submission", "digest": "264065b3596be774540dc2d699bd6f5b8d1484f55bd2791320c3a7b10f52cd42"}
       ],
-      "note": "`grant_read` on a read with more to read submits the next command at once when the read waits for one (`Stage::Next`), or a command ahead through `submit_next_ahead` when `can_read_ahead` allows it. It keeps the grant when the submit finds no room (`Busy` or `Deferred`) and when the current command is outstanding or verifying while `can_read_ahead` refuses, which every such grant at `read_ahead` 0 does; a later tick spends a kept grant through `submit_next` when the read waits for its next command (`Stage::Next`), and through `submit_next_ahead` while its current command is outstanding or verifying and `can_read_ahead` allows a command ahead. A read holds its current command and up to `read_ahead` commands ahead, with `read_ahead` from 0 to `MAX_READ_AHEAD` (3). The model issues while fewer than two commands are outstanding; the volume at `read_ahead` 1, as `read.qnt` states, issues while fewer than two are issued and not handed off, which counts an arrived command ahead until its handoff. At `read_ahead` 2 or 3 the volume holds more outstanding commands than `RIssue` admits, and those settings lie outside the model."
+      "note": "`grant_read` on a read with more to read submits the next command at once when the read waits for one (`Stage::Next`), or a command ahead through `submit_next_ahead` when `can_read_ahead` allows it. It keeps the grant when another read waits for a command of the read share, which leaves the submit to the tick's waiting pass, when the submit finds no room (`Busy` or `Deferred`) and when the current command is outstanding or verifying while `can_read_ahead` refuses, which every such grant at `read_ahead` 0 does; a later tick spends a kept grant through `submit_next` when the read waits for its next command (`Stage::Next`), and through `submit_next_ahead` while its current command is outstanding or verifying and `can_read_ahead` allows a command ahead. A read holds its current command and up to `read_ahead` commands ahead, with `read_ahead` from 0 to `MAX_READ_AHEAD` (3). The model issues while fewer than two commands are outstanding; the volume at `read_ahead` 1, as `read.qnt` states, issues while fewer than two are issued and not handed off, which counts an arrived command ahead until its handoff. At `read_ahead` 2 or 3 the volume holds more outstanding commands than `RIssue` admits, and those settings lie outside the model."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RTerminal",
@@ -559,7 +559,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Submission => \"accepted-submission\","},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "7b5c5b0261bb1eec9d66ff8a15cd2648773213cf8011dbf58da08f9ed11e9506"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "470f0972b3ccdb579699d0ec055daa39c3261e4e7c3bf998079cf7f2492e7292"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "daf6ac0b56cdbae2dab190e00b5f547e6fb198e01ff9b756c7546c6c3b4a147e"}
       ],
       "note": "Abstraction: the issuer's durable write is atomic with issue. `Storage::begin_fill` grants the attempt its serial under the gate (`grant`, which refuses past the last serial and advances the next one), `WritableFill::receive_piece`, which `receive` and `receive_verified` enter, submits the record's segments and `Volume::write_at` submits each write under the tenure's session, the model's queued write of a new generation. The code's serial is volatile and restarts with each storage; uniqueness across a death comes from the session, persisted once per tenure by the restart, so a record's identity is its allocation, session and version, which the model's persisted last generation stands for."
@@ -585,7 +585,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "31fee315a295bfbc03d79f9e618f19a85f022448401f06170cb251728ab10349"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "e081da62b955b24345dd32e07cc130064b08d99defa9f6c8d5d72a4147220da0"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],
@@ -599,9 +599,9 @@
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish<D: Disk>(", "digest": "3693674b3ace913c27f906bbfc0608cc6ace431edb3b3ac3838d900cf0dd7e32"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn is_ready<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool", "digest": "dff279c10ce6c4189b1fe9b8e7b690b596167d628dffd32356ecb4163c958b9a"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub fn is_ready(&self) -> bool", "digest": "9ee46ac73eab0e14b04ceb418128774793beaeb28a1f72e1035c89507ca941db"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "c926b18861267629f6a9d80cff60cdebb26e3ae46dab8fb8bdb934828262a02c"}
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "39d3748f2e19883cafdc7374136ac609bf0df0f375951e7289a9f7d21d87e3a3"}
       ],
-      "note": "`WritableFill::publish` publishes only a ready record (`is_ready`: every unit completed and none failed). Readiness is device completion; it stands for the model's `Durable(r)` only under the qualified persistence profile, where a write's completion is its persistence, as `PersistFence`'s row states. `install` makes the mapping visible under the shard gate and, once the tenure's suffix is required, records it in the suffix; when a visible object of the key exists, the same `install` replaces it, recorded as one REPLACE record whose removal excludes the incumbent. The model publishes a successor only after its predecessors are excluded, under `Replacement`; the code excludes and installs in one step. Visibility is the live process's; the suffix record persists it later. The suffix is required once a capture proof is published (`cut_intact`) or a warm attach restores a membership; before then `install` records nothing, and such a publication is recoverable only once a later checkpoint captures it."
+      "note": "`WritableFill::publish` publishes only a ready record (`is_ready`: every unit completed and none failed). Readiness is device completion; it stands for the model's `Durable(r)` only under the qualified persistence profile, where a write's completion is its persistence, as `PersistFence`'s row states. `install` makes the mapping visible under the shard gate and, once the tenure's suffix is required, records it in the suffix; when a visible object of the key exists, the same `install` replaces it, recorded as one REPLACE record whose removal excludes the incumbent. The model publishes a successor only after its predecessors are excluded, under `Replacement`; the code excludes and installs in one step. Visibility is the live process's; the suffix record persists it later. The suffix is required once a capture proof is published (`cut_intact`) or a warm attach restores a membership; before then `install` records nothing and releases the capture pass in flight (`Capture::joined`), so a checkpoint publishes only from a pass whose cut holds every such publication."
     },
     {
       "model": "tla/Recovery.tla", "kind": "action", "name": "RequestExclude",

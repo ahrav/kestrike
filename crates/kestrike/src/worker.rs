@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 54 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 60 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -277,6 +277,21 @@ mod cases {
             fleet_digests_across,
         ),
         (FLEET_ROOTS, fleet_runs_pass_on_roots_1_to_16),
+        (FLEET_SCENARIOS, every_scenario_passes_on_roots_1_to_16),
+        (FLEET_DIGESTS, every_scenario_reports_its_root_1_digest),
+        (FLEET_CYCLES, seeded_fleet_cycles_pass_on_roots_1_to_8),
+        (
+            FLEET_DELAYS,
+            seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4,
+        ),
+        (
+            FLEET_ERRORS,
+            seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4,
+        ),
+        (
+            FLEET_RECONCILERS,
+            seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2,
+        ),
         (
             PUBLISHING,
             seeded_restart_cycles_load_the_published_cut_plus_the_suffix,
@@ -316,6 +331,27 @@ mod cases {
     /// The long-run lane selects `FLEET_ROOTS` with `--ignored` to exercise both fleet shapes on roots 1 through 16.
     const FLEET_ROOTS: &str = "fleet::fleet_runs_pass_on_roots_1_to_16";
 
+    /// The long-run lane selects `FLEET_SCENARIOS` with `--ignored`.
+    const FLEET_SCENARIOS: &str = "fleet::every_scenario_passes_on_roots_1_to_16";
+
+    /// [`FLEET_SCENARIOS`] runs `FLEET_DIGESTS` alone in each of two fresh processes. The long-run lane also selects
+    /// `FLEET_DIGESTS` with `--ignored`.
+    const FLEET_DIGESTS: &str = "fleet::every_scenario_reports_its_root_1_digest";
+
+    /// The long-run lane selects `FLEET_CYCLES` with `--ignored`.
+    const FLEET_CYCLES: &str = "fleet::seeded_fleet_cycles_pass_on_roots_1_to_8";
+
+    /// The long-run lane selects `FLEET_DELAYS` with `--ignored`.
+    const FLEET_DELAYS: &str = "fleet::seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4";
+
+    /// The long-run lane selects `FLEET_ERRORS` with `--ignored`.
+    const FLEET_ERRORS: &str =
+        "fleet::seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4";
+
+    /// The long-run lane selects `FLEET_RECONCILERS` with `--ignored`.
+    const FLEET_RECONCILERS: &str =
+        "fleet::seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2";
+
     /// The case that runs the seeded restart cycles of a publishing owner through the host driver; ignored, as
     /// [`LONG_RUN`] is.
     const PUBLISHING: &str =
@@ -339,7 +375,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 10] = [
+    pub(super) const IGNORED: [&str; 16] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -350,6 +386,12 @@ mod cases {
         ROLLING,
         SLOT_REUSE,
         HANDOFF,
+        FLEET_SCENARIOS,
+        FLEET_DIGESTS,
+        FLEET_CYCLES,
+        FLEET_DELAYS,
+        FLEET_ERRORS,
+        FLEET_RECONCILERS,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -5797,6 +5839,74 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(())
     }
 
+    #[ignore = "every fleet scenario of the catalog on roots 1 to 16, each run replayed, and its root-1 digests in two fresh processes; the long-run lane runs it with --ignored"]
+    fn every_scenario_passes_on_roots_1_to_16() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::{self, catalog};
+        const PREFIX: &str = "fleet: scenario-digest ";
+        let (lines, mut digests) = catalog::every_scenario(fleet::ROOTS)?;
+        for line in lines {
+            println!("{line}");
+        }
+        digests.push(catalog::cycles_digest(1)?);
+        let expected: Vec<&str> = (digests.iter())
+            .filter_map(|line| line.strip_prefix(PREFIX))
+            .collect();
+        if expected.len() != digests.len() {
+            return Err(format!("a digest line lacks its prefix: {digests:?}"));
+        }
+        let runs = fresh_runs_of(&["--ignored", "--exact", FLEET_DIGESTS])?;
+        reported_and_refuses_a_change(&runs, PREFIX, &expected)?;
+        println!(
+            "fleet: {} scenario digests of root 1 reported alike by two fresh processes",
+            expected.len()
+        );
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes on the large fleet layout, roots 1 to 8, as unpowered discovery; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_on_roots_1_to_8() -> Result<(), String> {
+        for line in crate::net::takeover_history_tests::fleet::cycles::discovery(1..=8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes with link delays on the large fleet layout, roots 1 to 4; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::cycles;
+        for line in cycles::delayed_discovery(cycles::DELAY_ROOTS)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes with device-error windows on the large fleet layout, roots 1 to 4; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::cycles;
+        for line in cycles::errored_discovery(cycles::ERROR_ROOTS)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "16 rounds of drawn legal fault episodes on the large fleet layout with two reconcilers a zone, roots 1 to 2; the long-run lane runs it with --ignored"]
+    fn seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::cycles;
+        for line in cycles::reconciled_discovery(cycles::RECONCILER_ROOTS)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "the root-1 digest of every fleet scenario of the catalog; the long-run lane runs it with --ignored"]
+    fn every_scenario_reports_its_root_1_digest() -> Result<(), String> {
+        use crate::net::takeover_history_tests::fleet::catalog;
+        for line in catalog::root_digests(1)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
     /// Seeds 1 to 16 each run 8 same-host restarts through `recover`, `bring_up`, `serve` and `Duties` with a
     /// publishing owner, and every warm load serves exactly the objects the earlier tenures held; it prints
     /// one line per seed and a summary.
@@ -6297,13 +6407,17 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     }
 
     fn fresh_runs(case: &str) -> Result<[std::process::Output; 2], String> {
+        fresh_runs_of(&["--exact", case])
+    }
+
+    fn fresh_runs_of(args: &[&str]) -> Result<[std::process::Output; 2], String> {
         let worker = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut cleared = std::process::Command::new(&worker);
         cleared.env_clear();
         let mut moved = std::process::Command::new(&worker);
         moved.env("KESTRIKE_IDENTITY_PROBE", "1").current_dir("/");
         let run = |mut command: std::process::Command| {
-            let ran = command.args(["--exact", case]).output();
+            let ran = command.args(args).output();
             ran.map_err(|error| error.to_string())
         };
         Ok([run(cleared)?, run(moved)?])

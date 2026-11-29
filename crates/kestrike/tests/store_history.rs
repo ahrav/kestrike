@@ -1134,14 +1134,15 @@ fn reads_below_the_slices_of_two_keys_of_one_image_fail_st1() {
     }
 }
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 fn campaign_dir(name: &str) -> std::path::PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("store_history-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("remove the previous campaign directory");
-    }
-    std::fs::create_dir_all(&dir).expect("create the campaign directory");
-    dir
+    scratch::own_dir(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("store_history-{name}"),
+        0o777,
+    )
 }
 
 /// A campaign whose writes and reads of one key sit in two files satisfies every check, which holds only when the files are checked as one history.

@@ -30,6 +30,7 @@ use crate::failover::takeover::tests::{
     instance_of, rewrite, shard_record, stored_b, stored_c, successor_record, taken, volume_now,
     with_c, with_c_and_b,
 };
+use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, ZeroClock, arena_with, bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -260,7 +261,7 @@ fn stood(
             nominations: || pending.take(),
             now: || run.now.get(),
             status: &link.status,
-            pid: 7,
+            run: crate::host::link::tests::run(7),
             window_us: run.window_us,
         },
     );
@@ -1118,6 +1119,172 @@ fn a_named_standby_attached_with_no_pair_enrolls_before_it_reads_a_witness() {
     assert!(stood.device == "unconnected" && commands(&registry).is_empty());
 }
 
+/// The named standby D has no attach entry in period 1, where it issues the two role reads and leaves that period's
+/// witness unread. The period-2 callback records D's attach before D enrolls its pair. In period 3 the role read
+/// shows the pair and D takes the witness of period 1, whose stale attempt count stops the takeover after the two
+/// step-1 reads.
+#[test]
+fn a_named_standby_with_no_attach_entry_keeps_its_witness_until_it_enrolls() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    designate(&store, Some(d_host()));
+    let target = Target::of(&shard_now(&store));
+    let stale = Revalidated {
+        target: Target {
+            attempts: target.attempts - 1,
+            ..target
+        },
+        ..witness_of(&store)
+    };
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let stood = stood(
+        &store,
+        &standby(d_host(), d_record(), &registry, &now),
+        &mut |period, stop| {
+            if period == 2 {
+                record_d(&store);
+            }
+            stop.store(period == 5, Ordering::Release);
+            (period == 1).then_some(stale)
+        },
+        &persist_d,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(
+        stood.period(1),
+        two_reads(),
+        "no attach entry, no witness read"
+    );
+    assert_eq!(
+        stood.period(2),
+        [
+            two_reads().as_slice(),
+            &precondition(),
+            &[(true, Key::Volume(volume_id()))],
+            &precondition()[1..],
+        ]
+        .concat(),
+        "the enrollment and no takeover"
+    );
+    assert_eq!(
+        stood.period(3),
+        [two_reads(), step_one_reads()].concat(),
+        "the retained witness starts the takeover's step 1"
+    );
+    assert_eq!(stood.period(4), two_reads());
+    assert_eq!(stood.persists.len(), 1);
+    assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+}
+
+/// The named standby D holds an unenrolled live attach while the shard record names B owner, whose pair the volume
+/// record lacks, so `records_admit_standby` refuses and period 1 issues the two role reads and leaves its witness
+/// pending. The period-2 callback restores the owner and D enrolls its pair. In period 3 the role read shows the pair
+/// and D takes the period-1 witness. Its target names B and the restored record A, so the takeover stops after the
+/// two step-1 reads.
+#[test]
+fn a_named_standby_whose_records_refuse_its_enrollment_keeps_its_witness_until_it_enrolls() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    record_d(&store);
+    designate(&store, Some(d_host()));
+    let owner = shard_now(&store).owner;
+    rewrite(&store, |record| ShardRecord {
+        owner: b_host(),
+        ..record
+    });
+    let unadmitted = witness_of(&store);
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let stood = stood(
+        &store,
+        &standby(d_host(), d_record(), &registry, &now),
+        &mut |period, stop| {
+            if period == 2 {
+                rewrite(&store, |record| ShardRecord { owner, ..record });
+            }
+            stop.store(period == 5, Ordering::Release);
+            (period == 1).then_some(unadmitted)
+        },
+        &persist_d,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(
+        stood.period(1),
+        two_reads(),
+        "refused records, no witness read"
+    );
+    assert_eq!(
+        stood.period(2),
+        [
+            two_reads().as_slice(),
+            &precondition(),
+            &[(true, Key::Volume(volume_id()))],
+            &precondition()[1..],
+        ]
+        .concat(),
+        "the enrollment and no takeover"
+    );
+    assert_eq!(
+        stood.period(3),
+        [two_reads(), step_one_reads()].concat(),
+        "the retained witness starts the takeover's step 1"
+    );
+    assert_eq!(stood.period(4), two_reads());
+    assert_eq!(stood.persists.len(), 1);
+    assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+}
+
+/// Ends D's live attach as the reconciler's end write does: the entry's kind becomes `Ended` by an exact-version
+/// replace.
+fn end_d(store: &Shared) {
+    use crate::failover::records::{EventKind, VolumeRecord};
+    let mut client = client(store);
+    let read = client
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap();
+    let mut next = read.value().clone();
+    let seq = next.live(d_host()).expect("D's live attach");
+    let entry = next.events.iter_mut().find(|event| event.seq == seq);
+    entry.expect("the live entry").kind = EventKind::Ended;
+    client.replace(&read, next).unwrap();
+}
+
+/// The named standby D's attach ended before its designation. Each of three view periods issues the two role reads
+/// alone: the witness delivered in period 1 names the stored target and starts no takeover, and the arm calls no
+/// persist and issues no write and no device command.
+#[test]
+fn a_named_standby_whose_attach_ended_starts_no_takeover() {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    record_d(&store);
+    end_d(&store);
+    designate(&store, Some(d_host()));
+    assert!(volume_now(&store).ended(d_host()));
+    let named = witness_of(&store);
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let stood = stood(
+        &store,
+        &standby(d_host(), d_record(), &registry, &now),
+        &mut |period, stop| {
+            stop.store(period == 4, Ordering::Release);
+            (period == 1).then_some(named)
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    for period in 1..=3 {
+        assert_eq!(
+            stood.period(period),
+            two_reads(),
+            "an ended attach, no witness read in period {period}"
+        );
+    }
+    assert!(stood.persists.is_empty() && writes(&stood.calls).is_empty());
+    assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+}
+
 /// The agent of host C over `store`'s shard, owned by A with C named standby, tracking A and the probers 21 and 22
 /// in partitions other than A's, with a detector window of 10.
 fn c_agent(store: &Shared) -> super::Agent {
@@ -1160,7 +1327,12 @@ fn c_agent(store: &Shared) -> super::Agent {
 /// message the agent addresses to C's process delivered to `link`. Returns the nominations delivered.
 fn c_window(agent: &mut super::Agent, link: &super::Link, now: u64) -> usize {
     use crate::failover::report::Phase;
-    let statuses = [super::Status::idle(shard(), volume_id(), 7, Phase::Standby)];
+    let statuses = [super::Status::idle(
+        shard(),
+        volume_id(),
+        run(7),
+        Phase::Standby,
+    )];
     c_window_over(agent, link, now, &statuses)
 }
 
@@ -1507,7 +1679,7 @@ fn c_standing(store: &Shared) -> super::Status {
     super::Status {
         target: Some(Target::of(&shard_now(store))),
         entry: Some(entry),
-        ..super::Status::idle(shard(), volume_id(), 7, Phase::Standby)
+        ..super::Status::idle(shard(), volume_id(), run(7), Phase::Standby)
     }
 }
 
@@ -1875,7 +2047,7 @@ fn a_standby_entry_reads_unrecorded_for_an_attach_bound_to_another_instance() {
     attach.unwrap().instance = Some(instance_of(c_host()));
     let role = |instance| {
         let holder = holder_on(volume_id(), c_host(), instance);
-        let status = super::recover::standing((&holder, shard(), 7), &volume, &record);
+        let status = super::recover::standing((&holder, shard(), run(7)), &volume, &record);
         status.entry.and_then(|entry| entry.role)
     };
     assert_eq!(role(instance_of(c_host())), Some(RecordedRole::Standby));

@@ -9,6 +9,8 @@ use super::{
 use crate::failover::records::{CoveragePage, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::storage::store_tests::{advance, client, other_namespace, seeded, shard, withdrawn};
 
+pub(crate) use super::client::tally_saturation_tests::totals;
+
 /// The nonzero cells of `tally` in [`RecordClass::ALL`] then [`Tallied::ALL`] order.
 pub(crate) fn nonzero(tally: Tally) -> Vec<(RecordClass, Tallied, u64)> {
     let mut cells = Vec::new();

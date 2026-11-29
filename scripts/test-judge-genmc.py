@@ -506,7 +506,7 @@ class JudgeGenmc(unittest.TestCase):
                 (self.evidence / f"genmc-{name}.dot").write_text(graph_of(text))
 
     def judge(self, cases="pr"):
-        result = self.run_script("judge", "--profile", cases, "--evidence", str(self.evidence), "--revision", "0" * 40)
+        result = self.run_script("judge", "--profile", cases, "--toolchain", str(self.toolchain), "--evidence", str(self.evidence), "--revision", "0" * 40)
         try:
             report = json.loads((self.evidence / "report.json").read_text())
             receipt = json.loads((self.evidence / "receipt.json").read_text())
@@ -561,10 +561,10 @@ class JudgeGenmc(unittest.TestCase):
             (lambda i: i.update(recipe="d" * 64), "another revision of provision.sh"),
             (lambda i: i["binary"].update(sha256="c" * 64), "genmc binary changed"),
             (lambda i: i["genmc_std"].update(tree="b" * 64), "genmc-std changed"),
-            (lambda i: i.pop("libllvm"), "libLLVM genmc loads changed"),
+            (lambda i: i.pop("libllvm"), "the toolchain record names no path for libllvm"),
             (lambda i: i["libllvm"].update(sha256="a" * 64), "libLLVM genmc loads changed"),
             (lambda i: i["rustc"].update(sha256="9" * 64), "rustc binary changed"),
-            (lambda i: i["rustc"].pop("sha256"), "rustc binary changed"),
+            (lambda i: i["rustc"].pop("sha256"), "the toolchain record holds no SHA-256 sha256 for rustc"),
             (lambda i: i["rustc"].update(toolchain=str(self.sysroot / "elsewhere")), "rustc binary changed"),
         ]
         for edit, reason in drifts:
@@ -634,7 +634,7 @@ class JudgeGenmc(unittest.TestCase):
         self.assertEqual(self.admit().returncode, 0)
         self.write_runs()
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), "judge", "--profile", "pr", "--evidence", self.evidence.name, "--revision", "0" * 40],
+            [sys.executable, str(SCRIPT), "judge", "--profile", "pr", "--toolchain", str(self.toolchain), "--evidence", self.evidence.name, "--revision", "0" * 40],
             cwd=self.temp.name, capture_output=True, text=True, check=False, env=self.env,
         )
         try:
@@ -911,8 +911,8 @@ class JudgeGenmc(unittest.TestCase):
         original = JUDGE.read_source
         with unittest.mock.patch.dict(os.environ, self.env):
             with unittest.mock.patch.object(JUDGE, "read_source", lambda other: changed if other == path else original(other)):
-                report, receipt = JUDGE.derive(self.evidence, "0" * 40, "pr")
-            healthy, _ = JUDGE.derive(self.evidence, "0" * 40, "pr")
+                report, receipt = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=self.toolchain)
+            healthy, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=self.toolchain)
         self.assertEqual((report["code"], report["verdict"], report["credited"], report["cases"]),
                          (2, "correspondence drift", False, {}), report)
         self.assertTrue(report["reason"].startswith("correspondence drift: reserve-return-clear: "), report["reason"])
@@ -947,7 +947,40 @@ class JudgeGenmc(unittest.TestCase):
                 self.write_runs(envs={"sb_sc": env})
                 report, _ = self.judge()
                 self.assertIn("sb_sc ran with", report["reason"])
+        for name, argv in (
+                ("another dump name", [str(self.binary), *EXPECTED["options"], f"--dump-error-graph={self.evidence / 'other.dot'}", manifest]),
+                ("a manifest of another repository path", [str(self.binary), *EXPECTED["options"], graph,
+                                                           str(Path(self.temp.name) / "elsewhere/run-sb_sc/Cargo.toml")])):
+            with self.subTest(host=False, argv=name):
+                self.write_runs(argvs={"sb_sc": argv})
+                with unittest.mock.patch.dict(os.environ, self.env):
+                    report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=False)
+                self.assertEqual(report["code"], 2, report)
+                self.assertIn("sb_sc ran", report["reason"])
+        relative = Path(manifest).relative_to(ROOT)
+        for name, argv in (
+                ("one case under another checkout", [str(self.binary), *EXPECTED["options"], graph, f"/srv/other/{relative}"]),
+                ("one case dumping into another directory", [str(self.binary), *EXPECTED["options"],
+                                                             "--dump-error-graph=/srv/other/genmc-sb_sc.dot", manifest])):
+            with self.subTest(host=False, argv=name):
+                self.write_runs(argvs={"sb_sc": argv})
+                with unittest.mock.patch.dict(os.environ, self.env):
+                    report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=False)
+                self.assertEqual(report["code"], 2, report)
+                self.assertIn("another evidence directory or checkout", report["reason"])
+        for falsy in (None, 0, ""):
+            with self.subTest(host=falsy):
+                self.write_runs(argvs={"sb_sc": [str(self.binary), *EXPECTED["options"], graph, f"/srv/other/{relative}"]})
+                with unittest.mock.patch.dict(os.environ, self.env):
+                    report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=falsy, toolchain=self.toolchain)
+                self.assertIn("sb_sc ran", report["reason"])
         self.write_runs()
+        identity = JUDGE.read_json(self.evidence / "identity.json")
+        (self.evidence / "identity.json").write_text(json.dumps({**identity, "binary": {"path": ""}}))
+        with unittest.mock.patch.dict(os.environ, self.env):
+            report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=False)
+        self.assertIn("the toolchain record names no path for binary", report["reason"])
+        (self.evidence / "identity.json").write_text(json.dumps(identity))
         (self.evidence / "genmc-extra.txt").write_text(positive())
         report, _ = self.judge()
         self.assertIn("outside the pr profile ['extra']", report["reason"])
@@ -977,19 +1010,22 @@ class JudgeGenmc(unittest.TestCase):
                 if name == "an unreadable configuration" and os.geteuid() == 0:
                     self.skipTest("root reads a file of any mode")
                 plant()
-                result = self.run_script("judge", "--profile", "pr", "--evidence", str(self.evidence), "--revision", "0" * 40)
+                result = self.run_script("judge", "--profile", "pr", "--toolchain", str(self.toolchain), "--evidence", str(self.evidence), "--revision", "0" * 40)
                 restore()
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertTrue(result.stderr.startswith("judge-genmc: "), result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertFalse(report.exists() or (self.evidence / "receipt.json").exists())
 
-    def test_pins_outside_utf8_are_recorded_with_replacement_characters(self):
+    def test_pins_outside_utf8_are_recorded_with_replacement_characters_and_refused(self):
+        """Pins outside UTF-8 decode with replacement characters, which no identity record's provenance lines hold,
+        so the receipt states them as read and the judgment refuses."""
         self.assertEqual(self.admit().returncode, 0)
         self.write_runs()
         (self.evidence / "pins.txt").write_bytes(b"\xff\xfe")
         report, receipt = self.judge()
-        self.assertEqual(report["code"], 0, report)
+        self.assertEqual(report["code"], 2, report)
+        self.assertIn("pins.txt is not the provenance identity.json records", report["reason"])
         self.assertEqual(receipt["tool"]["provenance"], ["\ufffd\ufffd"])
         self.assertEqual(receipt["inputs"]["pins.txt"], sha256(self.evidence / "pins.txt"))
 
@@ -1068,6 +1104,42 @@ class JudgeGenmc(unittest.TestCase):
                 self.assertTrue(report["reason"].endswith(f"the cargo configuration sets {refused}"), report)
                 self.assertEqual(receipt["executed"], [])
 
+    def test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host(self):
+        """pins.txt is the receipt's provenance, so a credited judgment requires it to be the lines identity.json's
+        record gives, on the lane's host and away from it."""
+        self.assertEqual(self.admit().returncode, 0)
+        self.write_runs()
+        pins = (self.evidence / "pins.txt").read_text()
+        (self.evidence / "pins.txt").write_text(pins.replace("genmc sha256 ", "genmc sha256 0", 1))
+        for host in (True, False):
+            with self.subTest(host=host), unittest.mock.patch.dict(os.environ, self.env):
+                report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", host=host, toolchain=self.toolchain)
+                self.assertEqual(report["code"], 2, report)
+                self.assertIn("pins.txt is not the provenance identity.json records", report["reason"])
+
+    def test_a_judgment_on_the_host_runs_and_hashes_only_the_provisioned_toolchain(self):
+        """On the lane's host the evidence's identity must be the one provision.sh recorded under the `--toolchain`
+        prefix the lane names, so a record that names another genmc, even with that file's true digest, is refused
+        before any file it names is hashed or run."""
+        self.assertEqual(self.admit().returncode, 0)
+        self.write_runs()
+        other = Path(self.temp.name) / "other/genmc"
+        other.parent.mkdir()
+        other.write_text("another genmc\n")
+        recorded = json.loads((self.evidence / "identity.json").read_text())
+        recorded["binary"] = {"path": str(other), "sha256": sha256(other)}
+        (self.evidence / "identity.json").write_text(json.dumps(recorded))
+        for toolchain in (self.toolchain, None):
+            with self.subTest(toolchain=toolchain), unittest.mock.patch.dict(os.environ, self.env), \
+                    unittest.mock.patch.object(JUDGE, "check_installed") as installed:
+                report, _ = JUDGE.derive(self.evidence, "0" * 40, "pr", toolchain=toolchain)
+                self.assertEqual(report["code"], 2, report)
+                self.assertIn("differs from the identity provisioned", report["reason"])
+                installed.assert_not_called()
+        result = self.run_script("judge", "--profile", "pr", "--evidence", str(self.evidence), "--revision", "0" * 40)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--toolchain", result.stderr)
+
     def test_the_judged_identity_must_still_match_the_declaration(self):
         self.assertEqual(self.admit().returncode, 0)
         self.write_runs()
@@ -1091,10 +1163,12 @@ class JudgeGenmc(unittest.TestCase):
                 drifted = copy.deepcopy(recorded)
                 edit(drifted)
                 (self.evidence / "identity.json").write_text(json.dumps(drifted))
+                (self.toolchain / "identity.json").write_text(json.dumps(drifted))
                 report, _ = self.judge()
                 self.assertEqual(report["code"], 2, report)
                 self.assertIn(reason, report["reason"])
         (self.evidence / "identity.json").write_text(json.dumps(recorded))
+        (self.toolchain / "identity.json").write_text(json.dumps(recorded))
         self.env["STUB_LDD_LIBLLVM"] = str(Path(self.temp.name) / "elsewhere.so")
         report, _ = self.judge()
         self.assertIn("genmc now loads", report["reason"])

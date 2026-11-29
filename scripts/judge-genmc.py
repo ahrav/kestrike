@@ -6,7 +6,7 @@ Usage:
   judge-genmc.py identity --toolchain PREFIX --evidence DIR
   judge-genmc.py cases --profile pr|scheduled
   judge-genmc.py config --evidence DIR
-  judge-genmc.py judge --profile pr|scheduled --evidence DIR [--revision SHA]
+  judge-genmc.py judge --profile pr|scheduled --toolchain PREFIX --evidence DIR [--revision SHA]
 
 The declaration is the committed `verification/genmc/expected.json`: the
 upstream GenMC commit, the LLVM version, the rustc release, commit and LLVM
@@ -33,7 +33,9 @@ evidence directory and writes `pins.txt`.
 It writes no files and exits 0 on success or 2 with the refusal on stderr.
 
 `judge` repeats the identity check on the evidence directory's copy of the
-identity and refuses a recorded `cargo-config.json` (the merged cargo file
+identity, which must equal `PREFIX/identity.json`, the record provisioned
+under the prefix the lane names, before any file it names is hashed or run,
+and refuses a recorded `cargo-config.json` (the merged cargo file
 configuration under the package) whose `build`, `profile`, `target`,
 `unstable`, `patch` or `source` entries or `CASE`, `RUST*` or `CARGO*`
 `[env]` entries shape the build. It admits one `target` table: the one in
@@ -181,8 +183,11 @@ def loaded_llvm(binary):
     raise Refusal(TOOL_FAILURE, f"{binary} loads no libLLVM")
 
 
-def check_identity(expected, record):
-    """Refuse a recorded toolchain identity that differs from the declaration or whose files changed since the recipe built them."""
+def check_identity(expected, record, *, host=True, toolchain=None):
+    """Refuse a recorded toolchain identity that differs from the declaration or whose files changed since the recipe built them.
+    On the lane's host the record must equal the identity provision.sh recorded under `toolchain`, the prefix the lane
+    provisioned, before any file it names is hashed or run. Only `host` False checks the record alone and reads none
+    of the toolchain's files, which lie on the lane's host."""
     if record.get("upstream") != expected["upstream"]:
         raise Refusal(TOOL_FAILURE, f"the toolchain builds GenMC {record.get('upstream')}, declared {expected['upstream']}")
     if record.get("llvm") != expected["llvm"]:
@@ -192,12 +197,14 @@ def check_identity(expected, record):
         raise Refusal(TOOL_FAILURE, f"the toolchain's rustc {rustc} differs from the declared {expected['rustc']}")
     if not all(isinstance(record["rustc"].get(key), str) for key in ("name", "toolchain")):
         raise Refusal(TOOL_FAILURE, "the toolchain's rustc names no rustup toolchain")
-    compiler = Path(record["rustc"]["toolchain"]) / "bin/rustc"
-    if not compiler.is_file() or sha256(compiler) != record["rustc"].get("sha256"):
-        raise Refusal(TOOL_FAILURE, "the rustc binary changed since the recipe recorded it")
-    reported = rustc_identity(compiler)
-    if reported != expected["rustc"]:
-        raise Refusal(TOOL_FAILURE, f"rustc now reports {reported}, declared {expected['rustc']}")
+    for member, digest in (("rustc", "sha256"), ("binary", "sha256"), ("libllvm", "sha256"), ("genmc_std", "tree")):
+        if gap := rc11.recorded_gap(record, member, digest, "toolchain" if member == "rustc" else "path"):
+            raise Refusal(TOOL_FAILURE, f"the toolchain record {gap}")
+    if host is not False:
+        provisioned = read_json(Path(toolchain) / "identity.json") if toolchain else None
+        if record != provisioned:
+            raise Refusal(TOOL_FAILURE, f"the toolchain record differs from the identity provisioned at {toolchain}")
+        check_installed(expected, record)
     if not isinstance(record.get("cxx"), str) or not record["cxx"]:
         raise Refusal(TOOL_FAILURE, "the toolchain records no C++ compiler")
     patches = {path.name: sha256(path) for path in sorted(PATCHES.glob("*.patch"))}
@@ -205,6 +212,16 @@ def check_identity(expected, record):
         raise Refusal(TOOL_FAILURE, "the toolchain was built with patches other than the committed ones")
     if record.get("recipe") != sha256(RECIPE):
         raise Refusal(TOOL_FAILURE, "the toolchain was built by another revision of provision.sh")
+
+
+def check_installed(expected, record):
+    """Refuse a recorded toolchain whose rustc, genmc binary, libLLVM or genmc-std on this host differs from the record."""
+    compiler = Path(record["rustc"]["toolchain"]) / "bin/rustc"
+    if not compiler.is_file() or sha256(compiler) != record["rustc"].get("sha256"):
+        raise Refusal(TOOL_FAILURE, "the rustc binary changed since the recipe recorded it")
+    reported = rustc_identity(compiler)
+    if reported != expected["rustc"]:
+        raise Refusal(TOOL_FAILURE, f"rustc now reports {reported}, declared {expected['rustc']}")
     binary = record.get("binary") or {}
     if not Path(binary.get("path", "")).is_file() or sha256(binary["path"]) != binary.get("sha256"):
         raise Refusal(TOOL_FAILURE, "the genmc binary changed since the recipe built it")
@@ -222,21 +239,25 @@ def check_identity(expected, record):
 def identity(args):
     expected = read_json(EXPECTED)
     record = read_json(Path(args.toolchain) / "identity.json")
-    check_identity(expected, record)
-    binary, library, std = record["binary"], record["libllvm"], record["genmc_std"]
+    check_identity(expected, record, toolchain=args.toolchain)
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    (evidence / "identity.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-    lines = [
+    rc11.write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
+    rc11.write_output(evidence / "pins.txt", "\n".join(pin_lines(record)) + "\n")
+    print(json.dumps({"identity": str(evidence / "identity.json")}))
+    return CREDITED
+
+
+def pin_lines(record):
+    """The provenance lines `identity` writes to pins.txt for the toolchain `record`."""
+    binary, library, std = record["binary"], record["libllvm"], record["genmc_std"]
+    return [
         f"- GenMC {record['upstream']}; genmc sha256 {binary['sha256']}; built by {record['cxx']}",
         f"- recipe sha256 {record['recipe']}; genmc-std tree {std['tree']}",
         *(f"- patch {name} sha256 {digest}" for name, digest in record["patches"].items()),
         f"- LLVM {record['llvm']}; {library['path']} sha256 {library['sha256']}; {record['clang']}",
         f"- rustc {record['rustc']['release']} {record['rustc']['commit']} (LLVM {record['rustc']['llvm']})",
     ]
-    (evidence / "pins.txt").write_text("\n".join(lines) + "\n")
-    print(json.dumps({"identity": str(evidence / "identity.json")}))
-    return CREDITED
 
 
 # Configuration tables and `[env]` entries that select the compiler, its flags,
@@ -410,19 +431,29 @@ def check_graph(name, text, graph, event, where):
         raise Refusal(TOOL_FAILURE, f"{name}'s graph holds other events than the run reported")
 
 
-def check_command(name, expected, record, argv, env, evidence):
+def check_command(name, expected, record, argv, env, evidence, *, host=True):
+    """Refuse a command other than the recorded genmc with the declared options, a graph dump into the evidence
+    directory and the case's manifest. On the lane's host both paths must resolve to this evidence directory and
+    checkout; elsewhere the graph must carry its evidence file name and the manifest its repository path. Returns
+    the graph's directory and the checkout the manifest lies in, which every case of one run shares."""
     graph, manifest = (evidence / f"genmc-{name}.dot").resolve(), ROOT / Path(expected["package"]).parent / f"run-{name}" / "Cargo.toml"
     option = "--dump-error-graph="
+    dumped = Path(argv[-2].removeprefix(option)) if len(argv) >= 2 else Path()
+    run = Path(argv[-1]) if argv else Path()
+    tail = manifest.relative_to(ROOT).parts
     if (
         len(argv) < 2 or argv[:-2] != [record["binary"]["path"], *expected["options"]]
-        or not argv[-2].startswith(option) or Path(argv[-2].removeprefix(option)).resolve() != graph
-        or Path(argv[-1]).resolve() != manifest
+        or not argv[-2].startswith(option)
+        or (dumped.resolve() != graph if host is not False else dumped.name != graph.name)
+        or (run.resolve() != manifest if host is not False else run.parts[-len(tail):] != tail)
     ):
         raise Refusal(TOOL_FAILURE, f"{name} ran {argv}, not genmc {' '.join(expected['options'])} {option}{graph} {manifest}")
+    root = dumped.parent, run.parts[:-len(tail)]
     pinned = {"CASE": name, "RUSTUP_TOOLCHAIN": record["rustc"]["name"], "RUSTC": f"{record['rustc']['toolchain']}/bin/rustc",
               "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": ""}
     if env != pinned:
         raise Refusal(TOOL_FAILURE, f"{name} ran with {env}, not {pinned}")
+    return root
 
 
 def judge_case(name, declared, text, exit_code, graph, intrinsics):
@@ -725,24 +756,28 @@ def check_transcription(expected):
         raise Drift(drift)
 
 
-def judge(evidence, expected, record, profile):
+def judge(evidence, expected, record, profile, *, host=True, toolchain=None):
     check_transcription(expected)
     check_correspondence(expected)
-    check_identity(expected, record)
+    check_identity(expected, record, host=host, toolchain=toolchain)
+    if (evidence / "pins.txt").read_text(encoding="utf-8", errors="replace").splitlines() != pin_lines(record):
+        raise Refusal(TOOL_FAILURE, "pins.txt is not the provenance identity.json records")
     check_config(evidence)
     names = profile_cases(expected, profile)
     outputs = sorted(path.stem.removeprefix("genmc-") for path in evidence.glob("genmc-*.txt"))
     extra = sorted(set(outputs) - set(names))
     if extra:
         raise Refusal(TOOL_FAILURE, f"outputs for cases outside the {profile} profile {extra}")
-    results = {}
+    results, roots = {}, set()
     for name in names:
         declared = expected["cases"][name]
         paths = {kind: evidence / f"genmc-{name}.{kind}" for kind in ("argv", "env", "txt", "exit")}
         if not all(path.exists() for path in paths.values()):
             raise Refusal(TOOL_FAILURE, f"{name} has no recorded run")
         env = dict(line.split("=", 1) for line in paths["env"].read_text().splitlines() if "=" in line)
-        check_command(name, expected, record, paths["argv"].read_text().splitlines(), env, evidence)
+        roots.add(check_command(name, expected, record, paths["argv"].read_text().splitlines(), env, evidence, host=host))
+        if len(roots) > 1:
+            raise Refusal(TOOL_FAILURE, f"{name} ran under another evidence directory or checkout than the cases before it")
         try:
             exit_code = int(paths["exit"].read_text().strip())
         except ValueError as error:
@@ -807,11 +842,14 @@ def receipt(evidence, revision, profile, completion, code, reason, results):
     }
 
 
-def derive(evidence, revision, profile):
-    """Judge the evidence directory for `profile` and return the report and the receipt it supports, writing neither."""
+def derive(evidence, revision, profile, *, host=True, toolchain=None):
+    """Judge the evidence directory for `profile` and return the report and the receipt it supports, writing neither.
+    `host` False judges the evidence away from the lane's host, as `check_identity` and `check_command` state; on the
+    host, `toolchain` is the prefix the lane provisioned."""
     code, reason, results, completion, verdict = CREDITED, None, {}, "completed", VERDICTS[CREDITED]
     try:
-        results = judge(evidence, read_json(EXPECTED), read_json(evidence / "identity.json"), profile)
+        results = judge(evidence, read_json(EXPECTED), read_json(evidence / "identity.json"), profile, host=host,
+                        toolchain=toolchain)
     except Refusal as refusal:
         code, reason, completion = refusal.code, str(refusal), refusal.completion
         verdict = DRIFT if isinstance(refusal, Drift) else VERDICTS[code]
@@ -828,10 +866,10 @@ def derive(evidence, revision, profile):
 
 def run_judge(args):
     evidence = Path(args.evidence)
-    report, derived = derive(evidence, args.revision or rc11.git_revision(), args.profile)
-    (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    report, derived = derive(evidence, args.revision or rc11.git_revision(), args.profile, toolchain=args.toolchain)
+    rc11.write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
     derived["inputs"]["report.json"] = sha256(evidence / "report.json")
-    (evidence / "receipt.json").write_text(json.dumps(derived, indent=2, sort_keys=True) + "\n")
+    rc11.write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))
     if report["reason"]:
         print(f"judge-genmc: {report['reason']}", file=sys.stderr)
@@ -856,8 +894,8 @@ def main(argv=None):
         if args.command == "cases":
             print("\n".join(profile_cases(read_json(EXPECTED), args.profile)))
             return CREDITED
-        if args.command == "judge" and not args.profile:
-            parser.error("judge needs --profile")
+        if args.command == "judge" and (not args.profile or not args.toolchain):
+            parser.error("judge needs --profile and --toolchain")
         if not args.evidence:
             parser.error(f"{args.command} needs --evidence")
         if args.command == "identity":

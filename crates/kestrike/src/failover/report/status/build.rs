@@ -41,6 +41,7 @@ use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
+use crate::failover::zone_loop::plan::need_of;
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::{Alarm, Tally};
@@ -53,8 +54,8 @@ type Tenure = (ShardGeneration, ActivatedEpoch);
 pub struct Memory {
     /// The loop's event counts since it started.
     pub events: Events,
-    /// Per host, the digest of the last report the loop refused from it, so an unchanged refused report counts
-    /// once.
+    /// Per host, the digest of the last report the loop refused from it since [`Memory::forget`] last dropped the
+    /// host's digest, so a run of equal refused reports counts once.
     refused: BTreeMap<Host, [u8; 32]>,
     since: BTreeMap<Shard, (Class, u64)>,
     /// Per shard the last tick could not read, the class and first-observed time it held when last read.
@@ -65,8 +66,9 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Counts a report the loop refused from `host` with `error` once per distinct report: a refused report whose
-    /// digest equals the one the memory holds for the host counts nothing. The digest covers the length and every
+    /// Counts a report the loop refused from `host` with `error` once per run of equal refused reports: a refused
+    /// report whose digest equals the one the memory holds for the host counts nothing, and [`Memory::forget`] ends
+    /// the run. The digest covers the length and every
     /// byte of a delivery of at most the report's `MAX_LEN`, and the length and first `MAX_LEN` bytes of a longer
     /// one, which the reader refuses by its length alone.
     pub(crate) fn refused(&mut self, host: Host, bytes: &[u8], error: ReportError) {
@@ -78,8 +80,10 @@ impl Memory {
         }
     }
 
-    /// Drops the refused digest of `host`, whose report the loop accepted.
-    pub(crate) fn accepted(&mut self, host: Host) {
+    /// Drops the refused digest of `host`, so the host's next refused report counts. The zone loop drops it when it
+    /// accepts the host's report, when it reads a repeat of the last report it accepted from the host, and when it
+    /// admits a directory that changes the host's report key.
+    pub(crate) fn forget(&mut self, host: Host) {
         self.refused.remove(&host);
     }
 
@@ -158,18 +162,36 @@ fn entry_class(entry: &VolumeEntry) -> Class {
     }
 }
 
-/// The standby state the survey gives `status`. An enrollment that holds no census slot reads `Enrolling` only when
-/// the tick's plan admitted its reservation (`reserved`); a withheld one reads by its exposure.
-fn standby(status: &ShardStatus, records: Option<&ShardRecords>, reserved: bool) -> Standby {
+/// The standby state of `status`, first match: `Unneeded` for a record at `E = 0` or an `Initial` shard; `Unknown`
+/// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
+/// in phase `Unreserved` whose reservation the tick's plan admitted (`reserved`); `Unknown` for a named standby
+/// that holds a live attach of the active volume while `verdict` reads its host unknown or in conflict and the plan's
+/// `need_of` gives the shard no need, whatever earlier survey state the shard takes; then `Named` with no exposure,
+/// `Past` when overdue and `Within` otherwise. A named standby whose live attach holds no enrolled pair leaves the
+/// shard a need, so its shard reads by its exposure.
+/// `verdict` gives the tick's host verdicts, a host the tick did not feed reading unknown, as the planner reads them.
+fn standby(
+    status: &ShardStatus,
+    records: Option<&ShardRecords>,
+    reserved: bool,
+    verdict: impl Fn(Host) -> HostEvidence,
+) -> Standby {
     if records.is_some_and(|held| held.record.attempts == 0) {
         return Standby::Unneeded;
     }
+    let unjudged = records.is_some_and(|held| {
+        let lost = |host| verdict(host) == HostEvidence::Lost;
+        let named = held.record.standby.map(&verdict);
+        matches!(named, Some(HostEvidence::Unknown | HostEvidence::Conflict))
+            && need_of(held, lost).is_none()
+    });
     match status.state {
         ShardState::Initial => Standby::Unneeded,
         ShardState::Unobserved(_) | ShardState::StandbyUnknown => Standby::Unknown,
         ShardState::Enrolling { phase, .. } if phase != EnrollPhase::Unreserved || reserved => {
             Standby::Enrolling
         }
+        _ if unjudged => Standby::Unknown,
         _ if status.exposure_us.is_none() => Standby::Named,
         _ if status.overdue => Standby::Past,
         _ => Standby::Within,
@@ -227,6 +249,8 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
+        part.gate_state = zone_status.gate.map(|(state, _)| state);
+        part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
         let mut builder = Self {
             part,
             memory,
@@ -310,7 +334,7 @@ impl<'a> Builder<'a> {
     pub fn shard(&mut self, status: &ShardStatus, records: Option<&ShardRecords>, reserved: bool) {
         let class = self.class(status, records);
         count_one(&mut self.part.classes[at(CLASSES, class)]);
-        let standby = standby(status, records, reserved);
+        let standby = standby(status, records, reserved, |host| self.verdict(host));
         if standby != Standby::Unneeded {
             count_one(&mut self.part.standby[at(STANDBYS, standby)]);
         }
@@ -336,7 +360,7 @@ impl<'a> Builder<'a> {
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
-        if let Some(need) = standbys::need_of(record, &records.active, lost) {
+        if let Some(need) = need_of(records, lost) {
             count_one(&mut self.part.needs[need_at(need)]);
         }
         if let Some(receipt) = records.receipt.as_ref()
@@ -354,6 +378,9 @@ impl<'a> Builder<'a> {
         }
         count_one(&mut self.part.volumes[health_at(records.judgement.health)]);
         self.attaches(&records.active);
+        if records.active.volume == record.active && records.active.ended(record.owner) {
+            count_one(&mut self.part.owners_ended);
+        }
         if status.state == ShardState::Closed
             && let Some(closed) = status.closed
         {

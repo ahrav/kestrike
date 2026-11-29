@@ -1,6 +1,8 @@
 //! Fixtures pin literal header bytes, header CRCs and chunk CRCs. Decoding
 //! and production encoding match them, encoding keeps caller padding, and a
-//! filled record reads back as header, payload, then a zero tail.
+//! filled record reads back as header, payload, then a zero tail, from
+//! receive-write buffers no fill used before and from buffers that last
+//! carried a longer record.
 
 use super::super::owner_fixture::{Device, narrow};
 use super::super::publish_tests::{TRIES, budget, key};
@@ -10,6 +12,7 @@ use super::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
     encode_header, verify_header,
 };
+use crate::index::ShardIndex;
 
 const CHUNK: u32 = 4096;
 const MAGIC: usize = 0;
@@ -29,6 +32,15 @@ const OFFSET: usize = 96;
 const CONTEXT_CRC: usize = 104;
 const TABLE: usize = 108;
 const UNIT: usize = 4096;
+/// Receive-write buffers of the arena `narrow` builds.
+const RECEIVE_BUFFERS: usize = 4;
+/// Metadata bytes the storage `narrow` builds admits at most.
+const METADATA_CAP: u32 = 64;
+/// The payload byte of the records that dirty the receive-write buffers.
+const DIRT: u8 = 0x77;
+/// Body bytes of a dirtying record: its payload reaches past the second unit's end, so it covers
+/// the tail of every pinned record, and its record fits one write command.
+const DIRT_BODY: usize = 9000;
 const MAGIC_BYTES: [u8; 8] = *b"IMGCREC1";
 pub(super) const IDENTITY: RecordIdentity = RecordIdentity {
     key: [
@@ -300,20 +312,87 @@ fn the_boundary_record_ends_on_the_second_window() {
     assert_eq!(layout.chunk(2), None);
 }
 
-#[test]
-fn a_filled_record_reads_back_as_header_payload_then_fill_zeros() {
+/// The pinned records whose last unit has a tail past the record's end and whose metadata the
+/// storage `narrow` builds admits.
+fn with_a_tail() -> Vec<&'static Vector> {
+    let tailed: Vec<_> = VECTORS
+        .iter()
+        .filter(|vector| vector.bytes.len() % UNIT != 0 && vector.metadata_len <= METADATA_CAP)
+        .collect();
+    assert_eq!(
+        tailed.iter().map(|vector| vector.name).collect::<Vec<_>>(),
+        ["empty", "body", "mixed"],
+        "premise: the empty, body and mixed pinned records end inside a unit"
+    );
+    tailed
+}
+
+/// Fills and publishes `vector`'s record on a device of 0xEE bytes and checks the extent the device
+/// holds: the header, the payload, then zeros to the end of its last unit, with the stored header
+/// verifying and recording the pinned chunk crcs and the volume reading the payload back. With
+/// `dirtied`, each receive-write buffer first carries a longer record of `DIRT` bytes to the device. A
+/// buffer returns to its pool with the bytes its last write carried, so the tail is then zero on the
+/// device only if the fill wrote zeros there. Returns the session the record was stored under.
+fn filled_record_reads_back(vector: &Vector, dirtied: bool) -> u64 {
+    let name = vector.name;
     let (storage, arena) = narrow(CHUNK, 4, 16384);
     let mut device = Device::new(&storage, &arena);
     let capacity = 1 << 20;
     device.control.write_device(0, &vec![0xEE; capacity]);
-    let mixed = vector("mixed");
-    let payload = &mixed.bytes[mixed.header_bytes..];
+    let config = RecordConfig { chunk_len: CHUNK }.validate().expect("valid");
+    let tail = vector.bytes.len()..units(vector) as usize * UNIT;
+    if dirtied {
+        // Holding every buffer but one makes each dirtying fill take the one left free, whatever
+        // order the pool hands buffers out in.
+        let mut held: Vec<_> = (0..RECEIVE_BUFFERS)
+            .map(|_| device.volume.acquire_write_buffer().ok())
+            .collect();
+        for (index, slot) in held.iter_mut().enumerate() {
+            *slot = None;
+            let mut fill =
+                reserve(&storage, &key(100 + index as u8), 0, DIRT_BODY).expect("a dirtying fill");
+            device.fill(&mut fill, &[DIRT; DIRT_BODY]);
+            drop(
+                fill.publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+                    .expect("the dirtying record published"),
+            );
+            storage
+                .service_fills(ShardIndex(0), TRIES, &mut budget())
+                .expect("the fill table serviced");
+            *slot = device.volume.acquire_write_buffer().ok();
+        }
+    }
+    // Before the fill, every receive-write buffer holds over the record's tail what its last use left:
+    // `DIRT` past the dirtying record's own header, or the zeros of a buffer no fill used.
+    let (left, from) = if dirtied {
+        let dirt_header = config.layout(0, DIRT_BODY as u32).header_bytes();
+        (DIRT, tail.start.max(dirt_header))
+    } else {
+        (0, tail.start)
+    };
+    let held: Vec<_> = (0..RECEIVE_BUFFERS)
+        .map(|_| device.volume.acquire_write_buffer().ok())
+        .collect();
+    let buffers_left = held.iter().all(|buffer| {
+        buffer.as_ref().is_some_and(|buffer| {
+            buffer.bytes()[from..tail.end]
+                .iter()
+                .all(|&held| held == left)
+        })
+    });
+    drop(held);
+    assert!(
+        buffers_left,
+        "premise: {name}: every receive-write buffer holds {left:#04x} over the record's tail before the fill"
+    );
+
+    let payload = &vector.bytes[vector.header_bytes..];
     let object = key(9);
     let mut fill = reserve(
         &storage,
         &object,
-        mixed.metadata_len as usize,
-        mixed.body_len as usize,
+        vector.metadata_len as usize,
+        vector.body_len as usize,
     )
     .expect("a fill");
     device.fill(&mut fill, payload);
@@ -324,47 +403,72 @@ fn a_filled_record_reads_back_as_header_payload_then_fill_zeros() {
     let allocation = (id.slot_index() as u64) << 32 | u64::from(id.incarnation());
     let locator = storage.live_pool().expect("a live pool").records()[id.slot_index()].locator();
     let stored = extent(&storage, &device.control, locator);
-    assert_eq!(stored.len(), units(mixed) as usize * UNIT);
-    let mut expected = mixed.bytes.to_vec();
+    assert_eq!(stored.len(), units(vector) as usize * UNIT, "{name}");
+    // Each fixture volume a thread attaches holds a higher session than the one before.
+    let session = device.volume.session();
+    let mut expected = vector.bytes.to_vec();
     expected[ALLOCATION..ALLOCATION + 8].copy_from_slice(&allocation.to_le_bytes());
-    expected[SESSION_AT..SESSION_AT + 8].copy_from_slice(&SESSION.to_le_bytes());
+    expected[SESSION_AT..SESSION_AT + 8].copy_from_slice(&session.to_le_bytes());
     expected[CACHE_VERSION..CACHE_VERSION + 8].copy_from_slice(&0u64.to_le_bytes());
     expected[HEADER_CRC..HEADER_CRC + 4].copy_from_slice(&stored[HEADER_CRC..HEADER_CRC + 4]);
     // The context crc binds the allocation and session too.
     expected[CONTEXT_CRC..CONTEXT_CRC + 4].copy_from_slice(&stored[CONTEXT_CRC..CONTEXT_CRC + 4]);
     assert_eq!(
-        &stored[..mixed.bytes.len()],
+        &stored[..vector.bytes.len()],
         &expected[..],
-        "header then payload"
+        "{name}: header then payload"
     );
     let identity = RecordIdentity {
         allocation,
-        session: SESSION,
+        session,
         version: 0,
         ..IDENTITY
     };
-    let config = RecordConfig { chunk_len: CHUNK }.validate().expect("valid");
     let expected_header = ExpectedHeader {
         position: ExtentPosition::FIRST,
         identity,
-        reader: SESSION,
-        len_units: units(mixed),
+        reader: session,
+        len_units: units(vector),
         lengths: None,
     };
     let verified = verify_header(Crc32c::detect(), &config, &stored, &expected_header)
-        .expect("the stored header verifies");
-    for (index, &chunk_crc) in (0..).zip(mixed.chunk_crcs) {
-        assert_eq!(verified.chunk_crc(index), chunk_crc, "chunk {index}");
+        .unwrap_or_else(|mismatch| panic!("{name}: the stored header verifies: {mismatch:?}"));
+    for (index, &chunk_crc) in (0..).zip(vector.chunk_crcs) {
+        assert_eq!(verified.chunk_crc(index), chunk_crc, "{name} chunk {index}");
     }
     assert!(
-        stored[mixed.bytes.len()..].iter().all(|&byte| byte == 0),
-        "the fill zeroes the unit's tail"
+        stored[vector.bytes.len()..].iter().all(|&byte| byte == 0),
+        "{name}: the fill zeroes the unit's tail"
     );
     assert_eq!(
         device.read(&lease),
         payload,
-        "the volume reads the payload back"
+        "{name}: the volume reads the payload back"
     );
+    session
+}
+
+/// Each pinned record that ends inside a unit, filled from buffers no fill used before.
+#[test]
+fn a_filled_record_reads_back_as_header_payload_then_fill_zeros() {
+    let sessions: Vec<u64> = with_a_tail()
+        .into_iter()
+        .map(|vector| filled_record_reads_back(vector, false))
+        .collect();
+    assert_eq!(
+        sessions.first(),
+        Some(&SESSION),
+        "the first volume the thread attached stored its record under the fixture's first session"
+    );
+}
+
+/// Each pinned record that ends inside a unit, filled from a buffer that last carried a longer record of
+/// 0x77 bytes, reads back as header, payload, then only zeros to the end of its last unit.
+#[test]
+fn a_record_filled_from_a_dirtied_buffer_reads_back_as_header_payload_then_fill_zeros() {
+    for vector in with_a_tail() {
+        let _ = filled_record_reads_back(vector, true);
+    }
 }
 
 /// The empty version-1 record, whose fixed fields end at byte 80, and the

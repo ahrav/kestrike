@@ -25,7 +25,7 @@ use super::super::record::{
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
-use super::ready::SlotSet;
+use super::ready::{SlotSet, WaitingSet};
 use super::{
     AttachError, ControlRefusal, MAX_READ_AHEAD, RawRead, ReadEvent, ReadOp, ReadRefusal,
     ReadStatus, TickConfig, TickReport, Volume, VolumeConfig, WriteSet,
@@ -99,6 +99,22 @@ pub(super) fn storage_reading_ahead(read_ops: u32) -> Storage<TestPlatform> {
     let record = RecordConfig { chunk_len: CHUNK };
     let units = (largest_units(record, BODY_CAP) + 1).max(VOLUME_FLOOR);
     storage_on(units * IO_UNIT, (read_ops, read_ops, 1), record, BODY_CAP).expect("valid")
+}
+
+/// The default storage with `read_ops` read records and a read share of `read_commands` table slots, whose reads hold a second command ahead of their current one.
+pub(super) fn storage_shared_reading_ahead(
+    read_ops: u32,
+    read_commands: u32,
+) -> Storage<TestPlatform> {
+    let record = RecordConfig { chunk_len: CHUNK };
+    let units = (largest_units(record, BODY_CAP) + 1).max(VOLUME_FLOOR);
+    storage_on(
+        units * IO_UNIT,
+        (read_ops, read_commands, 1),
+        record,
+        BODY_CAP,
+    )
+    .expect("valid")
 }
 
 /// A storage whose reads may hold `ahead` commands ahead of their current one, with bodies up to twelve chunks, so a record spans more commands than a read holds.
@@ -1088,14 +1104,30 @@ fn forged_header_lengths_end_the_read_before_any_payload_byte() {
     }
 }
 
-#[test]
-fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing() {
+/// What the ticks of [`six_reads_under`] did.
+struct BudgetedTicks {
+    /// `poll_storage` calls until the last read ended.
+    calls: u64,
+    /// Calls that folded exactly `validate_bytes` bytes.
+    spent: usize,
+    /// Every header byte plus every payload byte of the six records.
+    record_bytes: u64,
+}
+
+/// Six reads of three-chunk records under bursts of two submits and three terminals and a byte budget of
+/// `validate_bytes`, each granted its next command at every chunk and ticked until all six ended `Complete`.
+///
+/// Every tick allocates nothing, applies at most three terminals, submits at most two commands, which the device
+/// counts too, and folds at most `validate_bytes` bytes. The volume's folded total is the running sum of the
+/// ticks' reports, and the payload bytes handed off through a tick never exceed the bytes folded through it. At
+/// the end every payload byte was handed off once and every header and payload byte was folded once.
+fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
     let storage = storage(6);
     let arena = arena_with(8, 4);
     let tick = TickConfig {
         submit_burst: 2,
         terminal_burst: 3,
-        validate_bytes: 10_000,
+        validate_bytes,
     };
     let (mut volume, control) = attach(&storage, &arena, tick);
     let records: Vec<Record> = (0..6)
@@ -1107,9 +1139,8 @@ fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing()
         ops.push(volume.read_raw(&record.read, u64::MAX).expect("admitted"));
     }
     let mut out = Vec::with_capacity(32);
-    let (mut done, mut validated) = (0, 0);
-    // Ticks whose verification spent the whole byte budget, the witness that it binds.
-    let mut spent = 0;
+    let (mut done, mut validated, mut handed_off) = (0, 0, 0);
+    let (mut calls, mut spent) = (0, 0);
     for _ in 0..200 {
         let mut tick = || control.tick(8);
         let mut poll = || {
@@ -1121,8 +1152,13 @@ fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing()
             let ended = volume.report().reads_done + volume.report().reads_failed - ended_before;
             assert!(ended <= 3, "{ended} terminals applied in one tick");
             assert!(report.submitted <= 2 && report.terminals <= 3);
-            assert!(report.validated_bytes <= 10_000);
-            spent += usize::from(report.validated_bytes == 10_000);
+            assert!(
+                report.validated_bytes <= validate_bytes,
+                "call {calls} folded {} bytes with validate_bytes {validate_bytes}",
+                report.validated_bytes
+            );
+            calls += 1;
+            spent += usize::from(report.validated_bytes == validate_bytes);
             validated += report.validated_bytes as u64;
             assert_eq!(volume.report().validated_bytes, validated);
             assert_eq!(
@@ -1137,7 +1173,8 @@ fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing()
         for event in out.drain(..) {
             match event {
                 // The last chunk's `Done` follows it in this output, which makes that grant stale.
-                ReadEvent::Chunk { op, .. } => {
+                ReadEvent::Chunk { op, range, .. } => {
+                    handed_off += range.end - range.start;
                     let _ = volume.grant_read(op);
                 }
                 ReadEvent::Done { status, .. } => {
@@ -1146,18 +1183,66 @@ fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing()
                 }
             }
         }
+        assert!(
+            handed_off <= validated,
+            "after {calls} calls: {handed_off} payload bytes handed off with only {validated} folded"
+        );
         if done == ops.len() {
+            let payload_bytes: u64 = records
+                .iter()
+                .map(|record| record.payload.len() as u64)
+                .sum();
+            assert_eq!(
+                handed_off, payload_bytes,
+                "every payload byte was handed off once"
+            );
             // Every header byte and every payload chunk was folded once.
-            let folded: u64 = records
+            let record_bytes: u64 = records
                 .iter()
                 .map(|record| (record.layout.header_bytes() + record.payload.len()) as u64)
                 .sum();
-            assert_eq!(validated, folded);
-            assert!(spent > 0, "a tick spent the whole byte budget");
-            return;
+            assert_eq!(validated, record_bytes);
+            return BudgetedTicks {
+                calls,
+                spent,
+                record_bytes,
+            };
         }
     }
     panic!("reads did not finish\n{}", control.describe());
+}
+
+/// A budget of 10 000 bytes binds: the records hold several budgets of bytes, some tick spends the whole budget,
+/// and the reads take at least as many ticks as the budget needs for the records' bytes.
+#[test]
+fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing() {
+    const BUDGET: usize = 10_000;
+    let ticks = six_reads_under(BUDGET);
+    assert!(
+        ticks.record_bytes > 4 * BUDGET as u64,
+        "premise: the records hold several budgets of bytes"
+    );
+    assert!(ticks.spent > 0, "a tick spent the whole byte budget");
+    assert!(
+        ticks.calls >= ticks.record_bytes.div_ceil(BUDGET as u64),
+        "the reads finished in {} calls, fewer than the budget allows",
+        ticks.calls
+    );
+}
+
+/// The same six reads under a byte budget above every byte the records hold: no tick reaches the budget, and the
+/// reads finish in fewer ticks than a budget of 10 000 bytes needs at the least.
+#[test]
+fn a_byte_budget_above_the_records_bytes_never_binds() {
+    const BUDGET: usize = 1 << 20;
+    let ticks = six_reads_under(BUDGET);
+    assert!(ticks.record_bytes < BUDGET as u64);
+    assert_eq!(ticks.spent, 0, "no tick folded the whole budget");
+    assert!(
+        ticks.calls < ticks.record_bytes.div_ceil(10_000),
+        "the reads took {} calls",
+        ticks.calls
+    );
 }
 
 /// The burst-binding witness for the tick allowances: six reads, each granted while its first command is outstanding, so the tick that verifies a command submits the next one from the kept grant. With a byte budget above three commands, the first tick after the device returns them applies a whole terminal burst, and submits a whole submit burst, all in the one call.
@@ -2210,6 +2295,67 @@ fn the_ready_set_counts_its_members_and_finds_the_lowest_in_any_range() {
             }
         }
         assert_eq!(ready.next(0, count), None, "count {count}");
+    }
+}
+
+#[test]
+fn the_waiting_set_keeps_its_share_subset_under_every_operation() {
+    let mut rng = SplitMix64::new(43);
+    for count in [1u32, 5, 64, 65, 130] {
+        let mut waiting = WaitingSet::new(count);
+        let mut members = vec![false; count as usize];
+        let mut share = vec![false; count as usize];
+        for step in 0..600 {
+            let slot = rng.below(u64::from(count)) as u32;
+            let at = slot as usize;
+            match rng.below(6) {
+                0 => {
+                    waiting.set(slot, true);
+                    share[at] |= !members[at];
+                    members[at] = true;
+                }
+                1 => {
+                    waiting.set(slot, false);
+                    (members[at], share[at]) = (false, false);
+                }
+                2 | 3 => {
+                    let marked = rng.below(2) == 0;
+                    waiting.wait(slot, marked);
+                    (members[at], share[at]) = (true, marked);
+                }
+                4 => {
+                    waiting.unshare(slot);
+                    share[at] = false;
+                }
+                _ => {
+                    waiting.share_all();
+                    share.clone_from(&members);
+                }
+            }
+            let marked = share.iter().filter(|&&marked| marked).count();
+            assert_eq!(
+                waiting.members() as usize,
+                members.iter().filter(|&&member| member).count(),
+                "count {count} step {step}"
+            );
+            assert_eq!(
+                waiting.any(),
+                members.contains(&true),
+                "count {count} step {step}"
+            );
+            assert_eq!(waiting.share(), marked != 0, "count {count} step {step}");
+            let probe = rng.below(u64::from(count)) as u32;
+            assert_eq!(
+                waiting.share_other(probe),
+                marked > usize::from(share[probe as usize]),
+                "count {count} step {step}"
+            );
+            assert_eq!(
+                waiting.next(0, count),
+                (0..count).find(|&slot| members[slot as usize]),
+                "count {count} step {step}"
+            );
+        }
     }
 }
 

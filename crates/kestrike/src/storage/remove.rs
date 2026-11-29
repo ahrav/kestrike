@@ -808,6 +808,10 @@ fn clear_member(
             .map_err(|_| Ending::History)
     })?;
     if let Some(id) = cleared.removed {
+        // The drain keeps the entry in the recoverable set, so a later pass's cut would omit it.
+        if step.cause().is_none() {
+            capture.drained();
+        }
         match access {
             Some(access) => {
                 // A panic in the entry copy leaves the mapping ended and the member's step word set. The copy's return ends the pool hold through `release`, so from here the hold's drop is that panic: it poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.

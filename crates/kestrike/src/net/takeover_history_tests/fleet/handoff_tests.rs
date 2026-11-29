@@ -35,7 +35,7 @@ fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_a
     // H1's recovery counts its rounds from the round its wait read the role change, with no crash before it.
     let last = report.shards[HANDOFF_CELL].recoveries.last();
     let last = last.expect("H1's load");
-    assert_eq!((last.after_crash, last.rounds), (false, 18));
+    assert_eq!((last.after_crash, last.rounds), (false, 20));
 }
 
 pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm_on(
@@ -248,7 +248,7 @@ fn control_a_restart_that_reports_after_its_ended_refusal_fails_the_parked_devic
 }
 
 /// The unscaled grace's fast witness: the ended-target handoff's report altered so that s6 ends unserved with no
-/// blocker, as with every agent left at its unscaled restart grace, fails F5 by its first rule. The scheduled case
+/// blocker, as with every agent left at its unscaled restart grace, fails F5 by `UNSETTLED`. The scheduled case
 /// runs the live control ([`unscaled_grace_on`]) on root 1.
 #[test]
 fn an_ended_handoff_report_whose_shard_ends_unserved_with_no_blocker_fails_f5_unsettled() {

@@ -1,10 +1,12 @@
-//! Tests of service's retired pass: it refuses an anchored flag beside a
+//! Tests of service's retired pass: it holds a retired slot whose anchor
+//! is counted, pass after pass, and it refuses an anchored flag beside a
 //! zero count before it judges the anchor's grace.
 //!
 //! The test retires a published record by replacement, so its slot is
 //! Retired and its word holds the retirement's flags and the anchor's one
 //! count, and it never certifies an era, so the anchor's grace has not
-//! passed. A service pass over that word holds the slot. With the count
+//! passed. A service pass over that word holds the slot, and a second pass
+//! holds it again with the pool gate free after each. With the count
 //! removed the same pass panics under the pool gate, which poisons it, and
 //! the slot's word stays as planted.
 
@@ -18,9 +20,11 @@ use super::{SlotIndex, SlotState};
 const DEADLINE: u64 = 100 * 1_000_000_000;
 
 /// A retired slot whose anchor still waits for grace is held by service
-/// while the anchor is counted; once the word shows the flag beside a zero
-/// count, service panics before judging grace or returning the extent, and
-/// the pool gate is poisoned with the word unchanged.
+/// while the anchor is counted: each of two passes releases nothing, leaves
+/// the pool gate free and leaves the slot's word as it was. Once the word
+/// shows the flag beside a zero count, service panics before judging grace
+/// or returning the extent, and the pool gate is poisoned with the word
+/// unchanged.
 #[test]
 fn a_retired_anchored_flag_without_its_anchor_poisons_service_before_grace() {
     let storage = ready(8);
@@ -36,12 +40,26 @@ fn a_retired_anchored_flag_without_its_anchor_poisons_service_before_grace() {
     assert_eq!(live.refs(slot), 1);
 
     // No era is certified, so the counted anchor is not released and the
-    // slot is held.
-    let pass = storage.service(&mut generous()).unwrap();
-    assert_eq!(pass.released, 0);
-    assert_eq!(live.flags(slot), RETIRED | ABANDONED | ANCHORED);
-    assert_eq!(live.refs(slot), 1);
-    assert_eq!(storage.slot_state(SlotIndex(slot)), retired);
+    // slot is held, pass after pass, with the pool gate free after each.
+    let mut held = None;
+    for pass in ["first", "second"] {
+        let report = storage.service(&mut generous()).unwrap();
+        assert_eq!(report.released, 0, "the {pass} pass");
+        assert_eq!(
+            live.try_lock_quiet().err(),
+            None,
+            "the {pass} pass left the pool gate free"
+        );
+        assert_eq!(live.flags(slot), RETIRED | ABANDONED | ANCHORED);
+        assert_eq!(live.refs(slot), 1);
+        assert_eq!(storage.slot_state(SlotIndex(slot)), retired);
+        let word = live.word(slot);
+        assert_eq!(
+            *held.get_or_insert(word),
+            word,
+            "the {pass} pass left the slot's word as it was"
+        );
+    }
 
     live.edit_word(slot, |word| word - REF);
     assert_eq!(live.flags(slot), RETIRED | ABANDONED | ANCHORED);

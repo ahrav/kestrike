@@ -1,11 +1,12 @@
 //! The metadata area an attached volume writes, and `Persisted`, the evidence that one of its blocks reached the device.
 //!
 //! EVIDENCE-ORDER: a [`Persisted`] exists only for a successful write terminal of a mapped metadata command whose recorded range lies in the metadata prefix and qualifies under the attach-time persistence profile; every later metadata write that depends on a block is submitted only after that block's `Persisted`.
-//! ONE-QUALIFIED-WRITE-PER-BLOCK: each metadata block is one `U`-byte write at a `U`-aligned device offset inside `[0, M * IO_UNIT)`, and attach admits only a layout whose every block qualifies.
+//! ONE-QUALIFIED-WRITE-PER-BLOCK: each metadata block is one `U`-byte write at a `U`-aligned device offset inside `[0, M * IO_UNIT)`, and attach admits only a layout whose every block qualifies whose two root blocks lie inside the root area of the first [`ROOT_UNITS`] units, and whose prefix holds the activation unit. The activation record, the checkpoint units and the delta blocks lie past the root area (`failover::records::Layout`), so no write of theirs reaches a root block.
 
 use super::super::device::{DeviceRange, PersistenceProfile, Terminal};
 use super::block::Layout;
-use super::layout::{TileRefusal, UNIT_BYTES, tile};
+use super::layout::{ROOT_BLOCKS, TileRefusal, UNIT_BYTES, tile};
+use crate::failover::records::{ACTIVATION_UNIT, ROOT_UNITS};
 
 /// The metadata prefix of an attached volume, tiled in blocks of the profile's unit, every block qualifying.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,11 @@ pub enum AreaRefusal {
     Layout { refusal: TileRefusal, unit: u64 },
     /// Block `block` fails the profile's `qualifies`.
     Unqualified { block: u64 },
+    /// The two root blocks of the profile's `unit` bytes pass the root area of [`ROOT_UNITS`] units.
+    RootArea { unit: u64 },
+    /// The prefix of `units` units ends at or before [`ACTIVATION_UNIT`], so it holds less than the root area and the
+    /// activation record.
+    Prefix { units: u64 },
 }
 
 impl Area {
@@ -28,7 +34,7 @@ impl Area {
     ///
     /// # Errors
     ///
-    /// `Layout` with [`tile`]'s refusal, then `Unqualified` naming the first block whose range fails `qualifies`.
+    /// `Layout` with [`tile`]'s refusal, then `RootArea` for a unit whose two root blocks pass the root area, then `Prefix` for a prefix that ends at or before the activation unit, then `Unqualified` naming the first block whose range fails `qualifies`.
     pub(crate) fn new(
         profile: PersistenceProfile,
         metadata_units: u64,
@@ -36,6 +42,14 @@ impl Area {
         let unit = profile.unit() * u64::from(profile.sector_size());
         let blocks =
             tile(metadata_units, unit).map_err(|refusal| AreaRefusal::Layout { refusal, unit })?;
+        if unit.saturating_mul(ROOT_BLOCKS) > ROOT_UNITS * UNIT_BYTES {
+            return Err(AreaRefusal::RootArea { unit });
+        }
+        if metadata_units <= ACTIVATION_UNIT {
+            return Err(AreaRefusal::Prefix {
+                units: metadata_units,
+            });
+        }
         let Ok(unit) = u32::try_from(unit) else {
             unreachable!("derive bounds the unit by the driver's 32-bit command limit")
         };

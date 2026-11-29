@@ -2,7 +2,6 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::pci::Function;
 
@@ -11,13 +10,7 @@ pub(super) struct Dir(pub(super) PathBuf);
 
 impl Dir {
     pub(super) fn new(command: u16, capabilities: Option<bool>) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "pci-fixture-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "pci-fixture", 0o777);
         let mut config = [0u8; 256];
         config[4..6].copy_from_slice(&command.to_le_bytes());
         if let Some(flr) = capabilities {

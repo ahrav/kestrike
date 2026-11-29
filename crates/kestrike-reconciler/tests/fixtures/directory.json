@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "version": 1,
   "zone": 1,
   "zone_hold": false,
@@ -15,5 +15,9 @@
   "report_keys": [
     { "host": 11, "key": "1111111111111111111111111111111111111111111111111111111111111111" },
     { "host": 12, "key": "1212121212121212121212121212121212121212121212121212121212121212" }
+  ],
+  "request_keys": [
+    { "host": 11, "key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" },
+    { "host": 12, "key": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2" }
   ]
 }

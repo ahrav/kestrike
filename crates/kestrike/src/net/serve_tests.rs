@@ -2179,6 +2179,65 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     serve.poll(&mut requests, 0, 64, |frames| frames.count());
 }
 
+/// The count of queued first PUT RESULTs, RESULT-BEFORE-WITHDRAWAL's predicate, matches the rings: a full ring drops
+/// a first result uncounted, retiring a peer removes its queued first results from the count, and the send of the
+/// last one clears it.
+#[test]
+fn the_first_put_result_count_follows_a_full_ring_a_retired_peer_and_a_send() {
+    let mut core = Core::<Chunk>::new(
+        ServeConfig {
+            replies: 2,
+            ..CONFIG
+        },
+        RequestTable::new(4, 2, 2),
+        2,
+        128,
+        0,
+        4,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let result = PutReply {
+        kind: Kind::PutResult,
+        manifest: Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: 0,
+        },
+        grant: 0,
+        status: 0,
+        index: 0,
+        offset: 0,
+    };
+    for request in 1..=3 {
+        core.serve
+            .queue_put_result(PeerId(0), 4, request, [request as u8; 32], result);
+    }
+    assert_eq!(core.report().dropped_replies, 1, "peer 0's ring holds two");
+    core.check_indexes();
+    assert!(core.serve.put_results_queued());
+    core.serve
+        .queue_put_result(PeerId(1), 4, 9, [9; 32], result);
+    core.retire_peer(PeerId(0), 10);
+    core.check_indexes();
+    assert!(
+        core.serve.put_results_queued(),
+        "peer 1's result still waits"
+    );
+    let sent = poll(&mut core, 20);
+    assert_eq!(
+        sent.iter()
+            .map(|sent| (sent.peer, sent.header.kind))
+            .collect::<Vec<_>>(),
+        [(PeerId(1), Kind::PutResult)]
+    );
+    core.check_indexes();
+    assert!(
+        !core.serve.put_results_queued(),
+        "the send took the last first result"
+    );
+}
+
 /// A peer out of pacing tokens holds back only its own replies: another peer's reply goes out, and each peer's reply ring is its own.
 #[test]
 fn one_peers_paced_replies_leave_other_peers_replies_free() {

@@ -4742,11 +4742,6 @@ mod tests {
                 "an eligible peer's GET starved behind a saturated share",
             ),
             (
-                "ss2-peer-read-waits-for-one-command",
-                Progress,
-                "an eligible peer's GET starved behind a saturated share",
-            ),
-            (
                 "ss2-three-commands-peer-late",
                 Progress,
                 "an eligible peer's GET starved behind a saturated share",
@@ -4787,22 +4782,7 @@ mod tests {
                 "a healed saturated GET missed its exact bytes",
             ),
             (
-                "lw1-waiter-submit-refused-twice",
-                Progress,
-                "a write command went to a peer at its share while a peer below its share waited",
-            ),
-            (
                 "lw1-accepted-turn-judged-as-bound",
-                Progress,
-                "a write command went to a peer at its share while a peer below its share waited",
-            ),
-            (
-                "lw2-waiter-receive-finds-no-buffer",
-                Progress,
-                "a write command went to a peer at its share while a peer below its share waited",
-            ),
-            (
-                "lw3-waiter-submit-refused-inside-fragment",
                 Progress,
                 "a write command went to a peer at its share while a peer below its share waited",
             ),

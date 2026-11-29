@@ -601,6 +601,7 @@ fn publish<'s, P: Platform>(
                 }
             }
             pool.capture_insert(&capture, id.slot_index());
+            capture.joined(false);
             let busy = Busy::begin(&control.sequence, placement.stable);
             store(&tables.hold, &route, id, &placement);
             commit(control, busy, &placement);

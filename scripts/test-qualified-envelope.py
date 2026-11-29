@@ -148,7 +148,8 @@ class QualifiedEnvelope(unittest.TestCase):
         self.assertEqual(written["target"], found["target"])
         self.assertEqual(written["rustflags"], "-Ctarget-cpu=x86-64-v2")
         record = envelope.INSTALLS / PORTABLE
-        self.assertEqual((written["install"], written["generated"]), (str(record), str(envelope.output_bindings(record).parent)))
+        self.assertEqual((written["install"], written["generated"]),
+                         (str(record.relative_to(envelope.ROOT)), str(envelope.output_bindings(record).parent)))
         self.assertEqual((written["header_digest"], written["generator_digest"]), (found["header_digest"], found["generator_digest"]))
         self.assertEqual(written["generator"], found["generator"])
         self.assertEqual(written["native"], {"compilers": "GCC: (GNU) 11.5.0", "configure": "c" * 64, "archives": "a" * 64,
