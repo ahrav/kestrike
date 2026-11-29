@@ -1505,3 +1505,41 @@ fn a_refused_stop_whose_experiment_completes_stays_refused() {
         assert_eq!(section.get("abort"), Some(&string(abort)), "{end}");
     }
 }
+
+#[test]
+fn a_stop_of_an_id_no_argument_can_carry_makes_no_call_and_records_refused() {
+    for (acknowledged, carried) in [
+        (r#"{"experiment": {"id": "EXP\ud800"}}"#, false),
+        (STARTED, true),
+    ] {
+        let mut scene = Scene::new("stop-uncarried", "fis-read-latency");
+        let plan = Plan {
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (ended, section, calls) =
+            scene.staged(&mut fis, acknowledged, |episode, stage, record| {
+                let calls = stage.fis.log.len();
+                let ended = episode.stop(stage, record).map(|ended| ended.is_some());
+                (
+                    ended,
+                    episode.section().clone(),
+                    stage.fis.log.len() - calls,
+                )
+            });
+        if carried {
+            assert_eq!(ended, Ok(true), "the control's wait sees the stop's end");
+            assert!(calls > 0, "the control's stop reaches the seam");
+            assert_eq!(section.get("abort"), Some(&string("stopped")));
+        } else {
+            assert_eq!(ended, Ok(false), "the wait reads nothing");
+            assert_eq!(calls, 0, "no stop and no reading reach the seam");
+            assert_eq!(section.get("abort"), Some(&string("refused")));
+            assert_eq!(
+                section.get("fault_end_unconfirmed"),
+                Some(&Value::Bool(true))
+            );
+        }
+    }
+}
