@@ -3,22 +3,25 @@
 //! as grown when it keeps that byte. `O_NONBLOCK` lets the reader open a named pipe without waiting for
 //! a writer. After a successful open, the reader rejects named pipes and devices by kind.
 //!
-//! The read requests whole blocks of the file's block size straight into the result, then fills one
-//! block-sized buffer until it holds the rest or the file ends, so it can consume up to one block more
-//! than it keeps and leaves the file's offset there. When the file reports a size of 0, the reader
-//! requests one block, since such a file can refuse a request shorter than its own record. The block is
-//! the reported block size, at most 8 MiB, or 8192 bytes where the file reports at most 1.
-//! The first request for whole blocks zero-fills their space in the result, and a later request reuses
-//! that space, so each byte of the result is zeroed once at most. If a subsequent read would block, the
-//! reader returns the bytes already read.
+//! The read requests whole blocks of the file's block size straight into the result, at most 8 MiB a
+//! request, then fills one block-sized buffer until it holds the rest or the file ends, so it can
+//! consume up to one block more than it keeps and leaves the file's offset there. When the file reports
+//! a size of 0, the reader requests one block, since such a file can refuse a request shorter than its
+//! own record. The block is the reported block size, at most 8 MiB, or 8192 bytes where the file reports
+//! at most 1; the reader faults before it reads when the reported size is from 2³¹ to 2³² − 1.
+//! A request for whole blocks zero-fills its space in the result beyond the bytes already zeroed, so
+//! each byte of the result is zeroed once at most, and at most one request ahead of the bytes read. If
+//! a subsequent read would block, the reader returns the bytes already read.
 //!
 //! The opened file is closed once on every path, and a failed close stands in place of every outcome
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
 //! written in the [`Form`] the caller names.
 
+use std::collections::TryReserveError;
 use std::ffi::OsString;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
+use std::ops::RangeInclusive;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -35,6 +38,10 @@ const DEFAULT_BLOCK: usize = 8192;
 
 /// The largest block the reader requests, whatever block size the file reports.
 const MAX_BLOCK: usize = 8 << 20;
+
+/// The reader rejects these reported block sizes because each represents a negative count when
+/// interpreted as a signed 32-bit integer.
+const REFUSED_BLOCKS: RangeInclusive<u64> = 1 << 31..=u32::MAX as u64;
 
 /// The form of the path a caller names: a string, or a path object, whose text is its pure POSIX form.
 ///
@@ -111,7 +118,8 @@ pub fn read_file(
 ///
 /// In order: a [`Refusal::fault`] when the status cannot be read; a [`Refusal::refused`]
 /// `<what> <path> is not a regular file`, then `<what> <path> exceeds <limit> bytes` when the size passes
-/// `limit`, neither reading a byte; a fault when the read fails or its bytes do not fit in memory; and
+/// `limit`, neither reading a byte; a fault when the file reports a block size from 2³¹ to 2³² − 1, when
+/// the read fails or when its bytes do not fit in memory; and
 /// `<what> <path> grew while it was read` when the read returns more bytes than the size. A fault for a
 /// failed close replaces each of these.
 pub fn read_open(
@@ -139,22 +147,51 @@ struct Steps<'s> {
 }
 
 /// `read_at_most` returns at most `most` bytes of `source` and reserves room for all of them first. It
-/// requests multiples of `block` directly into the result; `source` may return a short read. The first
-/// such request zero-fills the space it asks for, and a later request reuses it. For a partial final
-/// block, `read_at_most` requests the unused space in a `block`-byte buffer, so it can consume more bytes
-/// from `source` than it returns. A `block` above [`MAX_BLOCK`], 8 MiB, is taken as 8 MiB, which bounds
-/// the final buffer and every request; it changes no byte returned and no refusal. When a read would
-/// block, it returns the bytes already read, or the error when it has none. It retries an interrupted
-/// read.
-fn read_at_most(mut source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8>> {
+/// requests multiples of `block` directly into the result, each the whole blocks still wanted or the
+/// largest multiple of `block` within [`MAX_BLOCK`], whichever is less; `source` may return a short
+/// read. A request zero-fills its space beyond the bytes already zeroed, so the result is zeroed at most
+/// one request ahead of the bytes read. For a partial final block, `read_at_most` requests the unused
+/// space in a `block`-byte buffer, so it can consume more bytes from `source` than it returns. It caps
+/// `block` at [`MAX_BLOCK`], so the block, the final buffer and every request are at most 8 MiB. When a
+/// read would block, it returns the bytes already read, or the error when it has none. It retries an
+/// interrupted read.
+fn read_at_most(source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8>> {
+    read_in_blocks(source, most, block, &zeroed)
+}
+
+/// A buffer of `length` zero bytes.
+///
+/// # Errors
+///
+/// When the buffer does not fit in memory.
+fn zeroed(length: usize) -> io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length).map_err(no_room)?;
+    buffer.resize(length, 0);
+    Ok(buffer)
+}
+
+fn no_room(_: TryReserveError) -> io::Error {
+    io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
+}
+
+/// `read_in_blocks` is [`read_at_most`] with the final buffer taken from `tail`. It calls `tail` with
+/// the block's length once the whole-block requests leave bytes wanted, so a read that whole blocks
+/// complete reserves no final buffer.
+fn read_in_blocks(
+    mut source: impl Read,
+    most: u64,
+    block: usize,
+    tail: &dyn Fn(usize) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
     let block = block.min(MAX_BLOCK);
-    let room = |_| io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory");
+    let most_at_once = MAX_BLOCK - MAX_BLOCK % block;
     let mut remaining = usize::try_from(most).unwrap_or(usize::MAX);
     let mut data = Vec::new();
-    data.try_reserve_exact(remaining).map_err(room)?;
+    data.try_reserve_exact(remaining).map_err(no_room)?;
     let mut filled = 0;
     loop {
-        let whole = remaining - remaining % block;
+        let whole = (remaining - remaining % block).min(most_at_once);
         if whole == 0 {
             break;
         }
@@ -180,9 +217,7 @@ fn read_at_most(mut source: impl Read, most: u64, block: usize) -> io::Result<Ve
     if remaining == 0 {
         return Ok(data);
     }
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(block).map_err(room)?;
-    buffer.resize(block, 0);
+    let mut buffer = tail(block)?;
     let mut end = 0;
     while remaining > 0 && end < block {
         match request(&mut source, &mut buffer[end..]) {
@@ -217,11 +252,20 @@ fn partial(data: Vec<u8>, error: io::Error) -> io::Result<Vec<u8>> {
 }
 
 /// The block the reader requests for a file that reports `reported` as its block size, before
-/// [`read_at_most`] bounds it by [`MAX_BLOCK`].
-fn block_of(reported: u64) -> usize {
+/// [`read_at_most`] bounds it by [`MAX_BLOCK`]: [`DEFAULT_BLOCK`] where the file reports at most 1, and
+/// for another accepted size, the smaller of `reported` and `usize::MAX`.
+///
+/// # Errors
+///
+/// A reported size among [`REFUSED_BLOCKS`].
+fn block_of(reported: u64) -> io::Result<usize> {
     match reported {
-        0 | 1 => DEFAULT_BLOCK,
-        reported => usize::try_from(reported).unwrap_or(usize::MAX),
+        0 | 1 => Ok(DEFAULT_BLOCK),
+        reported if REFUSED_BLOCKS.contains(&reported) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a block size of {reported} bytes is no length of a buffer"),
+        )),
+        reported => Ok(usize::try_from(reported).unwrap_or(usize::MAX)),
     }
 }
 
@@ -264,7 +308,8 @@ fn read_sized(
             " bytes"
         )));
     }
-    let data = (steps.read)(file, size.saturating_add(1), block_of(info.blksize()))
+    let data = block_of(info.blksize())
+        .and_then(|block| (steps.read)(file, size.saturating_add(1), block))
         .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
         return Err(Refusal::refused(text!(name(), " grew while it was read")));

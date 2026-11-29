@@ -4,7 +4,8 @@
 //! whether the restoration ends observation, or which marks stand.
 
 use std::cell::RefCell;
-use std::fs;
+use std::fs::{self, File};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::rc::Rc;
@@ -22,7 +23,7 @@ use super::sealing::{
     copy_tree, ends, held, indented_one, judged, marks_in, parse, standing_marks, syncs_at,
     window_end,
 };
-use super::steps::{Step, errno, links};
+use super::steps::{Held, Step, errno, links};
 use super::stop_run::time;
 use super::{CHILD, Case, child, killed_run, member, set, started_again};
 use crate::host_stop_support::{Scratch, TARGET, bounded, free_lock, lock_within, remove, value};
@@ -769,6 +770,82 @@ fn a_failed_sync_of_a_collection_or_its_directory_writes_no_seal() {
         .filter_map(|step| step.strip_prefix("directory "))
         .collect();
     assert_eq!(dirs[..3], ["records", "injection", ""], "{steps:?}");
+}
+
+/// Whether the status flags of the open file hold `O_DIRECT`, read from `/proc/self/fdinfo`.
+fn o_direct(file: &File) -> bool {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))
+        .expect("the descriptor's record reads");
+    let flags = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .map(|flags| i32::from_str_radix(flags.trim(), 8).expect("the flags are octal"))
+        .expect("the record holds the flags");
+    flags & libc::O_DIRECT != 0
+}
+
+/// The page size the system reports.
+fn page_size() -> usize {
+    // SAFETY: `sysconf` reads a value of the system and touches no memory of the process.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(page).expect("the page size is positive")
+}
+
+/// A seal after a failed sync seals no bytes that storage reads back otherwise. The sync of
+/// `witness.jsonl` fails once with `EIO`, and the seal is refused with the storage remedy. Storage
+/// then holds the witness without its last row while the page cache keeps the written bytes: the
+/// second seal's sync passes and the seal is refused as reading back other bytes, and a third seal
+/// is refused the same way, since a refusal leaves the cached bytes. Over the three seals the
+/// witness takes two reads past the cache, each at offset 0 with `O_DIRECT` among its descriptor's
+/// flags and a buffer of whole pages. With storage holding what is written and the witness written
+/// again, the seal exits 0, names the witness by the SHA-256 of its bytes, and the judge's load
+/// gives the SHA-256 of the seal.
+#[test]
+fn a_seal_after_a_failed_sync_seals_no_bytes_that_storage_reads_back_otherwise() {
+    let mut case = Case::new("seal-stored");
+    let root = case.restored_copy();
+    let witness = root.join("witness.jsonl");
+    let written = fs::read(&witness).expect("the witness reads");
+    let rows = written[..written.len() - 1]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let held = Held::at(&witness, written[..rows].to_vec());
+    *case.held.borrow_mut() = Some(held.clone());
+    let failed = witness.clone();
+    case.fail_once(libc::EIO, move |step| syncs_at(step, &failed));
+    let (page, direct) = (page_size(), Rc::new(RefCell::new(Vec::new())));
+    let seen = Rc::clone(&direct);
+    case.plant(Box::new(move |_, step| {
+        if let Step::ReadAt(file, offset, length) = step
+            && held.holds(file)
+        {
+            seen.borrow_mut()
+                .push((o_direct(file), *offset, length % page));
+        }
+        None
+    }));
+    case.assert_seal_refused(
+        &root,
+        "witness.jsonl cannot be read and synced: Input/output error; storage may not hold its \
+         bytes, so write it again from its source before another seal",
+    );
+    let back = "witness.jsonl reads back other bytes after its sync, so storage may not hold the \
+                bytes written: write it again from its source before another seal";
+    case.assert_seal_refused(&root, back);
+    case.assert_seal_refused(&root, back);
+    assert_eq!(*direct.borrow(), [(true, 0, 0); 2]);
+    *case.held.borrow_mut() = None;
+    fs::write(&witness, &written).expect("the witness is written again");
+    assert_eq!(case.seal_at(&root), 0, "{}", case.output());
+    let seal = root.join("injection/collected.json");
+    let files = member(&parse(&seal), "files").clone();
+    assert_eq!(
+        member(&files, "witness.jsonl"),
+        &Value::String(Text::from(hexdigest(&written)))
+    );
+    let evidence = judged(&root).expect("the sealed copy loads");
+    assert_eq!(evidence.seal_sha256(), digest(&seal));
 }
 
 /// A seal while another holds the evidence's lock is refused. A write that fails before the link

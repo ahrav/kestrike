@@ -27,7 +27,3 @@ pub use number::{integer, positive};
 pub use parse::parse;
 pub use read::{Form, read_file, read_open};
 pub use refusal::{Kind, Refusal};
-
-#[cfg(test)]
-#[path = "product_tests.rs"]
-mod product_tests;

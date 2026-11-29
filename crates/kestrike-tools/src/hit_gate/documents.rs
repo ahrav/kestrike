@@ -16,7 +16,8 @@ use crate::text::{Text, text};
 /// [`check_manifest`] and returns it with the hexadecimal SHA-256 of the same bytes. The path stands in
 /// a read's refusal in `form`. The caller names a manifest it trusts: the check builds a value for each
 /// key or code point of a field before it refuses the field, so the memory it uses grows with the
-/// field, within the bytes [`READ_LIMIT`] admits. The stack the parse uses is stated on [`parse`].
+/// field, within the bytes [`READ_LIMIT`](super::READ_LIMIT) admits. The stack the parse uses is stated
+/// on [`parse`].
 ///
 /// # Errors
 ///

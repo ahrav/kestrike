@@ -190,6 +190,7 @@ pub(crate) fn restore_alone(
         plants: Rc::default(),
         cap: Rc::default(),
         stall: Rc::default(),
+        held: Rc::default(),
         contended: Rc::new(Cell::new(taken == TakenLock::Refused)),
     };
     let mut cx = Context {

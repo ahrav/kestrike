@@ -170,7 +170,8 @@ impl DigestPattern {
 }
 
 /// The whole-text pattern `samples (\d+) hits (\d+) sha256 ([0-9a-f]{64})`: the line a hit-gate cell
-/// prints for its samples file.
+/// prints for its samples file. `\d` matches a decimal digit of Unicode 13.0 (category `Nd`) in any
+/// script, the class `python::DIGIT` of this crate holds.
 #[derive(Clone, Copy, Debug)]
 pub struct SamplesPattern;
 

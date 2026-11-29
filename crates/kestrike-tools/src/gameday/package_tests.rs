@@ -216,9 +216,12 @@ fn a_top_with_a_nul_byte_is_refused_at_construction() {
 }
 
 /// The judge's self-test case of the same name, at the tree's own bounds: each list filled to its bound
-/// passes, one entry more is refused, and a last entry of another type is refused by the count first.
+/// passes, one entry more is refused, and a last entry of another type is refused by the count first. A
+/// declared bound past 65,536 fails the case by name before it builds that list; a declaration of more
+/// digits than a 64-bit count is the library's refusal.
 #[test]
 fn lists_past_the_fleets_declared_bounds_are_refused_before_any_set_is_built() {
+    const BUILT_MAX: u64 = 1 << 16;
     let bounds = FleetBounds::new(&tree(), FILE_LIMIT).expect("the top holds no NUL");
     #[rustfmt::skip]
     let rows: &[(&str, &str, &str)] = &[
@@ -231,6 +234,10 @@ fn lists_past_the_fleets_declared_bounds_are_refused_before_any_set_is_built() {
             .fleet_bound(field)
             .expect("the tree declares the bound");
         assert_eq!(bound, declared(rel, name), "{field} takes {name} of {rel}");
+        assert!(
+            bound <= BUILT_MAX,
+            "{rel} declares {name} = {bound}, past the {BUILT_MAX} entries this case builds a list of"
+        );
         let mut p = held("package.json");
         let entry = |at: u64| match field {
             "witness" => value(&format!(
