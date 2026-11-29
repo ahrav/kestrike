@@ -145,6 +145,8 @@ mod identity_tests;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
+#[cfg(test)]
+mod lock_link_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
@@ -153,6 +155,12 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod network_tests;
+#[cfg(test)]
+mod next_hop_recheck_tests;
+#[cfg(test)]
+mod next_hop_refusal_tests;
+#[cfg(test)]
+mod other_format_tests;
 #[cfg(test)]
 mod reading_order_tests;
 #[cfg(test)]
@@ -172,6 +180,8 @@ mod replay_control;
 mod replay_tests;
 #[cfg(test)]
 mod restore_second_read_tests;
+#[cfg(test)]
+mod restore_target_tests;
 mod rings;
 #[cfg(test)]
 mod rings_tests;
