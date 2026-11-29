@@ -1543,3 +1543,28 @@ fn a_stop_of_an_id_no_argument_can_carry_makes_no_call_and_records_refused() {
         }
     }
 }
+
+#[test]
+fn a_second_stop_whose_reply_is_lost_overwrites_an_issued_abort() {
+    for (second, abort) in [(None, "refused"), (Some(value(STARTED)), "issued")] {
+        let mut scene = Scene::new("stop-twice", "fis-read-latency");
+        let plan = Plan {
+            run_seconds: Some(100.0),
+            stop_replies: vec![Some(value(STARTED)), second],
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (first, again, aborts) = scene.staged(&mut fis, STARTED, |episode, stage, record| {
+            let first = episode.stop(stage, record).map(|ended| ended.is_some());
+            let issued = episode.section().get("abort").cloned();
+            let again = episode.stop(stage, record).map(|ended| ended.is_some());
+            let after = episode.section().get("abort").cloned();
+            (first, again, (issued, after))
+        });
+        assert_eq!(first, Ok(false), "the first stop's wait sees no end");
+        assert_eq!(again, Ok(false), "the second stop's wait sees no end");
+        assert_eq!(aborts.0, Some(string("issued")));
+        assert_eq!(aborts.1, Some(string(abort)), "{abort}");
+        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1", "EXP1"]);
+    }
+}

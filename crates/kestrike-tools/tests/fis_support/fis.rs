@@ -71,6 +71,7 @@ pub(crate) struct Plan {
     pub(crate) stop_lost: bool,
     /// A stop is accepted and answers this reply.
     pub(crate) stop_raw: Option<Value>,
+    pub(crate) stop_replies: Vec<Option<Value>>,
     /// Fields of the snapshot another principal's update changed: `actionId`, `parameters` (merged
     /// into the fault's), `resourceArns` (of the `Volumes` group), or any field of the experiment.
     pub(crate) mutated: Vec<(&'static str, Value)>,
@@ -100,6 +101,7 @@ impl Default for Plan {
             stop_refused: false,
             stop_lost: false,
             stop_raw: None,
+            stop_replies: Vec::new(),
             mutated: Vec::new(),
             impaired_samples: 0,
             volume_status: "ok",
@@ -317,6 +319,7 @@ pub(crate) struct Fis {
     stopped: Option<u64>,
     alarmed: bool,
     gets: usize,
+    stops: usize,
     samples: usize,
     /// Every call's words, in order.
     pub(crate) log: Vec<Vec<OsString>>,
@@ -342,6 +345,7 @@ impl Fis {
             stopped: None,
             alarmed: false,
             gets: 0,
+            stops: 0,
             samples: 0,
             log: Vec::new(),
             times: Vec::new(),
@@ -467,6 +471,10 @@ impl Fis {
     /// The reply to a `stop-experiment` at `now`: refused where the plan or an alarm refuses it,
     /// else accepted, its reply lost where the plan names that.
     fn stop(&mut self, now: u64, id: &str) -> Option<Value> {
+        self.stops += 1;
+        if let Some(reply) = self.plan.stop_replies.get(self.stops - 1) {
+            return reply.clone();
+        }
         if self.plan.stop_refused || self.alarmed {
             return None;
         }
