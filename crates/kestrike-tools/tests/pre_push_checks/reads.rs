@@ -227,7 +227,7 @@ fn a_git_without_an_interpreter_line_does_not_start_the_scan() {
     let (repository, _) = fixture("shebangless");
     let head = repository.git(&["rev-parse", "HEAD"]);
     let bin = repository.top.join("../bin");
-    std::fs::create_dir(&bin).expect("the stand-in directory is made");
+    super::push::directory(&bin, 0o755);
     super::push::executable(&bin.join("git"), "exec /usr/bin/env -u PATH git \"$@\"\n");
     let mut path = bin.into_os_string();
     path.push(":");

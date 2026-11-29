@@ -42,6 +42,7 @@
 
 mod cancel;
 mod lock;
+mod place;
 mod worktree;
 
 use std::ffi::{OsStr, OsString};
