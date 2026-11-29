@@ -1,16 +1,16 @@
-//! [`check_targets`] checks the contract's volumes against the profile before any FIS call.
-//! Before `ec2 describe-volumes`, [`check_targets`] checks for an empty target list, an unreadable mappings file, and a target other than the mapped volume, in that order.
+//! [`check_targets`] checks the contract's volumes against the profile and makes at most one
+//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, and a target other than the mapped volume, in that order.
 //! It then checks each described volume in the reply's order.
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 
 use super::aws::words;
-use super::deadline::{Deadlines, call, now};
+use super::deadline::{Deadlines, now};
 use super::failure::Failure;
 use super::mappings::mapped_volume;
 use super::operator::Operator;
-use super::replies::readable;
+use super::replies::{ask, readable};
 use super::seam::Seam;
 use super::seconds::Seconds;
 use super::section::Verdict;
@@ -20,12 +20,16 @@ use crate::json::{Object, Value};
 use crate::python::{iterated, repr, str_of};
 use crate::text::{Text, text};
 
+/// The answer of one target check.
 #[must_use]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
+    /// Every described volume passed every check; the one answer that makes the targets eligible.
     Eligible,
     /// The verdict and the reason the caller records.
     Refused(Verdict, Text),
+    /// The describe gave no reply and the phase's deadline stood spent at the reading behind it. The
+    /// targets stand unverified, and the answer holds no refusal to record.
     Cut,
 }
 
@@ -94,15 +98,21 @@ fn refused(reason: Text) -> Target {
     Target::Refused(Verdict::Invalid, reason)
 }
 
-/// After the target list and mappings pass validation, [`check_targets`] describes all target volumes in one `ec2 describe-volumes` call under `deadline`.
+/// After the target list and mappings pass validation, [`check_targets`] asks for all target volumes in one `ec2 describe-volumes` call under `deadline`.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
+/// A describe with no reply, a spent limit or words no argument can carry included, is
+/// [`Target::Cut`] where `deadline` is given and the clock reads at or past it behind the call, and
+/// otherwise a [`Verdict::Inconclusive`] refusal; a reply of an unreadable shape is that refusal too.
 /// [`least_latency`] supplies the initial value of `least` for the episode.
 /// Under a profile with `latency_ms`, each volume that reaches the latency step writes its type's floor to `least` before the bounds are compared.
-/// That write stands when the comparison refuses or fails; every earlier return leaves `least` as it was.
+/// After the check, `least` holds the floor the last volume to reach that step wrote, whatever a later
+/// volume, refusal or failure gave; where no volume reached it, `least` holds the caller's value.
 ///
 /// # Errors
 ///
 /// A clock read can report a system error and a call a signal from the [`Record`].
+/// [`Failure::Refused`] for a call limit that passes the range of the call's timeout once the phase's
+/// and the run's deadlines cut it, with no call made.
 /// [`Failure::Unreadable`] identifies a failed member lookup: an absent key, a container that is not an object, or an array of eligible types read at a position outside it.
 /// [`Failure::Unreadable`] also reports eligible types that are not iterable and latency bounds that are not two numbers.
 pub fn check_targets(
@@ -135,10 +145,8 @@ pub fn check_targets(
     );
     let mut request: Vec<&Text> = vec![&ec2, &describe, &ids];
     request.extend(volumes);
-    let described = match words(&request, targets.operator) {
-        Some(words) => call(seam, deadlines, record, &words, deadline)?,
-        None => None,
-    };
+    let request = words(&request, targets.operator);
+    let described = ask(seam, deadlines, record, request.as_deref(), deadline)?;
     let Some(described) = described else {
         let standing = match deadline {
             None => true,

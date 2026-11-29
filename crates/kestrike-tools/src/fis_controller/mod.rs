@@ -50,10 +50,11 @@
 //! `episode_name` in [`check_manifest`].
 //!
 //! The call and what a phase reads from it: [`Aws::call`] starts the `--aws` command as a child
-//! process and stops it at the call's limit; [`paged`], [`acknowledged`], [`readable`], [`observed`]
-//! and [`listed`] check a reply's shape; [`mapped_volume`] reads the target volume from the mappings
-//! file the caller names; [`check_targets`] reads that file and describes the contract's volumes
-//! through the seam, and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
+//! process, sends it SIGKILL at the call's limit and returns once it is reaped; [`paged`],
+//! [`acknowledged`], [`readable`], [`observed`] and [`listed`] check a reply's shape;
+//! [`mapped_volume`] reads the target volume from the mappings file the caller names;
+//! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
+//! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.
 
 mod arguments;

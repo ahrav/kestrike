@@ -3,18 +3,18 @@
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{
-    Deadlines, Operator, TERMINAL, acknowledged, check_operator, experiment, faulting, listed,
-    observed, paged, partial, readable, terminal,
+    Deadlines, Failure, Operator, TERMINAL, acknowledged, check_operator, experiment, faulting,
+    listed, observed, paged, partial, readable, terminal,
 };
-use kestrike_tools::host_stop::{Delivered, Record};
+use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::equal;
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::rows::{RAISES, rows, text};
-use crate::fis_support::{operator, value};
+use crate::fis_support::rows::{GROUPS, RAISES, all, rows, text};
+use crate::fis_support::{delivered, operator, value};
 
 fn args(row: &Object) -> &[Value] {
     match row.get("args") {
@@ -79,6 +79,12 @@ fn a_listing_with_a_non_null_continuation_token_is_one_page_of_several() {
     assert!(paged(&value(
         r#"{"experimentTemplates": [], "NextToken": ""}"#
     )));
+    assert!(paged(&value(
+        r#"{"experimentTemplates": [], "nextToken": null, "NextToken": "t"}"#
+    )));
+    assert!(paged(&value(
+        r#"{"experimentTemplates": [], "nextToken": "t", "NextToken": null}"#
+    )));
 }
 
 #[test]
@@ -92,7 +98,7 @@ fn an_experiment_sample_is_read_only_in_the_documented_shape() {
 
 #[test]
 fn a_describe_reply_is_readable_only_in_the_documented_shape() {
-    assert_eq!(hold("readable", "readable"), 36);
+    assert_eq!(hold("readable", "readable"), 37);
     let eligible = r#"{"Volumes": [{"VolumeId": "vol-1", "VolumeType": "io2"}]}"#;
     assert!(readable(&value(eligible)));
     let flag =
@@ -237,4 +243,175 @@ fn an_experiment_id_no_argument_can_carry_is_polled_three_times_with_no_call() {
             "{point:#x}"
         );
     }
+}
+
+fn poll(
+    plane: &mut Plane,
+    deadlines: &Deadlines,
+    record: &mut Record<'_>,
+    id: &str,
+) -> Result<Option<Value>, Failure> {
+    experiment(
+        plane,
+        deadlines,
+        record,
+        &contract(),
+        &Text::from(id),
+        Some(160.0),
+    )
+}
+
+#[test]
+fn an_experiment_poll_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
+    let get = ["fis", "get-experiment", "--id", "EXP1"];
+    let running = value(r#"{"experiment": {"id": "EXP1", "state": {"status": "running"}}}"#);
+    let deadlines = Deadlines::new(0.5, 10.0).expect("the seconds are admitted");
+    for armed in [true, false] {
+        let store = delivered();
+        store.deliver(Signal::Terminate);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let clock = Clock::at(100.0);
+        let scripted = vec![Reply::to(&get, Some(running.clone()), Duration::ZERO)];
+        let mut plane = Plane::new(clock.clone(), scripted);
+        let got = poll(&mut plane, &deadlines, &mut record, "EXP1");
+        if armed {
+            assert_eq!(
+                got,
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+            );
+            assert!(plane.calls.log.is_empty(), "a stored signal makes no call");
+        } else {
+            assert!(matches!(got, Ok(Some(_))), "{got:?}");
+            assert_eq!(plane.calls.log.len(), 1);
+        }
+    }
+
+    let store = delivered();
+    let mut record = Record::new(store);
+    record.arm();
+    let clock = Clock::at(100.0);
+    clock.signal_at(100.5, Signal::Interrupt, store);
+    let scripted = vec![Reply::to(
+        &get,
+        Some(running.clone()),
+        Duration::from_secs(1),
+    )];
+    let mut plane = Plane::new(clock.clone(), scripted);
+    let got = poll(&mut plane, &deadlines, &mut record, "EXP1");
+    assert_eq!(
+        got,
+        Err(Failure::Interrupted(Interrupted(Signal::Interrupt)))
+    );
+    assert_eq!(plane.calls.log.len(), 1, "the signal arrived in the call");
+    assert!(clock.sleeps().is_empty(), "no poll followed the call");
+
+    let store = delivered();
+    let mut record = Record::new(store);
+    record.arm();
+    let clock = Clock::at(100.0);
+    clock.signal_at(100.2, Signal::Hangup, store);
+    let scripted = vec![Reply::to(&get, None, Duration::ZERO)];
+    let mut plane = Plane::new(clock.clone(), scripted);
+    let got = poll(&mut plane, &deadlines, &mut record, "EXP1");
+    assert_eq!(got, Err(Failure::Interrupted(Interrupted(Signal::Hangup))));
+    assert_eq!(
+        plane.calls.log.len(),
+        1,
+        "the signal arrived in the first poll"
+    );
+    assert_eq!(clock.sleeps().len(), 1);
+
+    for armed in [true, false] {
+        let store = delivered();
+        store.deliver(Signal::Terminate);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        clock.fail();
+        let mut unencodable = Text::from("EXP1");
+        unencodable.push_code_point(0xd800).expect("a code point");
+        let got = experiment(
+            &mut plane,
+            &deadlines,
+            &mut record,
+            &contract(),
+            &unencodable,
+            Some(160.0),
+        );
+        if armed {
+            assert_eq!(
+                got,
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate))),
+                "a stored signal wins ahead of the failing clock"
+            );
+        } else {
+            assert!(matches!(got, Err(Failure::System(_))), "{got:?}");
+        }
+        assert!(
+            plane.calls.log.is_empty(),
+            "an ID no argument can carry makes no call"
+        );
+    }
+
+    let store = delivered();
+    let mut record = Record::new(store);
+    let clock = Clock::at(100.0);
+    let mut plane = Plane::new(clock.clone(), Vec::new());
+    clock.fail();
+    let got = poll(&mut plane, &deadlines, &mut record, "EXP1");
+    assert!(matches!(got, Err(Failure::System(_))), "{got:?}");
+    assert!(plane.calls.log.is_empty());
+
+    let wide = Deadlines::new(0.5, 3_000_000.0).expect("the seconds are admitted");
+    let store = delivered();
+    let mut record = Record::new(store);
+    let clock = Clock::at(100.0);
+    let mut plane = Plane::new(clock.clone(), Vec::new());
+    let got = experiment(
+        &mut plane,
+        &wide,
+        &mut record,
+        &contract(),
+        &Text::from("EXP1"),
+        None,
+    );
+    assert!(matches!(got, Err(Failure::Refused(_))), "{got:?}");
+    assert!(plane.calls.log.is_empty() && clock.sleeps().is_empty());
+}
+
+/// The poll returns the sample of a reply that names another experiment than the one it asked for.
+#[test]
+fn an_experiment_poll_reads_a_sample_that_names_another_experiment() {
+    let get = ["fis", "get-experiment", "--id", "EXP1"];
+    let other = value(r#"{"experiment": {"id": "EXP2", "state": {"status": "running"}}}"#);
+    let clock = Clock::at(100.0);
+    let scripted = vec![Reply::to(&get, Some(other), Duration::ZERO)];
+    let mut plane = Plane::new(clock.clone(), scripted);
+    let deadlines = Deadlines::new(0.5, 10.0).expect("the seconds are admitted");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let got = poll(&mut plane, &deadlines, &mut record, "EXP1");
+    assert_eq!(
+        got,
+        Ok(Some(value(
+            r#"{"id": "EXP2", "state": {"status": "running"}}"#
+        )))
+    );
+    assert_eq!(plane.calls.log.len(), 1);
+}
+
+#[test]
+fn every_row_of_the_file_stands_in_a_group_a_case_reads() {
+    let all = all();
+    let total: usize = GROUPS
+        .iter()
+        .map(|(function, case)| rows(function, case).len())
+        .sum();
+    assert_eq!(total, all.len(), "the groups hold every row once");
 }

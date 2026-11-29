@@ -12,8 +12,20 @@ pub(crate) fn role() -> Option<String> {
 }
 
 /// `window` starts the case `name` under `/usr/bin/env` with `options`. Its environment holds
-/// [`ROLE`], [`PATH`], `TMPDIR` and `env` alone, and its output is captured.
+/// [`ROLE`], [`PATH`], `TMPDIR` and `env` alone, its standard input is the null device, and its output
+/// is captured.
 pub(crate) fn window(name: &str, role: &str, options: &[&str], env: &[(&str, &str)]) -> Output {
+    window_with_input(name, role, options, env, Stdio::null())
+}
+
+/// `window_with_input` starts the case as [`window`] does, with `stdin` as its standard input.
+pub(crate) fn window_with_input(
+    name: &str,
+    role: &str,
+    options: &[&str],
+    env: &[(&str, &str)],
+    stdin: Stdio,
+) -> Output {
     Command::new("/usr/bin/env")
         .args(options)
         .arg(std::env::current_exe().expect("the test executable is known"))
@@ -23,7 +35,7 @@ pub(crate) fn window(name: &str, role: &str, options: &[&str], env: &[(&str, &st
         .env("PATH", PATH)
         .env("TMPDIR", std::env::temp_dir())
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .output()
         .expect("the window starts")
 }
