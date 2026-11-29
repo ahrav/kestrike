@@ -11,12 +11,12 @@ use crate::fis_support::deletion::{experiment, foreign, stop, stopped};
 use crate::fis_support::episode::{CREATED, Scene, T0, create, describes, start, volume};
 use crate::fis_support::value;
 
-/// A row: the listing built from the start's token, whether FIS accepts a stop, then the ID
+/// A row: the listing built from the start's token, the stop's reply, then the ID
 /// bound, the run status, the abort and the IDs stopped.
 struct Row {
     name: &'static str,
     listing: fn(&str) -> Vec<Value>,
-    accepts: bool,
+    reply: Option<&'static str>,
     bound: Option<&'static str>,
     status: &'static str,
     abort: Option<&'static str>,
@@ -30,11 +30,14 @@ fn mine(token: &str, status: &str) -> Value {
     ))
 }
 
-const ROWS: [Row; 10] = [
+/// FIS's acceptance of a stop.
+const ACCEPTED: Option<&str> = Some(r#"{"experiment": {}}"#);
+
+const ROWS: [Row; 11] = [
     Row {
         name: "a live start",
         listing: |token| vec![foreign(), experiment("EXP1", "running", token)],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "HALTED",
         abort: Some("issued"),
@@ -43,7 +46,16 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a live start whose stop is refused",
         listing: |token| vec![experiment("EXP1", "initiating", token)],
-        accepts: false,
+        reply: None,
+        bound: Some("EXP1"),
+        status: "HALTED",
+        abort: Some("refused"),
+        stops: &["EXP1"],
+    },
+    Row {
+        name: "a live start whose stop has an empty reply",
+        listing: |token| vec![experiment("EXP1", "running", token)],
+        reply: Some("{}"),
         bound: Some("EXP1"),
         status: "HALTED",
         abort: Some("refused"),
@@ -52,7 +64,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a completed start",
         listing: |token| vec![experiment("EXP1", "completed", token)],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "COMPLETED",
         abort: None,
@@ -61,7 +73,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a failed start",
         listing: |token| vec![experiment("EXP1", "failed", token)],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "FAILED_TO_INJECT",
         abort: None,
@@ -70,7 +82,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a stopped start",
         listing: |token| vec![experiment("EXP1", "stopped", token)],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "HALTED",
         abort: None,
@@ -79,7 +91,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a start whose status is a list",
         listing: |token| vec![mine(token, r#"["completed"]"#)],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "HALTED",
         abort: Some("issued"),
@@ -88,7 +100,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a start whose status is an object",
         listing: |token| vec![mine(token, r#"{"status": "completed"}"#)],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "HALTED",
         abort: Some("issued"),
@@ -97,7 +109,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "a start whose status is null",
         listing: |token| vec![mine(token, "null")],
-        accepts: true,
+        reply: ACCEPTED,
         bound: Some("EXP1"),
         status: "HALTED",
         abort: Some("issued"),
@@ -106,7 +118,7 @@ const ROWS: [Row; 10] = [
     Row {
         name: "no start under the token",
         listing: |_| vec![foreign()],
-        accepts: true,
+        reply: ACCEPTED,
         bound: None,
         status: "FAILED_TO_INJECT",
         abort: None,
@@ -120,7 +132,7 @@ const ROWS: [Row; 10] = [
                 experiment("EXP2", "running", token),
             ]
         },
-        accepts: true,
+        reply: ACCEPTED,
         bound: None,
         status: "FAILED_TO_INJECT",
         abort: None,
@@ -130,10 +142,10 @@ const ROWS: [Row; 10] = [
 
 /// A start first listed after the template's deletion is the controller's where exactly one
 /// listed experiment carries its token: the section names it, its listed state sets the run status,
-/// a live one is asked to stop once, and its end stays unconfirmed. A listed status that is no
-/// string names no ended state, so the start counts as live and is asked to stop. No match and two
-/// matches bind nothing and send nothing; another principal's experiment beside the start gets no
-/// stop while the start gets its own.
+/// a live one is asked to stop once, a stop whose reply is empty is refused, and its end stays
+/// unconfirmed. A listed status that is no string names no ended state, so the start counts as
+/// live and is asked to stop. No match and two matches bind nothing and send nothing; another
+/// principal's experiment beside the start gets no stop while the start gets its own.
 #[test]
 fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
     for row in ROWS {
@@ -147,9 +159,8 @@ fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
             start(None, 5.0),
         ]);
         scene.ready_at(T0 + 0.01, 1);
-        let accepted = row.accepts.then_some(r#"{"experiment": {}}"#);
         let ended = scene.behind(
-            |_| -> Vec<Reply> { row.stops.iter().map(|id| stop(id, accepted)).collect() },
+            |_| -> Vec<Reply> { row.stops.iter().map(|id| stop(id, row.reply)).collect() },
             |episode, plane, record, run| {
                 let listing = (row.listing)(&run.text("start_token"));
                 episode.late_start(plane, record, &listing)

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Episode, Failure, Stopped};
+use kestrike_tools::fis_controller::{Episode, Failure, Stopped, seconds};
 use kestrike_tools::host_stop::{Disk, Record};
 use kestrike_tools::json::{self, Text, Value};
 
@@ -180,10 +180,6 @@ fn section(episode: &Episode<'_, Case>) -> json::Object {
         unreachable!("a receipt holds its section");
     };
     section.clone()
-}
-
-fn seconds(nanoseconds: u64) -> f64 {
-    nanoseconds as f64 / 1e9
 }
 
 /// The experiment `id` in `status`, tagged with the request `token`.

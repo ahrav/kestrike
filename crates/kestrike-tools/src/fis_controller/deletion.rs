@@ -15,10 +15,10 @@
 //! own experiment each contaminate the row and leave the fault's end unconfirmed.
 
 use super::aws::words;
-use super::deadline::{call, now};
+use super::deadline::now;
 use super::episode::Episode;
 use super::failure::Failure;
-use super::replies::{listed, object, paged, terminal};
+use super::replies::{ask, listed, object, paged, terminal};
 use super::seam::{Case, Seam};
 use super::seconds::whole_float;
 use super::section::{Status, Verdict};
@@ -59,8 +59,10 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// A clock reading's system error, a call's or a sleep's signal, and [`Failure::Refused`] for an
-    /// effect timeout past the largest float.
+    /// `delete_template` propagates system errors from clock reads and signals from calls or sleeps.
+    /// It returns [`Failure::Refused`] if the effect timeout exceeds the largest representable float,
+    /// and [`Failure::Unreadable`] where the section's `unconfirmed_experiments` is truthy and no
+    /// list once another principal's experiment or a late start is to join it.
     pub fn delete_template<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -84,9 +86,8 @@ impl<C: Case> Episode<'_, C> {
         let Some(template) = self.template_id.clone().filter(|id| !id.is_empty()) else {
             return Ok(());
         };
-        let mut gone = true;
         self.template_gone = false;
-        loop {
+        let gone = loop {
             let reply = self.ask(
                 seam,
                 record,
@@ -95,22 +96,22 @@ impl<C: Case> Episode<'_, C> {
                 Some(deadline),
             )?;
             if reply.as_ref().is_some_and(truthy) {
-                break;
+                break true;
             }
             if now(seam.clocks())? > deadline {
                 let confirmation = deadline + self.invocation.aws_seconds;
-                gone = self.deleted(seam, record, &template, confirmation)?;
+                let gone = self.deleted(seam, record, &template, confirmation)?;
                 if !gone {
                     self.insert("template_retained", Value::String(template.clone()));
                     self.insert("fault_end_unconfirmed", Value::Bool(true));
                     let reason = text!("the experiment template ", template, " was not deleted");
                     self.fail(record, Verdict::Inconclusive, reason, None)?;
                 }
-                break;
+                break gone;
             }
             self.deadlines
                 .nap(seam.clocks(), record, &[Some(deadline)])?;
-        }
+        };
         self.template_id = None;
         self.template_gone = gone;
         let own = match self.experiment_id.clone().filter(|id| !id.is_empty()) {
@@ -122,12 +123,7 @@ impl<C: Case> Episode<'_, C> {
                 .cloned(),
         };
         if gone {
-            let reading = now(seam.clocks())?;
-            let later = if reading > deadline {
-                reading
-            } else {
-                deadline
-            };
+            let later = now(seam.clocks())?.max(deadline);
             self.confirm_quiet(
                 seam,
                 record,
@@ -158,7 +154,7 @@ impl<C: Case> Episode<'_, C> {
         let mut starts: Vec<Option<Text>> = Vec::new();
         let mut resume: Option<(Text, Text)> = None;
         self.insert("experiment_pages", Value::Integer(Integer::from(0u64)));
-        loop {
+        let incomplete = loop {
             let mut rest = vec![template];
             if let Some((flag, token)) = &resume {
                 rest.extend([flag, token]);
@@ -178,22 +174,16 @@ impl<C: Case> Episode<'_, C> {
                     if !starts.is_empty() {
                         reason = text!(reason, ", after ", starts.len(), " pages");
                     }
-                    return Ok(Experiments {
-                        found,
-                        incomplete: Some(reason),
-                    });
+                    break Some(reason);
                 }
                 self.deadlines
                     .nap(seam.clocks(), record, &[Some(deadline)])?;
                 continue;
             };
             let Some(page) = listed(&reply, "experiments", &["tags", "state"]) else {
-                return Ok(Experiments {
-                    found,
-                    incomplete: Some(Text::from(
-                        "the template's experiments were listed in an unreadable shape",
-                    )),
-                });
+                break Some(Text::from(
+                    "the template's experiments were listed in an unreadable shape",
+                ));
             };
             found.extend_from_slice(page);
             starts.push(resume.take().map(|(_, token)| token));
@@ -211,46 +201,33 @@ impl<C: Case> Episode<'_, C> {
                         .map(|token| (*flag, token))
                 })
                 .collect();
-            let token = match named.as_slice() {
-                [] => {
-                    return Ok(Experiments {
-                        found,
-                        incomplete: None,
-                    });
-                }
-                [(flag, token)] => (*flag, *token),
-                _ => {
-                    let tokens =
-                        Value::Array(named.iter().map(|(_, token)| (*token).clone()).collect());
-                    return Ok(Experiments {
-                        found,
-                        incomplete: Some(text!(
-                            "the template's experiment listing named two continuation tokens ",
-                            repr(&tokens),
-                            ", so its pages may be incomplete"
-                        )),
-                    });
-                }
-            };
-            match token {
-                (flag, Value::String(next))
+            match named.as_slice() {
+                [] => break None,
+                [(flag, Value::String(next))]
                     if !next.is_empty()
                         && !starts.iter().any(|start| start.as_ref() == Some(next)) =>
                 {
-                    resume = Some((Text::from(flag), next.clone()));
+                    resume = Some((Text::from(*flag), next.clone()));
                 }
-                (_, other) => {
-                    return Ok(Experiments {
-                        found,
-                        incomplete: Some(text!(
-                            "the template's experiment listing returned the continuation token ",
-                            repr(other),
-                            " again or in another shape, so its pages may be incomplete"
-                        )),
-                    });
+                [(_, other)] => {
+                    break Some(text!(
+                        "the template's experiment listing returned the continuation token ",
+                        repr(other),
+                        " again or in another shape, so its pages may be incomplete"
+                    ));
+                }
+                _ => {
+                    let tokens =
+                        Value::Array(named.iter().map(|(_, token)| (*token).clone()).collect());
+                    break Some(text!(
+                        "the template's experiment listing named two continuation tokens ",
+                        repr(&tokens),
+                        ", so its pages may be incomplete"
+                    ));
                 }
             }
-        }
+        };
+        Ok(Experiments { found, incomplete })
     }
 
     /// The controller's own start, where exactly one of `experiments` carries the section's
@@ -271,7 +248,7 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         experiments: &[Value],
     ) -> Result<Option<Text>, Failure> {
-        if !experiments.iter().all(listable) {
+        if !listable(experiments) {
             return Err(Failure::Unreadable(Text::from(
                 "an experiment of the template's listing has a shape the listing refuses",
             )));
@@ -511,8 +488,8 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
-    /// One call of `fixed` and then `rest`, with the contract's region, under `deadline`; none
-    /// without a call where a word holds no operating-system string.
+    /// One call of `fixed` and then `rest`, with the contract's region, under `deadline`, through
+    /// [`ask`].
     fn ask<S: Seam>(
         &self,
         seam: &mut S,
@@ -523,10 +500,8 @@ impl<C: Case> Episode<'_, C> {
     ) -> Result<Option<Value>, Failure> {
         let fixed: Vec<Text> = fixed.iter().map(|word| Text::from(*word)).collect();
         let request: Vec<&Text> = fixed.iter().chain(rest.iter().copied()).collect();
-        match words(&request, self.operator) {
-            Some(request) => call(seam, &self.deadlines, record, &request, deadline),
-            None => Ok(None),
-        }
+        let words = words(&request, self.operator);
+        ask(seam, &self.deadlines, record, words.as_deref(), deadline)
     }
 
     /// The section's `unconfirmed_experiments`, empty where it is absent or falsy.
@@ -543,11 +518,10 @@ impl<C: Case> Episode<'_, C> {
     }
 }
 
-/// Whether `entry` is an experiment of the shape a listing admits.
-fn listable(entry: &Value) -> bool {
-    let page = Value::Array(vec![entry.clone()]);
+/// Whether every one of `experiments` has the shape a listing admits.
+fn listable(experiments: &[Value]) -> bool {
     let mut reply = crate::json::Object::new();
-    reply.insert("experiments", page);
+    reply.insert("experiments", Value::Array(experiments.to_vec()));
     listed(&Value::Object(reply), "experiments", &["tags", "state"]).is_some()
 }
 
@@ -566,13 +540,7 @@ fn member<'v>(entry: &'v Value, outer: &str, key: &str) -> Option<&'v Value> {
 
 /// Python's equality of two values where none stands for an absent member and JSON `null` alike.
 fn same(left: Option<&Value>, right: Option<&Value>) -> bool {
-    let left = left.filter(|value| **value != Value::Null);
-    let right = right.filter(|value| **value != Value::Null);
-    match (left, right) {
-        (None, None) => true,
-        (Some(left), Some(right)) => equal(left, right),
-        _ => false,
-    }
+    equal(left.unwrap_or(&Value::Null), right.unwrap_or(&Value::Null))
 }
 
 #[cfg(test)]

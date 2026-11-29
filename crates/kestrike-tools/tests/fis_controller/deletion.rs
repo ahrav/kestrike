@@ -561,3 +561,175 @@ fn a_run_that_ends_before_the_arming_leaves_nothing_to_delete() {
     );
     assert_ne!(ended.section, ended.run.section);
 }
+
+/// Two templates under the run's own request tag prove no single template, so the discovery
+/// deletes neither and records the tag as `template_unconfirmed`; the same listing with one of
+/// them deletes it.
+#[test]
+fn two_templates_under_the_run_s_tag_are_neither_deleted() {
+    let twins = |run: &Behind| {
+        let mut twin = run.template();
+        if let Value::Object(fields) = &mut twin {
+            fields.insert("id", value(r#""EXT2""#));
+        }
+        listing(&[run.template(), twin], "{}")
+    };
+    let mut scene = Scene::new("twins", "fis-read-latency");
+    lost_creation(&mut scene);
+    let ended = scene.deleted(|run| {
+        vec![
+            templates(Some(twins(run)), 1.0),
+            templates(Some(twins(run)), 5.0),
+        ]
+    });
+    ended.outcome.as_ref().expect("the deletion ends");
+    assert_eq!(calls_of(&scene, DELETE), 0, "neither template is deleted");
+    assert_eq!(
+        ended.text("template_unconfirmed"),
+        ended.run.text("template_token")
+    );
+    assert_eq!(scene.plane.calls.left(), 0);
+    let (scene, _) = discovered("one-twin", |run| vec![run.template()]);
+    assert_eq!(
+        calls_of(&scene, DELETE),
+        1,
+        "one template under the tag is deleted"
+    );
+}
+
+/// A deletion's reply that is present and falsy, an empty object, is no acknowledgement: the
+/// deletion is sent again, and the truthy reply after it ends the deletion with the template gone.
+#[test]
+fn an_empty_deletion_reply_sends_the_deletion_again() {
+    let mut scene = Scene::new("empty-delete", "fis-read-latency");
+    started(&mut scene);
+    let ended = scene.deleted(|run| {
+        vec![
+            delete(Some("{}"), 0.0),
+            delete(Some(DELETED), 0.0),
+            quiet(run),
+        ]
+    });
+    ended.outcome.as_ref().expect("the deletion ends");
+    assert_eq!(calls_of(&scene, DELETE), 2);
+    assert_eq!(
+        calls_of(&scene, LIST_TEMPLATES),
+        0,
+        "no confirmation was needed"
+    );
+    assert!(ended.template_gone);
+    assert_eq!(scene.plane.calls.left(), 0);
+}
+
+/// A confirmation listing that has no reply, or answers in a shape a listing refuses, leaves the
+/// template retained, the row `INCONCLUSIVE` and the template not gone.
+#[test]
+fn an_unanswered_or_unreadable_confirmation_keeps_the_template_retained() {
+    for (label, confirmation) in [
+        ("unanswered", templates(None, 5.0)),
+        (
+            "unreadable",
+            templates(Some(value(r#"{"experimentTemplates": [5]}"#)), 0.0),
+        ),
+    ] {
+        let mut scene = Scene::new(label, "fis-read-latency");
+        started(&mut scene);
+        let ended = scene.deleted(|_| vec![delete(None, 5.0), confirmation]);
+        ended.outcome.as_ref().expect("the deletion ends");
+        assert_eq!(ended.text("template_retained"), "EXT1", "{label}");
+        assert_eq!(ended.verdict().0, "INCONCLUSIVE", "{label}");
+        assert!(!ended.template_gone, "{label}");
+        assert_eq!(scene.plane.calls.left(), 0, "{label}");
+    }
+}
+
+/// Each resend of the deletion keeps the one window: with replies that each fail after 0.8 s, the
+/// third request has only what is left of the 2 s window and is cut there, and the confirmation
+/// follows it.
+#[test]
+fn a_resent_deletion_keeps_the_window_of_the_first() {
+    let mut scene = Scene::new("resent", "fis-read-latency");
+    started(&mut scene);
+    let ended = scene.deleted(|run| {
+        vec![
+            delete(None, 0.8),
+            delete(None, 0.8),
+            delete(None, 0.8),
+            templates(Some(listing(&[], "{}")), 0.0),
+            quiet(run),
+        ]
+    });
+    ended.outcome.as_ref().expect("the deletion ends");
+    let limits: Vec<f64> = scene
+        .plane
+        .calls
+        .log
+        .iter()
+        .filter(|call| call.words[1] == "delete-experiment-template")
+        .map(|call| call.limit.as_secs_f64())
+        .collect();
+    assert_eq!(limits.len(), 3);
+    assert!(
+        limits[2] < 0.8,
+        "the third deletion is cut at the window: {limits:?}"
+    );
+    assert!(ended.template_gone);
+    assert_eq!(scene.plane.calls.left(), 0);
+}
+
+/// A deleted template's whole listing that omits the controller's own experiment vouches for no
+/// other: the reason is recorded as `template_experiments_unconfirmed`, the fault's end stays
+/// unconfirmed and the row is `INCONCLUSIVE`. The listing that names it leaves the row `HELD`.
+#[test]
+fn a_listing_that_omits_the_controller_s_own_experiment_vouches_for_none() {
+    let mut scene = Scene::new("omitted", "fis-read-latency");
+    started(&mut scene);
+    let ended = scene.deleted(|_| {
+        vec![
+            delete(Some(DELETED), 0.0),
+            page(None, Some(experiments(&[], "{}")), 0.0),
+        ]
+    });
+    ended.outcome.as_ref().expect("the deletion ends");
+    let reason = "the template's listing omits the controller's own experiment, so it vouches \
+                  for no other";
+    assert_eq!(
+        ended.verdict(),
+        ("INCONCLUSIVE".to_owned(), reason.to_owned())
+    );
+    assert_eq!(ended.text("template_experiments_unconfirmed"), reason);
+    assert_eq!(ended.get("fault_end_unconfirmed"), Some(&Value::Bool(true)));
+    let mut scene = Scene::new("named-own", "fis-read-latency");
+    started(&mut scene);
+    let ended = scene.deleted(|run| vec![delete(Some(DELETED), 0.0), quiet(run)]);
+    assert_eq!(ended.verdict(), ("HELD".to_owned(), String::new()));
+}
+
+/// A confirmation listing that answers late moves the listing's deadline with it: the listing has
+/// one call's seconds from the reading after the confirmation, not from the window's end.
+#[test]
+fn the_listing_behind_a_late_confirmation_has_one_call_s_seconds_from_the_reading_after_it() {
+    let mut scene = Scene::new("late-confirmation", "fis-read-latency");
+    started(&mut scene);
+    let ended = scene.deleted(|run| {
+        vec![
+            delete(None, 5.0),
+            templates(Some(listing(&[], "{}")), 30.0),
+            quiet(run),
+        ]
+    });
+    ended.outcome.as_ref().expect("the deletion ends");
+    let page = scene
+        .plane
+        .calls
+        .log
+        .iter()
+        .find(|call| call.words[1] == "list-experiments")
+        .map(|call| call.limit.as_secs_f64())
+        .expect("the experiments were listed");
+    assert!(
+        page > 59.9,
+        "the listing has the call's whole seconds: {page}"
+    );
+    assert_eq!(scene.plane.calls.left(), 0);
+}
