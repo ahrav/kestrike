@@ -6,9 +6,9 @@ use std::rc::Rc;
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
     last_read, narrow, one_chain_storage, publish, publish_sequence, reserve, sequence_storage,
-    storage,
+    storage, write_tokens,
 };
-use crate::storage::{BufferArena, CacheVersion, EngineBudget, Storage};
+use crate::storage::{BufferArena, CacheVersion, EngineBudget, QuiesceProgress, Storage};
 use crate::storage::{
     HeaderMismatch, LookupError, ReadRefusal, ReadStatus, Refusal, RefusalReason, SubmitRefusal,
 };
@@ -21,8 +21,8 @@ use super::fetch::{Decider, FetchConfig, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{
-    Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError, TurnSources,
-    lookup_status, read_status, refusal_status,
+    Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
+    TurnSources, lookup_status, read_status, refusal_status,
 };
 use super::pace::Shaper;
 pub(crate) use super::packet::test_arena as packet_arena;
@@ -4425,62 +4425,302 @@ fn shutdown_from_every_state_releases_only_after_the_drain() {
     }
 }
 
+/// The rounds a shutdown run turns after the close where its test names no other count, 100 us apiece.
+const SHUTDOWN_ROUNDS: u64 = 1_000;
+
+/// What one shutdown run saw after the close and its rounds.
+#[derive(Debug)]
+struct ShutdownSeen {
+    /// `Owner::blockers` before the shutdown call.
+    blocked: Option<Blockers>,
+    /// The commands the device held before the shutdown call.
+    held_before: usize,
+    /// The proof `Owner::shutdown` returned with the driver.
+    returned: Option<crate::storage::Quiesced>,
+    /// The blockers `Owner::shutdown` refused with, and whether the owner it handed back reports the same.
+    refused: Option<(Blockers, bool)>,
+    /// The commands the device held after the shutdown call.
+    held_after: usize,
+}
+
+/// Starts an owner over a simulated device, opens one session, sends one GET and holds the GET's device read at the device; the object and the link draw from `seed`.
+/// The run then sets the device's quiesce mode to `mode`, closes the owner, turns the link, the client, the device and the owner for `rounds` rounds and calls `Owner::shutdown`; `returns` releases the held read after the close, so the device completes it.
+/// Each run reduces what it saw to a `ShutdownSeen` value and lets its fixtures go before any assertion runs.
+fn shutdown_with_a_held_get(
+    seed: u64,
+    rounds: u64,
+    mode: QuiesceMode,
+    returns: bool,
+) -> ShutdownSeen {
+    let object = payload(30_000, seed);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    control.set_quiesce(mode);
+    let _ = owner.close(turn * 100);
+    if returns {
+        control.release(token);
+    }
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        rounds,
+        |_| false,
+    );
+    read_shutdown(owner, &control)
+}
+
+/// Runs the close and `SHUTDOWN_ROUNDS` rounds under `mode` on an owner that has no request: the owner opens no session, a local fill streams through it and the fill's first write is held at the device.
+fn shutdown_without_a_request(mode: QuiesceMode) -> ShutdownSeen {
+    let filled = payload(9_000, 43);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    let nets = [net];
+    let mut fill = reserve(&storage, &key(2), 0, filled.len()).expect("a fill");
+    let written = write_tokens(&control).len();
+    let mut taken = 0;
+    while write_tokens(&control).len() == written {
+        assert!(taken < filled.len(), "premise: the fill submits a write");
+        let took = owner
+            .receive_fill(
+                &mut fill,
+                &filled[taken..(taken + 4096).min(filled.len())],
+                &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX),
+            )
+            .expect("the fill takes its bytes");
+        // No turn runs between the calls, so a call that takes nothing is never followed by progress.
+        assert!(
+            took > 0,
+            "premise: the fill takes bytes until it submits a write"
+        );
+        taken += took;
+    }
+    control.hold(write_tokens(&control)[written]);
+    control.set_quiesce(mode);
+    let _ = owner.close(0);
+    drive(
+        &mut [],
+        &mut owner,
+        &control,
+        &nets,
+        1,
+        SHUTDOWN_ROUNDS,
+        |_| false,
+    );
+    let seen = read_shutdown(owner, &control);
+    fill.abort();
+    seen
+}
+
+/// Reads the owner's blockers and the device, calls `Owner::shutdown` and reads the device again.
+fn read_shutdown(owner: TestOwner<'_, '_, '_>, control: &SimControl) -> ShutdownSeen {
+    let blocked = owner.blockers();
+    let held_before = control.pending();
+    let (returned, refused) = match owner.shutdown() {
+        Ok(shutdown) => {
+            let _driver: SimDisk = shutdown.disk;
+            (Some(shutdown.proof), None)
+        }
+        Err(kept) => {
+            let (owner, blockers) = *kept;
+            let whole = owner.blockers() == Some(blockers);
+            (None, Some((blockers, whole)))
+        }
+    };
+    ShutdownSeen {
+        blocked,
+        held_before,
+        returned,
+        refused,
+        held_after: control.pending(),
+    }
+}
+
+/// Checks a run whose device kept the held read and never proved its stop: `Owner::shutdown` must return `Err` with the owner whole, the request still counted live, a progress short of `Quiesced`, and the command still at the device.
+/// The held read keeps its request live, and a live request refuses the shutdown whatever the device answered; the mode decides the progress the owner records, which the caller names as `progress`.
+fn a_held_get_refuses_the_driver(
+    seed: u64,
+    rounds: u64,
+    mode: QuiesceMode,
+    progress: QuiesceProgress,
+) {
+    let seen = shutdown_with_a_held_get(seed, rounds, mode, false);
+    assert!(
+        seen.returned.is_none(),
+        "{mode:?}: Owner::shutdown returned the driver with the proof {:?} while the device held {} \
+         command(s) and had not proven its stop: {seen:?}",
+        seen.returned,
+        seen.held_after,
+    );
+    let blocked = seen
+        .blocked
+        .unwrap_or_else(|| panic!("{mode:?}: the owner stays blocked after the close: {seen:?}"));
+    assert_eq!(
+        blocked.census.live(),
+        1,
+        "{mode:?}: the held request is still counted live: {seen:?}"
+    );
+    assert!(
+        !matches!(blocked.quiesce, Some(QuiesceProgress::Quiesced(_))),
+        "{mode:?}: the progress stays short of Quiesced: {seen:?}"
+    );
+    assert_eq!(
+        blocked.quiesce,
+        Some(progress),
+        "{mode:?}: the progress is the one this mode's quiesce leaves: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused,
+        Some((blocked, true)),
+        "{mode:?}: the refusal names the same blockers and hands the owner back whole: {seen:?}"
+    );
+    assert!(
+        seen.held_before >= 1 && seen.held_after >= 1,
+        "{mode:?}: the device still holds the command: {seen:?}"
+    );
+}
+
+/// Shutdown returns the driver only after quiescence, preserving device and arena lifetime ordering: a device that fails its quiesce and keeps the held read gets no driver back.
+#[test]
+fn a_failed_quiesce_never_returns_the_driver_while_the_device_holds_a_command() {
+    a_held_get_refuses_the_driver(
+        41,
+        SHUTDOWN_ROUNDS,
+        QuiesceMode::Failed(Some(libc::EIO)),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(libc::EIO),
+        },
+    );
+}
+
+/// The same for a device that never proves its quiesce.
+#[test]
+fn an_unproven_quiesce_never_returns_the_driver_while_the_device_holds_a_command() {
+    a_held_get_refuses_the_driver(
+        41,
+        SHUTDOWN_ROUNDS,
+        QuiesceMode::Unproven,
+        QuiesceProgress::Draining { outstanding: 1 },
+    );
+}
+
+/// Checks a run with no request whose device kept the held write and never proved its stop: the quiesce refuses with nothing else in its way.
+/// `Owner::blockers` must still name the owner blocked, with no request live and the progress `progress`, and `Owner::shutdown` must return `Err` with the owner whole and the write still at the device.
+fn the_quiesce_alone_refuses_the_driver(mode: QuiesceMode, progress: QuiesceProgress) {
+    let seen = shutdown_without_a_request(mode);
+    assert!(
+        seen.returned.is_none(),
+        "{mode:?}: Owner::shutdown returned the driver with the proof {:?} while the device held {} \
+         command(s) and had not proven its stop: {seen:?}",
+        seen.returned,
+        seen.held_after,
+    );
+    let blocked = seen.blocked.unwrap_or_else(|| {
+        panic!("{mode:?}: the unproven quiesce keeps the owner blocked: {seen:?}")
+    });
+    assert_eq!(
+        (blocked.open, blocked.census.live()),
+        (false, 0),
+        "{mode:?}: premise: the owner is closed and counts no request: {seen:?}"
+    );
+    assert_eq!(
+        blocked.quiesce,
+        Some(progress),
+        "{mode:?}: the progress is the one this mode's quiesce leaves: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused,
+        Some((blocked, true)),
+        "{mode:?}: the refusal names the same blockers and hands the owner back whole: {seen:?}"
+    );
+    assert!(
+        seen.held_before >= 1 && seen.held_after >= 1,
+        "{mode:?}: the device still holds the write: {seen:?}"
+    );
+}
+
+#[test]
+fn a_failed_quiesce_alone_never_returns_the_driver_of_an_owner_with_no_request() {
+    the_quiesce_alone_refuses_the_driver(
+        QuiesceMode::Failed(Some(libc::EIO)),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(libc::EIO),
+        },
+    );
+}
+
+#[test]
+fn an_unproven_quiesce_alone_never_returns_the_driver_of_an_owner_with_no_request() {
+    the_quiesce_alone_refuses_the_driver(
+        QuiesceMode::Unproven,
+        QuiesceProgress::Draining { outstanding: 1 },
+    );
+}
+
+/// The counterpart: the same steps with a held GET on a device that returns the command, the hold released after the close.
+/// `Owner::shutdown` must return the driver with the proof `Quiesced::AllReturned` once the device holds nothing.
+#[test]
+fn a_device_that_returns_the_command_hands_back_the_driver_with_a_quiesce_proof() {
+    let seen = shutdown_with_a_held_get(41, SHUTDOWN_ROUNDS, QuiesceMode::AllReturned, true);
+    assert_eq!(
+        seen.blocked, None,
+        "nothing blocks the owner once the device returned the command: {seen:?}"
+    );
+    assert_eq!(
+        seen.held_before, 0,
+        "the device holds no command before the shutdown: {seen:?}"
+    );
+    assert_eq!(
+        seen.returned,
+        Some(crate::storage::Quiesced::AllReturned),
+        "the shutdown returns the driver with its proof: {seen:?}"
+    );
+    assert_eq!(seen.refused, None, "{seen:?}");
+}
+
 /// A quiesce the device never proves, or one it fails, leaves the owner blocked with every custody kept: the held request stays live, the progress stays short of `Quiesced`, and release never runs.
 #[test]
 fn a_failed_quiesce_reports_its_blockers_and_keeps_custody() {
-    for mode in [QuiesceMode::Unproven, QuiesceMode::Failed(Some(libc::EIO))] {
-        let object = payload(30_000, 25);
-        let storage = storage(8);
-        let buffers = arena(8);
-        let receive = pool();
-        let client_pool = pool();
-        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 25, [Faults::default(); 2]);
-        let (mut owner, control) = start(
-            &storage,
-            &buffers,
-            &receive,
-            &[(key(1), 0, &object)],
-            vec![owner_end],
-        );
-        let mut client = client(0, &client_pool, &releases, client_end);
-        let nets = [net];
-        let turn = open(&mut client, &mut owner, &control, &nets, 0);
-        client
-            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-            .unwrap();
-        let (_token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-        control.set_quiesce(mode);
-        let _ = owner.close(turn * 100);
-        let turn = drive(
-            &mut [&mut client],
-            &mut owner,
-            &control,
-            &nets,
-            turn,
-            200,
-            |_| false,
-        );
-        let blockers = owner.blockers().expect("the owner stays blocked");
-        assert_eq!(
-            blockers.census.active + blockers.census.draining,
-            1,
-            "{mode:?}: the held request keeps its custody"
-        );
-        assert!(
-            !matches!(
-                blockers.quiesce,
-                Some(crate::storage::QuiesceProgress::Quiesced(_))
-            ),
-            "{mode:?}: {blockers:?}"
-        );
-        let (owner, again) = *owner
-            .shutdown()
-            .err()
-            .expect("release never runs before a proven drain");
-        assert_eq!(again.census, blockers.census);
-        drop((owner, turn));
-    }
+    a_held_get_refuses_the_driver(
+        25,
+        200,
+        QuiesceMode::Unproven,
+        QuiesceProgress::Draining { outstanding: 1 },
+    );
+    a_held_get_refuses_the_driver(
+        25,
+        200,
+        QuiesceMode::Failed(Some(libc::EIO)),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(libc::EIO),
+        },
+    );
 }
 
 /// A warm re-key of a quiescent owner keeps its bundle, its charges and its PUT grant: the old key's session no longer serves, a client under the new key bootstraps, and a resident object serves again; a re-key with a live request is refused.
@@ -5874,9 +6114,15 @@ fn a_leaked_lease_blocks_finalization_after_shutdown() {
     }
 }
 
-/// A re-key discards the bootstrap replies still waiting for a blocked transport and the count the reply round stops on with them, so an idle re-keyed owner's reply round ends at once.
-#[test]
-fn a_rekey_discards_waiting_replies_with_their_count() {
+/// Makes a CHALLENGE wait in the owner's bootstrap reply slot behind a link that would block toward the client, retires the peer with `retire`, and requires the reply and the count the reply round stops on to be gone at once and after one more poll, with nothing queued toward the client.
+/// With `unblocked` the link takes frames again before that poll, so a reply the retirement kept would reach the link's queue.
+/// The client does not poll after its HELLO and the link is not advanced, so the owner receives nothing new: a datagram toward the client after the retirement can only be the reply of the retired handshake.
+fn a_retirement_discards_the_waiting_reply(
+    retire: impl FnOnce(&mut TestOwner<'_, '_, '_>),
+    unblocked: bool,
+) {
+    /// The link end of the client, whose direction the scenario blocks.
+    const TOWARD_CLIENT: usize = 0;
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
@@ -5900,16 +6146,62 @@ fn a_rekey_discards_waiting_replies_with_their_count() {
         Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(0)),
         Act::new(Actor::Owner(0), &mut || owner.poll(0)),
     ]);
-    assert_eq!(owner.waiting_replies(), 1, "the CHALLENGE waits");
-    let new_key = [0x7E; 32];
-    let new_entries = [KeyEntry {
-        principal: PRINCIPALS[0],
-        key: &new_key,
-    }];
-    owner.rekey(&new_entries, 2, 100).unwrap();
-    assert_eq!(owner.waiting_replies(), 0, "the re-key discards the reply");
+    assert_eq!(
+        (owner.waiting_replies(), net.borrow().pending(TOWARD_CLIENT)),
+        (1, 0),
+        "unblocked {unblocked}: the CHALLENGE waits and the link carries nothing toward the client"
+    );
+    retire(&mut owner);
+    assert_eq!(
+        owner.waiting_replies(),
+        0,
+        "unblocked {unblocked}: the retirement discards the reply"
+    );
+    if unblocked {
+        net.borrow_mut()
+            .set_faults(TOWARD_CLIENT, Faults::default());
+    }
     owner.poll(200);
-    assert_eq!(owner.waiting_replies(), 0);
+    assert_eq!(
+        owner.waiting_replies(),
+        0,
+        "unblocked {unblocked}: no reply waits after the poll"
+    );
+    assert_eq!(
+        net.borrow().pending(TOWARD_CLIENT),
+        0,
+        "unblocked {unblocked}: the retired handshake's reply never reaches the link"
+    );
+}
+
+/// A re-key discards the bootstrap replies still waiting for a blocked transport and the count the reply round stops on with them, so an idle re-keyed owner's reply round ends at once: over the link still blocked, and over the link unblocked before the poll, where a reply the re-key kept would be sent.
+#[test]
+fn a_rekey_discards_waiting_replies_with_their_count() {
+    for unblocked in [false, true] {
+        a_retirement_discards_the_waiting_reply(
+            |owner| {
+                let new_key = [0x7E; 32];
+                let new_entries = [KeyEntry {
+                    principal: PRINCIPALS[0],
+                    key: &new_key,
+                }];
+                owner.rekey(&new_entries, 2, 100).unwrap();
+            },
+            unblocked,
+        );
+    }
+}
+
+/// A close discards the waiting bootstrap replies and their count as a re-key does.
+/// A closed owner sends nothing, so the waiting count judges the close; the link's empty queue shows only that the closed owner's poll sent nothing.
+#[test]
+fn a_close_discards_waiting_replies_with_their_count() {
+    a_retirement_discards_the_waiting_reply(
+        |owner| {
+            let _ = owner.close(100);
+        },
+        true,
+    );
 }
 
 #[test]
@@ -7267,6 +7559,219 @@ fn a_complete_frees_the_wire_binding_while_the_nic_keeps_custody() {
     );
     assert_eq!(nets[0].borrow().nic_held(), 0);
     assert_eq!(owner.census().live(), 0);
+}
+
+/// Turns each GET of a run of reuses gets to reach its outcome.
+const REUSE_TURNS: u64 = 5_000;
+
+/// What the owner and the link showed once one GET of a run of reuses reached its outcome.
+#[derive(Debug)]
+struct ReusedGet {
+    /// The wire slot and generation the GET's frames carried.
+    wire: Option<(u16, u64)>,
+    outcome: Option<Outcome>,
+    /// Whether the bytes the client collected are the object's.
+    exact: bool,
+    /// The owner's draining records.
+    draining: u32,
+    /// Device references the link holds.
+    nic: usize,
+    /// Refusals the owner counted for a wire slot that was still bound.
+    busy: u64,
+    /// Refusals the owner counted for a peer at its share.
+    peer: u64,
+}
+
+/// What a whole run of reuses did.
+#[derive(Debug)]
+struct ReusedGets {
+    gets: Vec<ReusedGet>,
+    /// Device references the link holds after it returned every withheld one.
+    nic_after: usize,
+    /// The owner's live requests after that return.
+    live_after: u32,
+}
+
+/// Issues `OWNER.peer_requests + 1` GETs of one object from client 0, each retired before the next is issued, so each takes the wire slot the one before it used under a higher generation, over a link whose device returns follow `release`; then has the link return what it withholds.
+/// The run reads what the scene did into a value and lets the scene go before its caller asserts, so a failure ends in the test's own result line.
+fn reuse_one_wire_slot(release: super::link::TxRelease) -> ReusedGets {
+    let object = payload(900, 31);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    nets[0].borrow_mut().set_tx_release(release);
+    let mut gets = Vec::new();
+    for _ in 0..=OWNER.peer_requests {
+        let Ok(id) = client.get(key(1), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US) else {
+            break;
+        };
+        let wire = wire_of(client.get_wire(id));
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            REUSE_TURNS,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        let outcome = client.outcome(id);
+        let _ = client.retire(id);
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            REUSE_SETTLE,
+            |_| false,
+        );
+        let report = owner.serve_report();
+        gets.push(ReusedGet {
+            wire,
+            outcome,
+            exact: bytes == object,
+            draining: owner.census().draining,
+            nic: nets[0].borrow().nic_held(),
+            busy: report.refused_pressure.busy,
+            peer: report.refused_pressure.peer,
+        });
+    }
+    let withheld = nets[0].borrow().withheld();
+    for _ in 0..withheld {
+        nets[0].borrow_mut().return_tx(0);
+    }
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        |_| false,
+    );
+    ReusedGets {
+        gets,
+        nic_after: nets[0].borrow().nic_held(),
+        live_after: owner.census().live(),
+    }
+}
+
+/// The premise of both tests: every GET was issued, and each after the first carried the first one's wire
+/// slot under a higher generation than the GET before it.
+fn assert_one_slot_reused(observed: &ReusedGets) {
+    assert_eq!(
+        observed.gets.len(),
+        OWNER.peer_requests as usize + 1,
+        "premise: every GET was issued: {observed:?}"
+    );
+    for pair in observed.gets.windows(2) {
+        let (Some((slot, generation)), Some((next_slot, next_generation))) =
+            (pair[0].wire, pair[1].wire)
+        else {
+            panic!("premise: every GET carried a wire identity: {observed:?}");
+        };
+        assert_eq!(
+            next_slot, slot,
+            "premise: each GET reused the wire slot: {observed:?}"
+        );
+        assert!(
+            next_generation > generation,
+            "premise: each reuse carried a higher generation: {observed:?}"
+        );
+    }
+}
+
+/// When the owner's COMPLETE is reported sent, the ended request's wire binding is cleared and its record stays, holding its table slot and its peer's share until its operation releases custody.
+/// Over a link that withholds its device returns, the NIC keeps a reference to each served GET's DATA buffer, so each record drains after its COMPLETE. Each later GET is admitted while every earlier record still drains, and it completes with the object's bytes. Once the draining records hold the peer's whole share, the next reuse of the wire slot is refused RequestPressure and counted under `refused_pressure.peer`. No refusal is ever counted under `refused_pressure.busy`, the count of a wire slot that is still bound. After the link returns its references the owner holds no request.
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_sent_complete_is_admitted_while_the_record_drains() {
+    let observed = reuse_one_wire_slot(super::link::TxRelease::Withheld);
+    assert_one_slot_reused(&observed);
+    let share = OWNER.peer_requests as usize;
+    for (at, get) in observed.gets[..share].iter().enumerate() {
+        assert_eq!(
+            (get.outcome, get.exact),
+            (Some(Outcome::Complete), true),
+            "GET {at} was admitted and served whole: {observed:?}"
+        );
+        assert_eq!(
+            (get.draining as usize, get.nic),
+            (at + 1, at + 1),
+            "GET {at} drains beside every earlier one while the NIC holds its DATA: {observed:?}"
+        );
+        assert_eq!(
+            (get.busy, get.peer),
+            (0, 0),
+            "no reuse was refused before the share filled: {observed:?}"
+        );
+    }
+    let last = &observed.gets[share];
+    assert_eq!(
+        last.outcome,
+        Some(Outcome::Pressure(Status::RequestPressure)),
+        "the reuse past the peer's share is refused: {observed:?}"
+    );
+    assert_eq!(
+        (last.busy, last.peer),
+        (0, 1),
+        "the refusal counts the peer's share and no bound wire slot: {observed:?}"
+    );
+    assert_eq!(
+        last.draining as usize, share,
+        "the draining records hold the peer's whole share: {observed:?}"
+    );
+    assert_eq!(
+        (observed.nic_after, observed.live_after),
+        (0, 0),
+        "the records release once the device returns its references: {observed:?}"
+    );
+}
+
+/// The counterpart: the same GETs over a link that returns each reference at delivery. No record drains, the share never fills, and every GET completes.
+#[test]
+fn the_same_gets_over_a_link_that_returns_at_delivery_all_complete() {
+    let observed = reuse_one_wire_slot(super::link::TxRelease::AtDelivery);
+    assert_one_slot_reused(&observed);
+    for (at, get) in observed.gets.iter().enumerate() {
+        assert_eq!(
+            (get.outcome, get.exact),
+            (Some(Outcome::Complete), true),
+            "GET {at} was served whole: {observed:?}"
+        );
+        assert_eq!(
+            (get.draining, get.nic),
+            (0, 0),
+            "no record drains once its DATA returned: {observed:?}"
+        );
+        assert_eq!(
+            (get.busy, get.peer),
+            (0, 0),
+            "no GET was refused: {observed:?}"
+        );
+    }
+    assert_eq!(
+        (observed.nic_after, observed.live_after),
+        (0, 0),
+        "the owner holds no request at the end: {observed:?}"
+    );
 }
 
 /// A GET of one read buffer whose every transmit completion the link withholds from the start: the client has every byte and its outcome, so the owner's request ended, and the request stays in its peer's census, with its chunk's buffer out of the pool, at every turn while the link holds a reference to its DATA. It leaves the census once the link returned them.
