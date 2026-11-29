@@ -160,7 +160,7 @@ fn begin(
         log: &file,
         reservation,
     };
-    let case = LaneStart.start(&launch);
+    let case = LaneStart::new(std::env::vars_os().collect()).start(&launch);
     drop(file);
     (case, state, log)
 }
@@ -325,7 +325,7 @@ fn start_of(
     };
     let begun = Instant::now();
     loop {
-        match LaneStart.start(&launch) {
+        match LaneStart::new(std::env::vars_os().collect()).start(&launch) {
             Err(error)
                 if error.raw_os_error() == Some(libc::ETXTBSY)
                     && begun.elapsed() < Duration::from_secs(20) =>
@@ -494,5 +494,59 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     assert!(
         begun.elapsed() < Duration::from_secs(5),
         "the kill does not wait"
+    );
+}
+
+/// The case runs under the environment the start holds and nothing of the process's own: a
+/// `KESTRIKE_MAPPINGS` that differs from the test process's reaches it, a name held twice gives its
+/// first entry, the launch's variable is added, and a variable of the test process alone is absent.
+#[test]
+fn the_real_case_runs_under_the_start_s_environment_alone() {
+    let scratch = Scratch::new("lane-environment");
+    let out = scratch.path().join("seen");
+    let script = format!(
+        "printf '%s|%s|%s|%s\\n' \"$KESTRIKE_MAPPINGS\" \"$TWICE\" \"$KESTRIKE_FIS_STARTED\" \"${{CARGO_MANIFEST_DIR-unset}}\" > {}\n",
+        out.display()
+    );
+    assert!(
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        "the test process holds a variable the base lacks"
+    );
+    let words: Vec<OsString> = ["/bin/sh", "-c", &script].map(OsString::from).into();
+    let base: Vec<(OsString, OsString)> = [
+        ("PATH", "/usr/bin:/bin"),
+        ("KESTRIKE_MAPPINGS", "/the/base/mappings"),
+        ("TWICE", "first"),
+        ("TWICE", "second"),
+    ]
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .into();
+    let added = [(
+        OsString::from("KESTRIKE_FIS_STARTED"),
+        OsString::from("mark"),
+    )];
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(scratch.path().join("case.log"))
+        .expect("the log opens");
+    let launch = Launch {
+        words: &words,
+        environment: &added,
+        log: &file,
+        reservation: None,
+    };
+    let mut case = LaneStart::new(base)
+        .start(&launch)
+        .expect("the case starts");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let code = case
+        .wait(&mut record, Duration::from_secs(20))
+        .expect("the wait reads");
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        fs::read_to_string(&out).expect("the case reports"),
+        "/the/base/mappings|first|mark|unset\n"
     );
 }

@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
-use kestrike_tools::fis_controller::{Episode, Invocation, Stopped, check_operator, phase_bound};
+use kestrike_tools::fis_controller::{
+    Episode, Invocation, Stopped, check_manifest, check_operator, phase_bound,
+};
 use kestrike_tools::hardware_host::Reservation;
 use kestrike_tools::host_stop::{Delivered, Disk, Files, Record};
 use kestrike_tools::json::{self, Text, Value};
@@ -420,8 +422,9 @@ impl Scene {
             environ: &self.environ,
             reservation: self.reservation.as_ref(),
         };
+        let manifest = check_manifest(&self.profiles).expect("the scene's profiles are admitted");
         let mut episode: Result<Episode<'_, Case>, Stopped> =
-            Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract);
+            Episode::new(&Disk, invocation, manifest, &self.name, &contract);
         let quiet = Delivered::new();
         let mut record = Record::new(self.signals.unwrap_or(&quiet));
         if self.signals.is_some() {

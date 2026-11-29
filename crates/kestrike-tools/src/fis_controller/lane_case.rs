@@ -2,8 +2,10 @@
 //! [`Launch`], and [`LaneCase`] is the [`Case`] a seam hands out.
 //!
 //! The case starts with the standard library's `Command`: its first word is the program, found on
-//! the controller's `PATH` where it names no path; the rest are its arguments. It takes the
-//! controller's environment with the launch's variables added, standard input inherited, and
+//! the `PATH` of the case's environment where it names no path; the rest are its arguments. Its
+//! environment is the one [`LaneStart`] holds, the first entry of each name, with the launch's
+//! variables added and nothing of the process's own, so the case runs under the variables the target
+//! check and the launch identity read. It takes standard input inherited, and
 //! standard output and standard error on two duplicates of the launch's log; it gets no session or
 //! process group of its own. Where the launch holds the reservation, the case starts through
 //! [`Reservation::spawn_holding`](crate::hardware_host::Reservation::spawn_holding), which leaves the
@@ -31,20 +33,30 @@ use std::time::{Duration, Instant};
 
 use super::failure::{Failure, SystemError};
 use super::seam::{Case, Launch};
+use crate::environ::{self, Environ};
 use crate::host_stop::{Record, SLICE, sleep};
 use crate::process::refuse_ignored_sigchld;
 use crate::python::returncode;
 
-/// The start of the lane's case.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LaneStart;
+/// The start of the lane's case, with the environment each case starts under.
+#[derive(Clone, Debug)]
+pub struct LaneStart {
+    environment: Environ,
+}
 
 impl LaneStart {
+    /// The start of cases under `environment`, the controller's own: the one its
+    /// [`Invocation`](super::Invocation) carries.
+    pub fn new(environment: Environ) -> Self {
+        Self { environment }
+    }
+
     /// Starts the case `launch` describes, as the module states.
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a launch with no words; an error with the refusal's sentence where SIGCHLD
+    /// `InvalidInput` for a launch with no words, or an environment's name that holds `=` behind
+    /// its first byte; an error with the refusal's sentence where SIGCHLD
     /// is ignored or set with `SA_NOCLDWAIT`, or its disposition cannot be read, with no case
     /// started; the error of a log's duplication and of the start.
     pub fn start(&mut self, launch: &Launch<'_>) -> io::Result<LaneCase> {
@@ -54,8 +66,11 @@ impl LaneStart {
                 "the case's start names no program",
             ));
         };
+        environ::check(&self.environment)?;
         refuse_ignored_sigchld().map_err(io::Error::other)?;
         let mut command = Command::new(program);
+        command.env_clear();
+        environ::give(&mut command, &self.environment);
         command
             .args(arguments)
             .envs(launch.environment.iter().map(|(name, value)| (name, value)))

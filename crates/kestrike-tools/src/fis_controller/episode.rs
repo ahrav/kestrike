@@ -22,6 +22,7 @@ use super::lane_role::close_seconds;
 use super::marker::{Marker, Progress};
 use super::marks::{Marks, observer};
 use super::operator::Operator;
+use super::profiles::Manifest;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
 use super::targets::least_latency;
 use super::whole::{episode_file, is_symlink};
@@ -141,42 +142,35 @@ pub struct Episode<'a, C> {
 }
 
 impl<'a, C> Episode<'a, C> {
-    /// The state of the profile `name` of `profiles` before its run: the section with the profile's
+    /// The state of the profile `name` of `manifest` before its run: the section with the profile's
     /// name, the episode, the profile's action and attachment, the contract's volumes and the three
     /// timeouts; the observer log of the role `fis` under the lane's profile; the receipt's path
     /// `<artifacts>/fis-<name>-<episode>.json`; the marks and the marker; the deadline rules of the
     /// poll and the call's seconds; the lane's close seconds; and the profiles file's least latency.
     /// A kernel timeout that cannot be read is null in the section.
     ///
-    /// The caller admits `profiles` with [`check_manifest`](super::check_manifest) before it builds
-    /// an episode: the constructor reads the members it names and makes none of that check's
-    /// refusals.
+    /// `manifest` is the profiles file [`check_manifest`](super::check_manifest) admitted: the
+    /// profile, the production timeout and the least latency are read from that one document, which
+    /// the target check reads too.
     ///
     /// # Errors
     ///
     /// [`Stopped::Rejected`] for a link at the observer log's path, then at the receipt's path;
     /// [`close_seconds`]'s errors, a rejection among them as [`Stopped::Rejected`];
-    /// [`Failure::Unreadable`] for a profiles file without the profile, a member the section, the
+    /// [`Stopped::Rejected`] for a name the file declares no profile under;
+    /// [`Failure::Unreadable`] for a profiles file without a member the section, the
     /// lane or [`least_latency`] reads, or a kernel timeout that is no UTF-8; the system error of a
     /// link's check or of the resolve; [`Failure::Refused`] for seconds that [`Deadlines::new`]
     /// refuses.
     pub fn new(
         files: &impl Files,
         invocation: Invocation<'a>,
-        profiles: &'a Value,
+        manifest: Manifest<'a>,
         name: &'a Text,
         operator: &'a Operator,
     ) -> Result<Self, Stopped> {
-        let profile = match field(profiles, "profiles")? {
-            Value::Object(declared) => declared.get_text(name),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            Failure::Unreadable(text!(
-                "the FIS profiles file declares no profile ",
-                name.repr()
-            ))
-        })?;
+        let profiles = manifest.document();
+        let profile = manifest.profile(name).map_err(Stopped::Rejected)?;
         let opening = Opening {
             profile: name.clone(),
             episode: Text::from_os(invocation.episode),

@@ -940,7 +940,7 @@ fn a_link_at_the_observer_log_s_or_the_receipt_s_name_is_rejected_at_constructio
 fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_failure() {
     for signalled in [true, false] {
         let mut scene = Scene::new("signal-at-refusal", "fis-read-latency");
-        fs::write(scene.path("mappings"), "format=3\nnvme.volume=vol-0ther\n")
+        fs::write(scene.path("mappings"), "format=3\nnvme.volume=vol-0fedcba9876543210\n")
             .expect("the mappings name another volume");
         if signalled {
             let delivered = crate::fis_support::delivered();
@@ -1373,4 +1373,41 @@ fn a_ready_event_posted_behind_the_window_and_ahead_of_the_wait_s_next_read_is_c
             assert_eq!(scene.calls(), [DESCRIBE]);
         }
     }
+}
+
+/// Any string that is not empty counts as a template's identifier: a creation's reply whose `id`
+/// holds a NUL is acknowledged and recorded as the template, and the start that would carry it gets
+/// no reply within its window. An empty `id` beside it counts as a lost reply, as the case of the
+/// unusable identifiers shows.
+#[test]
+fn a_creation_s_identifier_that_holds_a_nul_is_taken_as_the_template() {
+    let mut scene = Scene::new("nul-identifier", "fis-read-latency");
+    scene.poll = 5.0;
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(Some(r#"{"experimentTemplate": {"id": "EXT\u0000"}}"#), 0.0),
+        describes(&eligible),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(ran.text("template_id"), "EXT\0");
+    assert_eq!(
+        scene
+            .sent("create-experiment-template", "--client-token")
+            .len(),
+        1,
+        "the reply was acknowledged, so the creation was sent once"
+    );
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INCONCLUSIVE".to_owned(),
+            "the experiment did not start".to_owned()
+        )
+    );
+    assert_eq!(ran.status(), "FAILED_TO_INJECT");
+    assert_eq!(scene.plane.calls.left(), 0);
 }
