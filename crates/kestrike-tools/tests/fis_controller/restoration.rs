@@ -84,10 +84,6 @@ fn a_volume_status_that_lags_the_experiment_is_polled_to_ok_before_the_fault_end
     assert_eq!(watched.get("volume_status"), Some(&impaired()));
 }
 
-/// A proven stop confirms the restoration once the experiment ended, and the restoration of the
-/// same terminal experiment takes that result in place of a second window: every status sample of
-/// the episode falls inside one effect window, a later call makes none, and an impaired volume stays
-/// unconfirmed.
 #[test]
 fn a_proven_stop_polls_the_restoration_once() {
     let mut scene = Scene::new("restore-once", "fis-family-stop");
@@ -368,6 +364,11 @@ fn restoration_needs_one_ok_row_named_by_each_target() {
             keyed("1", r#""1""#),
             vec![string("ok"), string("impaired")],
         ),
+        (
+            "NaN twice",
+            keyed("NaN", "NaN"),
+            vec![string("ok"), string("impaired")],
+        ),
     ];
     for (name, reply, statuses) in collapsed {
         let recorded = poll_once(&[target], Some(&reply), false, name);
@@ -469,7 +470,13 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
         observe: vec!["restored"],
         ..LanePlan::default()
     };
-    let paths: [(&str, Plan, LanePlan); 5] = [
+    let invalid = (
+        "INVALID",
+        "FAILED_TO_INJECT",
+        "the fault injected partially",
+    );
+    let failed = |reason| ("INCONCLUSIVE", "FAILED_TO_INJECT", reason);
+    let paths: [(&str, Plan, LanePlan, (&str, &str, &str)); 5] = [
         (
             "partial before the timeout",
             Plan {
@@ -477,6 +484,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            invalid,
         ),
         (
             "failed before the timeout",
@@ -485,6 +493,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             restored_only(),
+            failed("the experiment failed to inject"),
         ),
         (
             "ended failed",
@@ -493,6 +502,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            failed("the experiment ended failed"),
         ),
         (
             "partial after the timeout",
@@ -501,6 +511,7 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            invalid,
         ),
         (
             "ended cancelled",
@@ -509,32 +520,10 @@ fn a_failed_or_partial_fault_still_confirms_the_volume_s_restoration() {
                 ..Plan::default()
             },
             LanePlan::default(),
+            ("INCONCLUSIVE", "HALTED", "the experiment ended cancelled"),
         ),
     ];
-    let expected = [
-        (
-            "INVALID",
-            "FAILED_TO_INJECT",
-            "the fault injected partially",
-        ),
-        (
-            "INCONCLUSIVE",
-            "FAILED_TO_INJECT",
-            "the experiment failed to inject",
-        ),
-        (
-            "INCONCLUSIVE",
-            "FAILED_TO_INJECT",
-            "the experiment ended failed",
-        ),
-        (
-            "INVALID",
-            "FAILED_TO_INJECT",
-            "the fault injected partially",
-        ),
-        ("INCONCLUSIVE", "HALTED", "the experiment ended cancelled"),
-    ];
-    for ((name, plan, lane), outcome) in paths.into_iter().zip(expected) {
+    for (name, plan, lane, outcome) in paths {
         for status in ["impaired", "ok"] {
             let mut scene = Scene::new("restore-failed", "fis-read-latency");
             let plan = Plan {

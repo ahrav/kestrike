@@ -193,43 +193,71 @@ fn an_experiment_a_stop_condition_ended_earns_no_credit() {
 /// already ended; the `stopped` state then withdraws the credit and leaves the fault's end confirmed.
 #[test]
 fn a_stop_proven_after_an_alarm_lifted_the_fault_early_earns_no_credit() {
-    let mut scene = Scene::new("watch-alarm-lifted", "fis-family-stop");
-    scene.profile_set("duration_seconds", "10");
-    scene.contract = alarmed(scene.contract.clone());
-    let plan = Plan {
-        alarm_at_seconds: Some(1.0),
-        terminal_lag_seconds: 2.0,
-        action_lag_seconds: 2.0,
-        ..Plan::default()
-    };
-    let lane = LanePlan {
-        observe: vec!["timeout", "stop"],
-        after_started_seconds: vec![("stop", 1.4)],
-        seconds: 2.0,
-        ..LanePlan::default()
-    };
-    let mut fis = scene.fis(plan, lane);
-    let watched = scene.watch(&mut fis);
-    let (verdict, status, reason) = watched.outcome();
-    assert_eq!(
-        (verdict.as_str(), status.as_str()),
-        ("INCONCLUSIVE", "HALTED"),
-        "{:?}",
-        watched.section
-    );
-    assert!(reason.contains("stop condition"), "{reason}");
-    assert_eq!(
-        watched.text("abort"),
-        "refused",
-        "the controller's own stop came after the alarm's"
-    );
-    assert!(fis.calls().contains(&STOP.to_owned()));
-    assert!(watched.get("stop_under_fault").is_none());
-    assert_eq!(watched.get("release_proof"), Some(&Value::Bool(false)));
-    assert!(
-        watched.get("fault_end_unconfirmed").is_none(),
-        "the terminal state was observed"
-    );
+    for alarms in [true, false] {
+        let mut scene = Scene::new("watch-alarm-lifted", "fis-family-stop");
+        scene.profile_set("duration_seconds", "10");
+        if alarms {
+            scene.contract = alarmed(scene.contract.clone());
+        }
+        let plan = Plan {
+            alarm_at_seconds: Some(1.0),
+            terminal_lag_seconds: 2.0,
+            action_lag_seconds: 2.0,
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["timeout", "stop"],
+            after_started_seconds: vec![("stop", 1.4)],
+            seconds: 2.0,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        assert!(fis.calls().contains(&STOP.to_owned()), "{alarms}");
+        assert!(
+            watched.get("fault_end_unconfirmed").is_none(),
+            "{alarms}: the terminal state was observed"
+        );
+        if !alarms {
+            let stop = scene
+                .events()
+                .into_iter()
+                .find(|event| {
+                    matches!(event, Value::Object(fields)
+                    if fields.get("name") == Some(&string("stop")))
+                })
+                .expect("the case's stop stands in the log");
+            let Value::Object(stop) = stop else {
+                unreachable!("an event is an object");
+            };
+            assert_eq!(
+                watched.text("abort"),
+                "stopped",
+                "the refused stop takes the alarm's end as its own"
+            );
+            assert_eq!(
+                watched.get("stop_under_fault"),
+                stop.get("ordinal"),
+                "the credit stays at the stop event's ordinal"
+            );
+            continue;
+        }
+        let (verdict, status, reason) = watched.outcome();
+        assert_eq!(
+            (verdict.as_str(), status.as_str()),
+            ("INCONCLUSIVE", "HALTED"),
+            "{:?}",
+            watched.section
+        );
+        assert!(reason.contains("stop condition"), "{reason}");
+        assert_eq!(
+            watched.text("abort"),
+            "refused",
+            "the controller's own stop came after the alarm's"
+        );
+        assert!(watched.get("stop_under_fault").is_none());
+        assert_eq!(watched.get("release_proof"), Some(&Value::Bool(false)));
+    }
 }
 
 /// The base contract with one stop alarm.
@@ -1243,6 +1271,20 @@ fn a_timeout_found_at_the_terminal_reading_is_the_first_timeout() {
                 crate::fis_support::member(window, &["end_after_ordinal"]),
                 &ordinal
             );
+            let logged = scene.events().into_iter().find(|event| {
+                let field = |key: &str| match event {
+                    Value::Object(fields) => fields.get(key).cloned().unwrap_or(Value::Null),
+                    _ => Value::Null,
+                };
+                field("name") == string("timeout")
+                    && field("role") == string("owner")
+                    && matches!((field("ordinal"), &start), (Value::Integer(at), Value::Integer(mark)) if at > *mark)
+            });
+            assert_eq!(
+                Some(timeout),
+                logged.as_ref(),
+                "the lane's own timeout behind the mark"
+            );
             assert!(watched.started.is_some() && watched.ended.is_some());
         } else {
             assert_eq!(
@@ -1442,5 +1484,24 @@ fn a_refused_stop_takes_an_outside_stop_as_its_own_without_stop_alarms() {
         });
         assert_eq!(ended, Ok(true), "{alarms}: the wait saw the end");
         assert_eq!(section.get("abort"), Some(&string(abort)), "{alarms}");
+    }
+}
+
+#[test]
+fn a_refused_stop_whose_experiment_completes_stays_refused() {
+    for (end, abort) in [("completed", "refused"), ("stopped", "stopped")] {
+        let mut scene = Scene::new("stop-refused-completes", "fis-read-latency");
+        let plan = Plan {
+            stop_refused: true,
+            gets: vec![(end, "completed")],
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (ended, section) = scene.staged(&mut fis, STARTED, |episode, stage, record| {
+            let ended = episode.stop(stage, record).map(|ended| ended.is_some());
+            (ended, episode.section().clone())
+        });
+        assert_eq!(ended, Ok(true), "{end}: the wait saw the end");
+        assert_eq!(section.get("abort"), Some(&string(abort)), "{end}");
     }
 }
