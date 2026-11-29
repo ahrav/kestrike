@@ -9,11 +9,13 @@ port keeps its script's contract.
 
 ```sh
 bash scripts/tool.sh <tool> [argument ...]
+bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
 ```
 
 `<tool>` is the stem of the script the tool replaces. Where two ported scripts share a stem, the name is the
 script's directory, a hyphen and the stem. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
-runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else.
+runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
+for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 
 ## The launcher
 
@@ -112,6 +114,25 @@ as a script was read from the checkout, so a checkout that another user can writ
 directory another user can write, is no safe place to start a tool from. The launcher adds no check of
 its own for that; a tool's own ownership checks run after the build.
 
+### A fresh build
+
+With the two words `--fresh-build <directory>` ahead of the tool's name, the launcher builds the binary
+for that one call and starts the binary that build left. `<directory>` is an absolute path of an existing
+directory that holds no entry and is itself no link. The launcher trusts that directory as the caller's
+own and adds no ownership check. The directory is Cargo's build directory and its target directory for
+the call (`CARGO_BUILD_BUILD_DIR` and `--target-dir`), so Cargo finds no fingerprint and no binary of an
+earlier build and compiles the checkout's sources, with the same pinned toolchain and the same cleared
+variables as every call. The call reads and writes no entry of `target/tools` and waits for no other
+call's build. The launcher then starts `<directory>/<host>/debug/kestrike-tools` as
+`kestrike-tools <top> <tool> <arguments>`. A failed build exits 127 with the build's output and starts no
+binary, the one under `target/tools` included. The build stays in the directory, which the caller
+removes.
+
+A caller that credits a tool's result against a revision asks for this form: the shared binary follows
+Cargo's fingerprint, which compares file times, and a fresh build compiles the sources that stand in the
+checkout. Its one caller is the rerun of `scripts/readiness.py judge`, which makes the directory inside
+a directory of its own under the checkout's `target` and removes both.
+
 ### Failures
 
 | Exit | Cause | Output |
@@ -119,6 +140,9 @@ its own for that; a tool's own ownership checks run after the build.
 | 127 | A variable the launcher clears or sets carries an attribute other than export in its shell | `tool.sh: the variable <name> is a name reference`, `... is readonly`, `... is an array`, `... is an integer`, `... carries a case attribute` or, for any other attribute, `... carries the attribute <letters>`, on standard error. Where a variable carries several, the line names the first in this order |
 | 127 | The read of those variables' attributes gives no record for a name: the `declare` builtin is disabled, say, or a shell function stands in the place of `builtin` | `tool.sh: cannot read the attributes of the build's variables` |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
+| 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
+| 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
+| 127 | The directory after `--fresh-build` holds an entry, a name that starts with a dot included, or the launcher cannot list it: it lacks read permission, or a glob setting of the listing cannot be made | `tool.sh: <path> is not an empty directory` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
 | 127 | The workflow holds no pin line, two or more, or a pin whose value holds whitespace | `tool.sh: <path> pins no single STABLE toolchain` |
@@ -288,7 +312,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/rust_text.rs` | `scripts/judge-rc11.py` | The lexer of Rust source: `lexemes` in the Rust module, `rust_lexemes` with `RUST_LEXEME` in the Python file, and `BLOCK_EDGE` in both. The text of a source with its comments and literal contents blanked at the same offsets: `blank` in both, and `code` in the Rust module and `masked` in the Python file, which `scripts/classify-atomics.py` and `scripts/judge-genmc.py` call. |
 | `crates/kestrike-tools/src/tools/burst_fixtures.rs` | `quint/burst_check.py` | The two checked runs: the first two rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/escrow_fixtures.rs` | `quint/escrow_check.py` | The four checked runs, each with its volume: the first four rows of `RECIPES` and `RUNS`. |
-| `crates/kestrike-tools/src/tools/gameday_judge.rs` | `scripts/readiness.py` | The command and the output the rerun starts and reads: the five arguments `--evidence`, `--record`, `--catalog`, `--profiles` and `--identity`, each path passed as `--name=value`; the exits 0 on a `HELD` record, 1 on any other record and 2 when the run delivers none; the refusal line `gameday-judge: <text>; no record written`, whose suffix `crates/kestrike-tools/src/gameday/record.rs` composes and `REFUSAL_LINE` of the Python file reads; and the identity line `sha256 `, 64 lower-case hexadecimal digits and a line feed, which the tool root writes and `IMAGE_LINE` of the Python file reads. |
+| `crates/kestrike-tools/src/tools/gameday_judge.rs` | `scripts/readiness.py` | The command and the output the rerun starts and reads: the five arguments `--evidence`, `--record`, `--catalog`, `--profiles` and `--identity`, each path passed as `--name=value`; the exits 0 on a `HELD` record, 1 on any other record and 2 when the run delivers none; the refusal line `gameday-judge: <text>; no record written`, whose suffix `crates/kestrike-tools/src/gameday/record.rs` composes and `REFUSAL_LINE` of the Python file reads; and the identity line `sha256 `, 64 lower-case hexadecimal digits and a line feed, which the tool root writes and `IMAGE_LINE` of the Python file reads. The rerun starts the tool with the launcher's request for a build of its own, the two words `--fresh-build <directory>` ahead of the tool's name with an absolute path of an empty directory, which `rerun` of the Python file writes and `scripts/tool.sh` reads. |
 | `crates/kestrike-tools/src/tools/gate_fixtures.rs` | `quint/gate_check.py` | The four checked runs: the first four rows of `RECIPES` and `RUNS`, with `SUBMIT` in both. The turns up to a submitted report are `REPORTED` in the Python file and the macro `reported!` in the Rust module, whose constant `REPORTED` holds the macro's turns and is read by no recipe. The second checked run writes those turns out after its first turn in the Rust module. |
 | `crates/kestrike-tools/src/tools/grace_fixtures.rs` | `quint/grace_check.py` | The four checked runs: the first four rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/lookup_fixtures.rs` | `quint/lookup_check.py` | The three checked runs: the first three rows of `RECIPES` and `RUNS`. |

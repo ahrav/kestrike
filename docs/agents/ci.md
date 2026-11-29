@@ -869,11 +869,18 @@ GD-2, the package the tool `gameday-judge` judges, the inputs entry also
 pins `seal_sha256`, the SHA-256 of the evidence directory's seal as the stop
 controller printed it, and names that directory under `evidence`. `judge`
 refuses a record whose seal differs from the pin, reruns the judgment by
-starting `bash scripts/tool.sh gameday-judge` over the directory with the
-catalog and the profiles it read, which it writes beside the tool's record
-into a directory it makes and removes, refuses evidence whose
+starting `bash scripts/tool.sh --fresh-build DIR gameday-judge` over the
+directory with the catalog and the profiles it read, which it writes beside
+the tool's record into a directory of mode 0700 that it makes under the
+checkout's `target` and removes, refuses evidence whose
 seal differs from the pin, and refuses a record that differs from the rerun's,
-naming both verdicts. Either seal refusal reads MISSING; a record that differs
+naming both verdicts. The launcher builds the tool for that rerun alone, from
+the checkout's sources, in the directory DIR inside the rerun's own, as
+[a fresh build](tools.md#a-fresh-build) states, so the rerun runs the judge of
+the checked checkout and no binary an earlier build left; a cold build counts
+in the rerun's time. The rerun reads its child's wait status itself: a status
+that another handler took or the process discarded leaves the record
+unconfirmed. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
@@ -891,7 +898,8 @@ VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
 holds the SHA-256 of each script of `OWNING` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
-rerun started it, or null where no tool printed one. A run
+rerun started it, or null where no tool printed one, as at exit 126 and 127.
+The digest identifies the image that ran and is no proof of the revision. A run
 record of a package whose `judge` is null that would read VERIFIED after aging
 reads UNVERIFIED instead, marked `unjudged` in the receipt and in the class
 cells that cite it, with a reason naming the producer's verdict ("GD-14 reads

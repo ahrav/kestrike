@@ -20,6 +20,7 @@ the committed null ages. The adapter cases run the real owning-judge adapters ov
 stub hardware lane where the lane must refuse or credit. One command case runs the script as a process."""
 
 import copy
+import ctypes
 import functools
 import hashlib
 import importlib.util
@@ -5856,8 +5857,11 @@ HOLDING = {"re-enrollment-drain": 100, "origin-load": 2}
 
 
 def launcher_image():
-    """The SHA-256 of the binary `scripts/tool.sh` starts: `target/tools/<host>/debug/kestrike-tools`, with the host
-    that `rustup show` names as its default."""
+    """The SHA-256 of the binary a shared start of `scripts/tool.sh` builds and starts:
+    `target/tools/<host>/debug/kestrike-tools`, with the host that `rustup show` names as its default. A rerun builds
+    the same sources in a directory of its own, and that build gives the same image."""
+    subprocess.run((*rd.GAMEDAY_COMMAND, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
+                   check=True)
     shown = subprocess.run(("rustup", "show"), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     host, = (line.removeprefix("Default host: ") for line in shown.stdout.splitlines()
              if line.startswith("Default host: "))
@@ -5935,6 +5939,16 @@ def planted_evidence(root, *plants):
     return directory
 
 
+@functools.cache
+def held_record(holding):
+    """The record the game-day judge's rerun gives the held fixture under `passing()`'s catalog, with HOLDING's budgets
+    where `holding`. Each rerun builds the tool, so the class reruns the fixture once for each catalog."""
+    ctx = passing()[1]
+    if holding:
+        Admission.holding(ctx)
+    return rd.rerun(str(HELD_EVIDENCE), ctx["gamedays"], ctx["fis"])["record"]
+
+
 class Admission(unittest.TestCase):
     """GD-2's admission through `judge`: the run record against the seal its inputs entry pins and the game-day judge's
     own rerun over the evidence directory that entry names, over copies of the judge's held fixture. Every other
@@ -5964,7 +5978,7 @@ class Admission(unittest.TestCase):
         supplied: dict = results
         if holding:
             self.holding(ctx)
-        fixture = rd.rerun(str(HELD_EVIDENCE), ctx["gamedays"], ctx["fis"])["record"]
+        fixture = copy.deepcopy(held_record(holding))
         with around or nullcontext():
             again = rd.rerun(None if evidence is None else str(evidence), ctx["gamedays"], ctx["fis"])
         run: typing.Any = fixture if stated is None else stated(copy.deepcopy(fixture)) if callable(stated) else stated
@@ -6131,16 +6145,35 @@ class Admission(unittest.TestCase):
                               "    --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n" + body)
         return mock.patch.object(rd, "GAMEDAY_COMMAND", ("sh", name))
 
+    @contextmanager
+    def scratches(self):
+        """The scratch directories `rerun` makes inside the block, in the order it makes them."""
+        made, real = [], tempfile.mkdtemp
+
+        def recorded(*args, **kwargs):
+            path = real(*args, **kwargs)
+            if kwargs.get("prefix") == "readiness-rerun-":
+                made.append(Path(path))
+            return path
+
+        with mock.patch.object(tempfile, "mkdtemp", recorded):
+            yield made
+
+    def gone(self, made, count):
+        """`rerun` made `count` scratch directories, each under the checkout's `target`, and none of them stands."""
+        self.assertEqual((len(made), {path.parent for path in made}), (count, {ROOT / "target"}))
+        self.assertEqual([path for path in made if os.path.lexists(path)], [])
+        made.clear()
+
     def test_the_rerun_reads_the_tools_exit_its_last_line_and_its_image_line(self):
-        scratch = self.root / "tmp"
-        scratch.mkdir()
         image = "ab" * 32
         held = self.root / "held-record.json"
-        with mock.patch.object(tempfile, "tempdir", str(scratch)):
+        with self.scratches() as made:
+            held_record(True)
+            made.clear()
             items, shown = self.admitted(HELD_EVIDENCE)
-            self.assertEqual(list(scratch.iterdir()), [])
-            held.write_text(json.dumps(rd.rerun(str(HELD_EVIDENCE), self.holding(passing()[1])["gamedays"],
-                                                LIVE["fis"])["record"]))
+            self.gone(made, 1)
+            held.write_text(json.dumps(held_record(True)))
             self.assertEqual(self.grades(items), {"VERIFIED"}, items)
             self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
             arms = {
@@ -6182,49 +6215,51 @@ class Admission(unittest.TestCase):
                         self.assertEqual(shown["rerun"]["refused"], f"the game-day judge {kind} the evidence "
                                          f"directory {str(HELD_EVIDENCE)!r}: {said}")
                     self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], printed)
-                    self.assertEqual(list(scratch.iterdir()), [])
+                    self.gone(made, 1)
 
     def test_an_exit_127_gives_no_digest_whatever_standard_output_holds(self):
-        scratch = self.root / "tmp"
-        scratch.mkdir()
         image = "cd" * 32
         line = "gameday-judge: a refusal in the tool's words; no record written"
-        with mock.patch.object(tempfile, "tempdir", str(scratch)):
+        with self.scratches() as made:
             for code, missing, printed in (
                     (127, f"fails on the evidence directory {str(HELD_EVIDENCE)!r}: exit 127: {line}", None),
+                    (126, f"fails on the evidence directory {str(HELD_EVIDENCE)!r}: exit 126: {line}", None),
                     (2, f"refuses the evidence directory {str(HELD_EVIDENCE)!r}: a refusal in the tool's words",
                      image)):
                 with self.subTest(code=code), self.stand_in(f"printf 'sha256 {image}\\n'\necho \"{line}\" >&2\n"
                                                             f"exit {code}\n"):
                     again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
                 self.assertEqual(again, {"missing": f"the game-day judge {missing}", "image_sha256": printed})
-                self.assertEqual(list(scratch.iterdir()), [])
+                self.gone(made, 1)
 
     def test_the_rerun_names_its_files_in_a_directory_it_makes_and_removes(self):
         scratch, seen = self.root / "tmp", self.root / "seen"
         scratch.mkdir()
         seen.mkdir()
         body = (f"{{ printf '%s\\n' \"$@\"; if test -d \"${{record%/*}}\"; then echo stands; fi; }} > '{seen}/arguments'\n"
+                f"{{ stat -c %a \"${{record%/*}}\" \"$2\"; ls -A \"$2\"; }} > '{seen}/modes'\n"
                 f"readlink /proc/self/fd/0 > '{seen}/input'\n"
                 f"cp \"$catalog\" '{seen}/catalog.json'\ncp \"$profiles\" '{seen}/profiles.json'\nexit 2\n")
-        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.stand_in(body):
+        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.scratches() as made, self.stand_in(body):
             again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], None)
+            control = Path(tempfile.mkdtemp(prefix="control-"))
         arguments = (seen / "arguments").read_text().splitlines()
-        made = Path(arguments[1].removeprefix("--record=")).parent
-        self.assertEqual((made.parent, made.name.startswith("readiness-rerun-")), (scratch, True))
-        self.assertEqual(arguments, [f"--evidence={HELD_EVIDENCE}", f"--record={made / 'record.json'}",
+        made, = made
+        self.assertEqual((made.parent, made.name.startswith("readiness-rerun-")), (ROOT / "target", True))
+        self.assertEqual(arguments, ["--fresh-build", str(made / "build"), "gameday-judge",
+                                     f"--evidence={HELD_EVIDENCE}", f"--record={made / 'record.json'}",
                                      f"--catalog={made / 'catalog.json'}", f"--profiles={made / 'profiles.json'}",
                                      "--identity", "stands"])
+        self.assertEqual((seen / "modes").read_text(), "700\n700\n")
         self.assertEqual(json.loads((seen / "catalog.json").read_text()), LIVE["gamedays"])
         self.assertEqual((seen / "profiles.json").read_text(), "null")
         self.assertEqual((seen / "input").read_text(), "/dev/null\n")
-        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual((os.path.lexists(made), list(scratch.iterdir())), (False, [control]))
         self.assertEqual(again["missing"], f"the game-day judge refuses the evidence directory {str(HELD_EVIDENCE)!r}: ")
 
     def test_an_ignored_sigchld_ends_the_rerun_before_the_tool_starts(self):
-        scratch, marker = self.root / "tmp", self.root / "started"
-        scratch.mkdir()
-        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.stand_in(f": > '{marker}'\nexit 0\n"):
+        marker = self.root / "started"
+        with self.scratches() as made, self.stand_in(f": > '{marker}'\nexit 0\n"):
             previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
             try:
                 ignored = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
@@ -6232,12 +6267,41 @@ class Admission(unittest.TestCase):
                 signal.signal(signal.SIGCHLD, previous)
             self.assertEqual(ignored, {"missing": "SIGCHLD is ignored, so the game-day judge's exit status cannot be "
                                                   "read and no rerun confirms the record"})
-            self.assertFalse(marker.exists())
+            self.assertEqual((marker.exists(), made), (False, []))
             control = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
         self.assertTrue(marker.exists())
         self.assertEqual(control["missing"], f"the game-day judge fails on the evidence directory "
                          f"{str(HELD_EVIDENCE)!r}: exit 0: ")
-        self.assertEqual(list(scratch.iterdir()), [])
+        self.gone(made, 1)
+
+    def test_a_wait_that_finds_no_child_gives_no_record_and_no_digest(self):
+        record = {"run_status": "COMPLETED", "verdict": "HELD", "seal": {"sha256": "a seal"}}
+        libc = ctypes.CDLL(None)
+        libc.signal.restype, libc.signal.argtypes = ctypes.c_void_p, (ctypes.c_int, ctypes.c_void_p)
+        ignore = 1
+        with self.scratches() as made, self.stand_in(f"printf 'sha256 {'ef' * 32}\\n'\n"
+                                                      f"echo '{json.dumps(record)}' > \"$record\"\nexit 0\n"):
+            control = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            previous = signal.getsignal(signal.SIGCHLD)
+            libc.signal(signal.SIGCHLD, ignore)
+            try:
+                self.assertEqual(signal.getsignal(signal.SIGCHLD), previous)
+                lost = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            finally:
+                signal.signal(signal.SIGCHLD, previous)
+        self.assertEqual((control["record"], control["image_sha256"]), (record, "ef" * 32))
+        self.assertEqual(lost, {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
+                                "image_sha256": None})
+        self.gone(made, 2)
+
+    def test_a_startup_file_that_ends_the_shell_with_exit_126_gives_no_digest(self):
+        startup = self.root / "startup.sh"
+        image = "12" * 32
+        for code, printed in ((126, None), (2, image)):
+            startup.write_text(f"printf 'sha256 {image}\\n'\nexit {code}\n")
+            with self.subTest(code=code), mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}):
+                again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            self.assertEqual(again["image_sha256"], printed, again)
 
     def test_a_umask_that_denies_the_owner_leaves_no_scratch_directory(self):
         if os.geteuid() == 0:
@@ -6247,20 +6311,27 @@ class Admission(unittest.TestCase):
         code = ("import importlib.util, json, os, shutil, sys, tempfile\n"
                 "spec = importlib.util.spec_from_file_location('readiness', sys.argv[2])\n"
                 "rd = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(rd)\n"
-                "rd.GAMEDAY_COMMAND = ('sh', '-c', 'exit 2', 'sh')\ntempfile.tempdir = sys.argv[1]\nos.umask(0o777)\n"
-                "control = tempfile.mkdtemp(prefix='control-')\n"
+                "rd.GAMEDAY_COMMAND = ('sh', '-c', 'stat -c %a \"$2/..\" \"$2\" | tr \"\\\\n\" \" \" >&2; exit 2', 'sh')\n"
+                "made, real = [], tempfile.mkdtemp\n"
+                "def recorded(*args, **kwargs):\n    made.append(real(*args, **kwargs))\n    return made[-1]\n"
+                "tempfile.mkdtemp = recorded\nos.umask(0o777)\n"
+                "control = real(prefix='control-', dir=sys.argv[1])\n"
                 "try:\n    shutil.rmtree(control)\nexcept PermissionError:\n    print('the control stands')\n"
-                "print(json.dumps(rd.rerun(sys.argv[3], None, None)))\n")
+                "result = rd.rerun(sys.argv[3], None, None)\n"
+                "print(json.dumps([result, made, [os.path.lexists(path) for path in made], os.umask(0o777)]))\n")
         done = subprocess.run((sys.executable, "-I", "-c", code, str(scratch), str(ROOT / "scripts/readiness.py"),
                                str(HELD_EVIDENCE)), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         stands, result = done.stdout.splitlines()
         self.assertEqual(stands, "the control stands")
-        self.assertEqual(json.loads(result)["missing"], f"the game-day judge refuses the evidence directory "
-                         f"{str(HELD_EVIDENCE)!r}: ")
+        result, (made,), stands, mask = json.loads(result)
+        self.assertEqual(result["missing"], f"the game-day judge refuses the evidence directory "
+                         f"{str(HELD_EVIDENCE)!r}: 700 700 ")
+        self.assertEqual((Path(made).parent, stands, mask), (ROOT / "target", [False], 0o777))
         left = list(scratch.iterdir())
         self.assertEqual([path.name.startswith("control-") for path in left], [True])
+        self.assertEqual(left[0].stat().st_mode & 0o777, 0)
         left[0].chmod(0o700)
 
     def test_the_rerun_reads_its_own_record_past_the_read_limit(self):
@@ -6276,8 +6347,8 @@ class Admission(unittest.TestCase):
         directory = Path(tempfile.mkdtemp(prefix="catalog-", dir=self.root))
         (directory / "catalog.json").write_text(catalog_text)
         record = directory / "record.json"
-        done = subprocess.run((*rd.GAMEDAY_COMMAND, "--evidence", str(HELD_EVIDENCE), "--record", str(record),
-                               "--catalog", str(directory / "catalog.json")), stdin=subprocess.DEVNULL,
+        done = subprocess.run((*rd.GAMEDAY_COMMAND, rd.GAMEDAY_TOOL, "--evidence", str(HELD_EVIDENCE), "--record",
+                               str(record), "--catalog", str(directory / "catalog.json")), stdin=subprocess.DEVNULL,
                               capture_output=True, check=False)
         return (done.returncode, done.stderr.decode(),
                 json.loads(record.read_text()) if os.path.lexists(record) else None)

@@ -287,6 +287,21 @@ fn selected(paths: &[&str], sources: Option<&Members>, links: Option<&Members>) 
     checks_for(paths, sources, links, false, Held::default())
 }
 
+/// Each row's `held` path names a regular file of this checkout, so moving that file fails the case
+/// until the table names its new path. The directory of the host stop cases is the control.
+#[test]
+fn each_held_path_names_a_regular_file_of_the_checkout() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let regular =
+        |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
+    let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
+    assert_eq!(held.len(), 6, "{held:?}");
+    for path in held {
+        assert!(regular(path), "{path}");
+    }
+    assert!(!regular("crates/kestrike-tools/tests/host_stop_controller"));
+}
+
 /// Each row names the file whose presence at the tip the plan reads for its check, and no other row does.
 #[test]
 fn each_row_names_the_file_the_plan_asks_the_tip_for() {

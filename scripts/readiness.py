@@ -280,7 +280,8 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               directory sealed again after its collection changed no longer matches the pin. For RERUN the judge refuses
               a record whose `seal.sha256` differs from the pin, starts `gameday-judge` through `scripts/tool.sh`
               over `evidence` under the committed catalog and profiles, which it writes with the record into a
-              directory of its own and removes, refuses the evidence when the rerun's
+              directory of its own under the checkout's `target` and removes (the launcher builds the tool there, for
+              this rerun alone, from the checkout's sources), refuses the evidence when the rerun's
               seal differs from the pin, and refuses a record whose keys or values differ from the rerun's record,
               naming the stated and the rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record
               that differs from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING otherwise. A null or
@@ -381,7 +382,8 @@ owning judge's script digest read at load, and the run is refused if one changed
 scripts this process loads to grade evidence, through `acceptance.py` and through the hardware lane, and
 `verify-receipts.py`, which the lane runner runs as a command. Beside them the receipt's owning judges hold, under
 `gameday-judge`, the SHA-256 of its running image that the tool `gameday-judge` printed when RERUN's rerun started it,
-or null where no tool printed one. A lane's `judge_sha256` names `verify-receipts.py`
+or null where no tool printed one; the digest identifies the image that ran and is no proof of the revision, which
+the tool's build from the checked checkout's sources binds. A lane's `judge_sha256` names `verify-receipts.py`
 alone, and this list follows it: the checkers that command loads in its own process are outside both, and the check of
 the checkout's tracked files binds them to the revision. The receipt is a recommendation, and its reader is the named
 human who authorizes each writable wave in a separate artifact.
@@ -564,7 +566,7 @@ INPUT_KEYS = {"revision", "date", "acceptance", "lanes", "hit_gate", "fis", "gam
 GAMEDAY_INPUT_KEYS = {"id", "package_sha256", "catalog_sha256", "record"}
 RERUN, RERUN_KEYS = "GD-2", {"seal_sha256", "evidence"}
 GAMEDAY_TOOL = "gameday-judge"
-GAMEDAY_COMMAND = ("bash", str(HERE / "tool.sh"), GAMEDAY_TOOL)
+GAMEDAY_COMMAND = ("bash", str(HERE / "tool.sh"))
 IMAGE_LINE = re.compile(rb"sha256 ([0-9a-f]{64})\n")
 REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written")
 GAMEDAY_JUDGES = {RERUN: GAMEDAY_TOOL}
@@ -2502,10 +2504,12 @@ def rerun(evidence, catalog, fis):
     """The game-day judge's record of the evidence directory `evidence` under the parsed game-day catalog and
     fault-injection profiles, as {record, identity, image_sha256}; or {missing: reason} when `evidence` is None or
     absent, and {missing: reason, image_sha256} when the judge refuses the directory or fails on it, with the judge's
-    refusal passed on. The rerun starts GAMEDAY_COMMAND with no standard input and no deadline, so a first build of the
-    tool counts in its time. The catalog and the profiles go to the tool as JSON files, and the tool writes its record,
-    in a directory this call makes and removes. `image_sha256` is the SHA-256 the tool printed of its running image, or
-    None where its standard output is no such line or the exit status is 127, at which the launcher starts no tool."""
+    refusal passed on. The rerun starts GAMEDAY_COMMAND with no standard input and no deadline and reads the child's
+    wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
+    tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
+    checkout's `target` and removes; the catalog, the profiles and the tool's record stand there as well.
+    `image_sha256` is the SHA-256 the tool printed of its running image, or None where its standard output is no such
+    line or the exit status is 126 or 127, at which no tool ran."""
     if evidence is None:
         return {"missing": "the inputs entry names no evidence directory, so no rerun of the game-day judge confirms "
                            "the record"}
@@ -2515,36 +2519,52 @@ def rerun(evidence, catalog, fis):
     if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
         return {"missing": "SIGCHLD is ignored, so the game-day judge's exit status cannot be read and no rerun "
                            "confirms the record"}
-    scratch = tempfile.mkdtemp(prefix="readiness-rerun-")
+    scratch = None
     try:
-        os.chmod(scratch, 0o700)
+        os.makedirs(ROOT / "target", exist_ok=True)
+        mask = os.umask(0o077)
+        try:
+            scratch = tempfile.mkdtemp(prefix="readiness-rerun-", dir=ROOT / "target")
+            os.mkdir(build := os.path.join(scratch, "build"))
+        finally:
+            os.umask(mask)
         named = {}
         for name, value in (("catalog", catalog), ("profiles", fis)):
             named[name] = os.path.join(scratch, f"{name}.json")
             with open(named[name], "x", encoding="utf-8") as out:
                 json.dump(value, out)
         written = os.path.join(scratch, "record.json")
-        done = subprocess.run((*GAMEDAY_COMMAND, f"--evidence={evidence}", f"--record={written}",
-                               f"--catalog={named['catalog']}", f"--profiles={named['profiles']}", "--identity"),
-                              stdin=subprocess.DEVNULL, capture_output=True, check=False)
-        printed = IMAGE_LINE.fullmatch(done.stdout)
-        image = {"image_sha256": printed.group(1).decode() if printed and done.returncode != 127 else None}
-        lines = done.stderr.decode("utf-8", "backslashreplace").split("\n")
+        with tempfile.TemporaryFile(dir=scratch) as out, tempfile.TemporaryFile(dir=scratch) as err:
+            child = subprocess.Popen((*GAMEDAY_COMMAND, "--fresh-build", build, GAMEDAY_TOOL, f"--evidence={evidence}",
+                                      f"--record={written}", f"--catalog={named['catalog']}",
+                                      f"--profiles={named['profiles']}", "--identity"),
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+            try:
+                child.returncode = code = os.waitstatus_to_exitcode(os.waitpid(child.pid, 0)[1])
+            except ChildProcessError:
+                child.returncode = 0
+                return {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
+                        "image_sha256": None}
+            out.seek(0)
+            err.seek(0)
+            printed, lines = IMAGE_LINE.fullmatch(out.read()), err.read().decode("utf-8", "backslashreplace").split("\n")
+        image = {"image_sha256": printed.group(1).decode() if printed and code not in (126, 127) else None}
         if lines[-1] == "":
             lines.pop()
         last = lines[-1] if lines else ""
-        if done.returncode == 2:
+        if code == 2:
             refused = REFUSAL_LINE.fullmatch(last)
             return {"missing": f"the game-day judge refuses the evidence directory {evidence!r}: "
                                f"{refused.group(1) if refused else last}", **image}
-        if done.returncode in (0, 1) and (record := judged_record(written)):
+        if code in (0, 1) and (record := judged_record(written)):
             return {"record": record, "identity": {"seal_sha256": record["seal"]["sha256"],
                                                    "run_status": record["run_status"], "verdict": record["verdict"]},
                     **image}
-        return {"missing": f"the game-day judge fails on the evidence directory {evidence!r}: exit {done.returncode}: "
+        return {"missing": f"the game-day judge fails on the evidence directory {evidence!r}: exit {code}: "
                            f"{last}", **image}
     finally:
-        shutil.rmtree(scratch)
+        if scratch is not None:
+            shutil.rmtree(scratch)
 
 
 def judged_record(path):
