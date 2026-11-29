@@ -1,17 +1,19 @@
 //! The launch of the `aws` child: its arguments and environment, the output text, a failed call's
 //! sentence, the cut, a signal that ends the wait, and the search of the given `PATH`.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{
     AWS, Call, CallFailed, Delivered, Ended, Failure, Interrupted, Record, SLICE, Signal, launch,
+    output,
 };
 
 use super::{PLACE, ROLE, Scratch, first_start, gone, no_marker, passed, start_window, starts};
@@ -742,4 +744,228 @@ fn an_empty_path_entry_names_the_working_directory() {
     .expect("the window starts");
     passed("empty", &output);
     assert_eq!(standin.started().len(), 2, "the window ran its calls");
+}
+
+/// `writer` writes blocks of 64 KiB until a write fails and sends that failure, so it outlasts a pipe
+/// of any capacity.
+fn writer(mut writer: io::PipeWriter) -> mpsc::Receiver<io::Error> {
+    let (done, written) = mpsc::channel();
+    thread::spawn(move || {
+        let block = vec![0; 1 << 16];
+        let ended = loop {
+            if let Err(error) = writer.write_all(&block) {
+                break error;
+            }
+        };
+        let _ = done.send(ended);
+    });
+    written
+}
+
+fn piped(program: &str, args: &[&OsStr], stdin: io::PipeReader) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).stdin(stdin);
+    command
+}
+
+#[test]
+fn a_writer_to_a_child_that_never_reads_sees_its_pipe_broken_at_the_limit() {
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let (reader, sender) = io::pipe().expect("the pipe is made");
+    let written = writer(sender);
+    let command = piped("/usr/bin/sleep", &[OsStr::new("30")], reader);
+    let ended = output(
+        &mut record,
+        command,
+        &["judge", "run"],
+        Duration::from_millis(300),
+    );
+    let Err(Ended::Failed(failed)) = ended else {
+        panic!("the child ended with {ended:?}");
+    };
+    assert_eq!(failed.what(), "judge run");
+    let cut = matches!(
+        failed.failure(),
+        Failure::NoAnswer(reason) if reason.starts_with("timed out after")
+    );
+    assert!(cut, "{failed}");
+    let ended = written
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the writer's end closes once the child is reaped");
+    assert_eq!(ended.kind(), io::ErrorKind::BrokenPipe);
+
+    let scratch = Scratch::new("launch-gate");
+    let gate = scratch.0.join("gate");
+    let (reader, mut sender) = io::pipe().expect("the pipe is made");
+    sender
+        .write_all(b"token\n")
+        .expect("the line is queued in the pipe");
+    let written = writer(sender);
+    let held = r#"read line; exec 0<&-; while [ ! -e "$1" ]; do /usr/bin/sleep 0.05; done; printf 'released %s' "$line""#;
+    let command = piped(
+        "/bin/sh",
+        &[
+            OsStr::new("-c"),
+            OsStr::new(held),
+            OsStr::new("sh"),
+            gate.as_os_str(),
+        ],
+        reader,
+    );
+    let (broke, ended) = thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            output(
+                &mut record,
+                command,
+                &["judge", "run"],
+                Duration::from_secs(60),
+            )
+        });
+        let broke = written.recv_timeout(Duration::from_secs(10));
+        fs::write(&gate, b"").expect("the gate opens");
+        (broke, call.join().expect("the call returns"))
+    });
+    assert_eq!(
+        broke.map(|ended| ended.kind()),
+        Ok(io::ErrorKind::BrokenPipe),
+        "the pipe broke when the child closed its input, while the child was held"
+    );
+    assert_eq!(
+        ended,
+        Ok("released token".to_owned()),
+        "the child read the line it was given on its standard input"
+    );
+}
+
+const OUTPUT_CHLD_CASE: &str =
+    "host_stop::launch::output_refuses_an_ignored_sigchld_before_it_starts_the_command";
+
+/// In a process started with SIGCHLD ignored, `output` refuses before it starts its command: a command
+/// that would make a marker makes none, and a program that does not exist gives the SIGCHLD reason, not
+/// the spawn's error. Under the default disposition the same command makes the marker.
+#[test]
+fn output_refuses_an_ignored_sigchld_before_it_starts_the_command() {
+    let marked = |place: &Path| {
+        let marker = place.join("marker");
+        let mut command = Command::new("/usr/bin/touch");
+        command.arg(&marker);
+        let store = Delivered::new();
+        let mut record = Record::new(&store);
+        let ended = output(&mut record, command, &["touch"], Duration::from_secs(20));
+        (ended, marker.exists())
+    };
+    if let (Some(role), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+        assert_eq!(role, "output-chld");
+        let status = fs::read_to_string("/proc/self/status").expect("the status reads");
+        let ignored = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigIgn:"))
+            .map(|mask| u64::from_str_radix(mask.trim(), 16).expect("a hexadecimal mask"))
+            .expect("the status names the ignored signals");
+        assert_ne!(
+            ignored & (1 << (libc::SIGCHLD - 1)),
+            0,
+            "the window starts with SIGCHLD ignored"
+        );
+        let place = PathBuf::from(place);
+        let (ended, made) = marked(&place);
+        let Err(Ended::Failed(failed)) = ended else {
+            panic!("an ignored SIGCHLD refuses the command: {ended:?}");
+        };
+        assert_eq!(
+            failed.to_string(),
+            "touch gave no answer: SIGCHLD is ignored, so the child's exit cannot be read"
+        );
+        assert!(!made, "the command made no marker");
+        let store = Delivered::new();
+        let mut record = Record::new(&store);
+        let absent = Command::new(place.join("absent"));
+        let ended = output(&mut record, absent, &["absent"], Duration::from_secs(20));
+        let Err(Ended::Failed(failed)) = ended else {
+            panic!("an ignored SIGCHLD refuses the command: {ended:?}");
+        };
+        assert_eq!(
+            failed.to_string(),
+            "absent gave no answer: SIGCHLD is ignored, so the child's exit cannot be read"
+        );
+        return;
+    }
+    let control = Scratch::new("launch-output-default");
+    let (ended, made) = marked(&control.0);
+    assert_eq!(ended, Ok(String::new()));
+    assert!(
+        made,
+        "under the default disposition the command makes its marker"
+    );
+    let scratch = Scratch::new("launch-output-chld");
+    let output = super::start_window_with(
+        OUTPUT_CHLD_CASE,
+        "output-chld",
+        &scratch.0,
+        "",
+        &["--ignore-signal=CHLD"],
+    )
+    .output()
+    .expect("the window starts");
+    passed("output-chld", &output);
+}
+
+const NOCLDWAIT_CASE: &str = "host_stop::launch::a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts";
+
+/// In a process whose SIGCHLD has its default action with `SA_NOCLDWAIT`, where the kernel reaps each
+/// child as it ends, `launch` and `output` each refuse before a child starts and name the flag: the
+/// stand-in writes no process ID and the command makes no marker. In a window without the flag the
+/// stand-in answers and the command makes its marker.
+#[test]
+fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts() {
+    if let (Some(role), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+        let flagged = role == "nocldwait";
+        let standin = Standin::new("launch-nocldwait-window");
+        let env = standin.env("echo");
+        let marker = PathBuf::from(place).join("marker");
+        let mut touch = Command::new("/usr/bin/touch");
+        touch.arg(&marker);
+        if flagged {
+            crate::fis_support::window::nocldwait();
+        }
+        let store = Delivered::new();
+        let mut record = Record::new(&store);
+        let called = launch(
+            &mut record,
+            &call(&IDENTITY, true, Duration::from_secs(20), &env),
+        );
+        let touched = output(&mut record, touch, &["touch"], Duration::from_secs(20));
+        if flagged {
+            assert_eq!(
+                failed(called),
+                "sts get-caller-identity gave no answer: SIGCHLD carries SA_NOCLDWAIT, so the child's exit cannot be read"
+            );
+            assert_eq!(
+                failed(touched),
+                "touch gave no answer: SIGCHLD carries SA_NOCLDWAIT, so the child's exit cannot be read"
+            );
+            assert!(!standin.pid.exists(), "no stand-in started");
+            assert!(!marker.exists(), "the command made no marker");
+        } else {
+            assert!(called.is_ok(), "the stand-in answers: {called:?}");
+            assert_eq!(touched, Ok(String::new()));
+            assert_eq!(standin.started().len(), 1, "the stand-in started once");
+            assert!(marker.exists(), "the command made its marker");
+        }
+        return;
+    }
+    for window in ["nocldwait", "waitable"] {
+        let scratch = Scratch::new("launch-nocldwait");
+        let output = super::start_window_with(
+            NOCLDWAIT_CASE,
+            window,
+            &scratch.0,
+            "",
+            &["--default-signal=CHLD"],
+        )
+        .output()
+        .expect("the window starts");
+        passed(window, &output);
+    }
 }

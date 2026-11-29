@@ -7,8 +7,8 @@
 //! [`Unwritten::sentence`].
 //!
 //! The file steps are the methods of [`Files`], and the call, the clocks and the sleep the methods of
-//! [`Seam`]; a command takes each as a value, so a test substitutes one step. The module starts `aws`
-//! and no other program. A signal raises at a read of the [`Record`], which a command makes between
+//! [`Seam`]; a command takes each as a value, so a test substitutes one step. Its calls start `aws`,
+//! and [`output`] starts the command it is given. A signal raises at a read of the [`Record`], which a command makes between
 //! its steps and which a wait or a sleep makes at least once a [`SLICE`].
 //!
 //! The controller's checks take the bytes, the decoded value or the reply they check, with the wall
@@ -50,7 +50,7 @@ pub use evidence::{Lock, LockError, ProbeError, lock, probe, stands};
 pub use files::{Disk, Files, Links};
 pub use forms::{instance_id, iso_time, plain, steps_tail};
 pub use inputs::{read_bytes, read_json};
-pub use launch::{AWS, Call, CallFailed, Ended, Failure, launch};
+pub use launch::{AWS, Call, CallFailed, Ended, Failure, launch, output};
 pub use mark::{Step, Unwritten, publish, sync_directory};
 pub use number::Number;
 pub use operator::{Approval, Operator, read_operator};

@@ -47,7 +47,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{MACRO, call_end, closed_end, line_of, opener};
+use super::sites::{GAP, MACRO, call_end, closed_end, line_of, opener};
 use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
@@ -252,7 +252,7 @@ pub(super) static INCLUDE: LazyLock<Regex> = LazyLock::new(|| compiled("include"
 /// An assertion, a panic or an `expect` named at the end of a window before its bracket.
 static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?:(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|panic|unreachable)!|\.{SPACE}*expect){SPACE}*\z"
+        r"(?:(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|panic|unreachable)!|\.{GAP}*expect){GAP}*\z"
     ))
 });
 
@@ -615,9 +615,41 @@ pub fn diagnostics(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The count of commas of its bracket before the message argument of the macro or method `name`, as
+/// [`DIAGNOSTIC`] names it from its first letter on: 1 for `assert!` and `debug_assert!`, 2 for their `_eq` and `_ne` forms, and
+/// 0 for `panic!`, `unreachable!` and `expect` (Rust standard library, the macros' and
+/// `Option::expect`'s documentation).
+fn message_commas(name: &str) -> usize {
+    match name.trim_end_matches(|c: char| {
+        matches!(c, '!' | '\u{200e}' | '\u{200f}') || is_space(u32::from(c))
+    }) {
+        "assert" | "debug_assert" => 1,
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
+        _ => 0,
+    }
+}
+
+/// Whether the string literal at `start` of `view`, whose innermost open bracket is the one at
+/// `index`, stands at the argument after `commas` commas of that bracket, or after a `<`, a `>` or a
+/// `|` of the bracket's own depth, where generic arguments or closure parameters can hold commas.
+fn at_message(view: &str, index: usize, start: usize, commas: usize) -> bool {
+    let (mut depth, mut counted, mut angled) = (0_usize, 0_usize, false);
+    for byte in view.as_bytes()[index + 1..start].iter().copied() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => counted += 1,
+            b'<' | b'>' | b'|' if depth == 0 => angled = true,
+            _ => {}
+        }
+    }
+    angled || counted == commas
+}
+
 /// (content, line) of each string literal of `text` whose innermost open bracket follows, within 40
-/// code points, the name of an assertion macro, `panic!`, `unreachable!` or an `expect` method; the
-/// line is that of the macro or method name, where a panic it raises reports its location.
+/// code points, the name of an assertion macro, `panic!`, `unreachable!` or an `expect` method, and that
+/// stands at that macro's or method's message argument as [`at_message`] reads it; the line is that of
+/// the macro or method name, where a panic it raises reports its location.
 pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
     let view = code(text);
     let mut found = Vec::new();
@@ -633,7 +665,13 @@ pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
             continue;
         };
         let name = named.get_match().as_str();
-        let leading = name.len() - name.trim_start_matches(['.', ' ', '\t', '\n']).len();
+        let leading = name.len()
+            - name
+                .trim_start_matches(['.', ' ', '\t', '\n', '\u{200e}', '\u{200f}'])
+                .len();
+        if !at_message(&view, index, start, message_commas(&name[leading..])) {
+            continue;
+        }
         let macro_at = window + named.get_match().start() + leading;
         let lexeme = &text[start..end];
         let open = lexeme.find('"').expect("a string lexeme holds a quote");
