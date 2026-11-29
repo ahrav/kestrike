@@ -41,7 +41,6 @@ pub(crate) struct Tap {
     pub(crate) count: usize,
     pub(crate) when: When,
     pub(crate) act: Act,
-    pub(crate) behind: Option<&'static str>,
 }
 
 impl Tap {
@@ -51,7 +50,6 @@ impl Tap {
             count,
             when,
             act: Act::Deliver(Signal::Terminate),
-            behind: None,
         }
     }
 
@@ -61,7 +59,6 @@ impl Tap {
             count,
             when,
             act,
-            behind: None,
         }
     }
 
@@ -71,7 +68,6 @@ impl Tap {
             count,
             when: When::Before,
             act: Act::Panic,
-            behind: None,
         }
     }
 }
@@ -82,36 +78,15 @@ pub(crate) struct Tapped<'s> {
     counts: HashMap<String, usize>,
     delivered: &'static Delivered,
     looked: Vec<Option<String>>,
-    since: HashMap<(&'static str, &'static str), usize>,
 }
 
 impl Tapped<'_> {
-    fn count(&mut self, verb: &str) {
-        *self.counts.entry(verb.to_owned()).or_insert(0) += 1;
-        for tap in &self.taps {
-            if let Some(behind) = tap.behind {
-                let key = (behind, tap.verb);
-                if verb == behind {
-                    self.since.insert(key, 0);
-                } else if verb == tap.verb
-                    && let Some(made) = self.since.get_mut(&key)
-                {
-                    *made += 1;
-                }
-            }
-        }
-    }
-
     fn act(&mut self, verb: &str, when: When) {
         let count = self.counts.get(verb).copied().unwrap_or(0);
-        let since = |tap: &Tap| match tap.behind {
-            None => count,
-            Some(behind) => self.since.get(&(behind, tap.verb)).copied().unwrap_or(0),
-        };
         let due: Vec<Act> = self
             .taps
             .iter()
-            .filter(|tap| tap.verb == verb && since(tap) == tap.count && tap.when == when)
+            .filter(|tap| tap.verb == verb && tap.count == count && tap.when == when)
             .map(|tap| tap.act.clone())
             .collect();
         for act in due {
@@ -141,7 +116,7 @@ impl Seam for Tapped<'_> {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         let verb = words[1].to_string_lossy().into_owned();
-        self.count(&verb);
+        *self.counts.entry(verb.clone()).or_insert(0) += 1;
         self.act(&verb, When::Before);
         let answer = self.stage.call(record, words, limit);
         self.act(&verb, When::After);
@@ -173,7 +148,8 @@ pub(crate) struct Writes {
     pub(crate) signals: Vec<(usize, Signal)>,
     pub(crate) refused: Vec<usize>,
     pub(crate) unsynced: Vec<usize>,
-    pub(crate) marker_signal: Option<Signal>,
+    pub(crate) marker_signal: Option<(usize, Signal)>,
+    pub(crate) marker_writes: RefCell<usize>,
     pub(crate) marker_refused: bool,
     pub(crate) unlstat: Option<PathBuf>,
     pub(crate) refused_paths: Vec<PathBuf>,
@@ -239,7 +215,14 @@ impl Files for Writes {
             }
         } else if path == partial(&self.marker) {
             self.log.borrow_mut().push("marker".to_owned());
-            if let Some(signal) = self.marker_signal {
+            let write = {
+                let mut written = self.marker_writes.borrow_mut();
+                *written += 1;
+                *written
+            };
+            if let Some((at, signal)) = self.marker_signal
+                && at == write
+            {
                 self.deliver(signal);
             }
             if self.marker_refused {
@@ -462,7 +445,6 @@ impl Scene {
             counts: HashMap::new(),
             delivered,
             looked: Vec::new(),
-            since: HashMap::new(),
         };
         let result = episode(
             &mut tapped,
@@ -485,9 +467,18 @@ impl Scene {
             (code, members.clone())
         });
         let looked = std::mem::take(&mut tapped.looked);
+        let stray: Vec<_> = fs::read_dir(self.path("artifacts"))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+                    .filter(|name| name.to_string_lossy().ends_with(".json.partial"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(stray.is_empty(), "no partial receipt stays: {stray:?}");
         let receipt_path = self.receipt_path();
         let marker_path = self.marker();
-        Closed {
+        let closed = Closed {
             result,
             out: String::from_utf8(out).expect("the verdict line is UTF-8"),
             err: String::from_utf8(err).expect("the receipt's line is UTF-8"),
@@ -499,6 +490,18 @@ impl Scene {
             stopped: fis.sent("stop-experiment", "--id"),
             deleted: fis.sent("delete-experiment-template", "--id"),
             looked,
+        };
+        if closed.result.is_ok() && closed.receipt.is_some() {
+            let sorted = |section: &Object| {
+                kestrike_tools::json::indented(&Value::Object(section.clone()))
+                    .expect("the section has a JSON form")
+            };
+            assert_eq!(
+                sorted(&closed.written()),
+                sorted(closed.section()),
+                "the receipt on disk holds the section returned"
+            );
         }
+        closed
     }
 }

@@ -53,6 +53,13 @@ fn the_quarantine_marker_is_armed_before_the_start_and_lifted_by_a_confirmed_end
         at_create.contains(&format!("template tagged request={token}")),
         "{at_create}"
     );
+    for call in [
+        "fis create-experiment-template",
+        "fis start-experiment",
+        "fis list-experiments",
+    ] {
+        assert!(closed.count(call) > 0, "{call}: {:?}", closed.calls);
+    }
     assert!(closed.marker.is_none(), "a confirmed end lifted the marker");
     assert!(closed.get("quarantine").is_none(), "{closed:?}");
 
@@ -66,6 +73,7 @@ fn the_quarantine_marker_is_armed_before_the_start_and_lifted_by_a_confirmed_end
         ..Run::default()
     });
     assert!(closed.flag("fault_end_unconfirmed"), "{closed:?}");
+    assert_eq!(closed.code(), 1, "{closed:?}");
     assert!(
         closed.marker_text().contains("after the episode"),
         "{closed:?}"
@@ -211,7 +219,7 @@ fn a_cleanup_that_fails_partway_still_leaves_the_quarantine_marker_and_the_recei
         },
         vec![Tap::panic("list-experiment-templates", 1)],
     );
-    assert_ne!(closed.code(), 0, "{closed:?}");
+    assert_eq!(closed.code(), 1, "{closed:?}");
     assert!(
         closed.flag("fault_end_unconfirmed"),
         "the template may remain: {closed:?}"
@@ -240,7 +248,8 @@ fn a_cleanup_that_fails_partway_still_leaves_the_quarantine_marker_and_the_recei
         },
         vec![Tap::panic("list-experiments", 1)],
     );
-    assert_ne!(closed.code(), 0, "{closed:?}");
+    assert_eq!(closed.code(), 2, "{closed:?}");
+    assert_eq!(closed.deleted, ["EXT1"], "the deletion was confirmed");
     assert!(
         closed.text("cleanup_failure").starts_with("panic: "),
         "{closed:?}"
@@ -267,6 +276,11 @@ fn written_twice(label: &str, signals: Vec<(usize, Signal)>) -> (Closed, usize) 
         &writes,
     );
     let count = writes.receipt_writes();
+    assert_eq!(
+        delivered.stored(),
+        None,
+        "{label}: each signal within a write short of the third is taken out of the record"
+    );
     (closed, count)
 }
 
@@ -472,13 +486,6 @@ const SIGNALLED: &str = "the controller was interrupted by signal 15";
 fn signalled(label: &str, aws: Aws, taps: Vec<Tap>) -> Closed {
     let mut scene = Scene::new(label, LATENCY);
     let delivered = store();
-    let taps = taps
-        .into_iter()
-        .map(|tap| Tap {
-            act: Act::Deliver(Signal::Terminate),
-            ..tap
-        })
-        .collect();
     scene.closed_with(
         Run {
             aws,
@@ -498,12 +505,11 @@ fn interrupted(closed: &Closed, point: &str, during: bool) {
     assert_eq!(closed.code(), 5, "{point}: {closed:?}");
     assert_eq!(closed.written_text("first_failure"), expected, "{point}");
     assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{point}");
-    let doubt = closed.flag("fault_end_unconfirmed") || closed.get("custody_unknown").is_some();
-    assert_eq!(
-        closed.marker.is_some(),
-        doubt,
-        "{point}: the marker stands while a doubt does"
+    assert!(
+        closed.marker.is_none(),
+        "{point}: the confirmed end lifts the marker"
     );
+    assert!(closed.get("quarantine").is_none(), "{point}");
     assert!(
         closed.err.contains("receipt: "),
         "{point}: {:?}",
@@ -828,6 +834,12 @@ fn each_exit_code_follows_the_section_and_the_marker() {
         4,
         "custody unknown comes ahead of the interruption: {closed:?}"
     );
+    assert!(closed.get("custody_unknown").is_some(), "{closed:?}");
+    assert_eq!(
+        closed.written_text("status"),
+        "CONTROLLER_LOST",
+        "the late rule recorded the signal: {closed:?}"
+    );
 }
 
 #[test]
@@ -837,7 +849,6 @@ fn a_phase_s_interruption_is_the_first_failure_and_a_failure_recorded_before_it_
         Aws::default(),
         vec![Tap::signal("get-experiment", 1, When::Before)],
     );
-    assert!(closed.get("effect_window").is_none() || closed.get("first_failure").is_some());
     interrupted(&closed, "a watch with no failure standing", false);
 
     let mut scene = Scene::new("close-phase-standing", LATENCY);
@@ -878,9 +889,11 @@ fn a_signal_stored_behind_a_return_of_the_run_is_recorded_ahead_of_its_error() {
         signal: Some(("none", 0, delivered)),
         ..Run::default()
     });
+    let looks = handle.failed_looks();
+    let first = looks.first().copied().expect("a look at the case failed");
     assert!(
-        !handle.failed_looks().is_empty(),
-        "the look at the case failed"
+        first < crate::fis_support::clock::nanoseconds(at + 0.1),
+        "the run's own look failed, at {first}"
     );
     assert_eq!(
         closed.written_text("first_failure"),
@@ -944,6 +957,144 @@ fn a_late_start_whose_stop_returns_an_error_leaves_the_fault_end_unconfirmed() {
     assert!(closed.flag("fault_end_unconfirmed"), "{closed:?}");
     assert!(closed.written().get("fault_end_unconfirmed") == Some(&Value::Bool(true)));
     assert!(closed.marker.is_some(), "{closed:?}");
+
+    for panics in [true, false] {
+        let mut scene = Scene::new("close-arm-sets", LATENCY);
+        let delivered = store();
+        let mut taps = vec![Tap::signal("get-experiment", 1, When::Before)];
+        if panics {
+            taps.push(Tap::panic("stop-experiment", 1));
+        }
+        let closed = scene.closed_with(
+            Run {
+                signal: Some(("none", 0, delivered)),
+                ..Run::default()
+            },
+            taps,
+        );
+        assert_eq!(
+            closed.flag("fault_end_unconfirmed"),
+            panics,
+            "the arm for a failure that escapes cleanup sets the flag: {closed:?}"
+        );
+        assert_eq!(closed.get("cleanup_failure").is_some(), panics);
+        assert_eq!(closed.marker.is_some(), panics);
+        assert_eq!(
+            closed.get("custody_unknown").is_some(),
+            panics,
+            "the case still runs behind the escaped failure"
+        );
+        assert_eq!(closed.code(), if panics { 4 } else { 5 }, "{closed:?}");
+    }
+}
+
+#[test]
+fn a_signal_behind_the_marker_s_end_is_taken_before_the_receipt_s_one_write() {
+    for (label, aws, code, stands) in [
+        (
+            "close-marker-signal-kept",
+            Aws {
+                start: false,
+                ..Aws::default()
+            },
+            5,
+            true,
+        ),
+        ("close-marker-signal-quiet", Aws::default(), 0, false),
+    ] {
+        let mut scene = Scene::new(label, LATENCY);
+        let delivered = store();
+        let mut writes = scene.writes(Some(delivered));
+        if stands {
+            writes.marker_signal = Some((2, Signal::Terminate));
+        }
+        let closed = scene.closed_over(
+            Run {
+                aws,
+                signal: Some(("none", 0, delivered)),
+                ..Run::default()
+            },
+            Vec::new(),
+            &writes,
+        );
+        assert_eq!(closed.code(), code, "{label}: {closed:?}");
+        assert_eq!(closed.marker.is_some(), stands, "{label}");
+        assert_eq!(
+            writes.receipt_writes(),
+            1,
+            "{label}: one write holds the signal"
+        );
+        if stands {
+            assert_eq!(
+                first_failure(&closed),
+                "the experiment did not start",
+                "{label}: the run's failure stands first"
+            );
+        }
+        assert_eq!(
+            closed.written_text("status") == "CONTROLLER_LOST",
+            stands,
+            "{label}: {closed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_second_write_that_fails_behind_a_signal_leaves_no_receipt_and_the_interrupted_exit() {
+    let mut scene = Scene::new("close-second-refused", LATENCY);
+    let delivered = store();
+    let mut writes = scene.writes(Some(delivered));
+    writes.signals = vec![(1, Signal::Terminate)];
+    writes.refused = vec![2];
+    let closed = scene.closed_over(
+        Run {
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        Vec::new(),
+        &writes,
+    );
+    assert_eq!(writes.receipt_writes(), 2);
+    assert!(
+        closed.receipt.is_none(),
+        "the first write's receipt is removed"
+    );
+    assert_eq!(writes.syncs_behind("receipt 2"), 1, "the removal is synced");
+    assert!(
+        closed.err.starts_with("receipt unwritten: "),
+        "{:?}",
+        closed.err
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
+    assert_eq!(
+        first_failure(&closed),
+        "the controller was interrupted by signal 15 during cleanup"
+    );
+}
+
+#[test]
+fn a_signal_in_cleanup_stands_ahead_of_a_failure_that_escapes_cleanup() {
+    let mut scene = Scene::new("close-signal-escape", LATENCY);
+    let delivered = store();
+    let closed = scene.closed_with(
+        Run {
+            signal: Some(("none", 0, delivered)),
+            ..Run::default()
+        },
+        vec![
+            Tap::signal("delete-experiment-template", 1, When::Before),
+            Tap::panic("list-experiments", 1),
+        ],
+    );
+    assert_eq!(
+        first_failure(&closed),
+        "the controller was interrupted by signal 15 during cleanup"
+    );
+    assert_eq!(
+        closed.text("cleanup_failure"),
+        "panic: a planted panic at list-experiments 1"
+    );
+    assert_eq!(closed.code(), 5, "{closed:?}");
 }
 
 #[test]
@@ -962,6 +1113,10 @@ fn a_signal_within_a_cleanup_step_that_records_its_own_failure_leaves_that_failu
     assert!(
         !closed.written_text("first_failure").contains("interrupted"),
         "the deletion's own failure stands first: {closed:?}"
+    );
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the experiment template EXT1 was not deleted"
     );
 }
 
@@ -1049,6 +1204,12 @@ fn a_panic_in_the_run_or_in_cleanup_is_held_as_a_step_s_failure_and_the_close_ou
         (1, "CONTROLLER_LOST".to_owned())
     );
     assert!(closed.get("cleanup_failure").is_none(), "{closed:?}");
+    assert!(closed.get("case_exit").is_some(), "cleanup ended the case");
+    assert!(
+        closed.count("fis list-experiment-templates") > 0,
+        "cleanup looked for the template by its tag: {:?}",
+        closed.calls
+    );
     assert!(closed.receipt.is_some());
 
     let mut scene = Scene::new("close-panic-cleanup", LATENCY);
@@ -1088,6 +1249,11 @@ fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
     assert!(closed.receipt.is_none());
     assert!(closed.marker.is_none());
     assert!(closed.out.is_empty() && closed.err.is_empty());
+    assert_eq!(
+        scene.plane.clock.readings(),
+        1,
+        "cleanup's template step read the clock once"
+    );
 }
 
 #[test]

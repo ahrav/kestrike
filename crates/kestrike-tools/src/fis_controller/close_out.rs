@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::episode::{Episode, Invocation, Stopped};
+use super::error::Error;
 use super::failure::{Failure, SystemError};
 use super::marker::{Moment, Unremoved};
 use super::operator::Operator;
@@ -95,17 +96,13 @@ impl<C: Case> Closing<'_, '_, C> {
         self.episode.section.set_status(Status::ControllerLost);
     }
 
-    fn late(&mut self, record: &mut Record<'_>) -> Option<Signal> {
-        let signal = take(record)?;
-        self.interruption(signal, " during cleanup");
-        Some(signal)
+    fn late(&mut self, record: &mut Record<'_>) {
+        if let Some(signal) = take(record) {
+            self.interruption(signal, " during cleanup");
+        }
     }
 
-    fn ended(
-        &mut self,
-        record: &mut Record<'_>,
-        result: Result<(), Halt>,
-    ) -> Result<bool, Stopped> {
+    fn ended(&mut self, record: &mut Record<'_>, result: Result<(), Halt>) -> Result<bool, Error> {
         let stored = record.read().err();
         if let Some(Interrupted(signal)) = stored {
             self.interruption(signal, "");
@@ -113,10 +110,8 @@ impl<C: Case> Closing<'_, '_, C> {
         let section = &mut self.episode.section;
         match result {
             Ok(()) => return Ok(stored.is_none()),
-            Err(Halt::Bound(stopped)) => return Err(stopped),
-            Err(Halt::Fault(Fault::Failed(Failure::Interrupted(Interrupted(signal))))) => {
-                self.interruption(signal, "");
-            }
+            Err(Halt::Bound(error)) => return Err(error),
+            Err(Halt::Interrupted(signal)) => self.interruption(signal, ""),
             Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
             Err(Halt::Fault(fault)) => section.fail(
                 Verdict::Inconclusive,
@@ -132,7 +127,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) -> Result<(), Stopped> {
+    ) -> Result<(), Error> {
         record.arm();
         let episode = &mut *self.episode;
         let ran = match caught(record, |record| episode.run(seam, files, record)) {
@@ -144,7 +139,7 @@ impl<C: Case> Closing<'_, '_, C> {
         }
         let episode = &mut *self.episode;
         let completed = match caught(record, |record| episode.complete(seam, files, record)) {
-            Ok(result) => result.map_err(|failure| Halt::Fault(Fault::Failed(failure))),
+            Ok(result) => result.map_err(Halt::from),
             Err(message) => Err(Halt::Fault(Fault::Panicked(message))),
         };
         self.ended(record, completed)?;
@@ -225,7 +220,10 @@ impl<C: Case> Closing<'_, '_, C> {
                     episode.insert("quarantine", Value::String(unwritten));
                     quarantined = false;
                 }
-                Err(other) => return Err(Stopped::Failed(other)),
+                Err(
+                    other
+                    @ (Failure::Unreadable(_) | Failure::Refused(_) | Failure::Interrupted(_)),
+                ) => return Err(Stopped::Failed(other)),
             }
         } else {
             match episode.marker.remove(files, &mut episode.section) {
@@ -251,14 +249,14 @@ impl<C: Case> Closing<'_, '_, C> {
         err: &mut dyn Write,
     ) -> io::Result<bool> {
         let path = self.episode.receipt.clone();
-        let mut taken: Vec<Signal> = Vec::new();
+        let mut taken: Option<Signal> = None;
         for write in 1..=WRITES {
             let written = match json::indented(&self.episode.section.receipt()) {
                 Ok(mut text) => {
                     text.push('\n');
-                    write_file(files, record, &path, &text)
+                    write_file(files, record, &path, &text).map_err(|error| error.to_string())
                 }
-                Err(refused) => Err(Failure::Unreadable(Text::from(refused.to_string()))),
+                Err(refused) => Err(refused.to_string()),
             };
             if let Err(error) = written {
                 self.unwritten(files, err, &error)?;
@@ -268,8 +266,8 @@ impl<C: Case> Closing<'_, '_, C> {
                 break;
             }
             match take(record) {
-                Some(signal) if !taken.contains(&signal) => {
-                    taken.push(signal);
+                Some(signal) if taken != Some(signal) => {
+                    taken = Some(signal);
                     self.interruption(signal, " during cleanup");
                 }
                 _ => break,
@@ -282,7 +280,7 @@ impl<C: Case> Closing<'_, '_, C> {
         &mut self,
         files: &impl Files,
         err: &mut dyn Write,
-        error: &Failure,
+        error: &str,
     ) -> io::Result<()> {
         let path = &self.episode.receipt;
         if fs::remove_file(path).is_ok() {
@@ -357,7 +355,8 @@ impl<C: Case> Closing<'_, '_, C> {
 
 enum Halt {
     Rejected(Text),
-    Bound(Stopped),
+    Bound(Error),
+    Interrupted(Signal),
     Fault(Fault),
 }
 
@@ -365,8 +364,17 @@ impl From<Stopped> for Halt {
     fn from(stopped: Stopped) -> Self {
         match stopped {
             Stopped::Rejected(rejected) => Self::Rejected(rejected.sentence().clone()),
-            bound @ Stopped::Bound(_) => Self::Bound(bound),
-            Stopped::Failed(failure) => Self::Fault(Fault::Failed(failure)),
+            Stopped::Bound(error) => Self::Bound(error),
+            Stopped::Failed(failure) => failure.into(),
+        }
+    }
+}
+
+impl From<Failure> for Halt {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Interrupted(Interrupted(signal)) => Self::Interrupted(signal),
+            other => Self::Fault(Fault::Failed(other)),
         }
     }
 }
@@ -392,7 +400,7 @@ pub fn episode<S: Seam>(
     };
     let ran = closing.run(seam, files, &mut record);
     closing.clean(seam, files, &mut record);
-    ran?;
+    ran.map_err(Stopped::Bound)?;
     let quarantined = closing.settle(files, &mut record)?;
     let written = closing.receipt(files, &mut record, err).map_err(lined)?;
     closing.lines(name, written, out, err).map_err(lined)?;
