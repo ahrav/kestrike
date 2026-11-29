@@ -7,9 +7,9 @@ use kestrike_tools::json::Value;
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::deletion::{
-    Behind, DELETED, Ended, delete, experiments, foreign, owned, page,
+    Behind, DELETED, Ended, delete, experiments, foreign, owned, page, started,
 };
-use crate::fis_support::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
+use crate::fis_support::episode::Scene;
 use crate::fis_support::value;
 
 const NEXT: &str = "--next-token";
@@ -19,15 +19,7 @@ const CLI_NEXT: &str = "--starting-token";
 fn scene(label: &str, aws_seconds: f64) -> Scene {
     let mut scene = Scene::new(label, "fis-read-latency");
     scene.aws_seconds = aws_seconds;
-    let eligible = volume(&[]);
-    scene.replies(vec![
-        describes(&eligible),
-        describes(&eligible),
-        create(Some(CREATED), 0.0),
-        describes(&eligible),
-        start(Some(STARTED), 0.0),
-    ]);
-    scene.ready_at(T0 + 0.01, 1);
+    started(&mut scene);
     scene
 }
 
@@ -548,5 +540,131 @@ fn an_unusable_continuation_token_leaves_the_listing_incomplete() {
             Some(&Value::Bool(true)),
             "{token}"
         );
+    }
+}
+
+#[test]
+fn a_page_that_ends_the_listing_by_its_continuation_keeps_its_experiments() {
+    let other = || crate::fis_support::deletion::experiment("EXP9", "running", "another");
+    let rows: [(&str, Vec<&str>, &str); 4] = [
+        ("repeated", vec![r#"{"nextToken": "p2"}"#], "p2"),
+        (
+            "two tokens",
+            vec![r#"{"nextToken": "p3", "NextToken": "p4"}"#],
+            "p2",
+        ),
+        ("unusable", vec![r#"{"nextToken": ""}"#], "p2"),
+        (
+            "cycle",
+            vec![r#"{"nextToken": "p3"}"#, r#"{"nextToken": "p2"}"#],
+            "p3",
+        ),
+    ];
+    for (name, later, last) in rows {
+        let mut scene = scene("refused-token", 60.0);
+        let ended = listed(&mut scene, |run| {
+            let mut replies = vec![page(
+                None,
+                Some(experiments(
+                    &[run.own("completed")],
+                    r#"{"nextToken": "p2"}"#,
+                )),
+                0.0,
+            )];
+            let starts = ["p2", "p3"];
+            for (at, extra) in later.iter().enumerate() {
+                let found = if starts[at] == last {
+                    vec![other()]
+                } else {
+                    Vec::new()
+                };
+                replies.push(page(
+                    Some((NEXT, starts[at])),
+                    Some(experiments(&found, extra)),
+                    0.0,
+                ));
+            }
+            replies
+        });
+        assert!(
+            ended.get("template_experiments_unconfirmed").is_some(),
+            "{name}"
+        );
+        let ids = ended.get("experiment_ids").expect("the IDs are recorded");
+        let Value::Array(ids) = ids else {
+            panic!("{name}: the IDs are a list");
+        };
+        assert_eq!(ids.last(), Some(&value(r#""EXP9""#)), "{name}");
+        assert_eq!(
+            ended.get("unconfirmed_experiments"),
+            Some(&value(r#"["EXP9"]"#)),
+            "{name}"
+        );
+    }
+    let mut scene = scene("refused-return", 60.0);
+    let returned = scene.behind(
+        |run| {
+            vec![
+                page(
+                    None,
+                    Some(experiments(&[run.own("running")], r#"{"nextToken": "p2"}"#)),
+                    0.0,
+                ),
+                page(
+                    Some((NEXT, "p2")),
+                    Some(experiments(&[other()], r#"{"nextToken": "p2"}"#)),
+                    0.0,
+                ),
+            ]
+        },
+        |episode, plane, record, _| {
+            let deadline = kestrike_tools::fis_controller::seconds(plane.clock.now()) + 3.0;
+            episode.template_experiments(plane, record, &"EXT1".into(), deadline)
+        },
+    );
+    let listing = returned.outcome.expect("the listing is read");
+    assert_eq!(listing.found().len(), 2);
+    assert_eq!(
+        crate::fis_support::member(&listing.found()[1], &["id"]),
+        &value(r#""EXP9""#)
+    );
+    assert!(listing.incomplete().is_some());
+}
+
+#[test]
+fn a_page_entry_whose_state_or_tags_is_no_object_makes_the_page_unreadable() {
+    for entry in [
+        r#"{"id": "EXP9", "state": "running", "tags": {"request": "another"}}"#,
+        r#"{"id": "EXP9", "state": {"status": "running"}, "tags": "another"}"#,
+    ] {
+        let mut scene = scene("odd-entry", 60.0);
+        let ended = listed(&mut scene, |run| {
+            vec![
+                page(
+                    None,
+                    Some(experiments(
+                        &[run.own("completed")],
+                        r#"{"nextToken": "p2"}"#,
+                    )),
+                    0.0,
+                ),
+                page(
+                    Some((NEXT, "p2")),
+                    Some(value(&format!(r#"{{"experiments": [{entry}]}}"#))),
+                    0.0,
+                ),
+            ]
+        });
+        assert_eq!(
+            ended.text("template_experiments_unconfirmed"),
+            "the template's experiments were listed in an unreadable shape",
+            "{entry}"
+        );
+        assert_eq!(
+            ended.get("experiment_ids"),
+            Some(&value(r#"["EXP1"]"#)),
+            "{entry}"
+        );
+        assert_eq!(ended.get("unconfirmed_experiments"), None, "{entry}");
     }
 }

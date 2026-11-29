@@ -324,75 +324,78 @@ fn a_late_start_keeps_the_controller_s_loss_and_joins_earlier_unconfirmed_experi
 /// experiment the episode started is its own whatever the section records.
 #[test]
 fn the_section_s_experiment_is_the_controller_s_own_behind_the_deletion() {
-    let verbs = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     let listed = || verbs(&["delete-experiment-template", "list-experiments"]);
-    assert_eq!(deleted(true, Some(1)), (listed(), None));
+    let own = deleted(true, Some(1));
     assert_eq!(
-        deleted(false, Some(1)),
+        (own.verbs, own.unconfirmed, own.flag),
+        (listed(), None, None)
+    );
+    let bound = deleted(false, Some(1));
+    assert_eq!(
+        (bound.verbs, bound.unconfirmed, bound.flag),
         (
             verbs(&[
                 "delete-experiment-template",
                 "list-experiments",
                 "stop-experiment"
             ]),
-            Some(value(r#"["EXP1"]"#))
+            Some(value(r#"["EXP1"]"#)),
+            Some(Value::Bool(true))
         ),
         "with no recorded experiment the listed start is bound and stopped"
     );
+    let other = deleted(false, None);
     assert_eq!(
-        deleted(false, None),
-        (listed(), Some(value(r#"["EXP1"]"#))),
+        (other.verbs, other.unconfirmed, other.flag),
+        (
+            listed(),
+            Some(value(r#"["EXP1"]"#)),
+            Some(Value::Bool(true))
+        ),
         "with no start requested the listed experiment is another principal's and is not stopped"
     );
+    let started = deleted_from(Some("EXP1"), false, Some(1));
     assert_eq!(
-        deleted_from(Some("EXP1"), false, Some(1)),
-        (listed(), None),
+        (started.verbs, started.unconfirmed, started.flag),
+        (listed(), None, None),
         "the experiment the episode started is its own, with none recorded in the section"
     );
 }
 
+struct Verbs {
+    verbs: Vec<OsString>,
+    unconfirmed: Option<Value>,
+    flag: Option<Value>,
+}
+
 /// Deletes `EXT1` from an episode whose start was requested at `requested`, with `EXP1` recorded
-/// as its experiment where `recorded`, over a listing of `EXP1` live under the start's token, and
-/// returns the verbs of the calls and the unconfirmed experiments.
-fn deleted(recorded: bool, requested: Option<u64>) -> (Vec<OsString>, Option<Value>) {
+/// as its experiment where `recorded`, over a listing of `EXP1` live under the start's token.
+fn deleted(recorded: bool, requested: Option<u64>) -> Verbs {
     deleted_from(None, recorded, requested)
 }
 
 /// [`deleted`] from an episode that holds `started` as the experiment it started.
-fn deleted_from(
-    started: Option<&str>,
-    recorded: bool,
-    requested: Option<u64>,
-) -> (Vec<OsString>, Option<Value>) {
-    with_episode(
+fn deleted_from(started: Option<&str>, recorded: bool, requested: Option<u64>) -> Verbs {
+    let listing = format!(r#"{{"experiments": [{}]}}"#, running("EXP1", "start-unit"));
+    let left = deleting(
         |episode| {
-            episode.template_id = Some(Text::from("EXT1"));
             episode.requested_ns = requested;
             episode.experiment_id = started.map(Text::from);
             if recorded {
                 episode.insert("experiment_id", Value::String(Text::from("EXP1")));
             }
         },
-        |episode| {
-            let listing = r#"{"experiments": [{"id": "EXP1", "state": {"status": "running"},
-                "tags": {"request": "start-unit"}}]}"#;
-            let mut plane = plane(&[
-                r#"{"experimentTemplate": {"id": "EXT1"}}"#,
-                listing,
-                r#"{"experiment": {}}"#,
-            ]);
-            let quiet = Delivered::new();
-            let mut record = Record::new(&quiet);
-            episode
-                .delete_template(&mut plane, &mut record)
-                .expect("the deletion ends");
-            let verbs: Vec<OsString> = plane.log.iter().map(|words| words[1].clone()).collect();
-            (
-                verbs,
-                episode.section.get("unconfirmed_experiments").cloned(),
-            )
-        },
-    )
+        &[DELETED, &listing, r#"{"experiment": {}}"#],
+        None,
+        None,
+        false,
+    );
+    left.outcome.as_ref().expect("the deletion ends");
+    Verbs {
+        verbs: left.verbs,
+        unconfirmed: left.section.get("unconfirmed_experiments").cloned(),
+        flag: left.section.get("fault_end_unconfirmed").cloned(),
+    }
 }
 
 /// Runs `phase` on an episode whose clock gives `readings` and whose calls take `replies`, and
@@ -404,16 +407,7 @@ fn on_clock(
     phase: impl FnOnce(&mut Episode<'_, Unstarted>, &mut Plane, &mut Record<'_>),
 ) -> (Vec<OsString>, Vec<Duration>) {
     with_episode(before, |episode| {
-        let mut plane = Plane {
-            clock: Still::at(START),
-            replies: replies
-                .iter()
-                .map(|reply| Some(value(reply)).filter(|reply| *reply != Value::Null))
-                .collect(),
-            log: Vec::new(),
-            fail_after: None,
-            interrupt: None,
-        };
+        let mut plane = plane(replies);
         plane.clock.readings = RefCell::new(readings.iter().copied().collect());
         let quiet = Delivered::new();
         let mut record = Record::new(&quiet);
@@ -431,7 +425,6 @@ fn on_clock(
 fn a_reading_equal_to_a_deadline_sleeps_for_zero_and_leaves_at_the_next_reading() {
     let window = START + 2_000_000_000;
     let at = [START, START, window, window, window, window + 1];
-    let verbs = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     let discovery = on_clock(
         |episode| episode.lost_creation = Some(Text::from("template-tag")),
         &at,
@@ -469,7 +462,10 @@ fn a_reading_equal_to_a_deadline_sleeps_for_zero_and_leaves_at_the_next_reading(
     let deletion = on_clock(
         |episode| episode.template_id = Some(Text::from("EXT1")),
         &at,
-        &["null", r#"{"experimentTemplates": [{"id": "EXT1"}]}"#],
+        &[
+            "null",
+            r#"{"experimentTemplates": [{"id": "EXT0"}, {"id": "EXT1"}, {"id": "EXT2"}]}"#,
+        ],
         |episode, plane, record| {
             episode
                 .delete_template(plane, record)
@@ -526,40 +522,70 @@ fn a_late_start_reads_its_listing_and_the_section_as_the_listing_admits_them() {
                 panic!("a listing is an array");
             };
             let bound = episode.late_start(&mut plane, &mut record, &listing);
-            (
-                bound,
-                plane.log.len(),
-                episode.section.get("experiment_id").cloned(),
-            )
+            (bound, plane.log, episode.section.clone())
         })
     };
-    let (refused, calls, id) = run(|_| {}, r#"[{"state": {"status": "running"}}]"#);
-    assert!(
-        matches!(refused, Err(Failure::Unreadable(_))),
-        "{refused:?}"
-    );
-    assert_eq!((calls, id), (0, None), "the refusal changes nothing");
-    let live =
-        r#"[{"id": "EXP1", "state": {"status": "running"}, "tags": {"request": "start-unit"}}]"#;
-    let (bound, calls, _) = run(
+    let untouched = with_episode(|_| {}, |episode| episode.section.clone());
+    let live = running("EXP1", "start-unit");
+    for listing in [
+        r#"[{"state": {"status": "running"}}]"#.to_owned(),
+        r#"[{"id": "EXP1", "state": "running", "tags": {"request": "start-unit"}}]"#.to_owned(),
+        r#"[{"id": "EXP1", "state": {"status": "running"}, "tags": "start-unit"}]"#.to_owned(),
+        format!(r#"[{live}, {{"id": 5}}]"#),
+    ] {
+        let (refused, log, section) = run(|_| {}, &listing);
+        assert!(
+            matches!(refused, Err(Failure::Unreadable(_))),
+            "{listing}: {refused:?}"
+        );
+        assert!(log.is_empty(), "{listing}: no stop");
+        assert_eq!(section, untouched, "{listing}: the refusal changes nothing");
+    }
+    let live = format!("[{live}]");
+    let (bound, log, _) = run(
         |episode| episode.insert("unconfirmed_experiments", Value::Null),
-        live,
-    );
-    assert_eq!((bound, calls), (Ok(Some(Text::from("EXP1"))), 1));
-    let (refused, calls, id) = run(
-        |episode| episode.insert("unconfirmed_experiments", value(r#""EXP0""#)),
-        live,
-    );
-    assert!(
-        matches!(refused, Err(Failure::Unreadable(_))),
-        "{refused:?}"
+        &live,
     );
     assert_eq!(
-        (calls, id),
-        (1, Some(Value::String(Text::from("EXP1")))),
-        "the stop went out and the start was recorded before the refusal"
+        (bound, log),
+        (Ok(Some(Text::from("EXP1"))), vec![stop("EXP1")])
     );
-    let (bound, calls, _) = run(
+    let refusals: [fn(&mut Episode<'_, Unstarted>); 2] = [
+        |episode| episode.insert("unconfirmed_experiments", value(r#""EXP0""#)),
+        |episode| episode.insert("unconfirmed_experiments", value(r#""EXP1 EXP2""#)),
+    ];
+    for before in refusals {
+        let (refused, log, section) = run(before, &live);
+        assert!(
+            matches!(refused, Err(Failure::Unreadable(_))),
+            "{refused:?}"
+        );
+        assert_eq!(log, [stop("EXP1")], "the stop went out before the refusal");
+        let member = |key| section.get(key).cloned();
+        assert_eq!(
+            (
+                member("experiment_id"),
+                member("status"),
+                member("abort"),
+                member("fault_end_unconfirmed"),
+            ),
+            (
+                Some(value(r#""EXP1""#)),
+                Some(value(r#""HALTED""#)),
+                Some(value(r#""issued""#)),
+                Some(Value::Bool(true)),
+            )
+        );
+        let stood = with_episode(before, |episode| {
+            episode.section.get("unconfirmed_experiments").cloned()
+        });
+        assert_eq!(
+            member("unconfirmed_experiments"),
+            stood,
+            "the member stands as it was"
+        );
+    }
+    let (bound, log, _) = run(
         |episode| {
             episode
                 .section
@@ -569,9 +595,18 @@ fn a_late_start_reads_its_listing_and_the_section_as_the_listing_admits_them() {
         r#"[{"id": "EXP9", "state": {"status": "running"}}]"#,
     );
     assert_eq!(
-        (bound, calls),
-        (Ok(Some(Text::from("EXP9"))), 1),
+        (bound, log),
+        (Ok(Some(Text::from("EXP9"))), vec![stop("EXP9")]),
         "an absent token matches an absent request tag"
+    );
+    let (bound, log, _) = run(
+        |episode| episode.insert("start_token", Value::Null),
+        r#"[{"id": "EXP8", "state": {"status": "running"}, "tags": {"request": null}}]"#,
+    );
+    assert_eq!(
+        (bound, log),
+        (Ok(Some(Text::from("EXP8"))), vec![stop("EXP8")]),
+        "a null token matches a null request tag"
     );
 }
 
@@ -593,6 +628,7 @@ struct Left {
     template_id: Option<Text>,
     template_gone: bool,
     pending: Option<Signal>,
+    sleeps: Vec<Duration>,
 }
 
 /// Deletes `EXT1` from an episode `before` changed, over `replies`: the clock fails at the reading
@@ -600,6 +636,17 @@ struct Left {
 /// is logged, before any call where it is zero, and `armed` arms the record.
 fn deleting(
     before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    replies: &[&str],
+    fail_after: Option<usize>,
+    interrupt: Option<usize>,
+    armed: bool,
+) -> Left {
+    deleting_on(before, &[], replies, fail_after, interrupt, armed)
+}
+
+fn deleting_on(
+    before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    readings: &[u64],
     replies: &[&str],
     fail_after: Option<usize>,
     interrupt: Option<usize>,
@@ -613,6 +660,7 @@ fn deleting(
         |episode| {
             let delivered: &'static Delivered = Box::leak(Box::new(Delivered::new()));
             let mut plane = plane(replies);
+            plane.clock.readings = RefCell::new(readings.iter().copied().collect());
             plane.fail_after = fail_after;
             plane.interrupt = interrupt.map(|after| (after, delivered));
             if interrupt == Some(0) {
@@ -636,32 +684,53 @@ fn deleting(
                 template_id: episode.template_id.clone(),
                 template_gone: episode.template_gone,
                 pending: record.pending(),
+                sleeps: plane.clock.sleeps,
             }
         },
     )
 }
 
-/// A listing deadline that is no finite number is refused before the section's `experiment_pages`
-/// is written, a call is made or a sleep is taken; a finite deadline lists the page.
 #[test]
 fn a_listing_deadline_that_is_no_finite_number_is_refused_before_any_change() {
-    for deadline in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    for deadline in [f64::NAN, f64::INFINITY] {
         let (calls, sleeps) = on_clock(
             |_| {},
             &[],
             &[],
             |episode, plane, record| {
+                plane.clock.fails.set(true);
                 let listed =
                     episode.template_experiments(plane, record, &Text::from("EXT1"), deadline);
                 assert!(
                     matches!(listed, Err(Failure::Refused(_))),
                     "{deadline}: {listed:?}"
                 );
+                assert!(plane.clock.fails.get(), "{deadline}: no clock reading");
                 assert_eq!(episode.section.get("experiment_pages"), None, "{deadline}");
             },
         );
         assert_eq!((calls.len(), sleeps.len()), (0, 0), "{deadline}");
     }
+    let (calls, sleeps) = on_clock(
+        |_| {},
+        &[],
+        &[],
+        |episode, plane, record| {
+            let listed = episode
+                .template_experiments(plane, record, &Text::from("EXT1"), f64::NEG_INFINITY)
+                .expect("a spent deadline ends the listing");
+            assert_eq!(
+                listed.incomplete().map(ToString::to_string).as_deref(),
+                Some("the template's experiments were not listed before the quarantine lifted")
+            );
+            assert_eq!(episode.section.get("experiment_pages"), Some(&value("0")));
+        },
+    );
+    assert_eq!(
+        (calls.len(), sleeps.len()),
+        (0, 0),
+        "negative infinity is a spent deadline"
+    );
     let (calls, _) = on_clock(
         |_| {},
         &[],
@@ -691,9 +760,11 @@ fn an_effect_timeout_past_the_largest_float_is_refused_before_any_call() {
         |episode| episode.template_id = Some(Text::from("EXT1")),
         |episode| {
             let mut plane = plane(&[]);
+            plane.clock.fails.set(true);
             let quiet = Delivered::new();
             let mut record = Record::new(&quiet);
             let outcome = episode.delete_template(&mut plane, &mut record);
+            assert!(plane.clock.fails.get(), "no clock reading");
             (outcome, plane.log.len(), episode.template_id.clone())
         },
     );
@@ -743,6 +814,16 @@ fn an_error_behind_a_confirmed_deletion_returns_with_the_template_gone() {
         Some(&value("1"))
     );
     gone(&after_page, "a failed reading after a page that continues");
+    for left in [&before_page, &after_page] {
+        for key in [
+            "experiment_ids",
+            "unconfirmed_experiments",
+            "fault_end_unconfirmed",
+            "template_experiments_unconfirmed",
+        ] {
+            assert_eq!(left.section.get(key), None, "{key}");
+        }
+    }
     let interrupted = deleting(|_| {}, &[DELETED], None, Some(1), true);
     assert!(
         matches!(interrupted.outcome, Err(Failure::Interrupted(_))),
@@ -761,6 +842,7 @@ fn an_error_behind_a_confirmed_deletion_returns_with_the_template_gone() {
         ),
         (0, Some(Text::from("EXT1")), false)
     );
+    assert_eq!(held.section.get("fault_end_unconfirmed"), None);
     let disarmed = deleting(
         |_| {},
         &[DELETED, r#"{"experiments": []}"#],
@@ -774,6 +856,10 @@ fn an_error_behind_a_confirmed_deletion_returns_with_the_template_gone() {
         verbs(&["delete-experiment-template", "list-experiments"])
     );
     assert_eq!(disarmed.pending, Some(Signal::Terminate));
+    assert_eq!(
+        disarmed.section.get("template_experiments_unconfirmed"),
+        None
+    );
 }
 
 /// Where another principal's experiment is to join an `unconfirmed_experiments` that is truthy and
@@ -817,9 +903,7 @@ fn an_unconfirmed_experiments_that_is_no_list_is_refused_where_a_foreign_experim
 
 /// A listed experiment that is running, tagged `request`.
 fn running(id: &str, request: &str) -> String {
-    format!(
-        r#"{{"id": "{id}", "state": {{"status": "running"}}, "tags": {{"request": "{request}"}}}}"#
-    )
+    json::dump(&listed(id, "running", request))
 }
 
 /// Behind a requested start, the start under the token is the controller's own and stays out of
@@ -864,6 +948,7 @@ fn the_others_keep_their_listing_order_and_join_behind_the_earlier_unconfirmed_o
             r#""experiments ['EXP7', 'EXP3', 'EXP5'] from the template ran beside the controller's""#
         ))
     );
+    assert_eq!(section("template_experiments_unconfirmed"), None);
 }
 
 /// Behind a requested start, two listed experiments under the start's token bind no start and get
@@ -910,9 +995,22 @@ fn a_start_listed_more_than_once_under_the_token_is_recorded_as_another_s_and_ge
             (Some(&value(unconfirmed)), Some(&value(failure))),
             "{ids:?}"
         );
+        assert_eq!(
+            (
+                left.section.get("fault_end_unconfirmed"),
+                left.section.get("verdict")
+            ),
+            (Some(&Value::Bool(true)), Some(&value(r#""INCONCLUSIVE""#))),
+            "{ids:?}"
+        );
     }
     let once = run(&["EXP1"]);
+    once.outcome.as_ref().expect("the deletion ends");
     assert_eq!(once.stops, [stop("EXP1")]);
+    assert_eq!(
+        once.section.get("fault_end_unconfirmed"),
+        Some(&Value::Bool(true))
+    );
     assert_eq!(
         (
             once.section.get("experiment_id"),
@@ -920,4 +1018,241 @@ fn a_start_listed_more_than_once_under_the_token_is_recorded_as_another_s_and_ge
         ),
         (Some(&value(r#""EXP1""#)), Some(&Value::Null))
     );
+}
+
+#[test]
+fn a_signal_behind_the_listing_raises_at_the_contamination_or_at_the_late_stop() {
+    let member = |left: &Left, key: &str| left.section.get(key).cloned();
+    let foreign = format!(r#"{{"experiments": [{}]}}"#, running("EXP0", "another"));
+    let cut = deleting(|_| {}, &[DELETED, &foreign], None, Some(2), true);
+    assert!(
+        matches!(cut.outcome, Err(Failure::Interrupted(_))),
+        "{:?}",
+        cut.outcome
+    );
+    assert_eq!(
+        (
+            member(&cut, "experiment_ids"),
+            member(&cut, "unconfirmed_experiments"),
+            member(&cut, "fault_end_unconfirmed"),
+            member(&cut, "first_failure"),
+        ),
+        (
+            Some(value(r#"["EXP0"]"#)),
+            Some(value(r#"["EXP0"]"#)),
+            Some(Value::Bool(true)),
+            Some(Value::Null),
+        )
+    );
+    let kept = deleting(|_| {}, &[DELETED, &foreign], None, Some(2), false);
+    kept.outcome.as_ref().expect("the phase goes on");
+    assert_eq!(member(&kept, "verdict"), Some(value(r#""INCONCLUSIVE""#)));
+    assert_eq!(kept.pending, Some(Signal::Terminate));
+
+    let start = format!(r#"{{"experiments": [{}]}}"#, running("EXP1", "start-unit"));
+    let requested = |episode: &mut Episode<'_, Unstarted>| episode.requested_ns = Some(1);
+    let unstopped = deleting(requested, &[DELETED, &start], None, Some(2), true);
+    assert!(
+        matches!(unstopped.outcome, Err(Failure::Interrupted(_))),
+        "{:?}",
+        unstopped.outcome
+    );
+    assert!(unstopped.stops.is_empty(), "no stop reached the plane");
+    assert_eq!(
+        (
+            member(&unstopped, "experiment_id"),
+            member(&unstopped, "status"),
+            member(&unstopped, "abort"),
+            member(&unstopped, "fault_end_unconfirmed"),
+        ),
+        (
+            Some(value(r#""EXP1""#)),
+            Some(value(r#""HALTED""#)),
+            Some(Value::Null),
+            None,
+        )
+    );
+    let stopped = deleting(
+        requested,
+        &[DELETED, &start, r#"{"experiment": {}}"#],
+        None,
+        Some(2),
+        false,
+    );
+    stopped.outcome.as_ref().expect("the phase goes on");
+    assert_eq!(stopped.stops, [stop("EXP1")]);
+    assert_eq!(
+        (
+            member(&stopped, "abort"),
+            member(&stopped, "fault_end_unconfirmed")
+        ),
+        (Some(value(r#""issued""#)), Some(Value::Bool(true)))
+    );
+}
+
+#[test]
+fn a_signal_at_a_retry_sleep_or_a_recorded_failure_returns_with_what_stands_before_it() {
+    let member = |left: &Left, key: &str| left.section.get(key).cloned();
+    let napped = deleting(|_| {}, &["null"], None, Some(1), true);
+    assert!(
+        matches!(napped.outcome, Err(Failure::Interrupted(_))),
+        "{:?}",
+        napped.outcome
+    );
+    assert_eq!(napped.verbs, verbs(&["delete-experiment-template"]));
+    assert!(napped.sleeps.is_empty(), "the sleep raised before it slept");
+    assert_eq!(
+        (napped.template_id.clone(), napped.template_gone),
+        (Some(Text::from("EXT1")), false)
+    );
+    let retried = deleting(
+        |_| {},
+        &["null", DELETED, r#"{"experiments": []}"#],
+        None,
+        Some(1),
+        false,
+    );
+    retried.outcome.as_ref().expect("the phase goes on");
+    assert_eq!(
+        retried.verbs,
+        verbs(&[
+            "delete-experiment-template",
+            "delete-experiment-template",
+            "list-experiments"
+        ])
+    );
+    assert_eq!(retried.sleeps.len(), 1);
+
+    let past = [START, START, START + 3_000_000_000];
+    let retained = deleting_on(
+        |_| {},
+        &past,
+        &["null", r#"{"experimentTemplates": [{"id": "EXT1"}]}"#],
+        None,
+        Some(2),
+        true,
+    );
+    assert!(
+        matches!(retained.outcome, Err(Failure::Interrupted(_))),
+        "{:?}",
+        retained.outcome
+    );
+    assert_eq!(
+        (
+            member(&retained, "template_retained"),
+            member(&retained, "fault_end_unconfirmed"),
+            member(&retained, "first_failure"),
+        ),
+        (
+            Some(value(r#""EXT1""#)),
+            Some(Value::Bool(true)),
+            Some(Value::Null)
+        )
+    );
+    let unconfirmed = deleting_on(
+        |episode| {
+            episode.template_id = None;
+            episode.lost_creation = Some(Text::from("template-tag"));
+        },
+        &past,
+        &["null"],
+        None,
+        Some(1),
+        true,
+    );
+    assert!(
+        matches!(unconfirmed.outcome, Err(Failure::Interrupted(_))),
+        "{:?}",
+        unconfirmed.outcome
+    );
+    assert_eq!(
+        (
+            member(&unconfirmed, "template_unconfirmed"),
+            member(&unconfirmed, "fault_end_unconfirmed"),
+            member(&unconfirmed, "first_failure"),
+        ),
+        (
+            Some(value(r#""template-tag""#)),
+            Some(Value::Bool(true)),
+            Some(Value::Null)
+        )
+    );
+}
+
+#[test]
+fn a_spent_run_deadline_cuts_every_call_and_sleep_of_the_template_s_end() {
+    let spent = |episode: &mut Episode<'_, Unstarted>| episode.deadlines.set_run(Some(999.0));
+    let mut readings = vec![START; 8];
+    readings.push(START + 4_000_000_000);
+    let zero = |sleeps: &[Duration]| !sleeps.is_empty() && sleeps.iter().all(Duration::is_zero);
+    let (calls, sleeps) = on_clock(
+        |episode| {
+            spent(episode);
+            episode.template_id = Some(Text::from("EXT1"));
+        },
+        &readings,
+        &[],
+        |episode, plane, record| {
+            episode
+                .delete_template(plane, record)
+                .expect("the deletion ends");
+            assert_eq!(
+                episode.section.get("template_retained"),
+                Some(&value(r#""EXT1""#))
+            );
+        },
+    );
+    assert!(calls.is_empty() && zero(&sleeps), "{calls:?} {sleeps:?}");
+    let (calls, _) = on_clock(
+        |episode| episode.template_id = Some(Text::from("EXT1")),
+        &[],
+        &[DELETED, r#"{"experiments": []}"#],
+        |episode, plane, record| {
+            episode
+                .delete_template(plane, record)
+                .expect("the deletion ends");
+        },
+    );
+    assert_eq!(
+        calls,
+        verbs(&["delete-experiment-template", "list-experiments"]),
+        "with no run deadline the deletion reaches the plane"
+    );
+    let (calls, sleeps) = on_clock(
+        |episode| {
+            spent(episode);
+            episode.lost_creation = Some(Text::from("template-tag"));
+        },
+        &readings,
+        &[],
+        |episode, plane, record| {
+            episode
+                .delete_template(plane, record)
+                .expect("the discovery ends");
+            assert_eq!(
+                episode.section.get("template_unconfirmed"),
+                Some(&value(r#""template-tag""#))
+            );
+        },
+    );
+    assert!(calls.is_empty() && zero(&sleeps), "{calls:?} {sleeps:?}");
+    let (calls, sleeps) = on_clock(spent, &readings, &[], |episode, plane, record| {
+        let listed = episode
+            .template_experiments(plane, record, &Text::from("EXT1"), 1003.0)
+            .expect("the listing ends");
+        assert_eq!(
+            listed.incomplete().map(ToString::to_string).as_deref(),
+            Some("the template's experiments were not listed before the quarantine lifted")
+        );
+    });
+    assert!(calls.is_empty() && zero(&sleeps), "{calls:?} {sleeps:?}");
+    let (calls, _) = on_clock(spent, &[], &[], |episode, plane, record| {
+        let live = [listed("EXP1", "running", "start-unit")];
+        let bound = episode
+            .late_start(plane, record, &live)
+            .expect("the late start is read");
+        assert_eq!(bound, Some(Text::from("EXP1")));
+        assert_eq!(episode.section.get("abort"), Some(&value(r#""refused""#)));
+    });
+    assert!(calls.is_empty(), "the late stop reaches no plane");
 }

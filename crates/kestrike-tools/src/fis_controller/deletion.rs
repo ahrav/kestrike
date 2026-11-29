@@ -68,9 +68,8 @@ impl<C: Case> Episode<'_, C> {
     /// through [`Episode::late_start`], which can send one stop request and write `experiment_id`,
     /// `status` and `abort`.
     ///
-    /// A run deadline that stands cuts every call and sleep of the phase: past it each call sends no
-    /// request and each sleep is zero, so the template ends retained or unconfirmed. The caller
-    /// clears the run deadline first.
+    /// After the run deadline expires, calls skip dispatch and sleeps return immediately; the
+    /// template ends retained or unconfirmed.
     ///
     /// # Errors
     ///
@@ -141,29 +140,11 @@ impl<C: Case> Episode<'_, C> {
                 .cloned(),
         };
         if gone {
-            self.after_deletion(seam, record, &template, own, deadline)?;
+            let later = now(seam.clocks())?.max(deadline);
+            let listing = later + self.invocation.aws_seconds;
+            self.confirm_quiet(seam, record, &template, own, listing)?;
         }
         Ok(())
-    }
-
-    /// Lists the deleted template's experiments with one call's seconds past the later of
-    /// `deadline` and the reading after the deletion.
-    fn after_deletion<S: Seam>(
-        &mut self,
-        seam: &mut S,
-        record: &mut Record<'_>,
-        template: &Text,
-        own: Option<Value>,
-        deadline: f64,
-    ) -> Result<(), Failure> {
-        let later = now(seam.clocks())?.max(deadline);
-        self.confirm_quiet(
-            seam,
-            record,
-            template,
-            own,
-            later + self.invocation.aws_seconds,
-        )
     }
 
     /// Lists the experiments of `template` under `deadline`, a monotonic reading in seconds. A page
@@ -173,11 +154,19 @@ impl<C: Case> Episode<'_, C> {
     /// has no reply by the deadline, has another shape, names both continuation tokens, or names a
     /// token that is no nonempty string or that started an earlier page.
     ///
+    /// Each page's call goes through [`Deadlines::limit`] and each sleep through
+    /// [`Deadlines::nap`], which cut both at the run deadline; the loop leaves at the first reading
+    /// past `deadline`.
+    ///
     /// # Errors
     ///
-    /// [`Failure::Refused`], before any change, for a deadline that is no finite number, and for a
-    /// call limit or a sleep past its range. A clock reading's system error, and the signal an armed
-    /// record raises at a call or a sleep.
+    /// `template_experiments` returns [`Failure::Refused`] before any change if `deadline` is NaN
+    /// or positive infinity. It also returns [`Failure::Refused`] if a call limit exceeds its
+    /// supported range or a sleep exceeds 2^63 - 1 nanoseconds. `template_experiments` propagates
+    /// system errors from clock readings and the signal an armed record raises at a call or a sleep.
+    ///
+    /// [`Deadlines::limit`]: super::deadline::Deadlines::limit
+    /// [`Deadlines::nap`]: super::deadline::Deadlines::nap
     pub fn template_experiments<S: Seam>(
         &mut self,
         seam: &mut S,
@@ -185,9 +174,9 @@ impl<C: Case> Episode<'_, C> {
         template: &Text,
         deadline: f64,
     ) -> Result<Experiments, Failure> {
-        if !deadline.is_finite() {
+        if deadline.is_nan() || deadline == f64::INFINITY {
             return Err(Failure::Refused(Text::from(
-                "the listing's deadline is no finite reading",
+                "the listing's deadline is no reading a clock passes",
             )));
         }
         let mut found = Vec::new();
@@ -228,9 +217,10 @@ impl<C: Case> Episode<'_, C> {
             let Value::Object(mut members) = reply else {
                 unreachable!("a listed reply is an object");
             };
-            if let Some(Value::Array(page)) = members.remove("experiments") {
-                found.extend(page);
-            }
+            let Some(Value::Array(page)) = members.remove("experiments") else {
+                unreachable!("a listed reply holds its entries in an array");
+            };
+            found.extend(page);
             starts.push(resume.take().map(|(_, token)| token));
             self.insert(
                 "experiment_pages",
@@ -275,7 +265,8 @@ impl<C: Case> Episode<'_, C> {
 
     /// The controller's own start, where exactly one of `experiments` carries the section's
     /// `start_token` as its `request` tag; with no token in the section, or a null one, an entry
-    /// with no `request` tag matches. The caller passes the entries of a listing of the episode's
+    /// whose `request` tag is absent or null matches. The caller passes the listing entries for the
+    /// episode's
     /// template for a start whose experiment ID is unknown, and the tag is the one sign of the
     /// controller's request. The match's ID goes into the section as `experiment_id` and joins
     /// `unconfirmed_experiments`; its listed state sets the run status unless the status is
@@ -550,10 +541,23 @@ impl<C: Case> Episode<'_, C> {
     /// Appends, in order, each of `ids` that the section's `unconfirmed_experiments` lacks, and
     /// writes the member where one was added.
     fn join_unconfirmed(&mut self, ids: &[Value]) -> Result<(), Failure> {
-        let mut unconfirmed = self.earlier()?;
+        let mut unconfirmed = match self.section.get("unconfirmed_experiments") {
+            Some(Value::Array(items)) => items.clone(),
+            Some(value) if truthy(value) => {
+                return Err(Failure::Unreadable(text!(
+                    "the section's unconfirmed_experiments ",
+                    repr(value),
+                    " is no list"
+                )));
+            }
+            _ => Vec::new(),
+        };
         let before = unconfirmed.len();
         for id in ids {
-            if !unconfirmed.iter().any(|earlier| equal(earlier, id)) {
+            if !unconfirmed[..before]
+                .iter()
+                .any(|earlier| equal(earlier, id))
+            {
                 unconfirmed.push(id.clone());
             }
         }
@@ -561,19 +565,6 @@ impl<C: Case> Episode<'_, C> {
             self.insert("unconfirmed_experiments", Value::Array(unconfirmed));
         }
         Ok(())
-    }
-
-    /// The section's `unconfirmed_experiments`, empty where it is absent or falsy.
-    fn earlier(&self) -> Result<Vec<Value>, Failure> {
-        match self.section.get("unconfirmed_experiments") {
-            Some(Value::Array(items)) => Ok(items.clone()),
-            Some(value) if truthy(value) => Err(Failure::Unreadable(text!(
-                "the section's unconfirmed_experiments ",
-                repr(value),
-                " is no list"
-            ))),
-            _ => Ok(Vec::new()),
-        }
     }
 }
 
@@ -585,6 +576,11 @@ fn listable(experiments: &[Value]) -> bool {
 }
 
 /// The string `id` of a listed entry.
+///
+/// # Panics
+///
+/// `identity` panics if `entry` violates the shape [`listed`] requires: an object with a string
+/// `id`.
 pub(super) fn identity(entry: &Value) -> &Text {
     match object(entry).and_then(|fields| fields.get("id")) {
         Some(Value::String(id)) => id,
@@ -597,8 +593,7 @@ pub(super) fn member<'v>(entry: &'v Value, outer: &str, key: &str) -> Option<&'v
     object(entry)?.get(outer).and_then(object)?.get(key)
 }
 
-/// [`equal`] of two values where none stands for an absent member and JSON `null` alike; an
-/// integer, a float and a boolean of one value compare unequal.
+/// `same` treats a missing member as JSON `null` when comparing values with [`equal`].
 fn same(left: Option<&Value>, right: Option<&Value>) -> bool {
     equal(left.unwrap_or(&Value::Null), right.unwrap_or(&Value::Null))
 }

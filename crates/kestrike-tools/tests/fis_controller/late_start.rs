@@ -7,8 +7,8 @@
 use kestrike_tools::json::{Text, Value};
 
 use crate::fis_support::calls::Reply;
-use crate::fis_support::deletion::{experiment, foreign, stop, stopped};
-use crate::fis_support::episode::{CREATED, Scene, T0, create, describes, start, volume};
+use crate::fis_support::deletion::{experiment, foreign, lost_start, stop, stopped};
+use crate::fis_support::episode::Scene;
 use crate::fis_support::value;
 
 /// A row: the listing built from the start's token, the stop's reply, then the ID
@@ -33,7 +33,7 @@ fn mine(token: &str, status: &str) -> Value {
 /// FIS's acceptance of a stop.
 const ACCEPTED: Option<&str> = Some(r#"{"experiment": {}}"#);
 
-const ROWS: [Row; 13] = [
+const ROWS: [Row; 14] = [
     Row {
         name: "a live start",
         listing: |token| vec![foreign(), experiment("EXP1", "running", token)],
@@ -165,6 +165,15 @@ const ROWS: [Row; 13] = [
         abort: Some("refused"),
         stops: &[],
     },
+    Row {
+        name: "a start whose ID is empty",
+        listing: |token| vec![experiment("", "running", token)],
+        reply: ACCEPTED,
+        bound: Some(""),
+        status: "HALTED",
+        abort: Some("issued"),
+        stops: &[""],
+    },
 ];
 
 /// A start first listed after the template's deletion is the controller's where exactly one
@@ -179,23 +188,9 @@ const ROWS: [Row; 13] = [
 fn a_late_listed_start_is_bound_only_by_one_match_of_its_token() {
     for row in ROWS {
         let mut scene = Scene::new("late-start", "fis-read-latency");
-        let eligible = volume(&[]);
-        scene.replies(vec![
-            describes(&eligible),
-            describes(&eligible),
-            create(Some(CREATED), 0.0),
-            describes(&eligible),
-            start(None, 5.0),
-        ]);
-        scene.ready_at(T0 + 0.01, 1);
+        lost_start(&mut scene);
         let ended = scene.behind(
-            |_| -> Vec<Reply> {
-                row.stops
-                    .iter()
-                    .filter(|id| !id.contains('\0'))
-                    .map(|id| stop(id, row.reply))
-                    .collect()
-            },
+            |_| -> Vec<Reply> { row.stops.iter().map(|id| stop(id, row.reply)).collect() },
             |episode, plane, record, run| {
                 let listing = (row.listing)(&run.text("start_token"));
                 episode.late_start(plane, record, &listing)

@@ -12,7 +12,7 @@ use kestrike_tools::json::{self, Text, Value};
 use super::calls::Reply;
 use super::case::Case;
 use super::clock::nanoseconds;
-use super::episode::{Scene, request};
+use super::episode::{CREATED, STARTED, Scene, T0, create, describes, request, start, volume};
 use super::plane::Plane;
 use super::value;
 
@@ -82,7 +82,8 @@ impl<T> Ended<T> {
     pub(crate) fn verdict(&self) -> (String, String) {
         let failure = match self.get("first_failure") {
             Some(Value::String(text)) => text.to_str().expect("UTF-8").to_owned(),
-            _ => String::new(),
+            Some(Value::Null) => String::new(),
+            other => panic!("first_failure is a string or null, not {other:?}"),
         };
         (self.text("verdict"), failure)
     }
@@ -148,11 +149,14 @@ impl Scene {
         })
     }
 
-    /// [`Scene::behind`] with the template's deletion as the phase.
+    /// [`Scene::deleted`] runs template deletion as the [`Scene::behind`] phase and requires a
+    /// successful outcome.
     pub(crate) fn deleted(&mut self, tail: impl FnOnce(&Behind) -> Vec<Reply>) -> Ended<()> {
-        self.behind(tail, |episode, plane, record, _| {
+        let ended = self.behind(tail, |episode, plane, record, _| {
             episode.delete_template(plane, record)
-        })
+        });
+        ended.outcome.as_ref().expect("the deletion ends");
+        ended
     }
 
     /// The limit in seconds of each call of `verb`, in order.
@@ -284,4 +288,26 @@ pub(crate) fn owned(words: &[&str]) -> Vec<String> {
 /// The words of the stop of `id` as [`Scene::named`] shows them.
 pub(crate) fn stopped(id: &str) -> Vec<String> {
     owned(&["--id", id])
+}
+
+/// `started` configures `scene` for an acknowledged start after creation.
+pub(crate) fn started(scene: &mut Scene) {
+    run_to(scene, start(Some(STARTED), 0.0));
+}
+
+/// `lost_start` configures `scene` for a start whose reply is lost after creation.
+pub(crate) fn lost_start(scene: &mut Scene) {
+    run_to(scene, start(None, 5.0));
+}
+
+fn run_to(scene: &mut Scene, start: Reply) {
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(Some(CREATED), 0.0),
+        describes(&eligible),
+        start,
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
 }
