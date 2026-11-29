@@ -1007,8 +1007,9 @@ UNVERIFIED, and it refuses a `simulation` record under a staging item.
 `cargo test -p kestrike-tools --lib -- gameday::` runs the library's cases
 over the committed fixture `scripts/gameday-fixtures/held/` and the copies
 they plant, and `cargo test -p kestrike-tools --test tools -- gameday_judge::`
-starts the binary Cargo built; the `workspace` job runs both with every case of
-the crate. The pre-push hook runs both, built into `target/tools`, at a tip
+starts the binary Cargo built. The `workspace` job runs them with every case of
+the crate once its workflow is enabled, and no CI job runs them until then. The
+pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
@@ -1720,9 +1721,10 @@ and the tip keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 and its self-test run in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
-them. The hook also runs the host stop controller's Rust cases and the game-day
-judge's Rust cases, which the `workspace` job runs with every case of the
-crate.
+them. The hook also runs the host stop controller's Rust cases, which the
+`workspace` job runs with every case of the crate, and the game-day judge's
+Rust cases; the `workspace` job runs them with every case of the crate once its
+workflow is enabled, and no CI job runs them until then.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads

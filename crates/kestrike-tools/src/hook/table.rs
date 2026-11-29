@@ -312,8 +312,7 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
 }
 
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
-/// held. [`Held::default`] holds the judges' and the game-day self-tests and the host stop cases, and not the replay,
-/// the defaults of the selection's cases; [`super::Plan`] reads each field from the tip, and a field may be
+/// held. [`super::Plan`] reads each field from the tip, and a field may be
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {

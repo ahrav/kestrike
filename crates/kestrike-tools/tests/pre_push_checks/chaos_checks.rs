@@ -1,8 +1,3 @@
-//! The hook's cases of the chaos checks and the two self-tests, started through the tool: which tip runs
-//! the contract check, the receipt replay, the judges' test, the game-day self-test and the host stop
-//! controller's cases, that each failure fails the push, and that the four checks that start as
-//! `python3 -I` pass `-I`, which the stand-in records apart.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

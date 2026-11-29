@@ -93,9 +93,9 @@ block device.
   `scripts/gameday-fixtures/` or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --lib --test tools -- gameday:: gameday_judge::`.
-  The pre-push hook runs those cases on the pushed tips that need them, and a
-  pass of the repository's local gate runs them; the job `workspace` runs them
-  with every case of the crate once that workflow is enabled.
+  The pre-push hook runs those cases on the pushed tips that need them; the
+  `workspace` job runs them with every case of the crate once its workflow is
+  enabled, and no CI job runs them until then.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)
