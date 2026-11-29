@@ -84,8 +84,8 @@ fn a_case_s_link_fails_at_a_tracked_directory_link_and_the_file_it_reaches_stays
     let lane = moved.join("rust-lane.sh");
     let elsewhere = outside.0.join("elsewhere");
     fs::write(&elsewhere, "#!/bin/sh\nexit 0\n").expect("written");
-    let mut before = None;
-    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let mut observed = None;
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Fixture::prepared("kept-tracked-parent", |repo| {
             fs::rename(repo.join("scripts"), &moved).expect("moved out");
             symlink(&moved, repo.join("scripts")).expect("linked");
@@ -97,16 +97,24 @@ fn a_case_s_link_fails_at_a_tracked_directory_link_and_the_file_it_reaches_stays
             );
             let status = fs::symlink_metadata(&lane).expect("stats");
             assert!(status.is_file());
-            before = Some((fs::read(&lane).expect("reads"), status.permissions().mode()));
-            link_entry(repo, "scripts/rust-lane.sh", &elsewhere);
+            let before = (fs::read(&lane).expect("reads"), status.permissions().mode());
+            let refused = std::panic::catch_unwind(|| {
+                link_entry(repo, "scripts/rust-lane.sh", &elsewhere);
+            });
+            let refusal = refused
+                .err()
+                .and_then(|refused| refused.downcast_ref::<String>().cloned());
+            let wanted = format!("{} is no directory", repo.join("scripts").display());
+            observed = Some((refusal, wanted, before));
         })
     }));
-    assert!(made.is_err(), "the link fails at the linked parent");
-    assert!(before.is_some(), "the prepare step reached the link");
+    assert!(built.is_err(), "the fixture refuses the linked parent too");
+    let (refusal, wanted, before) = observed.expect("the prepare step reached the link");
+    assert_eq!(refusal, Some(wanted), "the link fails at the linked parent");
     let status = fs::symlink_metadata(&lane).expect("stats");
     assert!(status.is_file(), "the lane script stays a regular file");
     assert_eq!(
-        Some((fs::read(&lane).expect("reads"), status.permissions().mode())),
+        (fs::read(&lane).expect("reads"), status.permissions().mode()),
         before
     );
 }

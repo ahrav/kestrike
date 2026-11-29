@@ -123,6 +123,14 @@ fn write_bytes(path: &Path, bytes: &[u8]) {
 
 /// `regular` fails the stand-in unless the relative `path` names a regular file of the copy itself.
 fn regular(path: &Path) {
+    let inside = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    assert!(
+        inside && path.file_name().is_some(),
+        "{} names no file of the copy",
+        path.display()
+    );
     checked_parents(path);
     let status =
         fs::symlink_metadata(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

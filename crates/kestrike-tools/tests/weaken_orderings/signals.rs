@@ -223,3 +223,76 @@ fn a_signal_during_the_copy_s_check_outranks_the_check_s_refusal() {
         assert!(!fixture.resolved(&name).join("report.json").exists());
     }
 }
+
+fn full_pipe() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let fd = writer.as_raw_fd();
+    let blocking = |on: bool| {
+        // SAFETY: The test holds the writer open across both calls. `F_GETFL` needs no variadic
+        // argument; `F_SETFL` takes an integer flag mask.
+        let set = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            let flags = if on {
+                flags & !libc::O_NONBLOCK
+            } else {
+                flags | libc::O_NONBLOCK
+            };
+            libc::fcntl(fd, libc::F_SETFL, flags)
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    };
+    blocking(false);
+    let mut filled = 0;
+    for chunk in [&[b'.'; 4096][..], &[b'.'; 1][..]] {
+        loop {
+            match writer.write(chunk) {
+                Ok(written) => filled += written,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+    blocking(true);
+    (reader, writer, filled)
+}
+
+fn sleeps(pid: u32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let state = stat.rsplit_once(") ").map(|(_, rest)| rest);
+    state.is_some_and(|rest| rest.starts_with("S "))
+}
+
+#[test]
+fn a_signal_while_a_full_pipe_stalls_the_result_line_ends_the_run_by_sigint() {
+    use std::io::Read;
+    let fixture = Fixture::new("stalled-line");
+    fixture.commit();
+    let (mut reader, writer, filled) = full_pipe();
+    let work = fixture.work("stalled");
+    let mut running = fixture.start_into(&["word-install"], &work, plan(&[]), writer.into());
+    let report = fixture.resolved("stalled").join("report.json");
+    let start = Instant::now();
+    let mut asleep = 0;
+    while asleep < 5 {
+        assert!(running.ended().is_none(), "{}", fixture.halt_line());
+        assert!(start.elapsed() < Duration::from_secs(120), "no stall");
+        asleep = if report.is_file() && sleeps(running.id()) {
+            asleep + 1
+        } else {
+            0
+        };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let published = std::fs::read(&report).expect("reads");
+    running.signal(libc::SIGTERM);
+    let status = running.wait(Duration::from_secs(60));
+    assert!(ended_by(status, libc::SIGINT), "{status:?}");
+    assert_eq!(fixture.halt_line(), "weaken-orderings: signal 15");
+    assert_eq!(std::fs::read(&report).expect("reads"), published);
+    read_json(&report);
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).expect("reads");
+    assert_eq!(held, vec![b'.'; filled], "the pipe holds its filler alone");
+}

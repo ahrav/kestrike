@@ -632,3 +632,39 @@ fn a_model_changed_after_the_copy_s_check_is_judged_at_its_checked_line() {
         "the baseline test changed the model"
     );
 }
+
+#[test]
+fn a_stand_in_refuses_to_shift_a_model_outside_its_copy() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new("model-outside");
+    fixture.commit();
+    let tests = run_tests();
+    let sentinel = fixture.base.join("sentinel.rs");
+    fs::write(&sentinel, "fn outside() {}\n").expect("written");
+    let inode = fs::metadata(&sentinel).expect("stats").ino();
+    let shift = format!("shift:{}", sentinel.display());
+    let planned = plan(&[(&tests[1], &[("clean", &shift)])]);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                plan: Some(planned),
+                ..Opts::default()
+            },
+        )
+    }));
+    let refused = match refused {
+        Err(refused) => refused,
+        Ok(ran) => panic!("the stand-in shifted the model: {}", ran.stderr),
+    };
+    let message = refused.downcast_ref::<String>().expect("a message");
+    assert!(
+        message.contains(&format!("{} names no file of the copy", sentinel.display())),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&sentinel).expect("reads"),
+        "fn outside() {}\n"
+    );
+    assert_eq!(fs::metadata(&sentinel).expect("stats").ino(), inode);
+}

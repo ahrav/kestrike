@@ -309,9 +309,15 @@ pub fn writer_of(fifo: &Path, running: &mut Running) -> Option<fs::File> {
             .custom_flags(libc::O_NONBLOCK)
             .open(fifo);
         match probe {
-            Ok(_probe) => {
-                let writer = fs::OpenOptions::new().write(true).open(fifo);
-                return Some(writer.expect("the FIFO opens while its reader waits"));
+            Ok(writer) => {
+                use std::os::fd::AsRawFd;
+                // SAFETY: `fcntl` reads and sets the status flags of a descriptor this function holds.
+                let cleared = unsafe {
+                    let flags = libc::fcntl(writer.as_raw_fd(), libc::F_GETFL);
+                    libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK)
+                };
+                assert_eq!(cleared, 0, "{}", std::io::Error::last_os_error());
+                return Some(writer);
             }
             Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
             Err(error) => panic!("{}: {error}", fifo.display()),
@@ -324,27 +330,12 @@ pub fn writer_of(fifo: &Path, running: &mut Running) -> Option<fs::File> {
     }
 }
 
-/// `reader_left` returns once no process holds `fifo` open for reading.
-///
-/// # Panics
-///
-/// `reader_left` panics if a reader still holds the FIFO after 60 s.
-pub fn reader_left(fifo: &Path) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let start = Instant::now();
-    loop {
-        let probe = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(fifo);
-        match probe {
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => return,
-            Err(error) => panic!("{}: {error}", fifo.display()),
-            Ok(_) => {}
-        }
-        assert!(start.elapsed() < Duration::from_secs(60), "a reader stays");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+pub fn fifo_at(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let named = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
 }
 
 pub fn status(repo: &Path) -> String {
@@ -504,14 +495,10 @@ impl Fixture {
     }
 
     pub fn piped_catalog(&self) -> (PathBuf, Vec<u8>) {
-        use std::os::unix::ffi::OsStrExt;
         self.commit();
         let seeded = fs::read(self.repo.join(CATALOG)).expect("reads");
         let fifo = self.base.join("catalog.fifo");
-        let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
-        // SAFETY: `named` is a NUL-terminated path that outlives the call.
-        let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
-        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        fifo_at(&fifo);
         link_entry(&self.repo, CATALOG, &fifo);
         git(&self.repo, &["add", "-A"]);
         git(&self.repo, &["commit", "-qm", "a catalog behind a FIFO"]);
@@ -623,11 +610,15 @@ impl Fixture {
 
     /// `start` starts the run with its standard error in `STUB_PLAN.stderr`.
     pub fn start(&self, rows: &[&str], work: &Path, plan: Value) -> Running {
+        self.start_into(rows, work, plan, Stdio::null())
+    }
+
+    pub fn start_into(&self, rows: &[&str], work: &Path, plan: Value, stdout: Stdio) -> Running {
         let mut command = self.command(rows, work, Some(&plan), &[]);
         let stderr = fs::File::create(suffixed(&self.plan, ".stderr")).expect("made");
         let child = command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .expect("the binary starts");
@@ -788,6 +779,10 @@ impl Running {
         let pid = libc::pid_t::try_from(self.0.id()).expect("a pid");
         // SAFETY: `kill` takes two integers; the child is unreaped, so its pid names it.
         assert_eq!(unsafe { libc::kill(pid, number) }, 0);
+    }
+
+    pub fn id(&self) -> u32 {
+        self.0.id()
     }
 
     pub fn ended(&mut self) -> Option<ExitStatus> {
