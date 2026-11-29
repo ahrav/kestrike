@@ -915,3 +915,60 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
         }
     }
 }
+
+/// A `kill` entry's loom test whose last component holds a lone surrogate finds its module path
+/// through the lookup name, and a module file that a path attribute on that path places outside the
+/// copy ends the remembering with the refusal of exit 2 that names it, the test left unremembered. In
+/// the control the same entry's declaration places the file inside the copy, and the test is
+/// remembered with that file's name and text.
+#[test]
+fn a_surrogate_named_kill_test_with_a_model_outside_the_copy_is_refused() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let catalog = json::parse(
+        r#"{"rows": [{"id": "a", "kill": [{"lane": "loom", "tests": ["b::t\udcff"], "failure": "the record holds"}]}]}"#,
+    )
+    .expect("parses");
+    let test = match json::parse(r#""b::t\udcff""#).expect("parses") {
+        Value::String(test) => test,
+        other => panic!("{other:?}"),
+    };
+    assert!(test.to_str().is_none(), "the name is no UTF-8 text");
+    let rows = [
+        ("../../../../outside.rs", None),
+        ("inside.rs", Some("crates/kestrike/src/inside.rs")),
+    ];
+    for (target, found) in rows {
+        let scratch = Scratch::new("weaken-surrogate-outside");
+        let declaration = format!("#[path = \"{target}\"]\nmod b;\n");
+        let runner = modeled(&scratch, &launch, &declaration);
+        std::fs::write(scratch.0.join("outside.rs"), WITH_LITERAL).expect("written");
+        std::fs::write(
+            runner.copy.join("crates/kestrike/src/inside.rs"),
+            WITH_LITERAL,
+        )
+        .expect("written");
+        let checked: super::Checked = [(MODEL.to_owned(), Some(declaration.clone()))].into();
+        let remembered = runner.remember_models(&catalog, &checked);
+        match found {
+            None => {
+                assert_eq!(
+                    refusal_of(remembered),
+                    format!(
+                        "a path outside the checkout: {MODEL}:1: the target ../outside.rs of the \
+                         path attribute '../../../../outside.rs' holds a .. component"
+                    )
+                );
+                assert!(runner.models.borrow().is_empty(), "{target}");
+            }
+            Some(name) => {
+                remembered.expect("remembered");
+                assert_eq!(
+                    runner.models.borrow().get(&test),
+                    Some(&Some((name.to_owned(), WITH_LITERAL.to_owned()))),
+                    "{target}"
+                );
+            }
+        }
+    }
+}
