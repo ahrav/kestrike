@@ -21,9 +21,9 @@ const OPTION: &str = "--dump-error-graph=";
 /// command wrote them. `graph` is the parent of the graph option's path, and `checkout` the parts of the
 /// manifest argument with as many last parts removed as the declared manifest has under the checkout
 /// root, and an empty list where the checkout root is the manifest itself; an absolute path's root, `/`
-/// or `//`, is its first part. Both are read from the text alone as pure POSIX paths, so a link, a `..` step, a `//`
-/// root or a relative spelling gives other roots than the plain path, while redundant slashes, `.` steps
-/// and a trailing slash give the same.
+/// or `//`, is its first part. Both are read from the text alone as pure POSIX paths, so a link, a `..`
+/// step, a `//` root or a relative spelling gives other roots than the plain path, while redundant
+/// slashes, `.` steps and a trailing slash give the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
     graph: String,
