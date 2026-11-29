@@ -36,16 +36,17 @@ const VALUES: [&str; 16] = [
 ];
 
 /// A boolean and a float are no integer at any bounds, the default bounds are 0 and 2⁶⁴ − 1, a bound
-/// passes at its own value, bounds past 2⁶⁴ and below zero hold, and an upper bound below the lower one
+/// passes at its own value, an absent lower bound is 0 beside a given upper one, bounds past 2⁶⁴ and below zero hold, and an upper bound below the lower one
 /// admits nothing.
 #[test]
 fn integer_admits_a_json_integer_within_its_bounds() {
     #[rustfmt::skip]
-    let rows: [(Option<&str>, Option<&str>, [bool; 16]); 7] = [
+    let rows: [(Option<&str>, Option<&str>, [bool; 16]); 8] = [
         (None, None, [true, false, true, true, true, false, false, false, false, false, false, false, false, false, false, false]),
         (Some("1"), None, [false, false, true, true, true, false, false, false, false, false, false, false, false, false, false, false]),
         (Some("1"), Some("1000000"), [false, false, true, true, false, false, false, false, false, false, false, false, false, false, false, false]),
         (Some("0"), Some("-1"), [false; 16]),
+        (None, Some("5"), [true, false, true, true, false, false, false, false, false, false, false, false, false, false, false, false]),
         (Some("-10"), Some("10"), [true, true, true, true, false, false, false, false, false, false, false, false, false, false, true, false]),
         (Some("-1000000000000000000000000000000"), Some("10000000000000000000000000000000000000000"),
             [true, true, true, true, true, true, false, false, false, false, false, false, false, false, true, true]),

@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::{Form, read_at_most, read_file, read_open, read_open_with};
+use crate::fixtures::close;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -34,9 +35,23 @@ fn within<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
         .expect("the read returns within ten seconds")
 }
 
+/// A scratch directory whose path Python's `repr` writes between single quotes as it stands, so an
+/// expected sentence can splice its path in as displayed.
+fn plain_scratch() -> Scratch {
+    let scratch = Scratch::new("hit-gate-read");
+    let shown = scratch.0.display().to_string();
+    assert!(
+        shown
+            .bytes()
+            .all(|byte| (b' '..=b'~').contains(&byte) && byte != b'\'' && byte != b'\\'),
+        "the scratch path {shown} is printable ASCII with no quote or backslash"
+    );
+    scratch
+}
+
 /// A scratch directory holding the regular file `f` of 64 bytes.
 fn sixty_four() -> (Scratch, PathBuf) {
-    let scratch = Scratch::new("hit-gate-read");
+    let scratch = plain_scratch();
     let path = scratch.0.join("f");
     fs::write(&path, [b'x'; 64]).expect("the file is written");
     (scratch, path)
@@ -79,22 +94,44 @@ fn a_read_stops_at_the_limit() {
 }
 
 /// The size check reads the opened file's status alone: at a limit of 63 the reader of the file's bytes is
-/// never called. The control arm differs in the limit alone, 64, and there the same reader is called and
-/// its bytes returned.
+/// never called. The control arm differs in the limit alone, 64, and there the same reader is called once,
+/// asked for one byte past the size, and its bytes returned.
 #[test]
 fn a_read_refuses_a_file_over_its_callers_limit_before_reading_it() {
     let (scratch, path) = sixty_four();
-    let calls = Cell::new(0);
+    let asked = Cell::new(Vec::new());
     let counted = |opened: &File, most: u64| {
-        calls.set(calls.get() + 1);
+        let mut calls = asked.take();
+        calls.push(most);
+        asked.set(calls);
         read_at_most(opened, most)
     };
     let opened = File::open(&path).expect("the file opens");
-    let read = read_open_with(opened, &path, Form::Path, &file(), Some(64), &counted);
+    let read = read_open_with(
+        opened,
+        &path,
+        Form::Path,
+        &file(),
+        Some(64),
+        &counted,
+        &close,
+    );
     assert_eq!(read, Ok(vec![b'x'; 64]));
-    assert_eq!(calls.get(), 1, "the control arm reads the file");
+    assert_eq!(
+        asked.take(),
+        [65],
+        "the control arm reads the size and one byte"
+    );
     let opened = File::open(&path).expect("the file opens");
-    let read = read_open_with(opened, &path, Form::Path, &file(), Some(63), &counted);
+    let read = read_open_with(
+        opened,
+        &path,
+        Form::Path,
+        &file(),
+        Some(63),
+        &counted,
+        &close,
+    );
     assert_eq!(
         refused(read),
         format!(
@@ -102,12 +139,16 @@ fn a_read_refuses_a_file_over_its_callers_limit_before_reading_it() {
             scratch.0.display()
         )
     );
-    assert_eq!(calls.get(), 1, "the file over the limit was read");
+    assert_eq!(
+        asked.take(),
+        Vec::<u64>::new(),
+        "the file over the limit was read"
+    );
 }
 
 #[test]
 fn a_directory_is_refused_by_name() {
-    let scratch = Scratch::new("hit-gate-read");
+    let scratch = plain_scratch();
     assert_eq!(
         refused(read_file(&scratch.0, Form::Text, &file(), None)),
         format!("file '{}' is not a regular file", scratch.0.display())
@@ -115,7 +156,8 @@ fn a_directory_is_refused_by_name() {
 }
 
 /// A path's name under the case's directory, the limit, the script's sentence with `{top}` for the
-/// directory, and the read's where it differs after `is unreadable: `.
+/// directory, and the read's where it differs after `is unreadable: `. Run as root, the row of a file of
+/// mode 0 expects its bytes, which the script also reads as root.
 type Row = (
     &'static str,
     Option<u64>,
@@ -129,12 +171,20 @@ type Row = (
 /// file of size 0 whose read gives bytes, so it grew while it was read.
 #[test]
 fn each_state_of_a_path_is_refused_with_the_scripts_sentence() {
-    let scratch = Scratch::new("hit-gate-read");
+    let scratch = plain_scratch();
     let top = &scratch.0;
     fs::write(top.join("closed"), "abc").expect("the file is written");
     fs::set_permissions(top.join("closed"), fs::Permissions::from_mode(0o000))
         .expect("the mode is set");
     fs::create_dir(top.join("dir")).expect("the directory is made");
+    fs::write(top.join("dir/entry"), "").expect("the entry is written");
+    assert!(
+        fs::metadata(top.join("dir"))
+            .expect("the directory has a status")
+            .len()
+            > 0,
+        "the directory's size passes a limit of 0, so its row shows the kind read before the size"
+    );
     let fifo = CString::new(top.join("fifo").as_os_str().as_bytes()).expect("no NUL in the path");
     // SAFETY: `fifo` is a NUL-terminated path that lives across the call.
     assert_eq!(
@@ -170,6 +220,8 @@ fn each_state_of_a_path_is_refused_with_the_scripts_sentence() {
     ];
     for &(name, limit, script, tool) in rows {
         if name == "closed" && root {
+            let read = read_file(&top.join(name), Form::Text, &file(), limit);
+            assert_eq!(read, Ok(b"abc".to_vec()), "root reads a file of mode 0");
             continue;
         }
         let path = if name.starts_with('/') {
@@ -216,7 +268,7 @@ fn a_failed_read_is_a_fault() {
 }
 
 /// A file of the system's device tree reads as 4,096 bytes in its status and holds fewer: the read
-/// returns the bytes it gets, as the script does (it returned `b'0-31\n'` on the recording host).
+/// returns the bytes it gets. The script returned `b'0-31\n'` for it on the recording host.
 #[test]
 fn a_read_shorter_than_the_size_is_returned() {
     let path = Path::new("/sys/devices/system/cpu/online");
@@ -247,4 +299,142 @@ fn a_file_its_caller_opened_reads_by_the_same_rules() {
             scratch.0.display()
         )
     );
+}
+
+/// A path object stands in its pure POSIX form, which the open and the sentence both use: a `//` inside the
+/// path and a `.` component drop, a trailing `/` drops so a regular file named with one opens, a root of
+/// two slashes stays and one of three becomes `/`, the empty path is `.`, and a name that holds `'` is
+/// written between double quotes. A string stands as given. Each row is the script's read at a limit of
+/// 63, as a string and as a path object, recorded under Python 3.9.25; the script writes
+/// `[Errno N] <reason>: <path>` after `is unreadable: ` where the read writes the system's reason.
+#[test]
+fn a_path_object_is_read_and_named_in_its_pure_form() {
+    let (scratch, _) = sixty_four();
+    let top = scratch.0.display().to_string();
+    fs::create_dir(scratch.0.join("sub")).expect("the directory is made");
+    fs::write(scratch.0.join("a'b"), [b'x'; 64]).expect("the file is written");
+    #[rustfmt::skip]
+    let rows: [(String, &str, &str); 7] = [
+        (format!("{top}//sub/./f"), "file '{top}//sub/./f' is unreadable: No such file or directory",
+            "file PosixPath('{top}/sub/f') is unreadable: No such file or directory"),
+        (format!("{top}/f/"), "file '{top}/f/' is unreadable: Not a directory",
+            "file PosixPath('{top}/f') exceeds 63 bytes"),
+        (format!("{top}/sub//"), "file '{top}/sub//' is not a regular file",
+            "file PosixPath('{top}/sub') is not a regular file"),
+        (String::new(), "file '' is unreadable: No such file or directory", "file PosixPath('.') is not a regular file"),
+        ("//x-absent".to_owned(), "file '//x-absent' is unreadable: No such file or directory",
+            "file PosixPath('//x-absent') is unreadable: No such file or directory"),
+        ("///x-absent".to_owned(), "file '///x-absent' is unreadable: No such file or directory",
+            "file PosixPath('/x-absent') is unreadable: No such file or directory"),
+        (format!("{top}/a'b"), "file \"{top}/a'b\" exceeds 63 bytes", "file PosixPath(\"{top}/a'b\") exceeds 63 bytes"),
+    ];
+    for (path, text, object) in rows {
+        let path = PathBuf::from(path);
+        for (form, expected) in [(Form::Text, text), (Form::Path, object)] {
+            assert_eq!(
+                refused(read_file(&path, form, &file(), Some(63))),
+                expected.replace("{top}", &top),
+                "read_file({}, {form:?})",
+                path.display()
+            );
+        }
+    }
+}
+
+/// A reader that returns one byte past the size gives the refusal of a file that grew, in either form,
+/// and the same reader one byte short of it gives its bytes.
+#[test]
+fn a_file_that_reads_longer_than_its_size_is_refused() {
+    let (scratch, path) = sixty_four();
+    let longer = |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
+    let shorter =
+        |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most - 1).expect("a size fits")]);
+    let top = scratch.0.display();
+    for (form, shown) in [
+        (Form::Text, format!("'{top}/f'")),
+        (Form::Path, format!("PosixPath('{top}/f')")),
+    ] {
+        let opened = File::open(&path).expect("the file opens");
+        assert_eq!(
+            refused(read_open_with(
+                opened,
+                &path,
+                form,
+                &file(),
+                None,
+                &longer,
+                &close
+            )),
+            format!("file {shown} grew while it was read")
+        );
+        let opened = File::open(&path).expect("the file opens");
+        assert_eq!(
+            read_open_with(opened, &path, form, &file(), None, &shorter, &close),
+            Ok(vec![b'x'; 64])
+        );
+    }
+}
+
+/// A path, the limit, whether the read gives one byte past the size, and the outcome of a close that
+/// succeeds.
+type CloseRow<'a> = (&'a Path, Option<u64>, bool, Result<Vec<u8>, String>);
+
+/// A failed close stands in place of each outcome after the open: a read's bytes, a refusal by kind, a
+/// refusal by size and a file that grew. The control arm closes with `close(2)` itself and gets each
+/// outcome as it stands.
+#[test]
+fn a_failed_close_replaces_every_outcome_after_the_open() {
+    let (scratch, path) = sixty_four();
+    let failing = |opened: File| {
+        close(opened)?;
+        Err(std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    let longer = |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
+    let top = scratch.0.display().to_string();
+    let rows: [CloseRow<'_>; 4] = [
+        (&path, None, false, Ok(vec![b'x'; 64])),
+        (
+            &scratch.0,
+            None,
+            false,
+            Err(format!("file '{top}' is not a regular file")),
+        ),
+        (
+            &path,
+            Some(63),
+            false,
+            Err(format!("file '{top}/f' exceeds 63 bytes")),
+        ),
+        (
+            &path,
+            None,
+            true,
+            Err(format!("file '{top}/f' grew while it was read")),
+        ),
+    ];
+    for (at, limit, grows, outcome) in rows {
+        let read: &dyn Fn(&File, u64) -> std::io::Result<Vec<u8>> =
+            if grows { &longer } else { &read_at_most };
+        let opened = File::open(at).expect("the path opens");
+        let found = read_open_with(opened, at, Form::Text, &file(), limit, read, &close);
+        assert_eq!(
+            found.map_err(|refusal| refusal.to_string()),
+            outcome,
+            "{}",
+            at.display()
+        );
+        let opened = File::open(at).expect("the path opens");
+        let refusal = read_open_with(opened, at, Form::Text, &file(), limit, read, &failing)
+            .expect_err("a failed close is a fault");
+        assert_eq!(refusal.kind(), Kind::Fault);
+        let shown = if at == path {
+            format!("'{top}/f'")
+        } else {
+            format!("'{top}'")
+        };
+        assert_eq!(
+            refusal.to_string(),
+            format!("file {shown} cannot be closed: Input/output error")
+        );
+    }
 }

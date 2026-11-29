@@ -346,7 +346,8 @@ pub fn returncode(status: ExitStatus) -> i32 {
 }
 
 /// `equal` compares objects by their members in any order and arrays by their items in order, and uses
-/// `Value`'s `PartialEq` implementation for scalar comparisons.
+/// `Value`'s `PartialEq` implementation for scalar comparisons, so `1`, `1.0` and `true` are three
+/// values; [`equal_by_value`] is Python's `==`, under which they are one.
 pub fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
@@ -368,7 +369,8 @@ pub fn equal(left: &Value, right: &Value) -> bool {
     }
 }
 
-/// `equal_by_value` is Python's `==` between two decoded values at any depth. A number and a boolean
+/// `equal_by_value` is Python's `==` between two decoded values at any depth, where [`equal`] compares
+/// scalars of one kind alone: `1`, `1.0` and `true` are equal here and unequal to [`equal`]. A number and a boolean
 /// compare by value, a boolean as 0 or 1, and an integer meets a float exactly, so `1`, `1.0` and `true`
 /// are equal and `2**53 + 1` differs from `2.0**53`. A string equals a string of the same code points and
 /// `null` equals `null`; a value of another kind equals none of these. Arrays are equal when their items
@@ -382,7 +384,15 @@ pub fn equal_by_value(left: &Value, right: &Value) -> bool {
 /// `same_set_member` is whether two hashable decoded values are one member of a Python set: `==` by
 /// value as [`equal_by_value`] compares two scalars, with two NaN one member, since a set finds the one
 /// NaN object the decoder gives by identity.
+///
+/// An array or an object is no set member; a caller refuses one before it asks.
 pub fn same_set_member(left: &Value, right: &Value) -> bool {
+    debug_assert!(
+        ![left, right]
+            .iter()
+            .any(|value| matches!(value, Value::Array(_) | Value::Object(_))),
+        "a set member is a scalar"
+    );
     equal_at(left, right, true)
 }
 

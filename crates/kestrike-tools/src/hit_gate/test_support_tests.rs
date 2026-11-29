@@ -1,11 +1,11 @@
-//! The support against the self-test's values, recorded at the base under Python 3.9.25 (`python3 -I`):
-//! the members its `filled` sets, with every other member the committed manifest's read in place, and
-//! each constant.
+//! The support against the values of the gate's self-test, recorded at the base under Python 3.9.25
+//! (`python3 -I`): the members the filled manifest sets, every other member the committed manifest's read
+//! in place, and each constant; and the committed catalog's ids against a plain walk of the file.
 
 use super::{
     BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
 };
-use crate::hit_gate::{OBLIGATIONS, obligation_ids};
+use crate::hit_gate::OBLIGATIONS;
 use crate::json::{self, Value};
 
 /// The `/`-joined path of each member `filled` sets, with its value as `json.dumps` writes it.
@@ -48,7 +48,9 @@ fn the_support_holds_the_self_tests_values() {
         let Some(Value::Object(workload)) = workloads.get_mut(&name) else {
             panic!("workload {name} is an object");
         };
-        workload.remove("blocked");
+        workload
+            .remove("blocked")
+            .unwrap_or_else(|| panic!("workload {name} is blocked"));
     }
     assert_eq!(found, expected);
     for (path, value) in SET {
@@ -63,6 +65,21 @@ fn the_support_holds_the_self_tests_values() {
     assert_eq!(CELL, ("request-weighted", "idle", 0));
     assert_eq!((RATE, REQUESTS), (2000, 25_000));
     assert_eq!(BUILD, [("CARGO_PROFILE_DEV_OPT_LEVEL", "3")]);
-    let committed = obligation_ids(&super::top().join(OBLIGATIONS)).expect("the catalog reads");
-    assert_eq!(ids(), committed);
+    let catalog = std::fs::read(super::top().join(OBLIGATIONS)).expect("the catalog reads");
+    let catalog = json::parse(std::str::from_utf8(&catalog).expect("UTF-8")).expect("JSON");
+    let Some(Value::Array(records)) = (match &catalog {
+        Value::Object(top) => top.get("records"),
+        _ => None,
+    }) else {
+        panic!("the catalog holds an array of records");
+    };
+    let ids = ids();
+    for record in records {
+        let Value::Object(record) = record else {
+            panic!("a record is an object");
+        };
+        let id = record.get("id").expect("a record holds an id");
+        assert_eq!(ids.contains(id), Ok(true), "{id:?} is an id");
+    }
+    assert!(ids.len() <= records.len());
 }

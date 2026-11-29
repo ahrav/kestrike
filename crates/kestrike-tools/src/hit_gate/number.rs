@@ -4,8 +4,9 @@
 use crate::json::{Integer, Value};
 
 /// `integer` is whether `value` is a JSON integer from `low` to `high`, both included. The bounds are of
-/// any size and sign; an absent `low` is 0 and an absent `high` is 2⁶⁴ − 1, one below [`U64`](super::U64). Where `high` is below
-/// `low` no value passes.
+/// any size and sign; an absent `low` is 0 and an absent `high` is 2⁶⁴ − 1, one below
+/// [`U64`](super::U64). Where `high` is below `low` no value passes, so a caller passes a computed bound
+/// below zero, such as the last index of an empty list, as that negative integer.
 pub fn integer(value: &Value, low: Option<&Integer>, high: Option<&Integer>) -> bool {
     let Value::Integer(value) = value else {
         return false;

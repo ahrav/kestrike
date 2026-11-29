@@ -41,7 +41,7 @@ fn the_committed_manifest_is_named_by_the_digest_of_its_bytes() {
 }
 
 /// Each refusal of the read, of the parse and of the check fires alone, and the check's sentence passes
-/// through unchanged. The second row is a manifest on which the hardware lane raises a `TypeError`, where
+/// through unchanged. A manifest behind a byte order mark is named by the digest of all its bytes. The second row is a manifest on which the hardware lane raises a `TypeError`, where
 /// the check refuses with its own sentence.
 #[test]
 fn a_manifest_is_refused_by_its_read_its_parse_or_its_check() {
@@ -67,6 +67,17 @@ fn a_manifest_is_refused_by_its_read_its_parse_or_its_check() {
             .map_err(|sentence| Refusal::refused(shown(&path, sentence).into()));
         assert_eq!(found, expected, "read_document of {text}");
     }
+    let marked = scratch.0.join("marked.json");
+    fs::write(
+        &marked,
+        [b"\xef\xbb\xbf".as_slice(), rows[0].0.as_bytes()].concat(),
+    )
+    .expect("the file is written");
+    assert_eq!(
+        read_document(&marked).map(|(_, digest)| digest),
+        Ok("b3fa9021b451ee09db45ed32390dad5f767ae15f0ba7ee78aba402ae7af53752".to_owned()),
+        "the digest names the bytes read, the byte order mark the parse drops included"
+    );
     let absent = scratch.0.join("absent.json");
     assert_eq!(
         read_document(&absent).map(|(_, digest)| digest),
@@ -129,7 +140,9 @@ fn a_catalog_gives_the_set_of_its_record_ids_or_a_fault() {
     }
     let absent = scratch.0.join("absent.json");
     assert_eq!(
-        obligation_ids(&absent).map_err(|refusal| refusal.to_string()),
+        obligation_ids(&absent)
+            .map(|ids| ids.len())
+            .map_err(|refusal| refusal.to_string()),
         Err(shown(
             &absent,
             "catalog '{p}' is unreadable: No such file or directory"

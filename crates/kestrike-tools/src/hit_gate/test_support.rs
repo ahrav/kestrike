@@ -12,7 +12,8 @@ pub(crate) const MAIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub(crate) const CANDIDATE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 /// A manifest digest of 64 `d`s.
 pub(crate) const DIGEST: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
-/// The campaign seed of [`DIGEST`], [`MAIN`] and [`CANDIDATE`], recorded from the gate.
+/// The campaign seed of [`DIGEST`], [`MAIN`] and [`CANDIDATE`], recorded from the gate: the first 16 hex
+/// digits of the SHA-256 of `<DIGEST>/<MAIN>/<CANDIDATE>`.
 pub(crate) const SEED: u64 = 16_124_867_073_825_663_251;
 /// The campaign id of [`SEED`], recorded from the gate.
 pub(crate) const CAMPAIGN: &str = "hit-gate-dfc7092ba1c56913";
@@ -88,7 +89,9 @@ pub(crate) fn filled() -> Value {
     let names: Vec<Text> = workloads.iter().map(|(name, _)| name.clone()).collect();
     for name in &names {
         let workload = workloads.get_mut(name.to_str().expect("a workload's name is UTF-8"));
-        object(workload.expect("the workload stands")).remove("blocked");
+        object(workload.expect("the workload stands"))
+            .remove("blocked")
+            .expect("each workload of the committed manifest is blocked");
     }
     let recovery = object(
         q.get_mut("recovery")

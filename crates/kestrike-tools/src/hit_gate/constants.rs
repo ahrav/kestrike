@@ -180,22 +180,15 @@ impl SamplesPattern {
 }
 
 /// The run of one or more digits that `bytes` starts with, as its text, and the bytes after it. A text's
-/// bytes are UTF-8 with a surrogate in its three-byte form, so the run ends at a code point's start.
+/// bytes are UTF-8 with a surrogate in its three-byte form, so the run ends at the first byte that is no
+/// digit's UTF-8, a surrogate's included.
 fn digits(bytes: &[u8]) -> Option<(Text, &[u8])> {
-    let mut end = 0;
-    for chunk in bytes.utf8_chunks() {
-        let valid = chunk.valid();
-        let run = valid
-            .char_indices()
-            .find(|&(_, c)| !is_digit(c))
-            .map_or(valid.len(), |(at, _)| at);
-        end += run;
-        if run < valid.len() || !chunk.invalid().is_empty() {
-            break;
-        }
-    }
-    let run = std::str::from_utf8(&bytes[..end]).expect("a run of digits is UTF-8");
-    (end > 0).then(|| (Text::from(run), &bytes[end..]))
+    let valid = bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+    let end = valid
+        .char_indices()
+        .find(|&(_, c)| !is_digit(c))
+        .map_or(valid.len(), |(at, _)| at);
+    (end > 0).then(|| (Text::from(&valid[..end]), &bytes[end..]))
 }
 
 #[cfg(test)]

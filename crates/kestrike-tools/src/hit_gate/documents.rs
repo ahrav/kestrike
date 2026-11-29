@@ -36,7 +36,7 @@ pub fn read_document(path: &Path) -> Result<(Value, String), Refusal> {
 
 /// `ObligationIds` is the set of a catalog's record ids. Two ids are one member where
 /// [`python::same_set_member`] holds: `1`, `1.0` and `true` are one member, and so are two NaN.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ObligationIds(Vec<Value>);
 
 impl ObligationIds {
@@ -108,7 +108,7 @@ pub fn obligation_ids(path: &Path) -> Result<ObligationIds, Refusal> {
             ", which holds no items"
         ))
     })?;
-    let mut ids = ObligationIds::default();
+    let mut ids = ObligationIds(Vec::new());
     for (at, record) in records.iter().enumerate() {
         let Value::Object(record) = record else {
             return Err(fault(text!(
