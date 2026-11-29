@@ -4,9 +4,11 @@
 //! ([`Kind::Refused`]), or the library where those rules word none ([`Kind::Fault`]). The module
 //! communicates outcomes through return values alone.
 
+mod campaign;
 mod cell;
 mod constants;
 mod documents;
+mod generator;
 mod number;
 mod parse;
 mod read;
@@ -15,6 +17,7 @@ mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use campaign::{Counts, Position, campaign_id, campaign_seed, draw, schedule};
 pub use cell::{compare, judge_cell, pacing, worst};
 pub use constants::{
     ADMITTED, ATTEMPTED, DIGEST, DigestPattern, END, ENVELOPE, GAMMA, GATED, HEADER_KEYS, INTENDED,
