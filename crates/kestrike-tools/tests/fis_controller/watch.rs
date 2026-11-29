@@ -1568,3 +1568,54 @@ fn a_second_stop_whose_reply_is_lost_overwrites_an_issued_abort() {
         assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1", "EXP1"]);
     }
 }
+
+#[test]
+fn a_watch_behind_a_late_start_s_stop_is_refused() {
+    for late_first in [true, false] {
+        let mut scene = Scene::new("watch-late-start", "fis-read-latency");
+        let mut fis = scene.fis(Plan::default(), LanePlan::default());
+        let mark = scene.mark("started");
+        let (bound, watched, calls, window) =
+            scene.staged(&mut fis, STARTED, |episode, stage, record| {
+                let Some(Value::String(token)) = episode.section().get("start_token").cloned()
+                else {
+                    panic!("the section holds the start's token: {:?}", episode.section());
+                };
+                let token = token.to_str().expect("UTF-8");
+                let listing = [value(&format!(
+                    r#"{{"id": "EXP1", "state": {{"status": "running"}}, "tags": {{"request": "{token}"}}}}"#
+                ))];
+                let bind = |episode: &mut kestrike_tools::fis_controller::Episode<'_, _>,
+                                stage: &mut Stage<'_>,
+                                record: &mut Record<'_>| {
+                    episode.late_start(stage, record, &listing)
+                };
+                let early = late_first.then(|| bind(episode, stage, record));
+                let before = stage.fis.log.len();
+                let watched = episode.watch(stage, &Disk, record);
+                let calls = stage.fis.log.len() - before;
+                let window = episode.section().get("effect_window").cloned();
+                let bound = early.unwrap_or_else(|| bind(episode, stage, record));
+                (bound, watched, calls, window)
+            });
+        assert_eq!(bound, Ok(Some("EXP1".into())), "{late_first}");
+        assert_eq!(
+            fis.sent("stop-experiment", "--id"),
+            ["EXP1"],
+            "{late_first}"
+        );
+        if late_first {
+            let guard = "the episode's experiment has already been watched";
+            assert_eq!(watched, Err(Failure::Refused(guard.into())));
+            assert_eq!(calls, 0, "no call follows the stop: {:?}", fis.calls());
+            assert_eq!(fis.calls().last().map(String::as_str), Some(STOP));
+            assert!(!mark.exists(), "no fault-start mark is written");
+            assert_eq!(window, None, "no effect window is recorded");
+        } else {
+            assert_eq!(watched, Ok(()));
+            assert!(calls > 0, "the control's watch reads the experiment");
+            assert!(mark.exists(), "the control's watch writes the mark");
+            assert!(window.is_some(), "the control's watch records the window");
+        }
+    }
+}
