@@ -500,3 +500,38 @@ fn a_signal_stored_during_a_lost_reading_records_no_failure_of_it() {
         }
     }
 }
+
+/// A stop the case proves under the fault whose stop the watch never sees through keeps its
+/// `stop_under_fault`: the experiment then outlives the terminal window, is `HALTED` and asked to
+/// stop again, and the credit stands beside that failure. This is a kept defect of the script, which
+/// should drop the credit of a stop it never saw end the experiment.
+#[test]
+fn a_proven_stop_that_is_never_seen_through_keeps_its_credit() {
+    let mut scene = Scene::new("watch-unseen-stop", "fis-family-stop");
+    scene.profile_set("duration_seconds", "10");
+    let plan = Plan {
+        stop_refused: true,
+        run_seconds: Some(100.0),
+        ..Plan::default()
+    };
+    let lane = LanePlan {
+        observe: vec!["timeout", "stop"],
+        seconds: 1.0,
+        ..LanePlan::default()
+    };
+    let mut fis = scene.fis(plan, lane);
+    let watched = scene.watch(&mut fis);
+    let (verdict, status, reason) = watched.outcome();
+    assert_eq!(
+        (verdict.as_str(), status.as_str()),
+        ("INCONCLUSIVE", "HALTED")
+    );
+    assert!(reason.contains("outlived its duration"), "{reason}");
+    assert!(
+        watched.get("stop_under_fault").is_some(),
+        "the credit stands"
+    );
+    assert_eq!(watched.text("abort"), "refused");
+    assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1", "EXP1"]);
+    assert!(!watched.terminal && watched.unconfirmed());
+}
