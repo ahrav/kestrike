@@ -1885,7 +1885,7 @@ fn a_locked_directory_of_the_scratch_tree_is_opened_and_removed_and_a_locked_par
     let tree = Tree::new("replay-locked");
     tree.stored(&held());
     tree.judge(&format!(
-        "{COPY}/bin/mkdir locked && printf x > locked/file && /bin/chmod 500 locked\n"
+        "{GUARD}{COPY}/bin/mkdir locked && printf x > locked/file && /bin/chmod 500 locked\n"
     ));
     assert_eq!(lines_of(&tree), Vec::<String>::new());
     assert_eq!(

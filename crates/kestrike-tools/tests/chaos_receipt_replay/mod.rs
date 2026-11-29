@@ -27,7 +27,8 @@ if [ \"$1\" != -I ] || [ \"$2\" != -B ]; then exit 9; fi\n\
 shift 2\n\
 exec /bin/sh \"$@\"\n";
 
-pub const COPY: &str = "pwd > \"$MARK.where\"\n/bin/cp chaos/stored.json \"$5\"\n";
+pub const COPY: &str = "case \"$(/bin/pwd -P)\" in */chaos-replay-????????) ;; *) exit 9 ;; esac\n\
+pwd > \"$MARK.where\"\n/bin/cp chaos/stored.json \"$5\"\n";
 
 pub const WAIT: &str = "printf '%s\\n' \"$$\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\" && exec /bin/sleep 600\n";
 
