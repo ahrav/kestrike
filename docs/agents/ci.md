@@ -1513,7 +1513,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
 commit pushed under a new name included. A failed check blocks the push. The
-tool trusts no more of the directory `TMPDIR` names than its checks show. The
+tool trusts no more of the directory `TMPDIR` names than its checks show. For
+the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
 as foreign where it is neither the pushing user's id nor an id 0 that the
 tests of the next paragraph take for root's. Exit 2 is a refusal by one of
@@ -1545,7 +1546,11 @@ that passes through a link in a directory on procfs, as
 `/proc/<pid>/fd/<n>` and `/proc/<pid>/root` are, is refused with exit 2 and
 a sentence that names the link: the kernel follows such a link to a place
 its text does not name, and the remedy is a `TMPDIR` that names the
-directory by its own path. The scratch walk refuses a mount it identifies as
+directory by its own path. The tool asks for the filesystem of the
+directory that holds a link, by the directory's path, and of the link
+itself; where either is procfs the link is refused, and where either query
+fails the link is refused with a sentence that says its filesystem cannot
+be read. The scratch walk refuses a mount it identifies as
 ID-mapped; where the kernel cannot report that attribute, a directory
 another account owns can still appear to belong to you or root, so choose a
 private `TMPDIR` reached only through mounts that are not ID-mapped, or push
@@ -1553,10 +1558,12 @@ outside the container if `/` is one. For `/`, each directory on the way,
 each link itself and the scratch directory, the tool takes the id of the
 entry's mount from `statx` and reads that mount's line of
 `/proc/self/mountinfo`, which it opens once, takes from procfs alone and
-reads to a bound of 4 MiB. An entry whose mount has the option `idmapped`
+reads to a bound of 4 MiB, as bytes: a mount's name may hold any byte, and
+only the judged mount's own line is parsed. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
 and a sentence that names the entry, and so is an entry whose mount id the
-listing does not hold on exactly one line with a sixth field, as with a
+listing does not hold on exactly one line that goes on behind its options to
+the separator `-` and three more fields, as with a
 listing that cannot be read. Inside a plain chroot whose directory is no
 mount, the listing leaves out the mount that holds `/`, so every push is
 refused for `/`; the remedy is to make the chroot's directory a mount first
@@ -1615,7 +1622,8 @@ mapped to and a directory
 that reads as the overflow id is another account's: it is refused, and the
 remedy is a `TMPDIR` outside it. A namespace that maps an id 0 of its own,
 such as a container's root, while the initial namespace's root is unmapped,
-has the exception as the pusher-alone namespace has it. A reported owner of
+has the exception as the pusher-alone namespace has it. In the scratch
+check, a reported owner of
 0 that is not the pusher's is taken for root's only where the initial
 namespace's root is shown to read as 0: where the owner of the opened
 `/proc/sys/kernel/overflowuid` itself reads as 0. For this check the
@@ -1652,14 +1660,16 @@ same way where the owner of the overflow file reads as 0, as in the initial
 namespace; where that owner reads otherwise, an owner that reads as 0 or as
 the overflow id is refused. Where the overflow file
 cannot be read (its bound is 16 bytes) or has another form while the map can
-be read and leaves ids unmapped, the tool refuses the scratch directory
-before it reads any owner, also where the map covers the pushing user: it
+be read and is not the initial namespace's one line, the tool refuses the scratch directory
+before it reads any owner, also where the map covers the pushing user or
+every id: it
 cannot tell which owner root or an unmapped account reads as. The sentence names
 `/proc/sys/kernel/overflowuid` and no value, and the remedy is a view of
-`/proc` that shows the file, or a push outside the sandbox. With a map that
-covers every id and no overflow file, the tool compares owners by number
-only where the map gives id 0 the outside id 0, as the one line
-`0 0 4294967295` does; a full map that gives id 0 another outside id is
+`/proc` that shows the file, or a push outside the sandbox. With no overflow
+file, the tool compares owners by number only where the map is the one line
+`0 0 4294967295`: the kernel accepts a line of a map only where its whole
+range lies in one line of the parent's map, so that line cannot stand over a
+parent namespace that moves id 0. Every other map that covers every id is
 refused with the same sentence.
 A build the launcher starts, and the programs that build starts, make their
 own entries under `TMPDIR` ahead of the tool's check, each created by the
@@ -1804,7 +1814,17 @@ require:
   starts, and with the lock held, the row fails where another user owns or can
   write a directory above the worktree, the checkout's own lineage included,
   or a Cargo or rustup configuration entry there, and the failure names the
-  paths. The check follows the physical path, so a `target` that is a link to
+  paths. This test compares the owner ids `stat` reports by number, 0
+  included, and reads neither `/proc/self/uid_map`, the overflow id nor a
+  mount's options, so it differs from the scratch check inside a user
+  namespace: under a map that gives id 0 to another account of the host, a
+  directory above the worktree that reads as owned by 0 and has no group or
+  other write bit passes, though that account can still change what Cargo
+  reads there; and in a namespace that leaves the initial root unmapped,
+  root's directories, `/` among them, read as the overflow id and fail the
+  row, with no remedy inside that namespace. Start a push that runs this row
+  from a checkout whose directories above it belong to you or to the initial
+  namespace's root (#557). The check follows the physical path, so a `target` that is a link to
   another volume is judged by the directories above the link's target. A
   directory with a group write bit counts as one another user can write,
   whoever is in its group, so a checkout made under a umask of 002 fails the

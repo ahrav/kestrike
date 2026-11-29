@@ -573,6 +573,9 @@ pub(super) enum Exposure {
     /// The kernel may resolve a procfs link along the path to a target that differs from the path in
     /// the link text.
     Procfs,
+    /// [`linked`] returns `Unprobed` when at least one filesystem query fails and every successful
+    /// query reports a filesystem other than procfs.
+    Unprobed,
     /// When [`MOUNTS`] lists `idmapped` for the entry's mount, the owner reported through that mount
     /// can differ from the owner the filesystem stores.
     Mapped,
@@ -667,7 +670,7 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
     if overflow.is_some_and(|id| id == 0 || id == user) {
         return Mapping::Indistinct { overflow };
     }
-    let Some((ranges, rooted)) = map.and_then(ranges) else {
+    let Some((ranges, initial)) = map.and_then(ranges) else {
         return Mapping::Unread;
     };
     let mapped: u64 = ranges.iter().map(|(_, length)| u64::from(*length)).sum();
@@ -678,7 +681,7 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
             .any(|(first, length)| id >= *first && id - first < *length)
     };
     match overflow {
-        None if whole && rooted => Mapping::Whole,
+        None if initial => Mapping::Whole,
         Some(_) if whole && owner == 0 => Mapping::Whole,
         Some(id) if whole || covers(user) => Mapping::Partial {
             overflow: id,
@@ -700,13 +703,12 @@ fn number(text: &str) -> Option<u32> {
 
 /// Each line of `map` holds a range's first id inside the namespace, its first id outside and its
 /// length. The kernel requires nonoverlapping ranges in both id spaces. The returned flag is true
-/// when a line maps the inside id 0 to the outside id 0.
+/// when the map is the one line `0 0 4294967295`.
 fn ranges(map: &str) -> Option<(Vec<(u32, u32)>, bool)> {
     if map.is_empty() {
         return Some((Vec::new(), false));
     }
     let (mut inside, mut outside) = (Vec::new(), Vec::new());
-    let mut rooted = false;
     for (count, line) in map.strip_suffix('\n')?.split('\n').enumerate() {
         if count >= MAP_LINES {
             return None;
@@ -717,11 +719,11 @@ fn ranges(map: &str) -> Option<(Vec<(u32, u32)>, bool)> {
         if fields.next().is_some() {
             return None;
         }
-        rooted |= (first, lower) == (0, 0);
         inside.push((first, length));
         outside.push((lower, length));
     }
-    (disjoint(&mut inside) && disjoint(&mut outside)).then_some((inside, rooted))
+    let initial = inside == [(0, u32::MAX)] && outside == inside;
+    (disjoint(&mut inside) && disjoint(&mut outside)).then_some((inside, initial))
 }
 
 fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
@@ -735,15 +737,19 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
     })
 }
 
-fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping {
-    let (overflow, owner) = file(OVERFLOW, OVERFLOW_LIMIT).unwrap_or_default();
-    let map = file(MAP, MAP_LIMIT).map(|(map, _)| map);
+fn read(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Mapping {
+    let text = |name, limit| {
+        let (bytes, owner) = file(name, limit)?;
+        Some((String::from_utf8(bytes).ok()?, owner))
+    };
+    let (overflow, owner) = text(OVERFLOW, OVERFLOW_LIMIT).unwrap_or_default();
+    let map = text(MAP, MAP_LIMIT).map(|(map, _)| map);
     mapping(&overflow, map.as_deref(), owner, user)
 }
 
 /// [`on_procfs`] checks the same descriptor that [`content`] reads, so replacing the path cannot
 /// redirect the read.
-fn kernel(open: impl Fn(&str) -> Option<File>) -> impl Fn(&str, u64) -> Option<(String, u32)> {
+fn kernel(open: impl Fn(&str) -> Option<File>) -> impl Fn(&str, u64) -> Option<(Vec<u8>, u32)> {
     move |name, limit| {
         let file = open(name).filter(on_procfs)?;
         content(file, limit)
@@ -800,7 +806,6 @@ fn link_at(dir: &File, name: &str) -> Option<String> {
 fn under(root: &Path) -> impl Fn(&str) -> Option<File> {
     let top = pinned(root);
     let own = top.as_ref().and_then(|top| link_at(top, "self"));
-    let own = own.filter(|own| number(own).is_some());
     move |name| below(top.as_ref()?, name, own.as_deref())
 }
 
@@ -809,7 +814,11 @@ fn below(top: &File, name: &str, own: Option<&str>) -> Option<File> {
     let mut parts = name.split('/').peekable();
     let mut at = None;
     while let Some(part) = parts.next() {
-        let part = if part == "self" { own? } else { part };
+        let part = if part == "self" {
+            own.filter(|own| number(own).is_some())?
+        } else {
+            part
+        };
         let flags = if parts.peek().is_some() {
             libc::O_PATH | libc::O_DIRECTORY
         } else {
@@ -829,24 +838,46 @@ fn under(_: &Path) -> impl Fn(&str) -> Option<File> {
     |_| None
 }
 
-fn content(file: File, limit: u64) -> Option<(String, u32)> {
+fn content(file: File, limit: u64) -> Option<(Vec<u8>, u32)> {
     let owner = file.metadata().ok().filter(fs::Metadata::is_file)?.uid();
     let mut bytes = Vec::new();
     let read = file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    (u64::try_from(read).ok()? <= limit).then_some((text, owner))
+    (u64::try_from(read).ok()? <= limit).then_some((bytes, owner))
+}
+
+#[cfg(target_os = "linux")]
+fn procfs(read: libc::c_int, found: libc::statfs) -> io::Result<bool> {
+    if read == 0 {
+        Ok(i128::from(found.f_type) == i128::from(libc::PROC_SUPER_MAGIC))
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn filesystem(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
+    let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+    // SAFETY: the zeroed bytes are a valid `statfs`, which a `fstatfs` that returned 0 has filled.
+    procfs(read, unsafe { found.assume_init() })
+}
+
+#[cfg(target_os = "linux")]
+fn filesystem_at(path: &Path) -> io::Result<bool> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `path` is NUL-terminated and outlives the call, and `found` is writable for one `statfs`.
+    let read = unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) };
+    // SAFETY: the zeroed bytes are a valid `statfs`, which a `statfs` that returned 0 has filled.
+    procfs(read, unsafe { found.assume_init() })
 }
 
 #[cfg(target_os = "linux")]
 fn on_procfs(file: &File) -> bool {
-    use std::os::fd::AsRawFd;
-
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
-    let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
-    // SAFETY: a `fstatfs` that returned 0 wrote the whole `statfs`.
-    read == 0
-        && i128::from(unsafe { found.assume_init() }.f_type) == i128::from(libc::PROC_SUPER_MAGIC)
+    filesystem(file).unwrap_or(false)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -854,20 +885,36 @@ fn on_procfs(_: &File) -> bool {
     false
 }
 
-/// `O_PATH` lets [`on_procfs`] check the filesystem even when the caller lacks read permission on
-/// `holder`.
+/// `statfs` on the path of `holder` needs search permission alone. `O_PATH | O_NOFOLLOW` makes
+/// the descriptor refer to the link itself, so `fstatfs` queries the link's filesystem.
 #[cfg(target_os = "linux")]
-fn procfs_holds(holder: &Path) -> io::Result<bool> {
+fn link_filesystems(holder: &Path, link: &Path) -> [io::Result<bool>; 2] {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let mut options = OpenOptions::new();
-    let holder = options.read(true).custom_flags(libc::O_PATH).open(holder)?;
-    Ok(on_procfs(&holder))
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let link = OpenOptions::new().read(true).custom_flags(flags).open(link);
+    [
+        filesystem_at(holder),
+        link.and_then(|link| filesystem(&link)),
+    ]
 }
 
 #[cfg(not(target_os = "linux"))]
-fn procfs_holds(_: &Path) -> io::Result<bool> {
-    Ok(false)
+fn link_filesystems(_: &Path, _: &Path) -> [io::Result<bool>; 2] {
+    [Ok(false), Ok(false)]
+}
+
+/// `on_procfs[0]` describes the holder's filesystem; `on_procfs[1]` describes the link's own
+/// filesystem.
+pub(super) fn linked(on_procfs: &[io::Result<bool>; 2]) -> Option<Exposure> {
+    if on_procfs.iter().any(|read| matches!(read, Ok(true))) {
+        Some(Exposure::Procfs)
+    } else {
+        on_procfs
+            .iter()
+            .any(Result::is_err)
+            .then_some(Exposure::Unprobed)
+    }
 }
 
 /// `mount_id` returns `None` where the kernel reports no mount id, as Linux before 5.8 does.
@@ -881,23 +928,18 @@ fn mount_id(entry: &Path, inode: u64) -> io::Result<Option<u64>> {
     let path = std::ffi::CString::new(entry.as_os_str().as_bytes())?;
     let flags = libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT;
     let mask = libc::STATX_INO | libc::STATX_MNT_ID;
-    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
-    // SAFETY: `path` is NUL-terminated and outlives the call, and `found` is writable for one `statx`.
-    let read = unsafe {
-        libc::statx(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            flags,
-            mask,
-            found.as_mut_ptr(),
-        )
-    };
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    let (path, to) = (path.as_ptr(), found.as_mut_ptr());
+    // SAFETY: `path` points at a NUL-terminated string that outlives the call, and `to` is writable
+    // for one `statx`.
+    let read = unsafe { libc::syscall(libc::SYS_statx, libc::AT_FDCWD, path, flags, mask, to) };
     if read != 0 {
         let error = io::Error::last_os_error();
         let absent = error.raw_os_error() == Some(libc::ENOSYS);
         return if absent { Ok(None) } else { Err(error) };
     }
-    // SAFETY: a `statx` that returned 0 wrote the whole `statx`.
+    // SAFETY: the zeroed bytes are a valid `statx`, and a call that returned 0 has written the
+    // mask and each field the mask names.
     let found = unsafe { found.assume_init() };
     if found.stx_mask & libc::STATX_MNT_ID == 0 {
         Ok(None)
@@ -914,17 +956,27 @@ fn mount_id(_: &Path, _: u64) -> io::Result<Option<u64>> {
 }
 
 /// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline.
-pub(super) fn remapped(mounts: Option<&str>, id: u64) -> Option<Exposure> {
+pub(super) fn remapped(mounts: Option<&[u8]>, id: u64) -> Option<Exposure> {
     let mut listed = mounts
-        .and_then(|text| text.strip_suffix('\n'))
+        .and_then(|text| text.strip_suffix(b"\n"))
         .into_iter()
-        .flat_map(|text| text.split('\n'))
+        .flat_map(|text| text.split(|byte| *byte == b'\n'))
         .filter_map(|line| {
-            let mut fields = line.split(' ');
-            (fields.next().and_then(number).map(u64::from) == Some(id)).then(|| fields.nth(4))
+            let mut fields = line.split(|byte| *byte == b' ');
+            let first = std::str::from_utf8(fields.next()?).ok().and_then(number);
+            (first.map(u64::from) == Some(id)).then(|| {
+                let options = fields.nth(4)?;
+                fields.skip_while(|field| *field != b"-").nth(3)?;
+                Some(options)
+            })
         });
+    let marked = |options: &[u8]| {
+        options
+            .split(|byte| *byte == b',')
+            .any(|option| option == b"idmapped")
+    };
     match listed.next().flatten().filter(|_| listed.next().is_none()) {
-        Some(options) if options.split(',').all(|option| option != "idmapped") => None,
+        Some(options) if !marked(options) => None,
         Some(_) => Some(Exposure::Mapped),
         None => Some(Exposure::Unlisted),
     }
@@ -971,7 +1023,7 @@ pub(super) fn foreign_entry(
     path: &Path,
     user: u32,
     mapping: Mapping,
-    mounts: Option<&str>,
+    mounts: Option<&[u8]>,
 ) -> Result<Walk, Unusable> {
     let fault = |at: &Path, error: io::Error| Unusable::Fault(format!("{}: {error}", shown(at)));
     let mut path = path.to_path_buf();
@@ -996,12 +1048,10 @@ pub(super) fn foreign_entry(
             let mount = mount_id(&entry, found.ino()).map_err(|error| fault(&entry, error))?;
             let exposure = if let Some(exposure) = mount.and_then(|id| remapped(mounts, id)) {
                 Some(exposure)
-            } else if found.is_symlink()
-                && procfs_holds(&holder).map_err(|error| fault(&holder, error))?
-            {
-                Some(Exposure::Procfs)
             } else if found.is_symlink() {
-                planted(found.uid(), mode, user, mapping).then_some(Exposure::Linked)
+                linked(&link_filesystems(&holder, &entry)).or_else(|| {
+                    planted(found.uid(), mode, user, mapping).then_some(Exposure::Linked)
+                })
             } else {
                 (found.is_dir()
                     && name != Component::ParentDir
@@ -1152,6 +1202,11 @@ impl Unusable {
                          stands on procfs, where the kernel follows a link to a place its text \
                          does not name"
                     ),
+                    Exposure::Unprobed => format!(
+                        "the scratch directory {parent} is reached through the link {entry}, whose \
+                         filesystem cannot be read, so the tool cannot tell whether the link \
+                         stands on procfs"
+                    ),
                     Exposure::Planted => format!(
                         "the scratch directory {parent} is reached through the directory {entry}, \
                          which another user owns"
@@ -1198,7 +1253,9 @@ impl Unusable {
                         "set TMPDIR to a directory outside {entry} that you own and only you can \
                          write"
                     ),
-                    Exposure::Procfs => "set TMPDIR to the directory's own path".to_owned(),
+                    Exposure::Procfs | Exposure::Unprobed => {
+                        "set TMPDIR to the directory's own path".to_owned()
+                    }
                     Exposure::Mapped => "set TMPDIR to a private directory reached only through \
                                          mounts that are not ID-mapped, or push outside this \
                                          container if / is one"
@@ -1225,10 +1282,11 @@ impl Unusable {
                          kernel.overflowuid to another value, or push from a host or a user \
                          namespace that maps your user id and where the two differ"
                     ),
-                    None => "this user namespace leaves user ids unmapped or maps id 0 to \
-                             another id, and /proc/sys/kernel/overflowuid cannot be read, so the \
-                             tool cannot tell which owner root or an unmapped account reads as; \
-                             push with a view of /proc that shows that file, or outside this sandbox"
+                    None => "this user namespace's map of user ids is not the initial \
+                             namespace's one line, and /proc/sys/kernel/overflowuid cannot be \
+                             read, so the tool cannot tell which owner root or an unmapped \
+                             account reads as; push with a view of /proc that shows that file, \
+                             or outside this sandbox"
                         .to_owned(),
                 };
                 Ok((
@@ -1291,7 +1349,7 @@ pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
 }
 
 pub(super) fn checked_with(
-    file: impl Fn(&str, u64) -> Option<(String, u32)>,
+    file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>,
     trusted: Option<&Path>,
     chosen: &OsStr,
 ) -> Result<PathBuf, Unusable> {
@@ -1317,7 +1375,7 @@ pub(super) fn judged(
     chosen: &OsStr,
     user: u32,
     mapping: Mapping,
-    mounts: Option<&str>,
+    mounts: Option<&[u8]>,
 ) -> Result<PathBuf, Unusable> {
     let fault = |error: crate::ownership::PathError| Unusable::Fault(error.to_string());
     let read = || {

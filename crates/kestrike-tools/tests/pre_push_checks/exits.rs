@@ -681,8 +681,10 @@ fn a_scratch_path_through_a_link_on_procfs_is_refused_and_the_directory_s_own_pa
     let mut fx = Fixture::new();
     let head = reporting(&fx);
     let open = File::open(&fx.tmp).expect("the directory opens");
-    let link = format!("/proc/{}/fd/{}", std::process::id(), open.as_raw_fd());
-    assert_eq!(fs::read_link(&link).expect("the link reads"), fx.tmp);
+    let task = fs::read_link("/proc/self").expect("the link reads");
+    let link = format!("/proc/{}/fd/{}", task.display(), open.as_raw_fd());
+    let resolved = fs::canonicalize(&fx.tmp).expect("the directory resolves");
+    assert_eq!(fs::read_link(&link).expect("the link reads"), resolved);
     fx.set("TMPDIR", link.clone());
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);

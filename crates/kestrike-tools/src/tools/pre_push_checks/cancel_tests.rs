@@ -471,7 +471,7 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     let scratch = crate::paths::tests::Scratch::new("scratch-parent");
     let me = crate::ownership::real_uid();
     let mounts = super::super::worktree::tests::listing(&scratch.0);
-    let mounts = Some(mounts.as_str());
+    let mounts = Some(mounts.as_bytes());
     let (private, shared, closed) = (
         scratch.0.join("private"),
         scratch.0.join("shared"),
@@ -542,7 +542,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
     let mounts = super::super::worktree::tests::listing(&scratch.0);
-    let mounts = Some(mounts.as_str());
+    let mounts = Some(mounts.as_bytes());
     let below = private.join("below");
     std::fs::create_dir(&below).expect("the directory is made");
     std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
@@ -602,7 +602,7 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
         .expect("the mode is set");
     let me = crate::ownership::real_uid();
     let mounts = super::super::worktree::tests::listing(&scratch.0);
-    let mounts = Some(mounts.as_str());
+    let mounts = Some(mounts.as_bytes());
     let free = [65_534, 65_533, 65_532]
         .into_iter()
         .find(|id| ![0, me].contains(id))
@@ -699,7 +699,7 @@ fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_pas
     }
     let me = crate::ownership::real_uid();
     let mounts = super::super::worktree::tests::listing(&scratch.0);
-    let mounts = Some(mounts.as_str());
+    let mounts = Some(mounts.as_bytes());
     let trusted = Some(scratch.0.as_path());
     let root = Mapping::Partial {
         overflow: me,
@@ -759,7 +759,7 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
                 ("self/mountinfo", 4_194_304) => mounts,
                 _ => None,
             };
-            text.map(|text| (text.to_owned(), me))
+            text.map(|text| (text.as_bytes().to_vec(), me))
         };
         checked_with(file, Some(&scratch.0), private.as_os_str())
     };
@@ -787,6 +787,8 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
     assert_eq!(check(None, Some(full)), Ok(private.clone()));
     let permuted = "0 4242 1\n1 1 4241\n4242 0 1\n4243 4243 4294963052\n";
     assert_eq!(check(None, Some(permuted)), refused(None));
+    let split = "0 0 1\n1 1 4241\n4242 4242 1\n4243 4243 4294963052\n";
+    assert_eq!(check(None, Some(split)), refused(None));
     assert_eq!(check(None, Some(&alone)), refused(None));
     assert_eq!(check(None, None), Ok(private.clone()));
     if !listed.is_empty() {
@@ -818,11 +820,10 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
     let open = std::fs::File::open(&held).expect("the directory opens");
     std::fs::remove_dir(&held).expect("the directory is removed");
     std::fs::create_dir(&named).expect("the directory is made");
-    let magic = std::path::PathBuf::from(format!(
-        "/proc/{}/fd/{}",
-        std::process::id(),
-        open.as_raw_fd()
-    ));
+    let task = std::fs::read_link("/proc/self").expect("the link reads");
+    let magic = std::path::Path::new("/proc")
+        .join(task)
+        .join(format!("fd/{}", open.as_raw_fd()));
     assert_eq!(
         std::fs::read_link(&magic).expect("the link reads"),
         named,
@@ -844,7 +845,13 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
         }
     };
     let check = |trusted: &std::path::Path, path: &std::path::Path| {
-        judged(Some(trusted), path.as_os_str(), me, host, Some(&mounts))
+        judged(
+            Some(trusted),
+            path.as_os_str(),
+            me,
+            host,
+            Some(mounts.as_bytes()),
+        )
     };
     assert_eq!(check(&scratch.0, &plain), Ok(plain.clone()));
     let refused = check(&magic, &magic);
