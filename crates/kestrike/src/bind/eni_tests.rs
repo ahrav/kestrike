@@ -2131,14 +2131,8 @@ const LISTING_BASE: &str = "/dev/shm";
 
 /// Whether one listing of a directory under `base` returns a directory that is renamed while the listing runs under neither name. The directory has the shape `resolve_beside_a_second_device` gives `class/net`: two directories with `fillers` files between them in the listing, and the later-listed one is renamed once the listing has returned the earlier one.
 fn a_listing_misses_a_rename_inside_it(base: &Path, fillers: usize) -> bool {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = base.join(format!(
-        "listing-probe-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("ens7")).unwrap();
+    let dir = crate::scratch::own_dir(base, "listing-probe", 0o777);
+    fs::create_dir(dir.join("ens7")).unwrap();
     for filler in 0..fillers {
         fs::write(dir.join(format!("filler{filler}")), "").unwrap();
     }

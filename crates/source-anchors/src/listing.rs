@@ -5,13 +5,24 @@
 //! invocation or definition, or a function body is never listed, and a
 //! declaration is `production` only when neither it nor an enclosing item is
 //! [gated](crate::gating). A `value` line directly follows the `const` line
-//! it belongs to and carries the `const` line's build and text.
+//! it belongs to and carries the `const` line's build and text. A `mod name;`
+//! line among the file's own items is a `module` when every build without
+//! `test` takes the module from the file of its own name: it carries no
+//! `path` attribute, or only ones under a `cfg_attr` whose predicate is false
+//! there. Any other such line is an `item`. Its `path` lines follow it with
+//! its text: `production` for an attribute that holds in every build without
+//! `test`, when the line is in production and no other option chooses among
+//! its `path` attributes, and `gated` for one that holds in none. A `path`
+//! that another option decides places no file, and neither does its line.
 
 use std::fmt;
 
-use syn::{Attribute, Expr, Field, ForeignItem, Ident, ImplItem, Item, TraitItem, Visibility};
+use syn::{
+    Attribute, Expr, ExprLit, Field, ForeignItem, Ident, ImplItem, Item, Lit, Meta, TraitItem,
+    Visibility,
+};
 
-use crate::gating::gated;
+use crate::gating::{applied, gated};
 use crate::value::integer_arithmetic;
 
 /// One declaration of a source file, displayed as `<build>\t<kind>\t<text>`.
@@ -93,8 +104,25 @@ impl Listing {
                     match &item.content {
                         Some((_, items)) => self.items(items, inner, false),
                         None if top => {
-                            if let Some(line) = self.0.last_mut() {
+                            let paths = paths(&item.attrs);
+                            let Some(line) = self.0.last_mut() else {
+                                continue;
+                            };
+                            if paths.iter().all(|(holds, _)| *holds == Some(false)) {
                                 line.kind = "module";
+                            }
+                            let open = paths.iter().any(|(holds, _)| holds.is_none());
+                            let text = line.text.clone();
+                            for (holds, file) in paths {
+                                let listed = match holds {
+                                    Some(true) => !open,
+                                    Some(false) => true,
+                                    None => false,
+                                };
+                                if let Some(file) = file.filter(|_| listed) {
+                                    let production = inner && holds == Some(true);
+                                    self.push(production, "path", format!("{text} = {file}"));
+                                }
                             }
                         }
                         None => {}
@@ -240,6 +268,37 @@ impl Listing {
     }
 }
 
+/// Each `path = "file"` attribute that `attributes` apply to a module,
+/// directly or under `cfg_attr`, with whether it holds in a build without
+/// `test` ([`applied`]) and the file it names. An attribute that another
+/// option decides (`None`) is listed by no `path` line. The file is read when the
+/// value is a string literal without a control character and without the
+/// separators U+2028 and U+2029: a tab in the name would end a field of the
+/// listing, and each of the others ends a line for its reader.
+fn paths(attributes: &[Attribute]) -> Vec<(Option<bool>, Option<String>)> {
+    applied(attributes)
+        .into_iter()
+        .filter_map(|(holds, meta)| match meta {
+            Meta::NameValue(pair) if pair.path.is_ident("path") => {
+                let file = match pair.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(file),
+                        ..
+                    }) => Some(file.value()),
+                    _ => None,
+                };
+                let listed = file.filter(|file| {
+                    !file
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                });
+                Some((holds, listed))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// `pub`, `pub(crate)`, `pub(super)`, `pub(in a::b)`, or `None` for a private
 /// declaration.
 fn scope(visibility: &Visibility) -> Option<String> {
@@ -317,6 +376,87 @@ mod tests {
                 "production\titem\tpub type Alias",
                 "production\titem\tmod nested_elsewhere",
                 "production\tmodule\tmod elsewhere",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_line_with_a_path_attribute_lists_the_file_it_names() {
+        let source = r#"
+            #[path = "duties_capture.rs"]
+            mod capture;
+            #[cfg(test)]
+            #[path = "duties_capture_tests.rs"]
+            pub(crate) mod capture_tests;
+            #[cfg_attr(test, path = "other.rs")]
+            mod plain;
+            #[cfg_attr(not(test), path = "live.rs")]
+            mod worker;
+            #[cfg_attr(unix, path = "unix.rs")]
+            #[cfg_attr(windows, path = "windows.rs")]
+            pub mod platform;
+            #[cfg_attr(unix, cfg_attr(test, allow(dead_code), path = "nested.rs"))]
+            mod folded;
+            #[cfg_attr(all(), path = concat!("a", ".rs"))]
+            mod unread;
+            #[cfg_attr(unix, path = "unix.rs")]
+            #[cfg_attr(not(unix), path = "other.rs")]
+            mod split;
+            #[cfg_attr(any(feature = "x", test), path = "x.rs")]
+            #[cfg_attr(all(not(feature = "x"), not(test)), path = "plain.rs")]
+            mod halves;
+            #[cfg_attr(feature = "x", path = "x.rs")]
+            #[cfg_attr(not(feature = "y"), path = "y.rs")]
+            mod apart;
+            #[cfg(not(unix))]
+            #[cfg_attr(unix, path = "dead.rs")]
+            mod dead;
+            #[path = "always.rs"]
+            #[cfg_attr(unix, path = "unix.rs")]
+            #[cfg_attr(test, path = "double.rs")]
+            mod mixed;
+            #[path = concat!("a", ".rs")]
+            mod computed;
+            #[path = "a\tb.rs"]
+            mod tabbed;
+            #[path = "a
+b.rs"]
+            mod broken;
+            #[path = "a\u{2028}b.rs"]
+            mod separated;
+            #[path = "a\u{2029}b.rs"]
+            mod parted;
+            mod inline { #[path = "nested.rs"] mod nested; }
+            // #[path = "commented.rs"] mod commented;
+        "#;
+        assert_eq!(
+            lines(source),
+            [
+                "production\titem\tmod capture",
+                "production\tpath\tmod capture = duties_capture.rs",
+                "gated\titem\tpub(crate) mod capture_tests",
+                "gated\tpath\tpub(crate) mod capture_tests = duties_capture_tests.rs",
+                "production\tmodule\tmod plain",
+                "gated\tpath\tmod plain = other.rs",
+                "production\titem\tmod worker",
+                "production\tpath\tmod worker = live.rs",
+                "production\titem\tpub mod platform",
+                "production\tmodule\tmod folded",
+                "gated\tpath\tmod folded = nested.rs",
+                "production\titem\tmod unread",
+                "production\titem\tmod split",
+                "production\titem\tmod halves",
+                "production\titem\tmod apart",
+                "production\titem\tmod dead",
+                "production\titem\tmod mixed",
+                "gated\tpath\tmod mixed = double.rs",
+                "production\titem\tmod computed",
+                "production\titem\tmod tabbed",
+                "production\titem\tmod broken",
+                "production\titem\tmod separated",
+                "production\titem\tmod parted",
+                "production\titem\tmod inline",
+                "production\titem\tmod nested",
             ]
         );
     }

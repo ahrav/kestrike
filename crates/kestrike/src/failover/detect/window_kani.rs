@@ -4,7 +4,7 @@
 //! - a heartbeat whose sequence is at or below the held sequence leaves the peer unchanged;
 //! - a gap, a window closed with `observed = false`, keeps the empty and stalled counts, keeps the declared count
 //!   and the suspicion unless it admitted a healthy heartbeat, which ends the count and turns a declared suspicion
-//!   gray, and reports `Dead` only for a suspicion the peer already held;
+//!   gray, reports `Dead` only for a suspicion the peer already held and reads a declared suspicion gray;
 //! - an observed window keeps a gray suspicion while the window saw no progress, which turns declared only in a
 //!   declaring window at a declared count of at least `D`;
 //! - an observed window that admitted a healthy heartbeat neither sets nor keeps a declared suspicion and reads no
@@ -95,9 +95,11 @@ mod verification {
         bounds
     }
 
-    /// A duplicate sequence changes nothing, an unobserved gap adds no failure evidence, and a gray suspicion does not
-    /// exit on a window without progress; it stays gray or, at a declared count of at least `D`, turns declared. Each clause takes its own symbolic peer; the `anchored` assertions show
-    /// the assumed time order holds again after each close and at construction.
+    /// A heartbeat at or below the held sequence preserves the peer. An unobserved gap preserves the empty and stalled
+    /// counts and the held suspicion, except that a healthy heartbeat turns a declared suspicion gray; a gap resets
+    /// the exit count and blocks recovery for that close. A gray suspicion persists through a window without
+    /// progress, staying gray or turning declared at a declared count of at least `D`. Each clause takes its own
+    /// symbolic peer under [`anchored`], and the `anchored` assertions show that domain holds again after each close.
     #[kani::proof]
     fn a_gap_adds_no_failure_evidence_a_duplicate_changes_nothing_and_gray_exit_requires_progress()
     {
@@ -136,7 +138,9 @@ mod verification {
                 (held.empty, held.stalled, count, kept)
             );
             assert!(!matches!(liveness, Liveness::Dead(_)) || held.suspicion.is_some());
+            assert!(!matches!(liveness, Liveness::Dead(s) if s.failure == Failure::Declared));
             // A gap resets the exit count, so no peer recovers across it.
+            assert_eq!(peer.exit, 0);
             assert!(!peer.recovers());
         }
         assert!(anchored(&peer));
@@ -191,8 +195,11 @@ mod verification {
     /// fresh-declaration flag follows the suspicion, the window and the empty count alone, so an exhausted close
     /// sets it as an unexhausted one does, and equals the reading where no mask applies; a set flag is a standing
     /// declaration; and a declaring window keeps a silent suspicion and its exit count unless it relabels the
-    /// suspicion declared. These are clauses of one transition from a symbolic peer.
-    /// One symbolic peer, one observed close, exhausted or not.
+    /// suspicion declared. A peer that held a declared suspicion and admitted a healthy heartbeat ends the close with
+    /// `demoted` equal to `suspicion.is_some()`. A peer for which `peer.recovers()` holds after the close has
+    /// `demoted` set on a suspicion other than declared and, outside new-peer grace, had progress in the closed
+    /// window. These are clauses of one transition from one symbolic peer under [`anchored`], with one observed
+    /// close, exhausted or not.
     #[kani::proof]
     fn an_observed_window_with_a_healthy_heartbeat_neither_sets_nor_keeps_a_declared_suspicion() {
         let bounds = any_bounds();

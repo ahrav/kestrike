@@ -21,8 +21,13 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 /// `lock_within` retries on `EWOULDBLOCK` while elapsed time is below `limit`, regardless of which
 /// process holds the lock. It checks `limit` only after [`lock`] returns [`LockError::Taken`] with
-/// `EWOULDBLOCK`, so a retry can succeed after the deadline.
-fn lock_within(files: &impl Files, directory: &Path, limit: Duration) -> Result<Lock, LockError> {
+/// `EWOULDBLOCK`, so a retry can succeed after the deadline. A lock that stays held is refused with
+/// that `EWOULDBLOCK` once `limit` has passed.
+pub(crate) fn lock_within(
+    files: &impl Files,
+    directory: &Path,
+    limit: Duration,
+) -> Result<Lock, LockError> {
     let start = Instant::now();
     loop {
         match lock(files, directory) {

@@ -1,6 +1,7 @@
 //! Session derivation over the simulated store: the old medium rule reissues a generation under a stale lowered
 //! slot while the store-derived session never repeats; every unknown outcome of the `E` bump refuses without a
-//! re-read licensing the attempt.
+//! re-read licensing the attempt, and each acknowledged bump from `E = n` activates the one session of the even
+//! epoch `2n + 2`.
 
 use std::cell::Cell;
 
@@ -9,9 +10,11 @@ use super::root::{Decision, Probed, Root, decide};
 use super::session::{Session, SessionRefusal, candidate};
 use crate::failover::records::ShardRecord;
 use crate::net::ownership::ShardGeneration;
-use crate::storage::store::sim::Shared;
+use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Bumped, Key, StoreError};
-use crate::storage::store_tests::{OWNER, UNKNOWN, attempt, client, reread_and_proceed, shard};
+use crate::storage::store_tests::{
+    OWNER, UNKNOWN, attempt, client, committed, reread_and_proceed, shard,
+};
 
 /// A store holding the shard record at generation `generation` with `E = attempts`.
 fn store_at(generation: u64, attempts: u32) -> Shared {
@@ -196,6 +199,98 @@ fn unknown_outcome_refuses_without_reread() {
             control,
             second.get(),
             "{arm:?}: the re-read control shares the second attempt's session"
+        );
+    }
+}
+
+/// The values of `E` the first bump of [`bump_then_two_more`] starts from.
+const STARTS: [u32; 2] = [0, 5];
+
+/// What one run over the shard record at generation 3 showed: what the first bump gave its attempt, `E` as the
+/// re-read after it showed it, and what each of the two bumps after the re-read gave its attempt. A bump gives its
+/// attempt the store's refusal or the encoded session its witness activated.
+type Bumps = (Result<u64, StoreError>, u32, [Result<u64, StoreError>; 2]);
+
+/// One run from `E = start` at generation 3: a client reads the record and bumps `E`, with `arm` scheduled before
+/// the bump's write when one is given; a second client then re-reads the record and makes two attempts.
+fn bump_then_two_more(arm: Option<Arm>, start: u32) -> Bumps {
+    let activated = |bumped: Result<Bumped, StoreError>| {
+        bumped.map(|witness| Session::activate(witness).unwrap().get())
+    };
+    let store = store_at(3, start);
+    let mut first = client(&store);
+    let read = first.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    if let Some(arm) = arm {
+        store.schedule(arm);
+    }
+    let first = activated(first.bump(&read));
+    let mut second = client(&store);
+    let reread = second
+        .read::<ShardRecord>(Key::Shard(shard()))
+        .unwrap()
+        .value()
+        .attempts;
+    let later = [
+        activated(attempt(&mut second, OWNER)),
+        activated(attempt(&mut second, OWNER)),
+    ];
+    (first, reread, later)
+}
+
+/// The encoded session of the acknowledged bump from `E = n` at generation 3: the even epoch `2n + 2`, one above
+/// the attempt's candidate epoch.
+fn session_from(n: u32) -> Result<u64, StoreError> {
+    let epoch = candidate(n).unwrap() + 1;
+    assert_eq!((epoch % 2, epoch), (0, 2 * n + 2));
+    Ok((3 << 32) | u64::from(epoch))
+}
+
+/// A timeout or a failure of the bump's write, committed or not, returns `Unknown` from `E = 0` and from `E = 5`:
+/// the attempt holds no witness and no session. The re-read shows `E = m`, one above the start exactly when the
+/// write committed, and two acknowledged bumps from there activate the distinct sessions of the even epochs
+/// `2m + 2` and `2m + 4`.
+#[test]
+fn an_unknown_bump_outcome_yields_no_witness_and_no_session() {
+    for arm in UNKNOWN {
+        for start in STARTS {
+            let (first, reread, later) = bump_then_two_more(Some(arm), start);
+            let shown = start + u32::from(committed(arm));
+            assert_eq!(
+                reread, shown,
+                "premise: the re-read shows the write's arm: {arm:?} from {start}"
+            );
+            assert_eq!(
+                first,
+                Err(StoreError::Unknown),
+                "an E bump whose outcome is unknown gave its attempt a witness or another answer: \
+                 {arm:?} from {start}"
+            );
+            assert_eq!(
+                later,
+                [session_from(shown), session_from(shown + 1)],
+                "each acknowledged bump after the re-read yields its one session: {arm:?} from {start}"
+            );
+            assert_ne!(later[0], later[1], "{arm:?} from {start}");
+        }
+    }
+}
+
+/// With no fault scheduled the first bump is acknowledged and activates the session of epoch `2n + 2`; the two
+/// bumps after the re-read, which shows `E = n + 1`, activate `2n + 4` and `2n + 6`.
+#[test]
+fn an_acknowledged_bump_yields_its_one_session() {
+    for start in STARTS {
+        let (first, reread, later) = bump_then_two_more(None, start);
+        assert_eq!(
+            reread,
+            start + 1,
+            "premise: the re-read shows the acknowledged write: from {start}"
+        );
+        assert_eq!(first, session_from(start), "from {start}");
+        assert_eq!(
+            later,
+            [session_from(start + 1), session_from(start + 2)],
+            "from {start}"
         );
     }
 }

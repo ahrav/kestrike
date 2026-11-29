@@ -1102,9 +1102,10 @@ def derive(evidence, revision):
 
 def write_judgment(evidence, revision):
     report, derived = derive(evidence, revision)
-    (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    barriers = load_barriers()
+    barriers.write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
     derived["inputs"]["report.json"] = hashlib.sha256((evidence / "report.json").read_bytes()).hexdigest()
-    (evidence / "receipt.json").write_text(json.dumps(derived, indent=2, sort_keys=True) + "\n")
+    barriers.write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
     for entry in report.get("sites", []):
         print(f"scan-tag-compare: {entry['site']}: {entry['verdict']}, expected {entry['expect']}"
               + (f" ({entry['reason']})" if entry.get("reason") else ""), file=sys.stderr)
@@ -1141,13 +1142,13 @@ def main(argv=None):
         if args.command == "identity":
             lines = Path(args.cargo_json).read_text(errors="replace").splitlines()
             pins = Path(args.pins).read_text().splitlines()
-            Path(args.output).write_text(json.dumps(identity(lines, args.target_features, pins), indent=2) + "\n")
+            barriers.write_output(args.output, json.dumps(identity(lines, args.target_features, pins), indent=2) + "\n")
             return CREDITED
         evidence = Path(args.evidence)
         if args.command == "scan":
             extents = record_extents(args.executable, load_declaration(DECLARATION)["sites"], args.objdump.split(),
                                      args.demangler.split())
-            (evidence / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
+            barriers.write_output(evidence / "extents.json", json.dumps(extents, indent=2, sort_keys=True) + "\n")
         revision = args.revision if args.command == "judge" and args.revision else barriers.load_rc11().git_revision()
         return write_judgment(evidence, revision)
     except (Refusal, barriers.Refusal, OSError, ValueError) as refusal:

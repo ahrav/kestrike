@@ -253,11 +253,16 @@ pub(crate) struct Registry {
     pub(crate) acquired_rtype: u8,
     /// The refusal every reservation submit returns while set, before the driver logs the command.
     pub(crate) refuse: Option<RefusalReason>,
+    /// While set, every reservation submit unwinds before the driver logs the command.
+    pub(crate) unwind: bool,
     /// The status the next Report completes with in place of success; its bytes are written either way.
     pub(crate) report_status: Option<DeviceStatus>,
     /// The next command other than a Report that reaches execution short-circuits with this status, an ended-key
     /// Preempt included.
     pub(crate) mutation_status: Option<DeviceStatus>,
+    /// A device failure the table delivers once: the number of commands the doubles execute first, and the status
+    /// the next command then completes with, unexecuted.
+    pub(crate) fail_after: Option<(usize, DeviceStatus)>,
     /// The driver housekeeping calls the driver took.
     pub(crate) services: usize,
     /// Medium admissions the volume granted, each with the reservation commands logged when it came and whether a
@@ -313,8 +318,10 @@ impl Default for Registry {
             after_acquire: None,
             acquired_rtype: 2,
             refuse: None,
+            unwind: false,
             report_status: None,
             mutation_status: None,
+            fail_after: None,
             services: 0,
             admissions: Vec::new(),
             medium: 0,
@@ -535,6 +542,10 @@ unsafe impl Disk for Reserving {
         if let Some(reason) = registry.refuse {
             return Err(SubmitRefusal { reason, code: None });
         }
+        if registry.unwind {
+            drop(registry);
+            std::panic::panic_any("the reservation submit unwinds");
+        }
         let own = self.own;
         let attached = match command {
             ReservationCommand::Register { new } => new == own.key,
@@ -566,7 +577,17 @@ unsafe impl Disk for Reserving {
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
-                let status = registry.execute(command, memory, self.own, self.cntlid);
+                let status = match registry.fail_after {
+                    Some((0, status)) => {
+                        registry.fail_after = None;
+                        status
+                    }
+                    Some((executed, status)) => {
+                        registry.fail_after = Some((executed - 1, status));
+                        registry.execute(command, memory, self.own, self.cntlid)
+                    }
+                    None => registry.execute(command, memory, self.own, self.cntlid),
+                };
                 sink.push(Completion { token, status })
                     .expect("the sink had room for this completion");
                 if let Some(budget) = registry.budget.as_mut() {

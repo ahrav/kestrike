@@ -13,11 +13,11 @@
   }
  },
  "pins": {
-  "acceptance_sha256": "c1fe5479d372950e801600d1a9a0639a5b56755914d6f46bed553ef52fd9e81d",
+  "acceptance_sha256": "6af75e98f267478ed35a6295443a97afd6907996e20979322fd5ab01b93b57f4",
   "hardware_profiles_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "69a8ffb3d41037b0347933ca24f726e18f761d7d1d6c1a364e6db5fef1bf6b07",
-  "runbooks_sha256": "035583ca90b9bf6991bfa24f122ea233a1c37c8480c1cc4646379dbff6a2d10a",
+  "gamedays_sha256": "e2ea2e851a61d893e4147c0a1dbdc849b9d46cb5feca6d050fb9efdc6e51eb3e",
+  "runbooks_sha256": "7ddef28572c6304d086b0962571c22abee846a23c0c19cb0fbd797c9baadccc7",
   "alarms_sha256": null
  },
  "kinds": [
@@ -87,7 +87,7 @@
   },
   "gamedays": {
    "owner": "#290, which delivers the game-day catalog and its check; #255's deferred scope holds the live game days",
-   "lifts_when": "the game-day catalog is pinned here and each applicable package has a run record that names its catalog digest and meets its declared objective: a package that injects a fault, a rehearsal included, reaches its intended fault, ends in its expected outcome and records its abort conditions and the restoration; a tabletop meets the objective it states",
+   "lifts_when": "the game-day catalog is pinned here and each applicable package has a run record that names its catalog digest and meets its declared objective: a package that injects a fault, a rehearsal included, reaches its intended fault, ends in its expected outcome and records its abort conditions and the restoration; a tabletop meets the objective it states; the objective is met as the package's owning judge, the script its catalog entry names under `judge`, re-derives it from the run's records, and a package whose `judge` is null is never VERIFIED, so this gate stays unlifted until each package that grades an applicable item has its judge; a package whose items all read not applicable with an approver has no run record graded and needs none",
    "lifted": false
   },
   "hardware-multi-shard": {
@@ -279,7 +279,7 @@
    "excluded": {}
   },
   "az-loss-return": {
-   "meaning": "an AZ outage leaves its shards dark or origin-served until the AZ returns; then each restarts, fences coverage before any admission and loads warm, with no generation change and no volume created",
+   "meaning": "an AZ outage leaves its shards dark or origin-served until the AZ returns; then each restarts on its recorded owner or is taken over by a host of the AZ that returned earlier, fences coverage before any admission and loads warm, with no generation change and no volume created",
    "failure_class": "FC6",
    "requirement": null,
    "delegated": null,
@@ -555,11 +555,11 @@
    "applicability": "applicable", "invalidators": ["revision", "catalog"], "max_age_days": null, "floor": null,
    "gap_owner": "#260"},
   {"id": "runbook-coverage", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
-   "criterion": "every alarm catalog row's runbook reads VERIFIED in the runbook index after a tabletop rehearsal by a person other than its author",
+   "criterion": "every alarm catalog row's runbook reads VERIFIED in the runbook index after a rehearsal by a person other than its author, at the isolated-live or game-day rung for a runbook a paging alarm reaches or one with an IRREVERSIBLE or HIGH-BLAST-RADIUS step and at least at the tabletop for any other",
    "kind": "rehearsal", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "runbook", "catalog"], "max_age_days": null, "floor": null, "gap_owner": "#291"},
   {"id": "operator-procedures", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
-   "criterion": "each operator action of the failover system, whether or not an alarm row links it, has an index entry whose procedure reads VERIFIED after a tabletop rehearsal by a person other than its author",
+   "criterion": "each operator action of the failover system, whether or not an alarm row links it, has an index entry whose procedure reads VERIFIED after a rehearsal by a person other than its author, at the isolated-live or game-day rung where the runbook rung rule asks it and at least at the tabletop otherwise",
    "kind": "rehearsal", "source": null, "applicability": "applicable", "invalidators": ["revision", "runbook"],
    "max_age_days": null, "floor": null, "gap_owner": "#291"},
   {"id": "operator-training", "domain": "runbooks-and-training", "class": null, "requirement": "R12",
@@ -851,13 +851,13 @@
    "max_age_days": null,
    "floor": "wave-halt", "gap_owner": "#280"},
   {"id": "safety-alarm-routing-staging", "domain": "launch-execution", "class": null, "requirement": "R9",
-   "criterion": "each structural safety alarm pages through its staging route in a fire drill", "kind": "staging",
-   "source": "gameday:GD-14", "applicability": "applicable", "invalidators": ["revision", "catalog", "guardrail"], "max_age_days": null,
+   "criterion": "each structural safety alarm pages through its staging route in a fire drill, its page linking the verified revision of its runbook and its clean twin raising no page", "kind": "staging",
+   "source": "gameday:GD-14", "applicability": "applicable", "invalidators": ["revision", "runbook", "catalog", "guardrail"], "max_age_days": null,
    "floor": "safety-alarms", "gap_owner": "#281"},
   {"id": "paging-route-drill-staging", "domain": "launch-execution", "class": null, "requirement": "R9",
-   "criterion": "in a staging fire drill every paging route of the alarm catalog receives the page of the alarm drilled for it, and each drilled page arrives within the alarm delivery time",
+   "criterion": "in a staging fire drill every paging route of the alarm catalog receives the page of the alarm drilled for it, each drilled page arrives within the alarm delivery time and links the verified revision of its runbook, and each drilled alarm's clean twin raises no page",
    "kind": "staging",
-   "source": "gameday:GD-14", "applicability": "applicable", "invalidators": ["revision", "catalog", "guardrail"], "max_age_days": null,
+   "source": "gameday:GD-14", "applicability": "applicable", "invalidators": ["revision", "runbook", "catalog", "guardrail"], "max_age_days": null,
    "floor": null, "gap_owner": "#281"},
   {"id": "safety-alarm-routing-production", "domain": "launch-execution", "class": null, "requirement": "R9",
    "criterion": "a named reviewer inspects, for each structural safety alarm, a production test page sent through its live production route after that route's last change and acknowledged by the intended recipient; pager configuration alone shows no delivery",
@@ -918,7 +918,7 @@
    "kind": "staging", "source": "gameday:GD-10", "applicability": "applicable", "invalidators": ["revision", "catalog", "guardrail"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner (O-7): the live game-day runs #255 defers"},
   {"id": "unknown-write-tabletop", "domain": "resilience-tests", "class": "unknown-write", "requirement": "R7",
-   "criterion": "a non-author tabletop of an unknown takeover and transfer write reads the record first, issues no device command and reaches the restart the reread record decides",
+   "criterion": "a non-author tabletop of an unknown takeover and transfer write reads the record first, issues no device command and reaches the step the reread record decides, a restart or the standby wait",
    "kind": "rehearsal", "source": "gameday:GD-11", "applicability": "applicable",
    "invalidators": ["revision", "runbook", "catalog", "guardrail"], "max_age_days": null, "floor": null, "gap_owner": "the owner (O-7): the live game-day runs #255 defers"},
   {"id": "deploy-restart-staging", "domain": "resilience-tests", "class": "deploy-restart", "requirement": "R6",

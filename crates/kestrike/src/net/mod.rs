@@ -166,6 +166,8 @@ mod observe;
 #[cfg(test)]
 mod owner_put_begin_unavailable_tests;
 pub mod ownership;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod read_share_tests;
 #[cfg(test)]
 pub(crate) use observe::teardowns;
 #[cfg(test)]

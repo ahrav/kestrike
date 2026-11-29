@@ -38,6 +38,7 @@ use crate::storage::store::{Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
+pub mod deploy;
 pub mod directory;
 pub mod evidence;
 #[cfg(kani)]
@@ -74,11 +75,13 @@ pub struct ZoneLoop<S, L> {
     /// the shard record is absent. While the shard's replacement receipt reads `Issued`, a listed volume with no
     /// record has unknown membership (`Lookup::unknown`).
     issuers: std::collections::BTreeSet<Shard>,
-    /// The set tracks listed volumes whose last lookup returned a retired record. Each stays while the listing
-    /// shows the volume as unavailable. Counting unnamed volumes skips record reads for volumes in `uncounted`.
+    /// The set tracks listed volumes whose last lookup returned a retired record. Each stays while every usable listing
+    /// shows the volume as unavailable; a failed listing leaves the set as it stands. Counting unnamed volumes skips
+    /// record reads for volumes in `uncounted`.
     uncounted: std::collections::BTreeSet<crate::failover::records::VolumeId>,
-    /// `observe` increments `ticks` once `admit` returns the directory, when `counted_us` is `None` or at least
-    /// `tick_us.div_ceil(2)` microseconds before `now_us`, so two calls at one instant share a tick.
+    /// `observe` increments `ticks` on each call, before it admits the directory, when `counted_us` is `None` or at
+    /// least `tick_us.div_ceil(2)` microseconds before `now_us`, so two calls at one instant share a tick, a call
+    /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
     observed_us: Option<u64>,
@@ -106,6 +109,7 @@ pub struct ZoneLoop<S, L> {
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
     opened: Tally,
+    deploy: Option<deploy::Deploy>,
 }
 
 /// One tick's result: the survey and the tick's part of the reconciler status.
@@ -151,6 +155,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,
+            deploy: None,
         }
     }
 

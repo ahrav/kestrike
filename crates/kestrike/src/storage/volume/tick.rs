@@ -9,6 +9,10 @@
 //! A command whose submit unwound ends only at the proven stop: the first tick after the table proved a stop, delivered every record and had every taken terminal applied.
 //! A tick marks itself armed for its length, so a tick that unwinds leaves the volume lost.
 //! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while reads hold fewer than `read_commands` table slots, stopping at the first submit refused as full.
+//! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within `read_ops - 1` waiting submits of other reads, wherever the tick's cursor stands.
+//! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays neither.
+//! A read a tick leaves waiting with no submit, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room.
+//! A tick that finds every command of the share held moves every waiting read into that subset, so a read whose submit found the share with room is passed by later reads only until the share is full again.
 //! `close` puts both back into the ready set and later ticks end them `Quiesced` as output room allows, and a lost volume's tick with output room visits the live records in slot order from the cursor while two output slots stay spare, which ends each one free to end `Lost`.
 //! Reads take the byte budget in slot order from a cursor that moves one slot only on a call that serves them, so a call without output room keeps every read's turn.
 
@@ -147,6 +151,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+        // While reads hold every command of the share, each waiting read waits for one, whatever its last submit waited for.
+        if self.share_full() {
+            self.waiting.share_all();
+        }
         let room = spare(out) >= 2;
         if room {
             let picked = self.table.poll(&mut self.scratch);
@@ -237,9 +245,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// Serves the operations in slot order from `first`, wrapping once, while `out` has at least two spare slots: the ready set, or every live record when `now` reached `next_deadline`, so a `Reading` record, one waiting for a grant or one whose submit unwound can time out, when the volume was lost, so a read waiting for a grant can end, or when `stopped`, so a record whose submit unwound can end.
-    /// Then, on an open volume with submit quota left, it submits waiting reads in the same order while reads hold fewer than `read_commands` table slots, until a submit finds no room.
+    /// Then, on an open volume with submit quota left, it submits waiting reads in slot order from the waiting pass's cursor while reads hold fewer than `read_commands` table slots, until a submit finds no room.
     ///
-    /// Each visited slot keeps its ready bit only while its stage still has work and moves to the waiting set when its granted command found no room; the call returns the commands it submitted and the bytes it folded.
+    /// Each visited slot keeps its ready bit only while its stage still has work and moves to the waiting set when its granted command found no room or another read waits for a command of the read share; the call returns the commands it submitted and the bytes it folded.
     ///
     /// [`Submission::Busy`] ends submission attempts for the call while verification and outcome delivery continue.
     #[inline(always)]
@@ -367,15 +375,17 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     Some(Err(status)) => Stage::Ending(status),
                     None => Stage::Reading,
                 };
-                if record.granted && quota > 0 && self.can_read_ahead(slot) {
-                    match self.submit_next_ahead(slot) {
-                        Submission::Submitted => {
-                            submitted += 1;
-                            quota -= 1;
-                        }
-                        Submission::Busy => quota = 0,
-                        Submission::Deferred | Submission::Ended => {}
+                // While another read waits for a command of the read share, the command ahead joins the waiting set for the waiting pass.
+                let wants = record.granted && quota > 0 && self.can_read_ahead(slot);
+                let behind = wants && self.waiting.share_other(slot);
+                let ahead = (wants && !behind).then(|| self.submit_next_ahead(slot));
+                match ahead {
+                    Some(Submission::Submitted) => {
+                        submitted += 1;
+                        quota -= 1;
                     }
+                    Some(Submission::Busy) => quota = 0,
+                    Some(Submission::Deferred | Submission::Ended) | None => {}
                 }
                 let Some((_, record)) = self.reads.slot_mut(slot) else {
                     continue;
@@ -385,6 +395,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     bound = bound.min(deadline);
                 }
                 self.place(slot, place);
+                match ahead {
+                    Some(Submission::Busy) if self.share_full() => self.waiting.wait(slot, true),
+                    Some(_) => self.waiting.unshare(slot),
+                    None if behind => self.waiting.wait(slot, true),
+                    None => {}
+                }
                 continue;
             }
             match record.stage {
@@ -423,7 +439,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     continue;
                 }
                 Stage::Next if !closed && record.granted && !record.unmapped && quota > 0 => {
-                    let place = match self.submit_next(slot) {
+                    // While another read waits for a command of the read share, the next command joins the waiting set for the waiting pass.
+                    if self.waiting.share_other(slot) {
+                        bound = bound.min(deadline);
+                        self.place(slot, Place::Waiting);
+                        self.waiting.wait(slot, true);
+                        continue;
+                    }
+                    let submission = self.submit_next(slot);
+                    let place = match submission {
                         Submission::Submitted => {
                             submitted += 1;
                             quota -= 1;
@@ -444,11 +468,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         Submission::Ended => Place::Ready,
                     };
                     self.place(slot, place);
+                    match submission {
+                        Submission::Busy if self.share_full() => self.waiting.wait(slot, true),
+                        Submission::Busy | Submission::Deferred => self.waiting.unshare(slot),
+                        Submission::Submitted | Submission::Ended => {}
+                    }
                     continue;
                 }
                 _ => {}
             }
-            // A suspended verification keeps its ready bit; a granted command past the burst or without room waits in the waiting set; a record waiting for its grant or the proven stop leaves both sets; every record outside the ready set has its deadline in the bound.
+            // A suspended verification keeps its ready bit; a granted command past the burst or without room waits in the waiting set, for a command of the read share when it joins here; a record waiting for its grant or the proven stop leaves both sets; every record outside the ready set has its deadline in the bound.
             let place = record.place(closed);
             if !matches!(place, Place::Ready) && !matches!(record.stage, Stage::Ended) {
                 bound = bound.min(deadline);
@@ -456,7 +485,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.place(slot, place);
         }
         if !closed && !self.lost && quota > 0 && self.waiting.any() {
-            self.submit_waiting(now, first, &mut quota, &mut bound, &mut submitted);
+            self.submit_waiting(now, &mut quota, &mut bound, &mut submitted);
         }
         // A full scan that stopped early keeps the old bound, which stays at or below the deadline of every unvisited record outside the ready set.
         self.next_deadline = if every && !finished {
@@ -469,19 +498,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         (submitted, validated)
     }
 
-    /// Submits waiting reads in slot order from `first`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
+    /// Submits waiting reads in slot order from `waiting_cursor`, wrapping once, while `quota` and the read share allow, counting each in `submitted`, and stops at the first submit that finds no room.
+    /// Each submit moves `waiting_cursor` to the slot after the submitted read and every other outcome leaves it, so the next call's pass starts at or before the read a refusal stopped at, and the reads this call submitted come last in its order.
     /// A submitted read leaves the waiting set with its deadline in `bound`; a refusal that decided the outcome moves the read to the ready set for the next tick to deliver.
     /// A read whose deadline is at or below `now`, one a sweep that stopped for output room left unvisited, submits nothing and keeps its deadline in `bound`, so a later sweep ends it `TimedOut`.
     #[inline(never)]
-    fn submit_waiting(
-        &mut self,
-        now: u64,
-        first: u32,
-        quota: &mut u32,
-        bound: &mut u64,
-        submitted: &mut u32,
-    ) {
-        let count = self.reads.len();
+    fn submit_waiting(&mut self, now: u64, quota: &mut u32, bound: &mut u64, submitted: &mut u32) {
+        let (count, first) = (self.reads.len(), self.waiting_cursor);
         let (mut from, mut end) = (first, count);
         while *quota > 0 && !self.share_full() {
             let Some(slot) = self.waiting.next(from, end) else {
@@ -521,10 +544,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     *quota -= 1;
                     *bound = (*bound).min(deadline);
                     self.waiting.set(slot, false);
+                    self.waiting_cursor = if slot + 1 == count { 0 } else { slot + 1 };
                 }
-                Submission::Busy => break,
-                // The read stays in the waiting set for a later tick.
-                Submission::Deferred => {}
+                // The share had room, so the read waits for the table, the device queue or a buffer.
+                Submission::Busy => {
+                    self.waiting.unshare(slot);
+                    break;
+                }
+                // The read stays in the waiting set for a later tick, waiting for its locator.
+                Submission::Deferred => self.waiting.unshare(slot),
                 Submission::Ended if ahead => self.waiting.set(slot, false),
                 Submission::Ended => {
                     self.place(slot, Place::Ready);
@@ -537,6 +565,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// Records `slot`'s membership in the ready and waiting sets; a read whose kept grant waits for its command ahead stays in the waiting set whatever its place, so a tick with room retries that submit.
+    /// A read that joins the waiting set here waits for a command of the read share; the caller clears that mark after a submit of the read that found the share with room.
     #[inline]
     pub(super) fn place(&mut self, slot: u32, place: Place) {
         self.ready.set(slot, matches!(place, Place::Ready));
@@ -682,6 +711,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let refusal = match self.submit_read(slot, buffer) {
             Ok(()) => return Submission::Submitted,
             Err(Unsubmitted::Locator) => return Submission::Deferred,
+            Err(Unsubmitted::Behind) => return Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) => refusal,
         };
         let status = match refusal {
@@ -728,6 +758,8 @@ pub(super) fn lost(refusal: Refusal) -> bool {
 pub(super) enum Unsubmitted {
     /// The read keeps its command for a later submission while its sequence locator is unavailable.
     Locator,
+    /// The read's first command joins the waiting set while another read waits for a command of the read share; the tick's waiting pass submits the set's members in slot order from its own cursor.
+    Behind,
     Refused(Refusal),
 }
 
@@ -738,10 +770,10 @@ impl From<Refusal> for Unsubmitted {
 }
 
 impl Unsubmitted {
-    /// The read keeps its command for later submission while its sequence locator is unavailable or [`busy`] reports a capacity refusal.
+    /// The read keeps its command for later submission while its sequence locator is unavailable, while it waits behind a read that waits for room, or when [`busy`] reports a capacity refusal.
     pub(super) fn waits(self) -> bool {
         match self {
-            Self::Locator => true,
+            Self::Locator | Self::Behind => true,
             Self::Refused(refusal) => busy(refusal),
         }
     }
@@ -757,6 +789,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         match self.submit_ahead(slot, buffer) {
             Ok(()) => Submission::Submitted,
             Err(Unsubmitted::Locator) => Submission::Deferred,
+            Err(Unsubmitted::Behind) => Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) if busy(refusal) => Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) if lost(refusal) => {
                 self.lose();

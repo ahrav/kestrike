@@ -12,6 +12,12 @@
 //! after a failed sync is visible, and its durability across power
 //! loss, writeback error or a crash image needs a crash-image test.
 //!
+//! Every case's fixture tree and publication directory lie under
+//! [`tmpfs_or_temp_dir`]: `/dev/shm` where it is a
+//! writable tmpfs, so a case's steps wait on no disk that other work on the
+//! host writes to and its deadline bounds the binder's steps, and `TMPDIR`
+//! on a machine without one.
+//!
 //! Every case has a stable name and a deadline it declares before it runs;
 //! a case that misses its deadline is missing evidence and fails. The
 //! inventory [`REQUIRED`] is frozen here, and
@@ -24,7 +30,6 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -32,9 +37,12 @@ use std::time::{Duration, Instant};
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{
     SECONDARY_BDF, between_checks, bind_eni, neighbors_untouched, new_binder, observed,
-    stale_gateway, untouched, with_secondary,
+    stale_gateway, untouched, with_secondary_under,
 };
-use super::fixture::{BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of};
+use super::fixture::{
+    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, on_writable_tmpfs,
+    tmpfs_or_temp_dir,
+};
 use super::host::{Host, Kernel};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
@@ -51,6 +59,17 @@ use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step}
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
 const DEADLINE: Duration = Duration::from_secs(10);
+
+/// [`Fixture::new`] with its tree under [`tmpfs_or_temp_dir`].
+fn tmpfs_fixture() -> Fixture {
+    Fixture::under(&tmpfs_or_temp_dir(), 4096)
+}
+
+/// The fixture `binder_tests::with_secondary` builds, with its tree under
+/// [`tmpfs_or_temp_dir`].
+fn with_secondary() -> (Fixture, FakeMetadata) {
+    with_secondary_under(&tmpfs_or_temp_dir())
+}
 
 /// One declared case: its stable name, its deadline, and its run, which
 /// panics when a check fails.
@@ -301,14 +320,8 @@ struct Publication {
 
 impl Publication {
     fn new(old: bool) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "bind-faults-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("state")).unwrap();
+        let dir = crate::scratch::own_dir(&tmpfs_or_temp_dir(), "bind-faults", 0o777);
+        fs::create_dir(dir.join("state")).unwrap();
         let path = dir.join("state/mappings");
         let mut next = sample(Some("nvme"));
         next.eni = Some(eni(2));
@@ -1114,7 +1127,7 @@ fn rollback_discard_failed() {
             at == RecordStep::Unlink
         );
 
-        let fixture = Fixture::new(4096);
+        let fixture = tmpfs_fixture();
         let binder = new_binder(&fixture);
         let sys = fixture.host.sys.clone();
         between_checks(&fixture, &binder, move || {
@@ -1406,4 +1419,27 @@ fn a_late_pass_the_parent_finds_already_sent_is_missing_evidence() {
 #[should_panic(expected = "publication/fault-free is required but no case witnessed it")]
 fn negative_control_a_required_case_no_declared_case_witnesses_is_missing_evidence() {
     witness_all(&CASES[1..], &REQUIRED);
+}
+
+/// The cases' base is `/dev/shm` only where it is a writable tmpfs directory: an absent path, a directory on
+/// another filesystem and a file on the tmpfs are refused, so a machine without that mount runs the cases under
+/// `TMPDIR`.
+#[test]
+fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
+    assert!(!on_writable_tmpfs(Path::new(
+        "/dev/shm/bind-faults-absent/none"
+    )));
+    assert!(!on_writable_tmpfs(Path::new("/proc")));
+    let shm = Path::new("/dev/shm");
+    if on_writable_tmpfs(shm) {
+        assert_eq!(tmpfs_or_temp_dir(), shm);
+        let dir = crate::scratch::own_dir(shm, "bind-faults-file", 0o777);
+        let file = dir.join("file");
+        fs::write(&file, b"").unwrap();
+        let taken = on_writable_tmpfs(&file);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!taken, "a file on the tmpfs is no base");
+    } else {
+        assert_eq!(tmpfs_or_temp_dir(), std::env::temp_dir());
+    }
 }
