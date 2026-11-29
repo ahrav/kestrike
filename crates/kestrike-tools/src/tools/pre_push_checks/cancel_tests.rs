@@ -466,9 +466,12 @@ fn a_start_error_with_no_system_code_is_refused_with_exit_2() {
 fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Unusable, checked};
+    use super::super::worktree::{Exposure, Mapping, Unusable, judged};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-parent");
+    let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_bytes());
     let (private, shared, closed) = (
         scratch.0.join("private"),
         scratch.0.join("shared"),
@@ -484,7 +487,15 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     let root = unsafe { libc::geteuid() } == 0;
     let results = |recorded: bool| {
         RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
-        let results = [&private, &shared, &unread].map(|path| checked(path.as_os_str()));
+        let results = [&private, &shared, &unread].map(|path| {
+            judged(
+                Some(&scratch.0),
+                path.as_os_str(),
+                me,
+                Mapping::Whole,
+                mounts,
+            )
+        });
         RECORD.store(0, Ordering::SeqCst);
         results
     };
@@ -518,7 +529,7 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
 fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Unusable, judged};
+    use super::super::worktree::{Exposure, Mapping, Root, Unusable, judged};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-user");
     let shared = scratch.0.join("shared");
@@ -530,13 +541,20 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         .expect("the mode is set");
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_bytes());
     let below = private.join("below");
     std::fs::create_dir(&below).expect("the directory is made");
     std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
+    let trusted = Some(scratch.0.as_path());
+    let root = Mapping::Partial {
+        overflow: me,
+        root: Root::Overflow,
+    };
     for path in [&private, &link, &below] {
         assert_eq!(
-            judged(&scratch.0, path.as_os_str(), me, None),
+            judged(trusted, path.as_os_str(), me, Mapping::Whole, mounts),
             Ok(path.clone())
         );
     }
@@ -545,7 +563,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
     }
     for (path, exposure) in [(&private, Exposure::Owned), (&link, Exposure::Linked)] {
         assert_eq!(
-            judged(&scratch.0, path.as_os_str(), me + 1, Some(me)),
+            judged(trusted, path.as_os_str(), me + 1, root, mounts),
             Err(Unusable::Exposed {
                 parent: path.clone(),
                 at: path.clone(),
@@ -554,7 +572,7 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         );
     }
     assert_eq!(
-        judged(&scratch.0, below.as_os_str(), me + 1, Some(me)),
+        judged(trusted, below.as_os_str(), me + 1, root, mounts),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: private.clone(),
@@ -562,11 +580,332 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         })
     );
     assert_eq!(
-        judged(&scratch.0, below.as_os_str(), me + 1, None),
+        judged(trusted, below.as_os_str(), me + 1, Mapping::Whole, mounts),
         Err(Unusable::Exposed {
             parent: below.clone(),
             at: shared.clone(),
             exposure: Exposure::Planted
         })
     );
+}
+
+#[test]
+fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::{Mapping, Root, Unusable, judged, mapping};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-indistinct");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_bytes());
+    let free = [65_534, 65_533, 65_532]
+        .into_iter()
+        .find(|id| ![0, me].contains(id))
+        .expect("one of three ids is neither root's nor the user's");
+    let alone = format!("{me} {me} 1\n");
+    let rooted = format!("0 0 1\n{alone}");
+    let other = format!("{free} {free} 1\n");
+    let read = |overflow: u32, map: &str| {
+        let mapping = mapping(&format!("{overflow}\n"), Some(map), 0, me);
+        (
+            mapping,
+            judged(Some(&scratch.0), private.as_os_str(), me, mapping, mounts),
+        )
+    };
+    let maps = if me == 0 {
+        vec![alone.as_str()]
+    } else {
+        vec![alone.as_str(), rooted.as_str()]
+    };
+    for (shape, overflow, map) in maps
+        .iter()
+        .flat_map(|map| {
+            [
+                ("an overflow id of 0", 0, *map),
+                ("the user's id", me, *map),
+            ]
+        })
+        .chain([
+            ("a map with no line", free, ""),
+            ("a map without the user", free, other.as_str()),
+        ])
+    {
+        let (mapping, judged) = read(overflow, map);
+        let named = Some(overflow);
+        assert_eq!(
+            mapping,
+            Mapping::Indistinct { overflow: named },
+            "{shape}: {map:?}"
+        );
+        let refused = Unusable::Indistinct {
+            parent: private.clone(),
+            overflow: named,
+        };
+        let (line, code) = refused.line().expect("the refusal has a line");
+        assert!(
+            line.contains(&format!("kernel.overflowuid is {overflow},")),
+            "{shape}: {line}"
+        );
+        assert_eq!(code, 2, "{shape}");
+        assert_eq!(judged, Err(refused), "{shape}: {map:?}");
+    }
+    for map in maps {
+        let (mapping, judged) = read(free, map);
+        let partial = Mapping::Partial {
+            overflow: free,
+            root: Root::Zero,
+        };
+        assert_eq!(mapping, partial, "{map:?}");
+        assert_eq!(judged, Ok(private.clone()), "{map:?}");
+    }
+    let full = "0 0 4294967295\n";
+    for (overflow, map) in [(0, full), (me, full), (0, "x\n"), (me, "x\n")] {
+        let (mapping, judged) = read(overflow, map);
+        let overflow = Some(overflow);
+        assert_eq!(mapping, Mapping::Indistinct { overflow }, "{map:?}");
+        let refused = Unusable::Indistinct {
+            parent: private.clone(),
+            overflow,
+        };
+        assert_eq!(judged, Err(refused), "{map:?}");
+    }
+    for (map, expected) in [(full, Mapping::Whole), ("x\n", Mapping::Unread)] {
+        let (mapping, judged) = read(free, map);
+        assert_eq!(mapping, expected, "{map:?}");
+        assert_eq!(judged, Ok(private.clone()), "{map:?}");
+    }
+}
+
+/// For a reader who sees the maker's id as the unmapped overflow id, the scratch check treats the
+/// maker's directory as another user's.
+#[test]
+fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_passes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::{Exposure, Mapping, Root, Unusable, judged};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-owner");
+    let closed = scratch.0.join("closed");
+    let parent = closed.join("tmp");
+    for (directory, mode) in [(&closed, 0o755), (&parent, 0o700)] {
+        std::fs::create_dir(directory).expect("the directory is made");
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    let me = crate::ownership::real_uid();
+    let mounts = super::super::worktree::tests::listing(&scratch.0);
+    let mounts = Some(mounts.as_bytes());
+    let trusted = Some(scratch.0.as_path());
+    let root = Mapping::Partial {
+        overflow: me,
+        root: Root::Overflow,
+    };
+    assert_eq!(
+        judged(trusted, parent.as_os_str(), me, Mapping::Whole, mounts),
+        Ok(parent.clone())
+    );
+    if me == 0 {
+        return;
+    }
+    assert_eq!(
+        judged(
+            trusted,
+            closed.join("tmp/below").as_os_str(),
+            me + 1,
+            root,
+            mounts
+        ),
+        Err(Unusable::Missing {
+            parent: closed.join("tmp/below"),
+            at: closed.join("tmp/below"),
+            gap: super::super::worktree::Gap::Absent
+        }),
+        "the walk passes both directories for this reader"
+    );
+    assert_eq!(
+        judged(trusted, parent.as_os_str(), me + 1, root, mounts),
+        Err(Unusable::Exposed {
+            parent: parent.clone(),
+            at: parent.clone(),
+            exposure: Exposure::Owned
+        })
+    );
+}
+
+#[test]
+fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::{Unusable, checked_with};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-files");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let me = crate::ownership::real_uid();
+    let alone = format!("{me} {me} 1\n");
+    let listed = super::super::worktree::tests::listing(&scratch.0);
+    let reading = |overflow: Option<&str>, map: Option<&str>, mounts: Option<&[u8]>| {
+        let file = |name: &str, limit: u64| {
+            let bytes = match (name, limit) {
+                ("sys/kernel/overflowuid", 16) => overflow.map(str::as_bytes),
+                ("self/uid_map", 11_220) => map.map(str::as_bytes),
+                ("self/mountinfo", 4_194_304) => mounts,
+                _ => None,
+            };
+            bytes.map(|bytes| (bytes.to_vec(), me))
+        };
+        checked_with(file, Some(&scratch.0), private.as_os_str())
+    };
+    let check = |overflow, map| reading(overflow, map, Some(listed.as_bytes()));
+    let refused = |overflow: Option<u32>| {
+        Err(Unusable::Indistinct {
+            parent: private.clone(),
+            overflow,
+        })
+    };
+    let own = format!("{me}\n");
+    let free = [65_534, 65_533, 65_532]
+        .into_iter()
+        .find(|id| ![0, me].contains(id))
+        .expect("one of three ids is neither root's nor the user's");
+    let other = format!("{free}\n");
+    let full = "0 0 4294967295\n";
+    assert_eq!(check(Some(&own), Some(&alone)), refused(Some(me)));
+    assert_eq!(check(Some(&own), Some(full)), refused(Some(me)));
+    assert_eq!(check(Some(&own), None), refused(Some(me)));
+    assert_eq!(check(Some(&other), Some(&alone)), Ok(private.clone()));
+    assert_eq!(check(Some(&other), Some(full)), Ok(private.clone()));
+    assert_eq!(check(Some(&other), None), Ok(private.clone()));
+    assert_eq!(check(None, Some("")), refused(None));
+    assert_eq!(check(None, Some(full)), Ok(private.clone()));
+    let permuted = "0 4242 1\n1 1 4241\n4242 0 1\n4243 4243 4294963052\n";
+    assert_eq!(check(None, Some(permuted)), refused(None));
+    let split = "0 0 1\n1 1 4241\n4242 4242 1\n4243 4243 4294963052\n";
+    assert_eq!(check(None, Some(split)), refused(None));
+    assert_eq!(check(None, Some(&alone)), refused(None));
+    assert_eq!(check(None, None), Ok(private.clone()));
+    if !listed.is_empty() {
+        let unlisted = Err(Unusable::Exposed {
+            parent: private.clone(),
+            at: private.clone(),
+            exposure: super::super::worktree::Exposure::Unlisted,
+        });
+        assert_eq!(reading(Some(&other), Some(full), None), unlisted);
+        assert_eq!(reading(None, None, None), unlisted);
+    }
+    let mut named = b"4000000000 1 0:1 / /mnt/\xff rw - tmpfs none rw\n".to_vec();
+    named.extend(listed.bytes());
+    assert_eq!(
+        reading(Some(&other), Some(full), Some(&named)),
+        Ok(private.clone())
+    );
+}
+
+/// The procfs link `magic` names `named`, while the kernel follows `magic` to the removed directory
+/// `held`; the test trusts `magic` so the walk reaches the comparison.
+#[test]
+fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refused() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    use super::super::worktree::{Mapping, Root, Unusable, judged, tests::listing};
+    let _serial = serial();
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let scratch = crate::paths::tests::Scratch::new("scratch-moved");
+    let (held, named) = (scratch.0.join("held"), scratch.0.join("held (deleted)"));
+    std::fs::create_dir(&held).expect("the directory is made");
+    let open = std::fs::File::open(&held).expect("the directory opens");
+    std::fs::remove_dir(&held).expect("the directory is removed");
+    std::fs::create_dir(&named).expect("the directory is made");
+    let task = std::fs::read_link("/proc/self").expect("the link reads");
+    let magic = std::path::Path::new("/proc")
+        .join(task)
+        .join(format!("fd/{}", open.as_raw_fd()));
+    assert_eq!(
+        std::fs::read_link(&magic).expect("the link reads"),
+        named,
+        "the link's text names the second directory"
+    );
+    let plain = scratch.0.join("plain");
+    symlink(&named, &plain).expect("the link is made");
+    let me = crate::ownership::real_uid();
+    let mounts = listing(&scratch.0);
+    let top = std::fs::metadata("/")
+        .expect("the root's status reads")
+        .uid();
+    let host = if [0, me].contains(&top) {
+        Mapping::Whole
+    } else {
+        Mapping::Partial {
+            overflow: top,
+            root: Root::Overflow,
+        }
+    };
+    let check = |trusted: &std::path::Path, path: &std::path::Path| {
+        judged(
+            Some(trusted),
+            path.as_os_str(),
+            me,
+            host,
+            Some(mounts.as_bytes()),
+        )
+    };
+    assert_eq!(check(&scratch.0, &plain), Ok(plain.clone()));
+    let refused = check(&magic, &magic);
+    let Err(Unusable::Fault(text)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        text.ends_with("resolves to another entry than the directory its names and links give"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
+    use std::os::unix::fs::symlink;
+
+    use super::super::worktree::{Unusable, checked_under, checked_with};
+    let _serial = serial();
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let scratch = crate::paths::tests::Scratch::new("scratch-unmounted");
+    let private = scratch.0.join("private");
+    let (link, plain, absent) = (
+        scratch.0.join("link"),
+        scratch.0.join("plain"),
+        scratch.0.join("absent"),
+    );
+    for directory in [&private, &plain] {
+        std::fs::create_dir(directory).expect("the directory is made");
+    }
+    symlink("/proc", &link).expect("the link is made");
+    let check = |root: &std::path::Path| checked_under(root, Some(&scratch.0), private.as_os_str());
+    for root in [link.as_path(), plain.as_path(), "/proc/sys".as_ref()] {
+        if std::fs::symlink_metadata(root).is_err() {
+            continue;
+        }
+        let refused = Unusable::Unmounted {
+            parent: private.clone(),
+            root: root.to_path_buf(),
+        };
+        assert_eq!(check(root), Err(refused), "{}", root.display());
+    }
+    let unread = checked_with(|_, _| None, Some(&scratch.0), private.as_os_str());
+    assert_eq!(check(&absent), unread);
+    assert!(!matches!(unread, Err(Unusable::Unmounted { .. })));
+    RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+    let recorded = check(&link);
+    RECORD.store(0, Ordering::SeqCst);
+    assert_eq!(recorded, Err(Unusable::Cancelled(143)));
 }
