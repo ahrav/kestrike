@@ -46,11 +46,15 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    of its own, which Cargo resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`).
    Both reruns run the head's `reproduce-test.py` and `select-tests.py` from
    copies under `<work>/proof/scripts/`, outside the tree a patch changes,
-   and the run asks that copy, which `python3` loads, for the verdict texts
-   of exits 0 and 1 in its `RESULTS` and whether its `reported` counts each
-   rerun's last line beside its exit. Each rerun and each of those questions
-   starts the first `python3` on `PATH`; a run that reaches no proof rerun
-   starts none. The
+   and the run asks the helper, which `python3` loads from the bytes the run
+   read once when it made the copies, for the verdict texts of exits 0 and 1
+   in its `RESULTS` and whether its `reported` counts each rerun's last line
+   beside its exit. A selector the helper loads by its path through Python's
+   source file loader, as the repository's helper does, comes from those
+   bytes too; a helper that reads its selector another way reads the copy as
+   it stands. Each rerun starts the copy of the helper by its name. Each
+   rerun and each of those questions starts the first `python3` on `PATH`; a
+   run in which no patch applies starts none. The
    run first reruns on the head the proof of each plant whose patch applies,
    then applies each such plant there in turn, reruns its proof and resets
    the tree. A rerun counts when the tree still holds a regular `Cargo.lock`
@@ -192,6 +196,14 @@ ignored stays ignored. A Git command that runs when the signal arrives gets
 SIGKILL and a wait of at most 10 s; a worktree add, a child's start, the
 question to the head's copy of `reproduce-test.py` for its verdict check,
 the removals of the proof's worktree and of an
-archive's target directory, and the cleanup each run whole first. The proof's worktree and its target directory go after
+archive's target directory, and the cleanup each run whole first. A progress
+line waits until standard error reports room, and a signal ends that wait
+with the line unwritten. On Linux a pipe reports room only once a whole
+buffer slot is free, so the line can wait where a plain write of it would
+have gone through: a pipe whose slots are all in use and whose last page
+has room, with a reader that takes nothing, such as a pipe of one page
+that holds the work line. That wait ends when the reader takes a page or
+a signal comes. A pipe another writer fills after the wait holds the line
+until its reader reads. The proof's worktree and its target directory go after
 the last proof rerun, or with the other worktrees when the run ends before
 that; the run prints each one that remains.

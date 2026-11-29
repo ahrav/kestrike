@@ -226,3 +226,90 @@ fn a_help_that_standard_output_refuses_exits_120() {
         .expect("the binary starts");
     assert_eq!(status.code(), Some(120));
 }
+
+/// `check` on a clone whose tracked content names a file outside the clone, or a GenMC case that is no
+/// one plain file-name component, exits 2 and prints a report of one member, `error`, with the
+/// refusal's sentence: a crate source and a file of the kernel package that are links out of the clone,
+/// a declared package that climbs out, and a declared case name with path parts. The clone as cloned
+/// exits 0.
+#[test]
+fn tracked_content_that_leaves_the_clone_exits_2_with_one_sentence() {
+    use std::os::unix::fs::symlink;
+
+    use kestrike_tools::orderings::check::GENMC;
+
+    use super::fixture::{Fixture, checked_parents, get, read_json, replace_entry, restore_entry};
+
+    let fixture = Fixture::new("check-outside");
+    let outside = fixture.base.join("outside.rs");
+    fs::write(&outside, b"\xff\n").expect("written");
+    let error = |label: &str| {
+        let run = tool(&fixture.repo, &["check"], &fixture.base);
+        let printed = String::from_utf8(run.stdout).expect("UTF-8");
+        assert_eq!(run.status.code(), Some(2), "{label}: {printed}");
+        let Value::Object(report) = json::parse(&printed).expect("one JSON report") else {
+            panic!("{label}: the report is an object");
+        };
+        assert_eq!(report.len(), 1, "{label}: {printed}");
+        match report.get("error") {
+            Some(Value::String(error)) => error.to_string(),
+            _ => panic!("{label}: {printed}"),
+        }
+    };
+    let run = tool(&fixture.repo, &["check"], &fixture.base);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let declared = read_json(&fixture.repo.join(GENMC));
+    let package = match get(&declared, "package") {
+        Value::String(package) => package.to_string(),
+        _ => panic!("the declaration names its package"),
+    };
+    for link in [
+        "crates/kestrike/src/linked.rs".to_owned(),
+        format!("{package}/src/linked.rs"),
+    ] {
+        checked_parents(&fixture.repo, &link);
+        symlink(&outside, fixture.repo.join(&link)).expect("linked");
+        assert_eq!(
+            error(&link),
+            format!("a path outside the checkout: {link} leaves the checkout through a link")
+        );
+        fs::remove_file(fixture.repo.join(&link)).expect("removed");
+    }
+    let planted = |change: &dyn Fn(&mut kestrike_tools::json::Object)| {
+        let mut declared = declared.clone();
+        let Value::Object(object) = &mut declared else {
+            panic!("the declaration is an object");
+        };
+        change(object);
+        replace_entry(&fixture.repo, GENMC, json::line(&declared).as_bytes());
+    };
+    planted(&|declared| {
+        declared.insert("package", Value::String("../outside".into()));
+    });
+    assert_eq!(
+        error("the package"),
+        "a path outside the checkout: the GenMC declaration's package '../outside' holds a .. \
+         component"
+    );
+    planted(&|declared| {
+        let Some(Value::Object(cases)) = declared.get_mut("cases") else {
+            panic!("the declaration holds cases");
+        };
+        let case = cases.get("sb_sc").expect("the case is declared").clone();
+        cases.insert("join/../../zq-outside", case);
+    });
+    assert_eq!(
+        error("the case name"),
+        "unreadable catalog or declaration: the GenMC declaration names the case \
+         'join/../../zq-outside', and a case name is a lowercase ASCII letter followed by lowercase \
+         ASCII letters, digits, _ or -"
+    );
+    restore_entry(&fixture.repo, GENMC);
+    let run = tool(&fixture.repo, &["check"], &fixture.base);
+    assert_eq!(run.status.code(), Some(0));
+}
