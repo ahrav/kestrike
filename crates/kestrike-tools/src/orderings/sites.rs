@@ -548,8 +548,9 @@ fn empty_hooks(scanned: &str) -> Vec<&'static str> {
 /// starts at the `::` after it: `return ::std::sync::atomic::fence(..)` gives a site that starts at
 /// `::std`. A path that ends before a final newline is counted back from the fence name by its length: a
 /// callee `<W>::x` on the line above `fence(` gives a site that starts at `W>` and a prefix that ends
-/// with `<`. A word with `r#` or `$` directly before it in `scanned` is a raw identifier or a macro
-/// variable and stays a segment, as does the tail of a longer word that the window opens inside. The
+/// with `<`. A word with `r#` directly before it in `scanned` is a raw identifier and stays a segment, as
+/// does a macro variable whose name follows `$` with optional Rust white space between, and the tail of a
+/// longer word that the window opens inside. The
 /// scanner treats a word immediately following `'` as a label name and cuts it from the path.
 fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
     let before = &scanned[window..end];
@@ -571,7 +572,7 @@ fn fence_path(scanned: &str, window: usize, end: usize) -> (usize, usize) {
         prior.ends_with('\'')
             || (word == "_" || KEYWORDS.contains(&word))
                 && !prior.ends_with("r#")
-                && !prior.ends_with('$')
+                && !prior.trim_end_matches(is_rust_space).ends_with('$')
                 && !prior.chars().next_back().is_some_and(is_word)
     });
     match keyword {
@@ -649,7 +650,8 @@ fn fence_calls(view: View<'_>) -> Fences {
             fences.stray.push((start, "a fence called as a method"));
             continue;
         }
-        if matches!(prefix.chars().next_back(), Some('$' | '>' | ':')) || ends_in_word(prefix) {
+        let variable = prefix.trim_end_matches(is_rust_space).ends_with('$');
+        if variable || matches!(prefix.chars().next_back(), Some('>' | ':')) || ends_in_word(prefix) {
             fences
                 .stray
                 .push((start, "a fence callee the matcher cannot delimit"));

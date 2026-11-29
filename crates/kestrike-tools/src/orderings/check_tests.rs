@@ -4217,7 +4217,14 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             "{word}"
         );
     }
-    for (gap, line) in [("return", 2), ("return\n", 3), ("$return ", 2), ("_", 2)] {
+    for (gap, line) in [
+        ("return", 2),
+        ("return\n", 3),
+        ("$return ", 2),
+        ("$ return ", 2),
+        ("$ /* c */ return ", 2),
+        ("_", 2),
+    ] {
         let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
         let (sites, defects) = read_sites(FILL, &text);
         assert_eq!(
