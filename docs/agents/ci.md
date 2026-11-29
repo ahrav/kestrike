@@ -1824,13 +1824,15 @@ require:
   and exits as the checks' results ask. A member that has ended and waits
   for its reap still answers for its group, so the line can name a group
   whose last member has ended; an ended process holds no descriptor, so the
-  lock is then free for the next push once the tool has exited. Where the tool closed without an
+  lock is then free for the next push once the tool has exited, if no other
+  copy of the descriptor remains open. Where the tool closed without an
   unlock, the lock is free once the last process that holds the descriptor
   has ended, a process outside the group included, and a later push waits
   for such a process up to the lock's 600 seconds and then fails the row
   with the line below. Where the tool unlocked, a process that left the
   group and kept the descriptor holds no lock, and a later push builds
-  beside it. A tool that SIGKILL ends does the same by its
+  beside it. A tool that SIGKILL ends closes its descriptor without
+  unlocking, by its
   death: the lock stays held while its `cargo` or what that started runs, a
   test executable that outlives a killed `cargo` included, and a process
   that left the group and kept the descriptor, such as a compiler cache's
@@ -1941,8 +1943,13 @@ require:
   an extended access list (the attribute `system.posix_acl_access`, whose
   mask shows as the group's mode bits; only the answer that the file has no
   such attribute reads as no list, and every other answer, that of a file
-  system that takes no such attribute included, as NFSv4 and CIFS give it,
-  leaves the full test). The check shows the absence of that one attribute
+  system that takes no such attribute included, as CIFS gives it,
+  leaves the full test). A file system that keeps NFSv4 access lists is
+  not allowed: an NFSv4 client can answer that a file has no POSIX list
+  while the server keeps a list of its own, so behind that answer the row
+  asks for the attribute `system.nfs4_acl` too, and only the answer that
+  the file system takes no such attribute, or that the file has none, reads
+  as no list. The check shows the absence of those two attributes
   and of no other access model a server may keep. The allowance has three limits. A mount of the
   same device between the top and an entry is not seen. Group ids are
   compared as the user namespace shows them, so two groups of the host that

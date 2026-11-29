@@ -134,33 +134,46 @@ impl Seen {
     }
 }
 
+/// `Ok(())` means `lgetxattr` found the attribute. `Err` carries the raw OS error number when
+/// available.
+#[cfg(any(target_os = "linux", test))]
+pub(super) type Probe = Result<(), Option<i32>>;
+
 /// `listed` reads whether `path` carries an extended access list, whose mask shows as the group's mode
 /// bits, so owner, group and mode alone can name fewer writers than the list admits.
 #[cfg(target_os = "linux")]
 fn listed(path: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `lgetxattr` reads two NUL-terminated strings that outlive the call, and with a null
-    // buffer of size 0 it writes nothing and returns the attribute's size.
-    let size = unsafe {
-        libc::lgetxattr(
-            path.as_ptr(),
-            c"system.posix_acl_access".as_ptr(),
-            std::ptr::null_mut(),
-            0,
-        )
+    let probe = |name: &std::ffi::CStr| -> Probe {
+        // SAFETY: `lgetxattr` reads two NUL-terminated strings that outlive the call, and with a null
+        // buffer of size 0 it writes nothing and returns the attribute's size.
+        let size =
+            unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error().raw_os_error())
+        }
     };
-    if size >= 0 {
-        return Some(true);
-    }
-    unlisted(io::Error::last_os_error().raw_os_error())
+    unlisted(probe(c"system.posix_acl_access"), probe(c"system.nfs4_acl"))
 }
 
-/// `ENODATA` is the one error that shows a file with no access list. Every other error, `ENOTSUP`
-/// among them, leaves the access list's presence unknown.
+/// `Some(false)` means the probes found neither a POSIX access ACL nor an NFSv4 ACL: the POSIX
+/// attribute fails with `ENODATA` and the NFSv4 attribute fails with `ENOTSUP`, `EOPNOTSUPP` or
+/// `ENODATA`. POSIX `ENODATA` establishes absence only for `system.posix_acl_access`; the NFSv4 ACL
+/// requires a separate probe.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn unlisted(errno: Option<i32>) -> Option<bool> {
-    (errno == Some(libc::ENODATA)).then_some(false)
+pub(super) fn unlisted(posix: Probe, nfs4: Probe) -> Option<bool> {
+    match (posix, nfs4) {
+        (Ok(()), _) => Some(true),
+        (Err(Some(libc::ENODATA)), Err(Some(code)))
+            if code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::ENODATA =>
+        {
+            Some(false)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

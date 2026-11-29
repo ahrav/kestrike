@@ -139,25 +139,36 @@ fn unreported(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
 
     let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
-    // SAFETY: both names are NUL-terminated and outlive the call, and a null buffer of size 0 asks for
-    // the value's size alone.
-    let size = unsafe {
-        libc::lgetxattr(
-            at.as_ptr(),
-            c"system.posix_acl_access".as_ptr(),
-            std::ptr::null_mut(),
-            0,
-        )
+    let probe = |name: &std::ffi::CStr| {
+        // SAFETY: both names are NUL-terminated and outlive the call, and a null buffer of size 0
+        // asks for the value's size alone.
+        let size = unsafe { libc::lgetxattr(at.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        (size, std::io::Error::last_os_error())
     };
-    let error = std::io::Error::last_os_error();
-    match (size, error.raw_os_error()) {
-        (-1, Some(libc::ENODATA)) => None,
-        (-1, _) => Some(format!(
+    let (posix, error) = probe(c"system.posix_acl_access");
+    if posix >= 0 {
+        return Some(format!("{} carries an access list", path.display()));
+    }
+    if error.raw_os_error() != Some(libc::ENODATA) {
+        return Some(format!(
             "the file system of {} cannot report that an entry carries no access list: {error}",
             path.display()
-        )),
-        _ => Some(format!("{} carries an access list", path.display())),
+        ));
     }
+    let (nfs4, error) = probe(c"system.nfs4_acl");
+    let absent = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENODATA].map(Some);
+    if nfs4 < 0 && absent.contains(&error.raw_os_error()) {
+        return None;
+    }
+    Some(format!(
+        "the file system of {} may keep an NFSv4 access list: {}",
+        path.display(),
+        if nfs4 >= 0 {
+            "the attribute system.nfs4_acl is found".to_owned()
+        } else {
+            error.to_string()
+        }
+    ))
 }
 
 fn above(directory: &Path, entry: &Path) -> bool {

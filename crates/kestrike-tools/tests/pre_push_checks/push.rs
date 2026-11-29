@@ -309,8 +309,13 @@ pub fn scratch_root() -> &'static Path {
 pub fn own_group(path: &Path) {
     // SAFETY: `getegid` always succeeds.
     let group = unsafe { libc::getegid() };
-    std::os::unix::fs::chown(path, None, Some(group))
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let reported = fs::metadata(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .gid();
+    if reported != group {
+        std::os::unix::fs::chown(path, None, Some(group))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }

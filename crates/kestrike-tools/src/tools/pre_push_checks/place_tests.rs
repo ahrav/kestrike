@@ -305,7 +305,12 @@ impl Layout {
         let scratch = Scratch::new(label);
         // SAFETY: `getegid` always succeeds.
         let own = unsafe { libc::getegid() };
-        std::os::unix::fs::chown(&scratch.0, None, Some(own)).expect("the group is set");
+        let reported = fs::metadata(&scratch.0)
+            .expect("the scratch directory reads")
+            .gid();
+        if reported != own {
+            std::os::unix::fs::chown(&scratch.0, None, Some(own)).expect("the group is set");
+        }
         fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700))
             .expect("the mode is set");
         let top = scratch.0.join("top");
@@ -507,7 +512,28 @@ fn an_entry_at_or_below_the_top_that_another_user_owns_is_foreign() {
 
 #[test]
 fn only_an_absent_attribute_reads_as_no_access_list() {
-    assert_eq!(unlisted(Some(libc::ENODATA)), Some(false));
+    let absent = Err(Some(libc::ENODATA));
+    for unsupported in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENODATA] {
+        assert_eq!(
+            unlisted(absent, Err(Some(unsupported))),
+            Some(false),
+            "{unsupported}"
+        );
+    }
+    for second in [
+        Ok(()),
+        Err(Some(libc::EACCES)),
+        Err(Some(libc::EIO)),
+        Err(None),
+    ] {
+        assert_eq!(
+            unlisted(absent, second),
+            None,
+            "no POSIX list beside an NFSv4 probe of {second:?}"
+        );
+        assert_eq!(unlisted(Ok(()), second), Some(true), "{second:?}");
+    }
+    assert_eq!(unlisted(Ok(()), Err(Some(libc::ENOTSUP))), Some(true));
     for unread in [
         Some(libc::ENOTSUP),
         Some(libc::EOPNOTSUPP),
@@ -515,12 +541,14 @@ fn only_an_absent_attribute_reads_as_no_access_list() {
         Some(libc::ERANGE),
         None,
     ] {
-        assert_eq!(unlisted(unread), None, "{unread:?}");
+        for second in [Err(Some(libc::ENOTSUP)), Err(Some(libc::ENODATA)), Ok(())] {
+            assert_eq!(unlisted(Err(unread), second), None, "{unread:?} {second:?}");
+        }
     }
     let top = seen(USER, GROUP, 0o040_775, Kind::Directory);
     let config = seen(USER, GROUP, 0o100_664, Kind::File { links: 1 });
     for part in [0, 1] {
-        let unread = unlisted(Some(libc::ENOTSUP));
+        let unread = unlisted(Err(Some(libc::ENOTSUP)), Err(Some(libc::ENOTSUP)));
         let (mut top, mut config) = (top, config);
         if part == 0 {
             top.listed = unread;
