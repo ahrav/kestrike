@@ -8,9 +8,15 @@
 //! the signal record before and after the time passes. A signal the case set for a time is delivered
 //! once the clock reaches that time, by a reading's step, inside a pass, where the record is read
 //! at that time, or at once where the clock stands past it when the signal is set.
+//!
+//! A post a case sets for a time changes one file once the clock reaches that time, in the same
+//! places: it appends bytes, making the file and its directories where absent, replaces the file's
+//! bytes, or removes the file, as another process writing beside the run does. Posts due at one moment take effect in the order they were set.
 
 use std::cell::{Cell, RefCell};
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -30,6 +36,15 @@ struct State {
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
     patient: Cell<bool>,
+    posts: RefCell<Vec<(u64, PathBuf, Post)>>,
+}
+
+/// What a post does to its file.
+#[derive(Clone, Debug)]
+pub(crate) enum Post {
+    Append(Vec<u8>),
+    Replace(Vec<u8>),
+    Remove,
 }
 
 /// A shared clock: each clone reads and moves the same time.
@@ -76,6 +91,37 @@ impl Clock {
             .signal
             .set(Some((nanoseconds(seconds), signal, delivered)));
         self.deliver_due();
+    }
+
+    /// Makes `post` to the file at `path` once the clock reaches `seconds`.
+    pub(crate) fn post_at(&self, seconds: f64, path: PathBuf, post: Post) {
+        self.0
+            .posts
+            .borrow_mut()
+            .push((nanoseconds(seconds), path, post));
+        self.post_due(self.now());
+    }
+
+    /// Makes each post set for a time at or before `until`, in the order they were set.
+    fn post_due(&self, until: u64) {
+        let due: Vec<(u64, PathBuf, Post)> = {
+            let mut posts = self.0.posts.borrow_mut();
+            let (due, later) = posts.drain(..).partition(|(at, ..)| *at <= until);
+            *posts = later;
+            due
+        };
+        for (_, path, post) in due {
+            let made = match post {
+                Post::Append(bytes) => path
+                    .parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .and_then(|()| OpenOptions::new().append(true).create(true).open(&path))
+                    .and_then(|mut file| file.write_all(&bytes)),
+                Post::Replace(bytes) => fs::write(&path, bytes),
+                Post::Remove => fs::remove_file(&path),
+            };
+            made.unwrap_or_else(|error| panic!("the post to {} is made: {error}", path.display()));
+        }
     }
 
     pub(crate) fn now(&self) -> u64 {
@@ -127,6 +173,7 @@ impl Clock {
             delivered.deliver(signal);
             record.read()?;
         }
+        self.post_due(end);
         self.0.now.set(end);
         record.read()
     }
@@ -141,6 +188,7 @@ impl Clocks for Clock {
         let now = self.now();
         self.0.now.set(now.saturating_add(self.0.step.get()));
         self.deliver_due();
+        self.post_due(self.now());
         Ok(now)
     }
 

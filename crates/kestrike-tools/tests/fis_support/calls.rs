@@ -12,16 +12,27 @@
 //! interrupts also takes the teardown, where the record lets it pass.
 //! A cut call uses an unarmed record during teardown and reads the caller's record only if teardown
 //! and the preceding wait both succeed.
+//!
+//! A word of a reply's request that is [`ANY`] matches any word of the call, so a case answers a
+//! request that carries a word the run draws at random, and reads the word from the call's record.
+//!
+//! Where a case names a watched path, each call's record keeps the bytes that stood at that path when
+//! the call came, before its reply's time passes, so a case reads what a file held at a call.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record};
 use kestrike_tools::json::Value;
 
 use super::clock::Clock;
+
+/// The request word that matches any word: it holds a NUL byte, which no call's word can hold where
+/// a reply is taken.
+pub(crate) const ANY: &str = "\0any";
 
 /// One reply: the words of the request it answers, its value, or none for a call that ended without
 /// one, and the time it takes.
@@ -52,11 +63,13 @@ impl Reply {
     }
 }
 
-/// One call the plane received: its words and its limit.
+/// One call the plane received: its words, its limit, and the bytes at the watched path when it came,
+/// none where no file stood there or no path is watched.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Called {
     pub(crate) words: Vec<OsString>,
     pub(crate) limit: Duration,
+    pub(crate) seen: Option<Vec<u8>>,
 }
 
 /// The replies still to give and the calls received.
@@ -64,6 +77,7 @@ pub(crate) struct Called {
 pub(crate) struct Calls {
     replies: VecDeque<Reply>,
     pub(crate) log: Vec<Called>,
+    pub(crate) watched: Option<PathBuf>,
 }
 
 impl Calls {
@@ -71,6 +85,7 @@ impl Calls {
         Self {
             replies: replies.into(),
             log: Vec::new(),
+            watched: None,
         }
     }
 
@@ -92,9 +107,18 @@ impl Calls {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         record.read()?;
+        let seen = self
+            .watched
+            .as_ref()
+            .and_then(|path| match std::fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("the watched {} reads: {error}", path.display()),
+            });
         self.log.push(Called {
             words: words.to_vec(),
             limit,
+            seen,
         });
         if words.iter().any(|word| word.as_bytes().contains(&0)) {
             return Ok(None);
@@ -104,10 +128,14 @@ impl Calls {
             .front()
             .unwrap_or_else(|| panic!("the plane holds a reply for the call {words:?}"))
             .request;
-        assert_eq!(
-            words,
-            expected.as_slice(),
-            "the reply answers the call's request"
+        let matched = words.len() == expected.len()
+            && words
+                .iter()
+                .zip(expected)
+                .all(|(word, expected)| expected == ANY || word == expected);
+        assert!(
+            matched,
+            "the reply answers the call's request: {words:?} against {expected:?}"
         );
         let reply = self.replies.pop_front().expect("the matched reply stands");
         let cut = reply.takes > limit;
