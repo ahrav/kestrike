@@ -47,6 +47,15 @@ pub const ENDING: Duration = Duration::from_secs(5);
 /// The bytes a read of the answers takes at most.
 const CHUNK: usize = 1 << 16;
 
+/// After the child exits, the module waits up to `SETTLE` for the answers' pipe to reach its end,
+/// since the reader sees the end only after every process closes its write end.
+const SETTLE: Duration = Duration::from_millis(100);
+
+fn settled() -> Instant {
+    let now = Instant::now();
+    now.checked_add(SETTLE).unwrap_or(now)
+}
+
 const RUNNER: &str = "tla/check.py";
 const JUDGE: &str = "scripts/judge-verus.py";
 const SHAPE: &str = "an answer of `python3` has another shape than its request reads";
@@ -500,7 +509,7 @@ impl Links {
         let mut searched = 0;
         let mut chunk = vec![0; CHUNK];
         let mut broken: Option<(Text, Instant)> = None;
-        let mut exited: Option<(ExitStatus, usize)> = None;
+        let mut exited: Option<(ExitStatus, usize, Instant)> = None;
         let mut check = Instant::now();
         loop {
             let write = || broken.as_ref().map(|(reason, _)| reason.clone());
@@ -521,19 +530,19 @@ impl Links {
             searched = read.len();
             if exited.is_none() && Instant::now() >= check {
                 match live.child.try_wait() {
-                    Ok(Some(status)) => exited = Some((status, queued(&live.answers)?)),
+                    Ok(Some(status)) => exited = Some((status, queued(&live.answers)?, settled())),
                     Ok(None) => check = Instant::now().checked_add(POLL).unwrap_or(check),
                     Err(error) => return Err(Broke::Unwaited(unwaited(write(), &error))),
                 }
             }
             let timeout = match (&exited, &broken) {
-                (Some(_), _) => 0,
+                (Some((_, _, settled)), _) => millis(*settled),
                 (None, None) => millis(check),
                 (None, Some((reason, at))) => match left(*at) {
                     Some(left) => left.min(millis(check)),
                     None => match live.child.try_wait() {
                         Ok(Some(status)) => {
-                            exited = Some((status, queued(&live.answers)?));
+                            exited = Some((status, queued(&live.answers)?, settled()));
                             0
                         }
                         Ok(None) => return Err(Broke::Other(reason.clone())),
@@ -572,7 +581,7 @@ impl Links {
                 );
                 return Err(Broke::Other(reason));
             }
-            let left = exited.map(|(_, left)| left);
+            let left = exited.map(|(_, left, _)| left);
             if fds[0].revents & libc::POLLIN != 0 && left != Some(0) {
                 let take = left.map_or(CHUNK, |left| left.min(CHUNK));
                 match live.answers.read(&mut chunk[..take]) {
@@ -585,7 +594,7 @@ impl Links {
                     }
                     Ok(count) => {
                         read.extend_from_slice(&chunk[..count]);
-                        if let Some((_, left)) = &mut exited {
+                        if let Some((_, left, _)) = &mut exited {
                             *left = left.saturating_sub(count);
                         }
                     }
@@ -615,7 +624,9 @@ impl Links {
                         broken = Some((reason, Instant::now()));
                     }
                 }
-            } else if let Some((status, _)) = exited {
+            } else if let Some((status, _, settled)) = exited
+                && (fds[0].revents != 0 || Instant::now() >= settled)
+            {
                 return Err(Broke::Held(status));
             }
         }
