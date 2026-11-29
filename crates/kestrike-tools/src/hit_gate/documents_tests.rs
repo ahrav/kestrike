@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{obligation_ids, read_document};
 use crate::hit_gate::Form;
-use crate::hit_gate::test_support::top;
+use crate::hit_gate::test_support::{self, top};
 use crate::hit_gate::{Kind, MANIFEST, OBLIGATIONS, Refusal};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -33,7 +33,8 @@ fn value(text: &str) -> Value {
 fn the_committed_manifest_is_named_by_the_digest_of_its_bytes() {
     let path = top().join(MANIFEST);
     let data = fs::read(&path).expect("the manifest reads");
-    let (document, digest) = read_document(&path, Form::Text).expect("the committed manifest passes");
+    let (document, digest) =
+        read_document(&path, Form::Text).expect("the committed manifest passes");
     assert_eq!(digest, hexdigest(&data));
     assert_eq!(
         document,
@@ -221,6 +222,7 @@ fn the_committed_catalog_gives_each_id_its_records_hold() {
     }
     let ids = obligation_ids(&path, Form::Text).expect("the committed catalog gives its ids");
     assert_eq!(ids.iter().collect::<Vec<_>>(), walked);
+    assert_eq!(test_support::ids().iter().collect::<Vec<_>>(), walked);
 }
 
 #[test]
@@ -231,18 +233,30 @@ fn the_documents_read_their_path_in_the_callers_form() {
     let top = scratch.0.display().to_string();
     let slashed = PathBuf::from(format!("{top}/c.json/"));
     assert_eq!(
-        obligation_ids(&slashed, Form::Text).map_err(|refusal| refusal.to_string()).map(|ids| ids.len()),
-        Err(format!("catalog '{top}/c.json/' is unreadable: Not a directory"))
+        obligation_ids(&slashed, Form::Text)
+            .map_err(|refusal| refusal.to_string())
+            .map(|ids| ids.len()),
+        Err(format!(
+            "catalog '{top}/c.json/' is unreadable: Not a directory"
+        ))
     );
     let ids = obligation_ids(&slashed, Form::Path).expect("the path object names the file");
     assert_eq!(ids.iter().map(repr).collect::<Vec<_>>(), ["'a'"]);
     let doubled = PathBuf::from(format!("{top}//bad.json"));
     assert_eq!(
-        obligation_ids(&doubled, Form::Path).map_err(|refusal| refusal.to_string()).map(|ids| ids.len()),
-        Err(format!("catalog {top}/bad.json is not JSON: expected a value at byte 0"))
+        obligation_ids(&doubled, Form::Path)
+            .map_err(|refusal| refusal.to_string())
+            .map(|ids| ids.len()),
+        Err(format!(
+            "catalog {top}/bad.json is not JSON: expected a value at byte 0"
+        ))
     );
     assert_eq!(
-        read_document(&doubled, Form::Path).map(|(_, digest)| digest).map_err(|refusal| refusal.to_string()),
-        Err(format!("manifest {top}/bad.json is not JSON: expected a value at byte 0"))
+        read_document(&doubled, Form::Path)
+            .map(|(_, digest)| digest)
+            .map_err(|refusal| refusal.to_string()),
+        Err(format!(
+            "manifest {top}/bad.json is not JSON: expected a value at byte 0"
+        ))
     );
 }

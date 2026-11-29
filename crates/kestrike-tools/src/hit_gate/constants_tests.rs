@@ -99,6 +99,10 @@ fn the_samples_pattern_matches_the_whole_line_and_gives_its_groups() {
         SAMPLES.fullmatch(&line("1\u{661}", "5", HEX)),
         groups("1\u{661}", "5")
     );
+    assert_eq!(
+        SAMPLES.fullmatch(&line("\u{16ac0}", "5", HEX)),
+        groups("\u{16ac0}", "5")
+    );
     let upper = HEX.to_uppercase();
     let none = [
         line("\u{b2}", "5", HEX),

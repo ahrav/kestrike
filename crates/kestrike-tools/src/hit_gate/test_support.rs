@@ -40,7 +40,8 @@ pub(crate) fn document() -> Value {
 
 /// The committed catalog's ids.
 pub(crate) fn ids() -> ObligationIds {
-    obligation_ids(&top().join(OBLIGATIONS), Form::Text).expect("the committed catalog gives its ids")
+    obligation_ids(&top().join(OBLIGATIONS), Form::Text)
+        .expect("the committed catalog gives its ids")
 }
 
 fn member<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {

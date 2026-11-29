@@ -49,4 +49,7 @@ fn a_product_by_a_whole_number_is_exact() {
             "{value} * {factor}"
         );
     }
+    let product = &decimal(1.000_000_000_000_000_2) * 11;
+    assert_eq!(&product - &decimal(11.0), decimal(2.2e-15));
+    assert_ne!(product, decimal(11.000_000_000_000_002));
 }

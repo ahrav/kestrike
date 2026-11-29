@@ -71,7 +71,17 @@ pub const PROTOCOL_COUNTS: [&str; 6] = [
 
 /// The keys a protocol holds: [`PROTOCOL_COUNTS`] first, then the three others.
 pub const PROTOCOL_KEYS: [&str; 9] = {
-    let mut keys = ["max_non_hits", "band_coverage", "tolerance_ms", "", "", "", "", "", ""];
+    let mut keys = [
+        "max_non_hits",
+        "band_coverage",
+        "tolerance_ms",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+    ];
     keys.rotate_right(PROTOCOL_COUNTS.len());
     let mut at = 0;
     while at < PROTOCOL_COUNTS.len() {

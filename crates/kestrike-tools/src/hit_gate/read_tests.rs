@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Form, Steps, read_at_most, read_file, read_open, read_open_with};
+use super::{Form, ReadStep, Steps, read_at_most, read_file, read_open, read_open_with};
 use crate::fixtures::close;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::paths::tests::Scratch;
@@ -23,9 +23,6 @@ use crate::text::Text;
 fn file() -> Text {
     Text::from("file")
 }
-
-/// The read of at most a count of bytes in requests of one block size.
-type ReadStep<'s> = &'s dyn Fn(&File, u64, usize) -> io::Result<Vec<u8>>;
 
 /// The steps of a read with the opened file's own status and the given read and close.
 fn steps<'s>(read: ReadStep<'s>, close: &'s dyn Fn(File) -> io::Result<()>) -> Steps<'s> {
@@ -462,8 +459,15 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
             at.display()
         );
         let opened = File::open(at).expect("the path opens");
-        let refusal = read_open_with(opened, at, Form::Text, &file(), limit, &steps(read, &failing))
-            .expect_err("a failed close is a fault");
+        let refusal = read_open_with(
+            opened,
+            at,
+            Form::Text,
+            &file(),
+            limit,
+            &steps(read, &failing),
+        )
+        .expect_err("a failed close is a fault");
         assert_eq!(refusal.kind(), Kind::Fault);
         let shown = if at == path {
             format!("'{top}/f'")
@@ -487,8 +491,15 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
     assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
     let whole = |opened: &File, _: u64, block: usize| read_at_most(opened, u64::MAX, block);
     let opened = File::open(&path).expect("the file opens");
-    let refusal = read_open_with(opened, &path, Form::Text, &file(), None, &steps(&whole, &close))
-        .expect_err("the read is a fault");
+    let refusal = read_open_with(
+        opened,
+        &path,
+        Form::Text,
+        &file(),
+        None,
+        &steps(&whole, &close),
+    )
+    .expect_err("the read is a fault");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(
         refusal.to_string(),
@@ -525,7 +536,7 @@ impl io::Read for &mut Source {
         if self.blocks_after.is_some_and(|after| self.at >= after) {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         }
-        if buffer.len() % self.multiple != 0 {
+        if !buffer.len().is_multiple_of(self.multiple) {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         let got = buffer.len().min(self.bytes.len() - self.at);
@@ -547,7 +558,12 @@ fn a_file_of_size_zero_is_asked_for_one_block() {
         (Form::Path, "PosixPath('/proc/self/pagemap')"),
     ] {
         assert_eq!(
-            refused(read_file(Path::new("/proc/self/pagemap"), form, &file(), None)),
+            refused(read_file(
+                Path::new("/proc/self/pagemap"),
+                form,
+                &file(),
+                None
+            )),
             format!("file {shown} grew while it was read")
         );
     }
@@ -623,7 +639,14 @@ fn the_files_own_read_finds_growth_and_a_shorter_file() {
         .open(&path)
         .expect("the file opens");
     assert_eq!(
-        read_open_with(opened, &path, Form::Text, &file(), None, &steps(&cut, &close)),
+        read_open_with(
+            opened,
+            &path,
+            Form::Text,
+            &file(),
+            None,
+            &steps(&cut, &close)
+        ),
         Ok(vec![b'x'; 63])
     );
 }

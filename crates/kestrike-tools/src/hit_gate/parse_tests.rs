@@ -5,6 +5,7 @@
 //! near 990 levels of nesting, the row holds the parse's refusal or value, a stated difference.
 
 use super::parse;
+use crate::hit_gate::Kind;
 use crate::json;
 use crate::text::Text;
 
@@ -22,7 +23,10 @@ fn parsed(data: Vec<u8>) -> Result<String, String> {
         .spawn(move || {
             parse(&data, &Text::from("x"))
                 .map(|value| json::line(&value))
-                .map_err(|refusal| refusal.to_string())
+                .map_err(|refusal| match refusal.kind() {
+                    Kind::Refused => refusal.to_string(),
+                    Kind::Fault => format!("a fault: {refusal}"),
+                })
         })
         .expect("the thread starts")
         .join()
@@ -69,6 +73,10 @@ fn each_input_gives_the_scripts_value_or_refusal() {
             Some(Ok(deep.as_str()))),
         (b"\x00\x00\x001".to_vec(), Ok("1"), Some(Err("x is not JSON: expected a value at byte 0"))),
         (b"\"\xed\xa0\x80\"".to_vec(), Ok(r#""\ud800""#), Some(Err("x is not JSON: the bytes are not UTF-8 from byte 1"))),
+        (b"[\x001\x00]\x00".to_vec(), Ok("[1]"), Some(Err("x is not JSON: expected a value at byte 1"))),
+        (b"\xff\xfe[\x001\x00]\x00".to_vec(), Ok("[1]"), Some(Err("x is not JSON: the bytes are not UTF-8 from byte 0"))),
+        (b"\xfe\xff\x00[\x001\x00]".to_vec(), Ok("[1]"), Some(Err("x is not JSON: the bytes are not UTF-8 from byte 0"))),
+        (b"1\x00\x00\x00".to_vec(), Ok("1"), Some(Err("x is not JSON: text after the value at byte 1"))),
     ];
     for (data, script, tool) in rows {
         let shown = String::from_utf8_lossy(&data[..data.len().min(16)]).into_owned();

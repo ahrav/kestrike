@@ -488,14 +488,18 @@ fn equal_by_value_and_set_membership_follow_python_for_decoded_values() {
         ("0", "false", true, Some(true)), ("0", "-0.0", true, Some(true)), ("2", "true", false, Some(false)),
         ("9007199254740993", "9007199254740992.0", false, Some(false)),
         ("9007199254740992", "9007199254740992.0", true, Some(true)),
-        ("NaN", "NaN", false, Some(true)), ("[NaN]", "[NaN]", true, None), (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true, None),
-        ("[[NaN]]", "[[NaN]]", true, None), ("[1]", "[1.0]", true, None),
-        (r#"{"a": 1, "b": 2}"#, r#"{"b": 2.0, "a": true}"#, true, None), (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, None),
-        ("[1, 2]", "[2, 1]", false, None), (r#""1""#, "1", false, Some(false)), ("null", "null", true, Some(true)),
-        ("null", "0", false, Some(false)), (r#""a""#, r#""a""#, true, Some(true)), ("[]", "{}", false, None),
+        ("NaN", "NaN", false, Some(true)), ("[NaN]", "[NaN]", true, Some(true)), (r#"{"a": NaN}"#, r#"{"a": NaN}"#, true, Some(true)),
+        ("[[NaN]]", "[[NaN]]", true, Some(true)), ("[1]", "[1.0]", true, Some(true)),
+        (r#"{"a": 1, "b": 2}"#, r#"{"b": 2.0, "a": true}"#, true, Some(true)), (r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#, false, Some(false)),
+        ("[1, 2]", "[2, 1]", false, Some(false)), (r#""1""#, "1", false, Some(false)), ("null", "null", true, Some(true)),
+        ("null", "0", false, Some(false)), (r#""a""#, r#""a""#, true, Some(true)), ("[]", "{}", false, Some(false)),
         ("Infinity", "Infinity", true, Some(true)), ("Infinity", "1e400", true, Some(true)), ("1.5", "1.5", true, Some(true)),
-        ("1", "1.5", false, Some(false)), ("[NaN]", "[1]", false, None), (r#""\ud800""#, r#""\ud800""#, true, Some(true)),
+        ("1", "1.5", false, Some(false)), ("[NaN]", "[1]", false, Some(false)), (r#""\ud800""#, r#""\ud800""#, true, Some(true)),
         ("false", "false", true, Some(true)), ("true", "false", false, Some(false)),
+        ("[1]", "[1, 2]", false, Some(false)), ("[[1]]", "[[1, 2]]", false, Some(false)), ("[1, 2]", "[1, 3]", false, Some(false)),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "b": 3}"#, false, Some(false)),
+        (r#"{"a": 1, "b": 2}"#, r#"{"a": 1, "c": 2}"#, false, Some(false)), ("1.5", "2.5", false, Some(false)),
+        (r#""a""#, r#""b""#, false, Some(false)), ("1", "[1]", false, Some(false)),
     ];
     for &(left, right, equal, member) in rows {
         let (left_value, right_value) = (parse(left).expect("JSON"), parse(right).expect("JSON"));
@@ -513,7 +517,7 @@ fn equal_by_value_and_set_membership_follow_python_for_decoded_values() {
             assert_eq!(
                 python::same_set_member(&left_value, &right_value),
                 member,
-                "len({{{left}, {right}}}) == 1"
+                "{left} in [{right}]"
             );
         }
     }

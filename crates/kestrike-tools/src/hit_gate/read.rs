@@ -120,10 +120,12 @@ pub fn read_open(
     read_open_with(file, path, form, what, limit, &steps)
 }
 
+type ReadStep<'s> = &'s dyn Fn(&File, u64, usize) -> io::Result<Vec<u8>>;
+
 /// `Steps` lets callers of `read_open_with` supply the status, read, and close operations.
 struct Steps<'s> {
     status: &'s dyn Fn(&File) -> io::Result<Metadata>,
-    read: &'s dyn Fn(&File, u64, usize) -> io::Result<Vec<u8>>,
+    read: ReadStep<'s>,
     close: &'s dyn Fn(File) -> io::Result<()>,
 }
 
