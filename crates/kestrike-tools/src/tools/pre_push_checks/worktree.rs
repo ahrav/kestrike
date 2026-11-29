@@ -628,11 +628,7 @@ pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bo
 
 /// `mapping` reads the overflow id from `overflow` and the mapped ranges from `map`. `owner` is the
 /// owner of [`OVERFLOW`] and `user` the real user's id.
-pub(super) fn mapping(overflow: &str, map: &str, owner: u32, user: u32) -> Mapping {
-    classed(overflow, ranges(map), owner, user)
-}
-
-fn classed(overflow: &str, ranges: Option<Vec<(u32, u32)>>, owner: u32, user: u32) -> Mapping {
+pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) -> Mapping {
     let overflow = overflow
         .strip_suffix('\n')
         .and_then(number)
@@ -640,7 +636,7 @@ fn classed(overflow: &str, ranges: Option<Vec<(u32, u32)>>, owner: u32, user: u3
     if overflow.is_some_and(|id| id == 0 || id == user) {
         return Mapping::Indistinct { overflow };
     }
-    let Some(ranges) = ranges else {
+    let Some(ranges) = map.and_then(ranges) else {
         return Mapping::Unread;
     };
     let mapped: u64 = ranges.iter().map(|(_, length)| u64::from(*length)).sum();
@@ -704,8 +700,8 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
 
 fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping {
     let (overflow, owner) = file(OVERFLOW, OVERFLOW_LIMIT).unwrap_or_default();
-    let ranges = file(MAP, MAP_LIMIT).and_then(|(map, _)| ranges(&map));
-    classed(&overflow, ranges, owner, user)
+    let map = file(MAP, MAP_LIMIT).map(|(map, _)| map);
+    mapping(&overflow, map.as_deref(), owner, user)
 }
 
 fn kernel(name: &str, limit: u64) -> Option<(String, u32)> {

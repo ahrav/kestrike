@@ -598,7 +598,7 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
     let rooted = format!("0 0 1\n{alone}");
     let other = format!("{free} {free} 1\n");
     let read = |overflow: u32, map: &str| {
-        let mapping = mapping(&format!("{overflow}\n"), map, 0, me);
+        let mapping = mapping(&format!("{overflow}\n"), Some(map), 0, me);
         (
             mapping,
             judged(Some(&scratch.0), private.as_os_str(), me, mapping),

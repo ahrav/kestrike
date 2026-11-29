@@ -515,7 +515,11 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             Mapping::Whole,
         ),
     ] {
-        assert_eq!(mapping(overflow, map, owner, user), expected, "{shape}");
+        assert_eq!(
+            mapping(overflow, Some(map), owner, user),
+            expected,
+            "{shape}"
+        );
     }
     let unread = Mapping::Indistinct { overflow: None };
     for (shape, overflow, map, expected) in [
@@ -541,7 +545,7 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             Mapping::Unread,
         ),
     ] {
-        assert_eq!(mapping(overflow, map, 0, user), expected, "{shape}");
+        assert_eq!(mapping(overflow, Some(map), 0, user), expected, "{shape}");
     }
 }
 
@@ -597,7 +601,7 @@ fn a_text_of_another_form_reads_as_no_mapping() {
         ("a number past 32 bits", OVERFLOW, "1000 4294967296 1\n"),
     ] {
         assert_eq!(
-            mapping(overflow, map, 65_534, 1000),
+            mapping(overflow, Some(map), 65_534, 1000),
             Mapping::Unread,
             "{shape}"
         );
@@ -747,12 +751,17 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
         ),
     ] {
         assert_eq!(
-            barred(owner, holder, user, mapping(OVERFLOW, map, file, user)),
+            barred(
+                owner,
+                holder,
+                user,
+                mapping(OVERFLOW, Some(map), file, user)
+            ),
             expected,
             "{shape}"
         );
     }
-    let other = mapping("4242\n", ALONE, 4242, user);
+    let other = mapping("4242\n", Some(ALONE), 4242, user);
     assert!(
         barred(65_534, 0o040_755, user, other),
         "the exception follows the file's id"
@@ -1069,7 +1078,7 @@ fn the_host_s_two_files_read_as_the_mapping_of_their_text_and_owner() {
     let read = std::fs::read_to_string;
     let expected = match (read(overflow), read(map), std::fs::metadata(overflow)) {
         (Ok(overflow), Ok(map), Ok(found)) => {
-            let expected = mapping(&overflow, &map, found.uid(), me);
+            let expected = mapping(&overflow, Some(&map), found.uid(), me);
             assert_ne!(expected, Mapping::Unread, "{overflow:?} {map:?}");
             let collides = [format!("{me}\n"), "0\n".to_owned()].contains(&overflow);
             if map == FULL && !collides {
