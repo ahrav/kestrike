@@ -140,7 +140,11 @@ mod suffix_retry_tests;
 mod suffix_rewrite_tests;
 mod tick;
 #[cfg(test)]
+mod tick_room_tests;
+#[cfg(test)]
 mod tick_tests;
+#[cfg(test)]
+mod unit_command_failure_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]

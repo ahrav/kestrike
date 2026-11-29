@@ -881,6 +881,8 @@ mod weak_memory_tests;
 mod witness_tests;
 mod word;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod word_stale_park_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod word_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod writable;
