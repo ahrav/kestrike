@@ -1,18 +1,68 @@
 //! Each row's expected result is the judge's at the base under Python 3.9.25 for the same call: the read
-//! of the row's name with its size limit, in the open directory or not, with or without the sync.
+//! of the row's name with its size limit, in the open directory or not, with or without the sync. A file
+//! read with the sync stands in a directory whose file system serves `O_DIRECT`.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::os::fd::AsFd;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use super::{ReadError, closed, read_file, read_sized};
-use crate::gameday::constants::FILE_LIMIT;
+use super::{ReadError, SyncSteps, closed, read_file, read_file_with, read_sized};
+use crate::gameday::constants::{DIRECT_BLOCK, FILE_LIMIT};
 use crate::gameday::test_support::within_deadline;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
+
+/// A scratch directory of mode 0700 under a fresh name, in the first of the temporary directory and
+/// `gameday-read` beside the test executable's directory in Cargo's build tree, made when it is reached,
+/// in which an unnamed file takes `O_DIRECT` as a synced read sets it. Where neither serves, every case
+/// that asks for one fails with a message that names both.
+fn direct_scratch(label: &str) -> Scratch {
+    static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    let parent = PARENT.get_or_init(|| {
+        let exe =
+            std::env::current_exe().map_err(|error| format!("the test executable: {error}"))?;
+        let own = exe
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&exe)
+            .join("gameday-read");
+        let tried = [std::env::temp_dir(), own];
+        let shown = format!("{}, {}", tried[0].display(), tried[1].display());
+        tried.iter().find_map(|at| served(at)).ok_or_else(|| {
+            format!(
+                "no file system under {shown} serves O_DIRECT, which a synced read needs to pass \
+                 the page cache: run these cases with one of them on a disk file system, or on \
+                 tmpfs from Linux 6.6 on"
+            )
+        })
+    });
+    let parent = parent
+        .as_ref()
+        .unwrap_or_else(|message| panic!("{message}"));
+    Scratch::under(parent, label)
+}
+
+/// The probe checks whether the file system of `directory` supports `O_DIRECT` on an unnamed file.
+fn served(directory: &Path) -> Option<PathBuf> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .ok()?;
+    let directory = directory.canonicalize().ok()?;
+    let probe = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(&directory)
+        .and_then(|probe| super::direct(&probe));
+    probe.is_ok().then_some(directory)
+}
 
 /// Python's `repr` of bytes that are printable ASCII.
 fn repr(bytes: &[u8]) -> String {
@@ -34,7 +84,7 @@ type Row = (
 /// waits for a writer fails the row.
 #[test]
 fn read_file_reads_a_regular_file_and_refuses_every_other_input() {
-    let scratch = Scratch::new("gameday-read");
+    let scratch = direct_scratch("gameday-read");
     let top = &scratch.0;
     fs::write(top.join("a"), "abcd").expect("written");
     symlink("a", top.join("link")).expect("linked");
@@ -56,7 +106,7 @@ fn read_file_reads_a_regular_file_and_refuses_every_other_input() {
     (r#"a"#, 4, false, true, Ok(r#"b'abcd'"#)),
     (r#"absent"#, 4, true, false, Err(r#"x cannot be read: No such file or directory"#)),
         (r#"/proc/self/mem"#, 4, false, false, Err(r#"x cannot be read: Input/output error"#)),
-        (r#"/proc/self/mem"#, 4, false, true, Err(r#"x cannot be read and synced: Input/output error"#)),
+        (r#"/proc/self/mem"#, 4, false, true, Err(r#"x cannot be read and synced: Input/output error; storage may not hold its bytes, so write it again from its source before another seal"#)),
     ];
     for &(name, limit, at, sync, expected) in rows {
         let path = if name.starts_with('/') || at {
@@ -134,7 +184,7 @@ fn read_file_reads_a_regular_file_and_refuses_every_other_input() {
 /// `a_sync_follows_a_whole_read_and_its_failure_names_the_sync` observe the sync itself.
 #[test]
 fn a_file_past_the_limit_is_refused_before_it_is_read_and_one_that_grows_before_it_is_synced() {
-    let scratch = Scratch::new("gameday-big");
+    let scratch = direct_scratch("gameday-big");
     let path = scratch.0.join("big.json");
     fs::write(&path, "12345").expect("written");
     let big = Text::from("big");
@@ -156,7 +206,7 @@ fn a_file_past_the_limit_is_refused_before_it_is_read_and_one_that_grows_before_
 
 /// The read of `/proc/self/status` with a size above its content passes the growth check: without the
 /// sync it returns the bytes, and with it the sync fails (`fsync` of a file of `/proc` reads `EINVAL`),
-/// so the refusal holds the sync's words.
+/// so the refusal holds the sync's words and the remedy that `EINVAL` names.
 #[test]
 fn a_sync_follows_a_whole_read_and_its_failure_names_the_sync() {
     let file = File::open("/proc/self/status").expect("the status opens");
@@ -164,11 +214,23 @@ fn a_sync_follows_a_whole_read_and_its_failure_names_the_sync() {
     let read = read_sized(&file, 1 << 20, &what, None).expect("the status reads");
     assert!(read.starts_with(b"Name:"), "the bytes of the status");
     let file = File::open("/proc/self/status").expect("the status opens");
+    let synced = Cell::new(false);
+    let sync = |file: &File| {
+        synced.set(true);
+        file.sync_all()
+    };
+    let after = SyncSteps {
+        sync: &sync,
+        direct: &|_| panic!("the flag is set after a failed sync"),
+        read_at: &|_, _, _| panic!("a read past the cache follows a failed sync"),
+    };
     assert_eq!(
-        read_sized(&file, 1 << 20, &what, Some(&|file: &File| file.sync_all()))
-            .map_err(|refusal| refusal.to_string()),
-        Err("x cannot be read and synced: Invalid argument".to_owned())
+        read_sized(&file, 1 << 20, &what, Some(&after)).map_err(|refusal| refusal.to_string()),
+        Err("x cannot be read and synced: Invalid argument; its file system serves no read past the \
+             page cache (O_DIRECT), so seal the evidence on one that does"
+            .to_owned())
     );
+    assert!(synced.get(), "the system's sync ran");
 }
 
 /// A failed close stands in place of the read's outcome, a refusal included; a close that succeeds keeps
@@ -190,4 +252,266 @@ fn a_failed_close_stands_in_place_of_every_outcome() {
         closed(Err(refusal.clone()), Ok(())),
         Err(ReadError::Refused(refusal))
     );
+}
+
+/// Whether the status flags of the open file hold `O_DIRECT`, read from `/proc/self/fdinfo`.
+fn o_direct(file: &File) -> bool {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))
+        .expect("the descriptor's record reads");
+    let flags = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .map(|flags| i32::from_str_radix(flags.trim(), 8).expect("the flags are octal"))
+        .expect("the record holds the flags");
+    flags & libc::O_DIRECT != 0
+}
+
+/// Another thread can close a descriptor between the listing and its lookup, which then finds no
+/// entry.
+fn naming(path: &Path) -> usize {
+    let path = path.canonicalize().expect("the file resolves");
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| *target == path)
+        .count()
+}
+
+/// One read past the cache: `O_DIRECT` among the descriptor's flags, the offset, and the buffer's
+/// length modulo the page.
+type Call = (bool, u64, usize);
+
+/// A read past the cache of a file whose storage holds `held`, at most `step` bytes a call, each call
+/// logged into `calls`.
+fn storage<'a>(
+    held: &'a [u8],
+    step: usize,
+    page: usize,
+    calls: &'a RefCell<Vec<Call>>,
+) -> impl Fn(&File, &mut [u8], u64) -> io::Result<usize> + 'a {
+    move |file, buffer, offset| {
+        calls
+            .borrow_mut()
+            .push((o_direct(file), offset, buffer.len() % page));
+        let start = usize::try_from(offset).expect("an offset fits a usize");
+        let part = held.get(start..).unwrap_or_default();
+        let part = &part[..part.len().min(step).min(buffer.len())];
+        buffer[..part.len()].copy_from_slice(part);
+        Ok(part.len())
+    }
+}
+
+/// The judge's self-test case of the same name. Sizes on each side of a page and of the buffer's length
+/// are read back through the file system's own read past the page cache. Through stand-ins for the
+/// steps the read takes: a read that ends on a page boundary is followed by the next at the offset it
+/// reached, up to the end of the file, each with `O_DIRECT` set and a buffer of whole pages; storage
+/// that holds fewer bytes, more, one other byte or none, and a file cut or grown between the two reads,
+/// read back other bytes; an interrupted read is taken again; a refused flag and a refused read past the
+/// cache name the file system, and a read that fails past the first names storage. Once each read
+/// returns, no descriptor names the file; the control holds one open and finds it.
+#[test]
+fn a_synced_file_is_returned_only_when_a_read_past_the_page_cache_returns_its_bytes() {
+    let page = super::page_size().expect("the page size reads");
+    let scratch = direct_scratch("gameday-direct");
+    let path = scratch.0.join("rows.jsonl");
+    let rows = Text::from("rows");
+    for size in [
+        0,
+        1,
+        page - 1,
+        page,
+        page + 1,
+        DIRECT_BLOCK,
+        DIRECT_BLOCK + 1,
+        3 * page,
+    ] {
+        let data: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
+        fs::write(&path, &data).expect("the rows are written");
+        let read = read_file(&path, None, &rows, FILE_LIMIT, true);
+        assert_eq!(read, Ok(data), "{size} bytes");
+    }
+    let data: Vec<u8> = (0..3 * page).map(|at| (at % 251) as u8).collect();
+    fs::write(&path, &data).expect("the rows are written");
+    let sync = |file: &File| file.sync_all();
+    let pread = |file: &File, buffer: &mut [u8], offset| file.read_at(buffer, offset);
+    let read = |steps: &SyncSteps<'_>| {
+        read_file_with(&path, None, &rows, FILE_LIMIT, Some(steps)).map_err(|error| match error {
+            ReadError::Refused(refusal) => refusal.to_string(),
+            other => format!("{other:?}"),
+        })
+    };
+    let calls = RefCell::new(Vec::new());
+    let whole = storage(&data, page, page, &calls);
+    assert_eq!(read(&SyncSteps::new(&sync, &whole)), Ok(data.clone()));
+    let offsets = (0..4).map(|n| (true, n * u64::try_from(page).expect("a page fits"), 0));
+    assert_eq!(calls.take(), offsets.collect::<Vec<_>>());
+    let back = "rows reads back other bytes after its sync, so storage may not hold the bytes \
+                written: write it again from its source before another seal";
+    let mut longer = data.clone();
+    longer.push(b'x');
+    let mut other = data.clone();
+    other[page] = b'x';
+    for held in [&data[..data.len() - 1], &longer, &other, &[][..]] {
+        let stand_in = storage(held, held.len() + 1, page, &calls);
+        let found = read(&SyncSteps::new(&sync, &stand_in));
+        assert_eq!(
+            found,
+            Err(back.to_owned()),
+            "storage of {} bytes",
+            held.len()
+        );
+    }
+    calls.take();
+    let later = storage(&other, page, page, &calls);
+    assert_eq!(read(&SyncSteps::new(&sync, &later)), Err(back.to_owned()));
+    let reached = [0, page].map(|at| (true, u64::try_from(at).expect("a page fits"), 0));
+    assert_eq!(calls.take(), reached, "the second page differs");
+    let replaced = |file: &File| {
+        file.sync_all()?;
+        let other_path = scratch.0.join("other.jsonl");
+        fs::write(&other_path, &other)?;
+        fs::rename(&other_path, &path)
+    };
+    let flagged = Cell::new(0);
+    let same = |file: &File, buffer: &mut [u8], offset| {
+        flagged.set(flagged.get() + usize::from(o_direct(file)));
+        file.read_at(buffer, offset)
+    };
+    let found = read(&SyncSteps::new(&replaced, &same));
+    assert_eq!(
+        found,
+        Ok(data.clone()),
+        "the read past the cache keeps the open file"
+    );
+    assert!(flagged.get() > 0, "the open file is read with O_DIRECT");
+    assert_eq!(
+        fs::read(&path).expect("the path reads"),
+        other,
+        "the path names another file"
+    );
+    fs::write(&path, &data).expect("the rows are written again");
+    let length = u64::try_from(data.len()).expect("a length fits");
+    for (change, label) in [(length - 1, "cut"), (length + 1, "grown")] {
+        let changed = |file: &File| {
+            file.sync_all()?;
+            OpenOptions::new().write(true).open(&path)?.set_len(change)
+        };
+        let found = read(&SyncSteps::new(&changed, &pread));
+        assert_eq!(
+            found,
+            Err(back.to_owned()),
+            "a file {label} after its first read"
+        );
+        fs::write(&path, &data).expect("the rows are written again");
+    }
+    let interrupted = Cell::new(false);
+    let once = |file: &File, buffer: &mut [u8], offset| {
+        if interrupted.replace(true) {
+            file.read_at(buffer, offset)
+        } else {
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        }
+    };
+    assert_eq!(read(&SyncSteps::new(&sync, &once)), Ok(data.clone()));
+    let refused = || io::Error::from_raw_os_error(libc::EINVAL);
+    let no_flag = SyncSteps {
+        sync: &sync,
+        direct: &|_| Err(refused()),
+        read_at: &pread,
+    };
+    let unread = |_: &File, _: &mut [u8], _| Err(refused());
+    let no_read = SyncSteps::new(&sync, &unread);
+    let cause = "rows cannot be read and synced: Invalid argument; its file system serves no read \
+                 past the page cache (O_DIRECT), so seal the evidence on one that does";
+    for (steps, label) in [(&no_flag, "the flag"), (&no_read, "the read")] {
+        assert_eq!(read(steps), Err(cause.to_owned()), "{label} refused");
+    }
+    let failing = |file: &File, buffer: &mut [u8], offset| {
+        if offset > 0 {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        file.read_at(&mut buffer[..page], offset)
+    };
+    assert_eq!(
+        read(&SyncSteps::new(&sync, &failing)),
+        Err(
+            "rows cannot be read and synced: Input/output error; storage may not hold its bytes, \
+             so write it again from its source before another seal"
+                .to_owned()
+        )
+    );
+    let big: Vec<u8> = (0..DIRECT_BLOCK + page)
+        .map(|at| (at % 251) as u8)
+        .collect();
+    fs::write(&path, &big).expect("the rows are written");
+    let over = |file: &File, buffer: &mut [u8], offset| {
+        file.read_at(buffer, offset)?;
+        Ok(buffer.len() + 1)
+    };
+    let found = read(&SyncSteps::new(&sync, &over));
+    assert_eq!(found, Err(back.to_owned()), "a count past the buffer");
+    fs::write(&path, &data).expect("the rows are written again");
+    let held = File::open(&path).expect("the rows open");
+    assert_eq!(naming(&path), 1, "the control's descriptor names the file");
+    drop(held);
+    assert_eq!(naming(&path), 0, "no read leaves a descriptor of the file");
+}
+
+fn mapping_at(address: usize) -> Option<String> {
+    let maps = fs::read_to_string("/proc/self/maps").expect("the mappings read");
+    maps.lines().find_map(|line| {
+        let (range, rest) = line.split_once(' ')?;
+        let start = usize::from_str_radix(range.split_once('-')?.0, 16).ok()?;
+        (start == address).then(|| rest.to_owned())
+    })
+}
+
+/// The inode field in `/proc/self/maps` lets the test distinguish reuse of the same address by a
+/// mapping with a different inode.
+#[test]
+fn the_buffer_is_unmapped_on_every_way_out() {
+    let page = super::page_size().expect("the page size reads");
+    let seen = RefCell::new(Vec::new());
+    let live = |block: &mut [u8]| {
+        let address = block.as_ptr() as usize;
+        assert_eq!((block.len(), address % page), (DIRECT_BLOCK, 0));
+        let line = mapping_at(address).expect("the mapping stands while the body runs");
+        assert!(line.starts_with("rw-s"), "{line}");
+        seen.borrow_mut().push((address, line));
+    };
+    let returned = super::mapped(|block| {
+        live(block);
+        Ok(())
+    });
+    assert_eq!(returned.ok(), Some(()));
+    let failed = super::mapped(|block| -> io::Result<()> {
+        live(block);
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert_eq!(
+        failed.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO))
+    );
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::mapped(|block| -> io::Result<()> {
+            live(block);
+            panic!("the body unwinds")
+        })
+    }));
+    assert!(
+        unwound.is_err(),
+        "the body's panic unwinds out of the mapping"
+    );
+    let seen = seen.take();
+    assert_eq!(seen.len(), 3, "each body ran");
+    for (address, line) in seen {
+        assert_ne!(mapping_at(address), Some(line), "the mapping is gone");
+    }
 }

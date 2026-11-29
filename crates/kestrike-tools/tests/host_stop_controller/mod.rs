@@ -49,7 +49,7 @@ use crate::host_stop_support::{
     START, Scratch, gd2_mut, json, met, object, operator, package, rewrite, tree, value,
 };
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
-use steps::{Plant, Plants, Step, Steps};
+use steps::{Held, Plant, Plants, Step, Steps};
 pub(crate) use token::{expect_child, started_again, unclaimed};
 
 /// The name under which the evidence directory holds the operator's copy of the package.
@@ -164,6 +164,8 @@ pub(crate) struct Case {
     pub(crate) plants: Plants,
     pub(crate) cap: Rc<Cell<Option<usize>>>,
     pub(crate) stall: Rc<Cell<bool>>,
+    /// What storage holds for one file in place of its bytes, read past the page cache.
+    pub(crate) held: Rc<RefCell<Option<Held>>>,
     pub(crate) contended: Rc<Cell<bool>>,
     pub(crate) delivered: &'static Delivered,
     pub(crate) output: Output,
@@ -212,6 +214,7 @@ impl Case {
             plants: Rc::new(RefCell::new(Vec::new())),
             cap: Rc::new(Cell::new(None)),
             stall: Rc::new(Cell::new(false)),
+            held: Rc::default(),
             contended: Rc::new(Cell::new(false)),
             delivered: Box::leak(Box::new(Delivered::new())),
             output: Output::default(),
@@ -310,6 +313,7 @@ impl Case {
             plants: Rc::clone(&self.plants),
             cap: Rc::clone(&self.cap),
             stall: Rc::clone(&self.stall),
+            held: Rc::clone(&self.held),
             contended: Rc::clone(&self.contended),
         }
     }
