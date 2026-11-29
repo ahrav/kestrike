@@ -1,11 +1,12 @@
 use std::ffi::OsStr;
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{
-    Failure, Marks, Opening, Section, observer, seconds, write_file,
+    Failure, Marks, Opening, Section, SystemError, observer, seconds, write_file,
 };
-use kestrike_tools::host_stop::{Delivered, Record};
+use kestrike_tools::host_stop::{Interrupted, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
 
 use crate::fis_support::clock::Clock;
@@ -14,7 +15,7 @@ use crate::fis_support::episode::{Scene, multi_attach, volume};
 use crate::fis_support::fis::{LanePlan, Lost, Plan};
 use crate::fis_support::service::{Aws, Cleaned, Page, Phase, Run};
 use crate::fis_support::steps::Steps;
-use crate::fis_support::{Scratch, VOLUME, operator, value};
+use crate::fis_support::{Scratch, VOLUME, delivered, operator, value};
 
 const LIST: &str = "fis list-experiments";
 const STOP: &str = "fis stop-experiment";
@@ -24,10 +25,6 @@ const TEMPLATES: &str = "fis list-experiment-templates";
 const MULTI: &str = "fis-read-latency-multi-attach";
 const LATENCY: &str = "fis-read-latency";
 const OTHER: &str = "arn:aws:ec2:us-east-1:111122223333:volume/vol-0other";
-
-fn signal() -> &'static Delivered {
-    Box::leak(Box::new(Delivered::new()))
-}
 
 fn observing(observe: &[&'static str]) -> LanePlan {
     LanePlan {
@@ -108,7 +105,7 @@ fn settled(cleaned: &Cleaned) {
 fn a_run_its_deadline_cut_gets_one_stop_request_in_cleanup_and_leaves_the_fault_end_unconfirmed() {
     for interrupted in [false, true] {
         let mut scene = Scene::new("clean-cut", LATENCY);
-        let delivered = signal();
+        let delivered = delivered();
         let cleaned = scene.cleaned_with(
             Run {
                 phase: if interrupted {
@@ -156,17 +153,9 @@ fn a_run_its_deadline_cut_gets_one_stop_request_in_cleanup_and_leaves_the_fault_
 #[test]
 fn a_run_deadline_that_passes_during_the_abandon_wait_still_cuts_cleanup_to_one_stop_request() {
     let mut scene = Scene::new("clean-abandon-cut", LATENCY);
-    let cleaned = scene.cleaned_with(
-        Run {
-            plan: Plan {
-                stopping_seconds: 100.0,
-                ..running(1e6)
-            },
-            lane: observing(&["restored"]),
-            ..Run::default()
-        },
-        |episode, clock| past_deadline(episode.deadlines().run(), clock),
-    );
+    let cleaned = scene.cleaned_with(accepted_unseen(), |episode, clock| {
+        past_deadline(episode.deadlines().run(), clock)
+    });
     settled(&cleaned);
     assert_eq!(cleaned.completed, Some(Ok(())));
     assert!(
@@ -343,7 +332,7 @@ fn an_unknown_start_is_discovered_with_retries_and_an_unconfirmed_fault_end_stop
         Some(&Value::Null),
         "an empty listing stops nothing"
     );
-    assert_eq!(cleaned.count(STOP), 0, "no start request, no stop");
+    assert_eq!(cleaned.count(STOP), 0, "the listing names nothing to stop");
     assert!(cleaned.unconfirmed());
     assert_eq!(cleaned.text("start_unconfirmed"), "no experiment listed");
 }
@@ -447,6 +436,12 @@ fn a_discovery_that_lists_only_another_experiment_keeps_the_controller_s_start_u
     });
     settled(&cleaned);
     assert_eq!(cleaned.strings("unconfirmed_experiments"), ["EXP0"]);
+    assert!(
+        !cleaned.stopped.is_empty(),
+        "the live listed EXP0 is asked to stop"
+    );
+    assert!(cleaned.stopped.iter().all(|id| id == "EXP0"));
+    assert_eq!(cleaned.abort().as_deref(), Some("refused"));
     assert_eq!(
         cleaned.text("start_unconfirmed"),
         "the controller's own start was never listed"
@@ -750,6 +745,19 @@ fn a_lost_start_s_discovery_reads_every_page_before_it_stops_the_experiments_lis
     );
     assert_eq!(cleaned.text("experiment_id"), "EXP1");
     assert_eq!(cleaned.strings("experiment_ids"), ["EXP1", "EXP0"]);
+    assert_eq!(cleaned.strings("unconfirmed_experiments"), ["EXP0"]);
+    assert!(cleaned.unconfirmed());
+
+    let aws = Aws {
+        discovery_pages: Some(vec![first(), page("p2", &["foreign"])]),
+        experiment_pages: Some(vec![Page {
+            own_status: "stopped",
+            ..page("", &["own"])
+        }]),
+        ..Aws::default()
+    };
+    let cleaned = refused("clean-every-page-unlisted", aws, running(60.0));
+    assert!(cleaned.stopped.iter().any(|id| id == "EXP0"));
     assert_eq!(cleaned.strings("unconfirmed_experiments"), ["EXP0"]);
     assert!(cleaned.unconfirmed());
 
@@ -1204,6 +1212,34 @@ fn an_experiment_that_differs_from_the_controller_s_template_is_invalid_and_stop
         matches!(abort.as_deref(), Some("issued" | "stopped")),
         "{abort:?}"
     );
+    let opened = cleaned.times(STOP)[0];
+    for (at, limit) in cleaned.times(GET).iter().zip(cleaned.limits(GET)) {
+        assert!(
+            at + limit.as_secs_f64() <= opened + 2.01,
+            "each read stands inside the one window: {at} + {limit:?} past {opened}"
+        );
+    }
+
+    let mut scene = Scene::new("clean-shared-window", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        plan: running(100.0),
+        aws: Aws {
+            listed_twins: true,
+            experiment_pages: Some(vec![page("", &[])]),
+            hang: vec![("stop-experiment", 1.8)],
+            ..lost_start()
+        },
+        ..Run::default()
+    });
+    settled(&cleaned);
+    let (times, limits) = (cleaned.times(STOP), cleaned.limits(STOP));
+    assert!(times.len() > 1, "{:?}", cleaned.stopped);
+    for (at, limit) in times.iter().zip(limits) {
+        assert!(
+            at + limit.as_secs_f64() <= times[0] + 2.01,
+            "each stop stands inside the one window: {at} + {limit:?}"
+        );
+    }
 }
 
 #[test]
@@ -1271,6 +1307,7 @@ fn the_episode_handlers_record_a_malformed_reply_s_error_and_write_the_receipt()
             ["EXT1"],
             "{name}: the template's step still ran"
         );
+        assert!(cleaned.get("case_exit").is_some(), "{name}: the case ended");
     }
 }
 
@@ -1366,6 +1403,26 @@ fn each_state_of_the_reconciliation_makes_its_call_and_none_fits_an_episode_that
     assert_eq!(cleaned.abort().as_deref(), Some("issued"));
     assert!(cleaned.unconfirmed());
 
+    let mut scene = Scene::new("clean-state-cut-refused", LATENCY);
+    let cleaned = scene.cleaned_with(
+        Run {
+            plan: Plan {
+                stop_refused: true,
+                ..running(1e6)
+            },
+            ..Run::default()
+        },
+        |episode, clock| past_deadline(episode.deadlines().run(), clock),
+    );
+    settled(&cleaned);
+    assert_eq!(
+        experiment_calls(cleaned.during()),
+        [STOP],
+        "state 1 behind a refused stop: one request"
+    );
+    assert_eq!(cleaned.abort().as_deref(), Some("refused"));
+    assert!(cleaned.unconfirmed());
+
     let mut scene = Scene::new("clean-state-stop", LATENCY);
     let cleaned = scene.cleaned(Run {
         phase: Phase::Neither,
@@ -1399,7 +1456,7 @@ fn each_state_of_the_reconciliation_makes_its_call_and_none_fits_an_episode_that
 
     let mut scene = Scene::new("clean-state-poll", LATENCY);
     let cleaned = scene.cleaned(Run {
-        signal: Some(("describe-volume-status", 1, signal())),
+        signal: Some(("describe-volume-status", 1, delivered())),
         ..Run::default()
     });
     settled(&cleaned);
@@ -1486,7 +1543,7 @@ fn an_unbound_experiment_whose_restoration_poll_cleanup_runs_again_loses_its_unc
                 mutated: vec![("resourceArns", value(&format!(r#"["{OTHER}"]"#)))],
                 ..running(100.0)
             },
-            signal: interrupted.then(|| ("describe-volume-status", 1, signal())),
+            signal: interrupted.then(|| ("describe-volume-status", 1, delivered())),
             ..Run::default()
         });
         settled(&cleaned);
@@ -1501,6 +1558,367 @@ fn an_unbound_experiment_whose_restoration_poll_cleanup_runs_again_loses_its_unc
     }
 }
 
+#[test]
+fn a_signal_stored_ahead_of_cleanup_reads_as_an_interruption_of_the_run() {
+    for late in [None, Some(Signal::Terminate)] {
+        let mut scene = Scene::new("clean-late-signal", LATENCY);
+        let cleaned = scene.cleaned_with(
+            Run {
+                phase: Phase::Neither,
+                plan: Plan {
+                    stop_refused: true,
+                    ..running(1e6)
+                },
+                late,
+                ..Run::default()
+            },
+            |episode, clock| past_deadline(episode.deadlines().run(), clock),
+        );
+        settled(&cleaned);
+        let mut made = experiment_calls(cleaned.during());
+        made.dedup();
+        let expected = if late.is_some() {
+            vec![STOP, GET]
+        } else {
+            vec![STOP]
+        };
+        assert_eq!(made, expected, "late {late:?}: {:?}", cleaned.during());
+        assert_eq!(cleaned.pending, late, "cleanup leaves the signal stored");
+    }
+}
+
+#[test]
+fn a_signal_read_inside_reconciliation_under_an_armed_record_ends_cleanup_ahead_of_the_case_s_end()
+{
+    for armed in [true, false] {
+        let mut scene = Scene::new("clean-armed", LATENCY);
+        let cleaned = scene.cleaned(Run {
+            phase: Phase::Neither,
+            plan: running(1e6),
+            signal: Some(("stop-experiment", 1, delivered())),
+            armed,
+            ..Run::default()
+        });
+        assert!(
+            cleaned.during().iter().any(|call| call == STOP),
+            "armed {armed}: {:?}",
+            cleaned.during()
+        );
+        let deleted = cleaned.during().iter().any(|call| call == DELETE);
+        if armed {
+            assert_eq!(
+                cleaned.cleaned,
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+            );
+            assert!(!deleted, "{:?}", cleaned.during());
+            assert!(cleaned.get("case_exit").is_none(), "{:?}", cleaned.section);
+        } else {
+            settled(&cleaned);
+            assert!(deleted, "{:?}", cleaned.during());
+            assert!(cleaned.get("case_exit").is_some(), "{:?}", cleaned.section);
+        }
+    }
+}
+
+#[test]
+fn a_second_cleanup_of_one_episode_is_refused_with_no_call_and_no_change() {
+    let mut scene = Scene::new("clean-twice", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        twice: true,
+        ..Run::default()
+    });
+    settled(&cleaned);
+    assert_eq!(cleaned.deleted, ["EXT1"]);
+    let (again, unchanged) = cleaned.again.clone().expect("a second call");
+    assert_eq!(
+        again,
+        Err(Failure::Refused(Text::from(
+            "the episode has been cleaned up once"
+        )))
+    );
+    assert!(
+        unchanged,
+        "the second call makes no call and changes nothing"
+    );
+}
+
+#[test]
+fn a_failure_of_the_case_s_end_or_of_the_first_reading_returns_from_cleanup_unrecorded() {
+    let mut scene = Scene::new("clean-case-lost", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        phase: Phase::Neither,
+        lose: true,
+        ..Run::default()
+    });
+    assert!(
+        matches!(cleaned.cleaned, Err(Failure::System(_))),
+        "{:?}",
+        cleaned.cleaned
+    );
+    assert!(
+        cleaned.during().iter().any(|call| call == STOP),
+        "the reconciliation ran ahead of the case's end"
+    );
+    assert!(
+        !cleaned
+            .during()
+            .iter()
+            .any(|call| call == DELETE || call == TEMPLATES),
+        "{:?}",
+        cleaned.during()
+    );
+    assert!(cleaned.get("cleanup_failure").is_none());
+    assert_eq!(cleaned.run_deadline, None);
+
+    let mut scene = Scene::new("clean-clock-failed", LATENCY);
+    let cleaned = scene.cleaned_with(
+        Run {
+            phase: Phase::Neither,
+            ..Run::default()
+        },
+        |_, clock| clock.fail(),
+    );
+    assert!(
+        matches!(&cleaned.cleaned, Err(Failure::System(error)) if error.errno() == Some(libc::EIO)),
+        "{:?}",
+        cleaned.cleaned
+    );
+    assert!(cleaned.run_deadline.is_some(), "the deadline stands");
+    assert_eq!(cleaned.during(), &[] as &[String]);
+}
+
+#[test]
+fn a_reading_equal_to_the_run_deadline_leaves_the_run_uncut_and_its_stop_makes_no_call() {
+    let mut scene = Scene::new("clean-edge-equal", LATENCY);
+    let mut equal = false;
+    let cleaned = scene.cleaned_with(
+        Run {
+            phase: Phase::Neither,
+            plan: running(1e6),
+            ..Run::default()
+        },
+        |episode, clock| {
+            let deadline = run_deadline(clock, episode.deadlines().run());
+            let near = (deadline * 1e9).round() as u64;
+            if let Some(at) = (near - 2..=near + 2).find(|at| seconds(*at) == deadline) {
+                clock.advance(Duration::from_nanos(at - clock.now()));
+                equal = true;
+            }
+        },
+    );
+    assert!(equal, "a reading equals the run's deadline");
+    settled(&cleaned);
+    assert_eq!(experiment_calls(cleaned.during()), Vec::<String>::new());
+    assert_eq!(cleaned.abort().as_deref(), Some("refused"));
+    assert!(cleaned.unconfirmed());
+}
+
+#[test]
+fn a_cut_run_s_lost_start_is_discovered_and_stopped_ahead_of_the_deletion() {
+    let mut scene = Scene::new("clean-cut-discovery", LATENCY);
+    let cleaned = scene.cleaned_with(
+        Run {
+            aws: Aws {
+                discovery_pages: Some(vec![page("", &["own"])]),
+                experiment_pages: Some(vec![page("", &[])]),
+                ..lost_start()
+            },
+            ..Run::default()
+        },
+        |episode, clock| past_deadline(episode.deadlines().run(), clock),
+    );
+    settled(&cleaned);
+    assert_eq!(cleaned.during().first().map(String::as_str), Some(LIST));
+    assert_eq!(cleaned.stopped, ["EXP1"]);
+    assert!(cleaned.before(STOP, DELETE) > 0, "{:?}", cleaned.calls);
+}
+
+#[test]
+fn two_discovered_entries_under_the_start_s_token_bind_the_first_and_are_both_asked_to_stop() {
+    let mut scene = Scene::new("clean-token-twins", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        aws: Aws {
+            discovery_pages: Some(vec![page("", &["own", "twin"])]),
+            experiment_pages: Some(vec![page("", &[])]),
+            ..lost_start()
+        },
+        ..Run::default()
+    });
+    settled(&cleaned);
+    assert_eq!(cleaned.text("experiment_id"), "EXP1");
+    assert_eq!(cleaned.stopped.first().map(String::as_str), Some("EXP1"));
+    assert!(
+        cleaned.stopped.iter().any(|id| id == "EXP2"),
+        "{:?}",
+        cleaned.stopped
+    );
+}
+
+#[test]
+fn a_failure_behind_the_first_listed_stop_leaves_the_live_ids_unnamed_and_the_end_unconfirmed() {
+    let mut scene = Scene::new("clean-listed-fault", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        aws: Aws {
+            listed_twins: true,
+            clock_fails_behind: Some("stop-experiment"),
+            ..lost_start()
+        },
+        ..Run::default()
+    });
+    assert_eq!(cleaned.stopped, ["EXP1"], "the own start's stop went first");
+    assert_eq!(cleaned.strings("experiment_ids"), ["EXP0", "EXP1"]);
+    assert!(
+        cleaned.text("cleanup_failure").contains("[Errno 5]"),
+        "{:?}",
+        cleaned.section
+    );
+    assert!(
+        cleaned.get("unconfirmed_experiments").is_none(),
+        "{:?}",
+        cleaned.section
+    );
+    assert!(cleaned.unconfirmed());
+}
+
+#[test]
+fn a_listing_that_names_the_start_s_id_again_under_another_tag_ends_the_discovery_unbound() {
+    let mut scene = Scene::new("clean-retagged", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        aws: Aws {
+            discovery_pages: Some(vec![page("", &["own", "own retagged"])]),
+            experiment_pages: Some(vec![page("", &[])]),
+            ..lost_start()
+        },
+        ..Run::default()
+    });
+    settled(&cleaned);
+    assert_eq!(
+        cleaned.before(LIST, STOP),
+        1,
+        "one listing ended the discovery"
+    );
+    assert!(
+        cleaned.get("experiment_id").is_none(),
+        "{:?}",
+        cleaned.section
+    );
+    assert!(cleaned.get("start_unconfirmed").is_none());
+    assert_eq!(cleaned.stopped.first().map(String::as_str), Some("EXP1"));
+}
+
+#[test]
+fn a_discovered_start_whose_window_the_run_deadline_ended_gets_no_stop() {
+    for crossed in [true, false] {
+        let mut scene = Scene::new("clean-discovery-crossed", LATENCY);
+        let aws = Aws {
+            discovery_pages: Some(vec![
+                Page {
+                    next: Some("p2"),
+                    ..page("", &["own"])
+                },
+                Page {
+                    fail: true,
+                    ..page("p2", &[])
+                },
+            ]),
+            experiment_pages: Some(vec![page("", &[])]),
+            ..lost_start()
+        };
+        let cleaned = scene.cleaned_with(
+            Run {
+                aws,
+                ..Run::default()
+            },
+            |episode, clock| {
+                if crossed {
+                    let deadline = run_deadline(clock, episode.deadlines().run());
+                    let left = deadline - seconds(clock.now()) - 0.5;
+                    clock.advance(Duration::from_secs_f64(left));
+                }
+            },
+        );
+        settled(&cleaned);
+        if crossed {
+            assert_eq!(cleaned.stopped, Vec::<String>::new());
+            assert_eq!(cleaned.abort().as_deref(), Some("refused"));
+            assert_eq!(cleaned.strings("unconfirmed_experiments"), ["EXP1"]);
+            assert!(cleaned.unconfirmed());
+        } else {
+            assert_eq!(cleaned.stopped, ["EXP1"]);
+        }
+    }
+}
+
+#[test]
+fn an_experiment_only_an_earlier_listing_named_is_stopped_and_stays_unconfirmed() {
+    let mut scene = Scene::new("clean-union", LATENCY);
+    let cleaned = scene.cleaned(Run {
+        aws: Aws {
+            discovery_rounds: vec![vec![page("", &["foreign"])], vec![page("", &["own"])]],
+            experiment_pages: Some(vec![Page {
+                own_status: "stopped",
+                ..page("", &["own"])
+            }]),
+            ..lost_start()
+        },
+        ..Run::default()
+    });
+    settled(&cleaned);
+    assert!(cleaned.seen.rounds > 1, "the discovery listed twice");
+    assert_eq!(cleaned.stopped.first().map(String::as_str), Some("EXP1"));
+    assert!(
+        cleaned.stopped.iter().any(|id| id == "EXP0"),
+        "{:?}",
+        cleaned.stopped
+    );
+    assert_eq!(cleaned.strings("unconfirmed_experiments"), ["EXP0"]);
+    assert!(cleaned.unconfirmed());
+}
+
+#[test]
+fn the_text_of_a_failure_carries_its_class_word_and_its_code_points() {
+    let system = Failure::System(SystemError::worded(
+        Some(libc::ENOENT),
+        "No such file or directory",
+        &[],
+    ));
+    assert_eq!(
+        system.classed(),
+        Text::from("FileNotFoundError: [Errno 2] No such file or directory")
+    );
+    let named = Failure::System(SystemError::worded(
+        Some(libc::ENOENT),
+        "No such file or directory",
+        &[Path::new("/art/fis-e1.abandoned")],
+    ));
+    assert_eq!(
+        named.classed(),
+        Text::from(
+            "FileNotFoundError: [Errno 2] No such file or directory: '/art/fis-e1.abandoned'"
+        )
+    );
+    assert_eq!(
+        Failure::Refused(Text::from("r")).classed(),
+        Text::from("Stop: r")
+    );
+    assert_eq!(
+        Failure::Interrupted(Interrupted(Signal::Terminate)).classed(),
+        Text::from("KeyboardInterrupt: SIGTERM arrived")
+    );
+    let lone = Text::from_code_points([0x61, 0xDCFF]).expect("code points");
+    let classed = Failure::Unreadable(lone).classed();
+    let expected: Vec<u32> = "Unreadable: a"
+        .chars()
+        .map(u32::from)
+        .chain([0xDCFF])
+        .collect();
+    assert_eq!(
+        classed,
+        Text::from_code_points(expected).expect("code points")
+    );
+    assert_ne!(classed, Text::from("Unreadable: a\\udcff"));
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Mark {
     Start,
@@ -1510,7 +1928,11 @@ enum Mark {
 
 fn published(mark: Mark, signalled: bool) -> (Result<(), Failure>, Vec<String>) {
     let scratch = Scratch::new("clean-published");
-    let delivered = signal();
+    if matches!(mark, Mark::Whole) {
+        fs::create_dir(scratch.path().join("art")).expect("the directory is made");
+        fs::write(scratch.path().join("art/f.json"), "old\n").expect("the old version");
+    }
+    let delivered = delivered();
     let files = Steps {
         signal_at_fsync: signalled.then_some(delivered),
         ..Steps::default()
@@ -1579,6 +2001,10 @@ fn published(mark: Mark, signalled: bool) -> (Result<(), Failure>, Vec<String>) 
                 .into_owned()
         })
         .collect();
+    if matches!(mark, Mark::Whole) {
+        let held = fs::read_to_string(scratch.path().join("art/f.json")).expect("the file");
+        assert_eq!(held, if signalled { "old\n" } else { "x\n" });
+    }
     (result, names)
 }
 
@@ -1594,11 +2020,12 @@ fn a_signal_stored_during_the_sync_publishes_no_mark_and_leaves_no_partial_file(
             matches!(result, Err(Failure::Interrupted(_))),
             "{mark:?}: {result:?}"
         );
-        assert_eq!(
-            names,
-            Vec::<String>::new(),
-            "{mark:?}: nothing published, no partial file"
-        );
+        let left: &[&str] = if matches!(mark, Mark::Whole) {
+            &["f.json"]
+        } else {
+            &[]
+        };
+        assert_eq!(names, left, "{mark:?}: nothing published, no partial file");
         let (result, names) = published(mark, false);
         assert_eq!(result, Ok(()), "{mark:?}");
         assert_eq!(

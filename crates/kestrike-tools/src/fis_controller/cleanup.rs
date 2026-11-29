@@ -34,10 +34,18 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
         interrupted: bool,
     ) -> Result<(), Failure> {
+        if self.cleaned {
+            return Err(Failure::Refused(Text::from(
+                "the episode has been cleaned up once",
+            )));
+        }
+        self.cleaned = true;
         let cut = match self.deadlines.run() {
-            Some(deadline) => now(seam.clocks())? > deadline && !interrupted,
+            Some(deadline) => now(seam.clocks())? > deadline,
             None => false,
         };
+        let interrupted = interrupted || record.pending().is_some();
+        let cut = cut && !interrupted;
         if cut || interrupted {
             self.deadlines.set_run(None);
         }
@@ -104,18 +112,18 @@ impl<C: Case> Episode<'_, C> {
         let deadline = self.effect_window(seam)?;
         let token = self.section.get("start_token").cloned();
         let mut answered: Option<Vec<Value>> = None;
-        loop {
+        let merged = loop {
             let listing = self.template_experiments(seam, record, template, deadline)?;
             if self.section.get("experiment_pages").is_some_and(truthy) {
                 let merged = merge(answered.take().unwrap_or_default(), listing.found());
-                answered = Some(merged);
                 if listing
                     .found()
                     .iter()
                     .any(|found| mine(found, token.as_ref()))
                 {
-                    break;
+                    break merged;
                 }
+                answered = Some(merged);
             }
             if now(seam.clocks())? > deadline {
                 self.insert("fault_end_unconfirmed", Value::Bool(true));
@@ -137,8 +145,8 @@ impl<C: Case> Episode<'_, C> {
             }
             self.deadlines
                 .nap(seam.clocks(), record, &[Some(deadline)])?;
-        }
-        self.stop_listed(seam, record, &answered.unwrap_or_default())
+        };
+        self.stop_listed(seam, record, &merged)
     }
 
     fn stop_listed<S: Seam>(
