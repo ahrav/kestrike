@@ -811,9 +811,16 @@ pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
         ("unstaged", &["diff", "--binary"]),
         (
             "status",
-            &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--untracked-files=all",
+            ],
         ),
         ("stashes", &["stash", "list"]),
+        ("refs", &["for-each-ref"]),
     ] {
         state.insert(part.to_owned(), git_passes(git, args));
     }
@@ -849,9 +856,7 @@ pub fn index_and_worktree(top: &Path, git: &dyn Fn() -> Command) -> State {
 }
 
 pub fn changed(before: &State, after: &State) -> Vec<String> {
-    let mut parts: Vec<&String> = before.keys().chain(after.keys()).collect();
-    parts.sort_unstable();
-    parts.dedup();
+    let parts: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     parts
         .into_iter()
         .filter(|part| before.get(*part) != after.get(*part))
