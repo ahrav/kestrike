@@ -223,7 +223,7 @@ fn an_experiment_is_asked_for_three_times_with_a_poll_after_each_unread_reply() 
 #[test]
 fn an_experiment_id_no_argument_can_carry_is_polled_three_times_with_no_call() {
     let running = value(r#"{"experiment": {"id": "EXP1", "state": {"status": "running"}}}"#);
-    for (point, calls, sleeps) in [(0xd800, 0, 3), (u32::from(b'1'), 1, 0)] {
+    for (point, calls, sleeps) in [(0xd800, 0, 3), (0, 0, 3), (u32::from(b'1'), 1, 0)] {
         let mut id = Text::from("EXP");
         id.push_code_point(point).expect("a code point");
         let clock = Clock::at(100.0);
@@ -241,6 +241,41 @@ fn an_experiment_id_no_argument_can_carry_is_polled_three_times_with_no_call() {
             clock.sleeps(),
             vec![Duration::from_millis(500); sleeps],
             "{point:#x}"
+        );
+    }
+}
+
+/// Under calls of 3,000,000 s, past the range of a call's timeout, an ID that holds a lone surrogate
+/// or U+0000 reads as no reply at each of the three tries with no seam call, and a plain ID is refused
+/// at its first limit.
+#[test]
+fn an_experiment_id_no_argument_can_carry_is_no_reply_where_a_plain_id_s_limit_is_refused() {
+    let wide = Deadlines::new(0.5, 3_000_000.0).expect("the seconds are admitted");
+    for (point, refused) in [(0, false), (0xd800, false), (u32::from(b'1'), true)] {
+        let mut id = Text::from("EXP");
+        id.push_code_point(point).expect("a code point");
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let got = experiment(&mut plane, &wide, &mut record, &contract(), &id, None);
+        if refused {
+            assert!(
+                matches!(got, Err(Failure::Refused(_))),
+                "{point:#x}: {got:?}"
+            );
+            assert!(clock.sleeps().is_empty(), "{point:#x}");
+        } else {
+            assert_eq!(got, Ok(None), "{point:#x}");
+            assert_eq!(
+                clock.sleeps(),
+                vec![Duration::from_millis(500); 3],
+                "{point:#x}"
+            );
+        }
+        assert!(
+            plane.calls.log.is_empty(),
+            "{point:#x}: the seam is not called"
         );
     }
 }

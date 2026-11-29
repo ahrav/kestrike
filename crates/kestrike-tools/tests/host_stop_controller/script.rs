@@ -466,8 +466,8 @@ const NETWORK_TYPES: [&str; 7] = [
 const NETWORK_CALLS: [&str; 2] = ["socket", "connect"];
 
 /// The library modules the scanned files may name by a `crate::` path, with the one item named where
-/// only one may be: none of them starts a process.
-const CRATE_MODULES: [(&str, Option<&str>); 13] = [
+/// only one may be: no module named whole and no item named alone starts a process.
+const CRATE_MODULES: [(&str, Option<&str>); 14] = [
     ("args", None),
     ("classes", None),
     ("decimal", None),
@@ -479,6 +479,7 @@ const CRATE_MODULES: [(&str, Option<&str>); 13] = [
     ("json", None),
     ("paths", None),
     ("plants", Some("files")),
+    ("process", Some("refuse_ignored_sigchld")),
     ("python", None),
     ("text", None),
 ];
@@ -730,6 +731,11 @@ fn the_scan_sees_a_launch_written_another_way() {
             PLANT,
             "fn f(e: &Environ, d: &Path) { let _ = crate::plants::git::text(e, d, &[]); }\n",
             "crate::plants is named",
+        ),
+        (
+            LAUNCH,
+            "fn f(c: &mut Child) { let _ = crate::process::exited_within(c, Duration::ZERO, None); }\n",
+            "crate::process is named",
         ),
         (
             PLANT,

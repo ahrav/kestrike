@@ -910,3 +910,62 @@ fn output_refuses_an_ignored_sigchld_before_it_starts_the_command() {
     .expect("the window starts");
     passed("output-chld", &output);
 }
+
+const NOCLDWAIT_CASE: &str = "host_stop::launch::a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts";
+
+/// In a process whose SIGCHLD has its default action with `SA_NOCLDWAIT`, where the kernel reaps each
+/// child as it ends, `launch` and `output` each refuse before a child starts and name the flag: the
+/// stand-in writes no process ID and the command makes no marker. In a window without the flag the
+/// stand-in answers and the command makes its marker.
+#[test]
+fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either_starts() {
+    if let (Some(role), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+        let flagged = role == "nocldwait";
+        let standin = Standin::new("launch-nocldwait-window");
+        let env = standin.env("echo");
+        let marker = PathBuf::from(place).join("marker");
+        let mut touch = Command::new("/usr/bin/touch");
+        touch.arg(&marker);
+        if flagged {
+            crate::fis_support::window::nocldwait();
+        }
+        let store = Delivered::new();
+        let mut record = Record::new(&store);
+        let called = launch(
+            &mut record,
+            &call(&IDENTITY, true, Duration::from_secs(20), &env),
+        );
+        let touched = output(&mut record, touch, &["touch"], Duration::from_secs(20));
+        if flagged {
+            assert_eq!(
+                failed(called),
+                "sts get-caller-identity gave no answer: SIGCHLD carries SA_NOCLDWAIT, so the child's exit cannot be read"
+            );
+            assert_eq!(
+                failed(touched),
+                "touch gave no answer: SIGCHLD carries SA_NOCLDWAIT, so the child's exit cannot be read"
+            );
+            assert!(!standin.pid.exists(), "no stand-in started");
+            assert!(!marker.exists(), "the command made no marker");
+        } else {
+            assert!(called.is_ok(), "the stand-in answers: {called:?}");
+            assert_eq!(touched, Ok(String::new()));
+            assert_eq!(standin.started().len(), 1, "the stand-in started once");
+            assert!(marker.exists(), "the command made its marker");
+        }
+        return;
+    }
+    for window in ["nocldwait", "waitable"] {
+        let scratch = Scratch::new("launch-nocldwait");
+        let output = super::start_window_with(
+            NOCLDWAIT_CASE,
+            window,
+            &scratch.0,
+            "",
+            &["--default-signal=CHLD"],
+        )
+        .output()
+        .expect("the window starts");
+        passed(window, &output);
+    }
+}

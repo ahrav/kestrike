@@ -513,7 +513,7 @@ fn with_point(prefix: &str, point: u32) -> Text {
 fn a_region_no_argument_can_carry_makes_no_describe() {
     let file = profiles();
     let name = "fis-read-latency";
-    for (point, calls) in [(0xd800, 0), (u32::from(b'1'), 1)] {
+    for (point, calls) in [(0xd800, 0), (0, 0), (u32::from(b'1'), 1)] {
         let region = Value::String(with_point("us-east-", point));
         let contract = set(&operator("2"), &["region"], Some(region));
         let described = (calls == 1).then_some(ELIGIBLE);
@@ -539,11 +539,38 @@ fn a_region_no_argument_can_carry_makes_no_describe() {
     let contract = operator("2");
     let admitted = check_operator(&contract).expect("the contract is admitted");
     assert_eq!(words(&[&with_point("x", 0xd800)], &admitted), None);
+    assert_eq!(words(&[&with_point("x", 0)], &admitted), None);
     let escaped = words(&[&with_point("x", 0xdc80)], &admitted).expect("the word is an argument");
     assert_eq!(
         std::os::unix::ffi::OsStrExt::as_bytes(escaped[0].as_os_str()),
         b"x\x80"
     );
+}
+
+/// Under calls of 3,000,000 s, past the range of a call's timeout, a region that holds a lone
+/// surrogate or U+0000 reads as a describe with no reply and no seam call, and a plain region's
+/// describe is refused at its limit.
+#[test]
+fn a_region_no_argument_can_carry_is_no_reply_where_a_plain_region_s_limit_is_refused() {
+    let wide = Deadlines::new(0.05, 3_000_000.0).expect("the seconds are admitted");
+    for (point, refused) in [(0, false), (0xd800, false), (u32::from(b'1'), true)] {
+        let region = Value::String(with_point("us-east-", point));
+        let contract = set(&operator("2"), &["region"], Some(region));
+        let store = delivered();
+        let mut record = Record::new(store);
+        let clock = Clock::at(START);
+        let (answer, calls) =
+            describe_under(&contract, &clock, Vec::new(), &mut record, &wide, None);
+        if refused {
+            assert!(
+                matches!(answer, Err(Failure::Refused(_))),
+                "{point:#x}: {answer:?}"
+            );
+        } else {
+            assert_eq!(answer, could_not_describe(), "{point:#x}");
+        }
+        assert_eq!(calls, 0, "{point:#x}: the seam is not called");
+    }
 }
 
 fn unreadable(sentence: &str) -> Failure {
@@ -883,6 +910,91 @@ fn the_target_check_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
     );
     assert!(matches!(answer, Err(Failure::Refused(_))), "{answer:?}");
     assert_eq!(calls, 0, "a limit past the call's range makes no describe");
+}
+
+/// A signal stored at the clock reading that classifies a describe with no reply ends the check with
+/// the interruption under an armed record. Each reading moves the clock by one second, and the signal
+/// is set for the middle of the last reading's step. Under an unarmed record the check gives its
+/// refusal or its cut and the signal stays stored.
+#[test]
+fn a_signal_stored_at_the_reading_behind_a_describe_with_no_reply_ends_the_check() {
+    let contract = operator("2");
+    let admitted = check_operator(&contract).expect("the contract is admitted");
+    let region = Value::String(with_point("us-east-", 0xd800));
+    let unencodable = set(&contract, &["region"], Some(region));
+    let deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
+    let lost = || Reply {
+        request: request(&admitted),
+        value: None,
+        takes: Duration::ZERO,
+        teardown: Duration::ZERO,
+    };
+    let (standing, spent) = (Some(START + 60.0), Some(START - 1.0));
+    for (label, contract, asked, deadline, readings, unarmed) in [
+        (
+            "a lost describe",
+            &contract,
+            true,
+            standing,
+            2_u32,
+            could_not_describe(),
+        ),
+        (
+            "no argument, standing",
+            &unencodable,
+            false,
+            standing,
+            1,
+            could_not_describe(),
+        ),
+        (
+            "no argument, spent",
+            &unencodable,
+            false,
+            spent,
+            1,
+            Ok(Target::Cut),
+        ),
+        (
+            "a spent deadline",
+            &contract,
+            false,
+            spent,
+            2,
+            Ok(Target::Cut),
+        ),
+    ] {
+        for armed in [true, false] {
+            let store = delivered();
+            let mut record = Record::new(store);
+            if armed {
+                record.arm();
+            }
+            let clock = Clock::at(START);
+            clock.step(Duration::from_secs(1));
+            clock.signal_at(START + f64::from(readings) - 0.5, Signal::Terminate, store);
+            let replies = if asked { vec![lost()] } else { Vec::new() };
+            let (answer, calls) =
+                describe_under(contract, &clock, replies, &mut record, &deadlines, deadline);
+            assert_eq!(clock.readings(), readings as usize, "{label}");
+            assert_eq!(calls, usize::from(asked), "{label}");
+            if armed {
+                assert_eq!(
+                    answer,
+                    Err(Failure::Interrupted(Interrupted(Signal::Terminate))),
+                    "{label}: the stored signal ends the check"
+                );
+            } else {
+                assert_eq!(answer, unarmed, "{label}");
+                record.arm();
+                assert_eq!(
+                    record.read(),
+                    Err(Interrupted(Signal::Terminate)),
+                    "{label}: the last reading stored the signal"
+                );
+            }
+        }
+    }
 }
 
 /// An unassigned code point of a target's name stands in the refusal as itself, and an ASCII name as

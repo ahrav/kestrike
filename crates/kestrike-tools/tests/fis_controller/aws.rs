@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,9 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
 use crate::fis_support::stand_in::{StandIn, gone};
-use crate::fis_support::window::{PATH, ignores, passed, role, window, window_with_input};
+use crate::fis_support::window::{
+    PATH, ignores, nocldwait, passed, role, window, window_with_input,
+};
 use crate::fis_support::{delivered, operator, value};
 
 struct Real {
@@ -206,6 +209,51 @@ fn an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs() {
     );
     if ignored {
         let hang = call_words(&["ec2", "hang"]);
+        assert_eq!(
+            aws.call(&mut record, &hang, Duration::from_secs(30)),
+            Ok(None)
+        );
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            stand_in.logged("pid").is_empty() && stand_in.logged("calls.log").is_empty(),
+            "no stand-in wrote its process ID within 1 s of the refusal"
+        );
+    }
+}
+
+/// In a process whose SIGCHLD has its default action with `SA_NOCLDWAIT`, a call gives no reply
+/// before the stand-in runs: its call log stays empty and a hanging verb writes no process ID. In a
+/// window without the flag the same call starts the stand-in and returns its reply.
+#[test]
+fn a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs() {
+    let name = "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs";
+    let Some(role) = role() else {
+        for role in ["nocldwait", "waitable"] {
+            passed(role, &window(name, role, &["--default-signal=CHLD"], &[]));
+        }
+        return;
+    };
+    let flagged = role == "nocldwait";
+    let stand_in = StandIn::new("aws-nocldwait");
+    let aws = Aws::new(&stand_in.aws()).expect("the command splits");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let start = call_words(&["fis", "start-experiment"]);
+    let hang = call_words(&["ec2", "hang"]);
+    if flagged {
+        nocldwait();
+    }
+    for words in [&describe, &start] {
+        let reply = aws.call(&mut record, words, Duration::from_secs(30));
+        assert_eq!(reply, Ok((!flagged).then(ok)), "{role}");
+    }
+    assert_eq!(
+        stand_in.logged("calls.log").len(),
+        if flagged { 0 } else { 2 },
+        "{role}"
+    );
+    if flagged {
         assert_eq!(
             aws.call(&mut record, &hang, Duration::from_secs(30)),
             Ok(None)
@@ -499,10 +547,11 @@ fn a_nul_in_the_command_or_a_word_starts_no_child() {
     );
     assert!(stand_in.logged("calls.log").is_empty());
 
-    for (id, started) in [("EXP\0", false), ("EXP1", true)] {
+    for (id, started) in [(&b"EXP\0"[..], false), (&b"EXP1"[..], true)] {
         let stand_in = StandIn::new("aws-nul-word");
         let aws = Aws::new(&stand_in.aws()).expect("the command splits");
-        let get = call_words(&["fis", "get-experiment", "--id", id]);
+        let mut get = call_words(&["fis", "get-experiment", "--id", "EXP1"]);
+        get[3] = OsString::from_vec(id.to_vec());
         let reply = aws.call(&mut record, &get, Duration::from_secs(30));
         assert_eq!(reply, Ok(started.then(ok)), "{id:?}");
         assert_eq!(
