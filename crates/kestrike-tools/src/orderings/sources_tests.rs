@@ -1009,8 +1009,9 @@ fn a_loom_failure_only_an_attribute_holds_is_refused() {
 }
 
 /// The 40 code points before a literal's bracket hold its macro's name: a message on a later line than
-/// its name reports the name's line, a comment of 24 code points and 44 bytes keeps the name inside the
-/// window, and 34 spaces put the name's first letter outside it.
+/// its name reports the name's line, a format argument after the message is no message, a comment of 24
+/// code points and 44 bytes keeps the name inside the window, and 34 spaces put the name's first letter
+/// outside it.
 #[test]
 fn a_window_counts_code_points_of_the_source() {
     let source = "assert!(\n    cond,\n    \"far from its macro name\" \n);\n\
@@ -1019,7 +1020,7 @@ fn a_window_counts_code_points_of_the_source() {
         .into_iter()
         .map(|(_, line)| line)
         .collect();
-    assert_eq!(found, [1, 5, 5]);
+    assert_eq!(found, [1, 5]);
     let rows = [
         (
             "a comment of 24 code points",
@@ -1980,15 +1981,37 @@ fn the_model_source_lookup_keeps_its_counting() {
     }
 }
 
-/// Kept readings of an assertion's message literals: every string literal in an assertion's brackets is
-/// a message, and a window that opens inside a longer name reads the name's tail as a name. A `check!`
-/// message is read by the macro's whole name wherever its bracket stands: a longer name is no `check!`,
-/// and a `check!` far from its bracket is one.
+/// The readings of message literals: an operand of `assert!` is no message and the literal after its
+/// first comma is one, each other macro and `expect` reads the literal at its own message argument, and
+/// a window that opens inside a longer name reads the name's tail as a name. A `check!` message is read
+/// by the macro's whole name wherever its bracket stands: a longer name is no `check!`, and a `check!`
+/// far from its bracket is one.
 #[test]
-fn the_message_literals_keep_their_reading() {
+fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(
         diagnostic_sites("assert!(state == \"ready\", \"other\");\n"),
-        [("ready".to_owned(), 1), ("other".to_owned(), 1)]
+        [("other".to_owned(), 1)]
+    );
+    for (source, message) in [
+        ("debug_assert!(s == \"x\", \"m\");\n", "m"),
+        ("assert!\u{1f}(s == \"x\", \"m\");\n", "m"),
+        ("assert!\u{200e}(s == \"x\", \"m\");\n", "m"),
+        ("assert!\u{200f} (s == \"x\", \"m\");\n", "m"),
+        ("debug_assert_ne!(\"w\", \"x\", \"m\");\n", "m"),
+        ("assert_ne!(s, \"x\", \"m\");\n", "m"),
+        ("debug_assert_eq!(\"x\", s, \"m\", \"y\");\n", "m"),
+        ("panic!(\"m\", \"x\");\n", "m"),
+        ("s.expect(\"m\");\n", "m"),
+    ] {
+        assert_eq!(
+            diagnostic_sites(source),
+            [(message.to_owned(), 1)],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        diagnostic_sites("assert!(s == \"x\", \"m\");\nassert!\u{200e}(s == \"x\", \"m\");\n"),
+        [("m".to_owned(), 1), ("m".to_owned(), 2)]
     );
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
     assert_eq!(diagnostic_sites(&padded), [("m".to_owned(), 1)]);
@@ -2144,7 +2167,8 @@ fn a_keyword_among_macro_tokens_needs_its_word_edges() {
 
 /// A `check!` whose arguments stand in brackets or braces holds its message as one in parentheses
 /// does, and a closer of another form than its opener leaves none. A kept reading: an `expect` after
-/// `.` and a form feed reports the line of the `.`.
+/// `.` and a form feed reports the line of the `.`. An `expect` after `.`, U+200E or U+200F and a line
+/// break reports its own line.
 #[test]
 fn the_check_and_expect_readings_keep_their_delimiters() {
     let found = (
@@ -2159,6 +2183,13 @@ fn the_check_and_expect_readings_keep_their_delimiters() {
         diagnostic_sites("x.\x0c\nexpect(\"m\");\n"),
         [("m".to_owned(), 1)]
     );
+    for mark in ['\u{200e}', '\u{200f}'] {
+        assert_eq!(
+            diagnostic_sites(&format!("let a = 1;\nvalue.{mark}\nexpect(\"m\");\n")),
+            [("m".to_owned(), 3)],
+            "{mark:?}"
+        );
+    }
 }
 
 /// A loom control of one record subtracts the same test listed under another record's tests.
