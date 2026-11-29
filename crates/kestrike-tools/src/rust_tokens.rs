@@ -293,13 +293,12 @@ impl Walk<'_> {
                         Delimiter::Brace => Bracket::Brace,
                         Delimiter::None => unreachable!("a group lexed from text has brackets"),
                     };
-                    let close = Some(range.end - 1);
-                    let index = self.group(frame, bracket, range);
+                    let (index, close) = self.group(frame, bracket, range);
                     stack.push(Frame {
                         trees: group.stream().into_iter().peekable(),
                         group: Some(index),
                         places: 0,
-                        close,
+                        close: Some(close),
                     });
                 }
                 TokenTree::Ident(_) => {
@@ -308,8 +307,8 @@ impl Walk<'_> {
                     self.leaf(range, if raw { Check::Plain } else { Check::Word });
                 }
                 TokenTree::Literal(_) if &self.text[range.clone()] == ERROR_MARKER => {
-                    self.group(frame, Bracket::Parenthesis, range.clone());
-                    self.leaf(range.end - 1..range.end, Check::Plain);
+                    let (_, close) = self.group(frame, Bracket::Parenthesis, range);
+                    self.leaf(close..close + 1, Check::Plain);
                 }
                 TokenTree::Literal(_) => self.literal(frame, range),
                 TokenTree::Punct(_) if range.len() != 1 => self.doc_comment(frame, range),
@@ -409,7 +408,12 @@ impl Walk<'_> {
         }
     }
 
-    fn group(&mut self, frame: &mut Frame, bracket: Bracket, range: Range<usize>) -> usize {
+    fn group(
+        &mut self,
+        frame: &mut Frame,
+        bracket: Bracket,
+        range: Range<usize>,
+    ) -> (usize, usize) {
         let (open, close) = (range.start, range.end - 1);
         let index = self.push(
             frame,
@@ -421,7 +425,7 @@ impl Walk<'_> {
             range,
         );
         self.leaf(open..open + 1, Check::Plain);
-        index
+        (index, close)
     }
 
     fn push(&mut self, frame: &mut Frame, kind: Kind, range: Range<usize>) -> usize {

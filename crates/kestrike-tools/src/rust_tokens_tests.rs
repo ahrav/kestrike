@@ -52,7 +52,7 @@ fn lexed(text: &str) -> Result<Leaves, String> {
             | TokenKind::RawLifetime => Leaf::Lifetime,
             TokenKind::Lifetime {
                 starts_with_number: true,
-            } if text[range.start + 1..].starts_with(lexer::is_id_start) => Leaf::Lifetime,
+            } if lexer::is_ident(&text[range.start + 1..range.end]) => Leaf::Lifetime,
             TokenKind::Literal { kind, suffix_start } => {
                 match lexed_literal(range.start, kind, range.start + suffix_start as usize) {
                     Some(leaf) => leaf,
@@ -193,6 +193,12 @@ fn shape(text: &str, tokens: &Tokens) -> Result<(), String> {
             return fault("holds another place");
         }
         places[parent] += 1;
+        if *entry.kind() == Kind::Punct
+            && range.len() != 1
+            && !["::", "=>", "->", ".."].contains(&&text[range.clone()])
+        {
+            return fault("glues signs the compiler gives apart");
+        }
         if let Kind::Group {
             bracket,
             open,
@@ -474,6 +480,7 @@ const ROWS: &[(&str, Expect)] = &[
     ("1.5e1\u{b7}", Refused(1, Lex)),
     ("1e5_\u{200c}", Refused(1, Lex)),
     ("'\u{2139}", Compiled(&["'\u{2139}"])),
+    ("'a\u{1f600}", Refused(1, Lex)),
     (
         "pub fn f<'\u{2139}>(x: &'\u{2139} u8) -> &'\u{2139} u8 { x }",
         Compiled(&["pub", "fn", "f", "<", "'\u{2139}", ">", "(", "x", ":", "&", "'\u{2139}", "u8", ")", "-", ">", "&", "'\u{2139}", "u8", "{", "x", "}"]),
@@ -803,15 +810,58 @@ const FRAGMENTS: [&str; 66] = [
 #[test]
 fn every_text_of_three_fragments_reads_as_the_lexer_reads_it() {
     let mut text = String::new();
+    let mut same = 0;
     for first in FRAGMENTS {
         for second in FRAGMENTS {
             for third in FRAGMENTS {
                 text.clear();
                 text.extend([first, second, third]);
-                if let Err(difference) = compare(&text) {
-                    panic!("{text:?}: {difference}");
+                match compare(&text) {
+                    Ok(Outcome::Same) => same += 1,
+                    Ok(Outcome::BothRefuse(_)) => {}
+                    Ok(Outcome::ReaderRefuses(refusal)) => assert!(
+                        compiler_rejects_or_ruled(&text),
+                        "{text:?}: the lexer accepts and the reader refuses, {refusal:?}"
+                    ),
+                    Err(difference) => panic!("{text:?}: {difference}"),
                 }
             }
         }
     }
+    assert!(same > 0);
+}
+
+fn compiler_rejects_or_ruled(text: &str) -> bool {
+    let leaves = lexed(text).expect("the lexer leaves the text unflagged");
+    leaves.iter().enumerate().any(|(at, (range, leaf))| {
+        let token = &text[range.clone()];
+        let next = leaves.get(at + 1).map(|(next, _)| &text[next.clone()]);
+        match leaf {
+            Leaf::Literal(LiteralKind::Char | LiteralKind::Byte, Some(content)) => {
+                let content = &text[content.clone()];
+                content.chars().count() != 1 && !content.starts_with('\\')
+            }
+            Leaf::Literal(LiteralKind::Float, None) => ["0b", "0o", "0x"]
+                .iter()
+                .any(|base| token.starts_with(base)),
+            Leaf::Literal(_, Some(content)) => {
+                text[content.clone()].replace("\r\n", "").contains('\r')
+            }
+            Leaf::Ident { raw: true } => {
+                ["r#_", "r#crate", "r#self", "r#super", "r#Self"].contains(&token)
+            }
+            Leaf::Lifetime => {
+                let before_string = ["'b", "'r", "'c", "'br", "'cr"].contains(&token)
+                    && next.is_some_and(|next| {
+                        next.starts_with('"') && range.end == leaves[at + 1].0.start
+                    });
+                let raw_before_quote = token.starts_with("'r#")
+                    && next.is_some_and(|next| {
+                        next.starts_with('\'') && range.end == leaves[at + 1].0.start
+                    });
+                before_string || raw_before_quote
+            }
+            _ => false,
+        }
+    })
 }
