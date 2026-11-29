@@ -162,9 +162,7 @@ fn checked(case: &str, table: Vec<Row>) {
         table.len(),
         "{case}: each row has its own name"
     );
-    let recorded: BTreeSet<&str> = (rows(case).iter())
-        .map(|(name, _)| name.to_str().expect("a row's name is UTF-8"))
-        .collect();
+    let recorded = recorded_names(rows(case));
     assert_eq!(
         built, recorded,
         "{case}: the rows built are the rows recorded"
@@ -432,6 +430,11 @@ fn the_tag_key_is_read_from_the_manifest() {
     let tagged = format!(
         r#"{{{team}, "resources": [{{"id": "i-1", "tags": {{"team": "{CAMPAIGN}", "owner": "qualification"}}}}]}}"#
     );
+    let tagged_as = |id: &str| {
+        edited(&format!(
+            r#"{{"resources": [{{"id": "i-1", "tags": {{"kestrike-campaign": {id}, "owner": "qualification"}}}}]}}"#
+        ))
+    };
     checked(
         "the_tag_key_is_read_from_the_manifest",
         vec![
@@ -444,6 +447,16 @@ fn the_tag_key_is_read_from_the_manifest() {
                 "a resource tagged under the manifest's key",
                 edited(&tagged),
                 &[],
+            ),
+            row(
+                "a resource tagged with another campaign",
+                tagged_as(r#""c2""#),
+                &[UNTAGGED],
+            ),
+            row(
+                "a resource tagged with the number 7",
+                tagged_as("7"),
+                &[UNTAGGED],
             ),
         ],
     );
@@ -503,6 +516,16 @@ fn the_id_record_gap_ends_the_list_and_drops_the_residue() {
             row("a resource with no id", resource(""), &[NO_IDS]),
             row("a resource id of 7", resource(r#""id": 7, "#), &[NO_IDS]),
             row("an empty resource id", resource(r#""id": "", "#), &[NO_IDS]),
+            row(
+                "no resources member",
+                without(SAFETY.clone(), "resources"),
+                &[NO_IDS],
+            ),
+            row(
+                "no preexisting member",
+                without(SAFETY.clone(), "preexisting"),
+                &[NO_IDS],
+            ),
         ],
     );
 }
@@ -554,6 +577,16 @@ fn each_resource_of_a_repeated_id_is_judged() {
                 twice(r#", "tags": GUARDED"#, r#", "tags": GUARDED"#),
                 &[],
             ),
+            row(
+                "two unguarded creates out of order",
+                edited(
+                    r#"{"resources": [{"id": "vol-b", "tags": {}}, {"id": "i-1", "tags": {}}], "teardown": ["i-1", "vol-b"]}"#,
+                ),
+                &[
+                    "vol-b lacks the campaign tag or the ownership guard",
+                    UNTAGGED,
+                ],
+            ),
         ],
     );
 }
@@ -592,7 +625,7 @@ fn the_id_lists_are_compared_as_sets() {
             "standing": ["vol-z", "i-owner", "vol-z"]}"#,
     ));
     let escapes = edited(
-        r#"{"resources": [], "teardown": ["i-'1'", "\u00e9", "\u007f", "i-\udc80", "i-\"2'"]}"#,
+        r#"{"resources": [], "teardown": ["i-'1'", "\u00e9", "\u007f", "i-\udc80", "\ud83d\ude00", "\uff11", "i-\"2'"]}"#,
     );
     let unguarded = edited(
         r#"{"resources": [{"id": "i-owner", "tags": {}}], "teardown": ["i-owner"], "standing": ["i-client", "vol-1"]}"#,
@@ -641,7 +674,7 @@ fn the_id_lists_are_compared_as_sets() {
                 "ids that need escapes",
                 escapes,
                 &[
-                    r#"teardown ['i-"2\'', "i-'1'", 'i-\udc80', '\x7f', 'é'] is not every create []"#,
+                    r#"teardown ['i-"2\'', "i-'1'", 'i-\udc80', '\x7f', 'é', '１', '😀'] is not every create []"#,
                 ],
             ),
             row(
@@ -678,6 +711,15 @@ fn an_absent_residue_is_written_none() {
             "a list of a text with a quote",
             edited(r#"{"residue": ["vol-'1'", 7.5, true]}"#),
             found(r#"["vol-'1'", 7.5, True]"#),
+        ),
+        (
+            "numbers of every form",
+            edited(
+                r#"{"residue": [-0.0, 1e300, 1e-7, 1e16, 0.1, NaN, Infinity, -Infinity, 123456789012345678901234567890]}"#,
+            ),
+            found(
+                "[-0.0, 1e+300, 1e-07, 1e+16, 0.1, nan, inf, -inf, 123456789012345678901234567890]",
+            ),
         ),
     ];
     let table = (rows.into_iter())
@@ -879,10 +921,7 @@ fn a_deadline_the_script_reads_off_the_form_is_a_gap() {
     ];
     let case = "a_deadline_the_script_reads_off_the_form_is_a_gap";
     let built: BTreeSet<&str> = different.iter().map(|(name, _)| *name).collect();
-    let recorded: BTreeSet<&str> = (rows(case).iter())
-        .map(|(name, _)| name.to_str().expect("a row's name is UTF-8"))
-        .collect();
-    assert_eq!(built, recorded);
+    assert_eq!(built, recorded_names(rows(case)));
     for (name, text) in different {
         let built = row(name, deadline(quoted(text)), &[NO_BUDGET]);
         let script: Vec<Text> = recorded_texts(recorded_inputs(case, &built), "gaps");
@@ -945,9 +984,7 @@ fn values_nested_past_a_hundred_levels_compare_and_write() {
 
 #[test]
 fn every_recorded_case_is_a_case_here() {
-    let recorded: BTreeSet<&str> = (cases().iter())
-        .map(|(name, _)| name.to_str().expect("a case's name is UTF-8"))
-        .collect();
+    let recorded = recorded_names(cases());
     let built = BTreeSet::from([
         "a_guarded_campaign_has_no_gap",
         "each_missing_guard_is_exactly_its_gap",
@@ -968,6 +1005,66 @@ fn every_recorded_case_is_a_case_here() {
         "only_the_boolean_true_is_teardown_on_failure",
         "the_deadline_is_held_to_its_form",
         "a_deadline_the_script_reads_off_the_form_is_a_gap",
+        "a_budget_that_is_no_positive_number_is_a_gap",
+        "an_unassigned_code_point_is_written_as_it_is",
     ]);
     assert_eq!(recorded, built);
+}
+
+#[test]
+fn a_budget_that_is_no_positive_number_is_a_gap() {
+    let budget = |budget: &str| edited(&format!(r#"{{"budget_usd": {budget}}}"#));
+    let mut table = vec![row(
+        "absent",
+        without(SAFETY.clone(), "budget_usd"),
+        &[NO_BUDGET],
+    )];
+    for (name, text) in [
+        ("null", "null"),
+        ("true", "true"),
+        ("-1", "-1"),
+        ("0.0", "0.0"),
+        ("the text 40", r#""40""#),
+    ] {
+        table.push(row(name, budget(text), &[NO_BUDGET]));
+    }
+    table.push(row("a tiny float", budget("5e-324"), &[]));
+    checked("a_budget_that_is_no_positive_number_is_a_gap", table);
+}
+
+#[test]
+fn an_unassigned_code_point_is_written_as_it_is() {
+    let case = "an_unassigned_code_point_is_written_as_it_is";
+    let table = [
+        (
+            row(
+                "in a teardown id",
+                edited(r#"{"resources": [], "teardown": ["vol-\u0378"]}"#),
+                &["teardown ['vol-\u{378}'] is not every create []"],
+            ),
+            r"teardown ['vol-\u0378'] is not every create []",
+        ),
+        (
+            row(
+                "in the residue",
+                edited(r#"{"residue": ["vol-\u0378"]}"#),
+                &["residue verification found ['vol-\u{378}']"],
+            ),
+            r"residue verification found ['vol-\u0378']",
+        ),
+    ];
+    let built: BTreeSet<&str> = table.iter().map(|(row, _)| row.name).collect();
+    assert_eq!(built, recorded_names(rows(case)));
+    for (built, script) in &table {
+        let recorded: Vec<Text> = recorded_texts(recorded_inputs(case, built), "gaps");
+        assert_eq!(recorded, texts::<Vec<Text>>(&[script]), "{}", built.name);
+        let gaps = safety_gaps(&built.safety, &built.campaign, &texts(built.bound));
+        assert_eq!(gaps, built.gaps, "{}", built.name);
+    }
+}
+
+fn recorded_names(rows: &Object) -> BTreeSet<&str> {
+    (rows.iter())
+        .map(|(name, _)| name.to_str().expect("a recorded name is UTF-8"))
+        .collect()
 }

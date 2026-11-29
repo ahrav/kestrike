@@ -51,7 +51,7 @@ pub fn safety_gaps(safety: &Value, campaign: &Value, bound: &BTreeSet<Text>) -> 
             gaps.push(text!(*id, " lacks the campaign tag or the ownership guard"));
         }
     }
-    records.overlaps(bound, &mut gaps);
+    records.id_gaps(bound, &mut gaps);
     let residue = member(safety, "residue");
     if !equal(residue, &Value::Array(Vec::new())) {
         gaps.push(Text::from(format!(
@@ -111,7 +111,7 @@ impl<'a> Records<'a> {
         })
     }
 
-    fn overlaps(&self, bound: &BTreeSet<Text>, gaps: &mut Vec<Text>) {
+    fn id_gaps(&self, bound: &BTreeSet<Text>, gaps: &mut Vec<Text>) {
         let mut push = |gap: String| gaps.push(Text::from(gap));
         let touched: Vec<&Text> = (self.preexisting.iter().copied())
             .filter(|id| {
