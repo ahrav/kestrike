@@ -5,7 +5,7 @@ use crate::storage::{EngineBudget, EngineBudgetExceeded};
 use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, PeerId};
 use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
-use super::requests::{RequestId, RequestTable};
+use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
     Chunk as Retaining, DATA_BURST, GetOutcome, HOLE_GUARD_US, Manifest, Out, PutReply, ReadEnd,
     Retained, ServeConfig, ServeCore, ServeReport, next_set_wrapping, take_send_visits,
@@ -255,6 +255,13 @@ fn kinds(sent: &[Sent]) -> Vec<(Kind, u32)> {
         .collect()
 }
 
+/// The kind and status of each frame of `sent`.
+fn kinds_and_statuses(sent: &[Sent]) -> Vec<(Kind, u16)> {
+    sent.iter()
+        .map(|frame| (frame.header.kind, frame.header.status))
+        .collect()
+}
+
 /// Starts a GET and returns its table handle.
 fn started(core: &mut Core<Chunk>, header: &Header, window: u32) -> RequestId {
     let GetOutcome::Read { id, .. } = core.get(session(window), header, 0) else {
@@ -262,6 +269,45 @@ fn started(core: &mut Core<Chunk>, header: &Header, window: u32) -> RequestId {
     };
     core.read_started(id);
     id
+}
+
+/// What the request table says of `id`: whether it holds a slot, whether it drains, and the share of peer 0, the peer of [`session`].
+fn held_slot<C: Retaining>(core: &Core<C>, id: RequestId) -> (bool, bool, PeerCensus) {
+    let table = core.requests();
+    (
+        table.get(id).is_some(),
+        table.draining(id),
+        table.peer_census(PeerId(0)),
+    )
+}
+
+/// [`held_slot`] of the one request of peer 0 while it drains.
+const DRAINING: (bool, bool, PeerCensus) = (
+    true,
+    true,
+    PeerCensus {
+        active: 0,
+        draining: 1,
+    },
+);
+/// [`held_slot`] of the one request of peer 0 once it is released.
+const RELEASED: (bool, bool, PeerCensus) = (
+    false,
+    false,
+    PeerCensus {
+        active: 0,
+        draining: 0,
+    },
+);
+
+/// Calls `release_drained` with a predicate that answers `answer`; returns the count released and the requests the predicate was asked about.
+fn release<C: Retaining>(core: &mut Core<C>, answer: bool) -> (u32, Vec<RequestId>) {
+    let mut asked = Vec::new();
+    let released = core.release_drained(|id| {
+        asked.push(id);
+        answer
+    });
+    (released, asked)
 }
 
 /// Wire bytes of a DATA fragment carrying `payload` bytes, as the shaper charges them.
@@ -1366,6 +1412,16 @@ fn a_step_without_a_count_keeps_the_baseline() {
     assert_eq!(shaper.control_due_us(), 6 * Shaper::CONTROL_US);
 }
 
+/// A shaper whose count held instead of rising stays unshaped whatever it sent: the rise of the count, and not the charges, is what shapes it.
+#[test]
+fn a_held_count_leaves_an_unshaped_shaper_unshaped() {
+    let mut shaper = Shaper::new(0);
+    shaper.control(Shaper::CONTROL_US, Some(7));
+    assert!(shaper.take(Shaper::CONTROL_US, 200_000_000));
+    shaper.control(2 * Shaper::CONTROL_US, Some(7));
+    assert_eq!(shaper.rate(), Shaper::UNSHAPED);
+}
+
 /// Two shapers under the qualified equal-share claim, stepped by literal counts at equal control periods.
 /// Shaped at seven eighths of measured egresses of 10 and 2 GB/s, they hold 8.75 and 1.75 GB/s, a 5:1 ratio one shared cut leaves in place, so backing off together alone leaves the shares unequal.
 /// Each later shared rise cuts both rates by an eighth, so the difference after `k` cuts stays within `k` bytes per second of `d_0 * 7^k / 8^k`, each cut rounding each rate up by less than one byte per second: earlier errors shrink by seven eighths per cut, so they sum below `k`, and the floored expected value adds less than one byte, so the integer gap is at most `k`; three held steps add [`Shaper::STEP`] to both, leaving the difference and lowering the faster shaper's share; the cut that takes the lower rate below [`Shaper::FLOOR`] clamps it there, and the difference leaves the seven-eighths law, since the lower rate no longer falls with the higher.
@@ -1385,8 +1441,18 @@ fn two_shapers_converge_in_shared_cuts(withheld: Option<u32>) {
     let (mut at, mut count) = (DURATION, 0);
     fast.control(at, Some(count));
     slow.control(at, Some(count));
+    assert_eq!(
+        (fast.rate(), slow.rate()),
+        (Shaper::UNSHAPED, Shaper::UNSHAPED),
+        "the first recorded count leaves both unshaped"
+    );
     egress(&mut fast, at, 10_000_000_000);
     egress(&mut slow, at, 2_000_000_000);
+    // A datagram taken and refunded inside the measured interval leaves the interval's egress as it was.
+    for shaper in [&mut fast, &mut slow] {
+        assert!(shaper.take(at + DURATION - 1, 8_000), "unshaped");
+        shaper.refund(8_000);
+    }
     (at, count) = (at + DURATION, count + 1);
     fast.control(at, Some(count));
     slow.control(at, Some(count));
@@ -1454,6 +1520,69 @@ fn two_shaped_shapers_contract_their_difference_by_seven_eighths_per_shared_cut(
 #[should_panic(expected = "event 3: difference")]
 fn negative_control_a_rise_one_shaper_misses_breaks_the_contraction() {
     two_shapers_converge_in_shared_cuts(Some(3));
+}
+
+/// One shared cut from unshaped, with no egress before the first count: each shaper records a first count, charges one control interval's egress in whole datagrams spread over the interval, takes and refunds one further datagram, and sees the shared rise. Each is shaped at seven eighths of the egress that stayed taken, so 10 GB/s and 2 GB/s keep their 5:1 ratio, and two shapers that sent the same 2 GB/s end at the same rate: the ratio comes from the egresses and from nothing else in the steps.
+#[test]
+fn one_shared_cut_from_unshaped_shapes_each_at_seven_eighths_of_its_own_egress() {
+    const DATAGRAM: u64 = 8_000;
+    const FAST: u64 = 10_000_000_000;
+    const SLOW: u64 = 2_000_000_000;
+    // Bytes a sender at `bytes_per_s` puts out in one control interval.
+    let interval_bytes = |bytes_per_s: u64| bytes_per_s / 1_000_000 * Shaper::CONTROL_US;
+    // The rate before the shared rise and the rate after it.
+    let shaped_from = |bytes_per_s: u64| {
+        let mut shaper = Shaper::new(0);
+        shaper.control(Shaper::CONTROL_US, Some(7));
+        let datagrams = interval_bytes(bytes_per_s) / DATAGRAM;
+        for sent in 0..datagrams {
+            let at = Shaper::CONTROL_US + sent * Shaper::CONTROL_US / datagrams;
+            assert!(shaper.take(at, DATAGRAM), "unshaped");
+        }
+        // A datagram that staged and went unsent leaves the interval's egress as it was.
+        assert!(
+            shaper.take(2 * Shaper::CONTROL_US - 1, DATAGRAM),
+            "unshaped"
+        );
+        shaper.refund(DATAGRAM);
+        let before = shaper.rate();
+        shaper.control(2 * Shaper::CONTROL_US, Some(8));
+        (before, shaper.rate())
+    };
+    // The charges are whole datagrams, so the interval's egress is exactly the stated rate, and seven eighths of either egress is inside the range the cut clamps to.
+    assert_eq!(
+        (interval_bytes(FAST), interval_bytes(SLOW)),
+        (200_000_000, 40_000_000)
+    );
+    for egress in [FAST, SLOW] {
+        assert_eq!(interval_bytes(egress) % DATAGRAM, 0);
+        assert!(
+            (Shaper::FLOOR..=Shaper::CEILING).contains(&(egress - egress / 8)),
+            "{egress} would clamp"
+        );
+    }
+    let (fast, slow, other) = (shaped_from(FAST), shaped_from(SLOW), shaped_from(SLOW));
+    assert_eq!(
+        (fast.0, slow.0, other.0),
+        (Shaper::UNSHAPED, Shaper::UNSHAPED, Shaper::UNSHAPED),
+        "the first recorded count leaves each shaper unshaped"
+    );
+    assert_eq!(
+        (fast.1, slow.1),
+        (8_750_000_000, 1_750_000_000),
+        "each is cut to seven eighths of its own egress"
+    );
+    assert_eq!((fast.1, slow.1), (FAST - FAST / 8, SLOW - SLOW / 8));
+    assert_eq!(
+        fast.1,
+        5 * slow.1,
+        "the rates keep the 5:1 ratio of the egresses"
+    );
+    assert_ne!(
+        fast.1, slow.1,
+        "backing off together alone leaves the shares unequal"
+    );
+    assert_eq!(slow.1, other.1, "equal egresses are shaped at equal rates");
 }
 
 /// The pacer admits at most its burst at once and then one datagram per refill interval, keeping fractional credit and capping a late wake at the burst.
@@ -2191,18 +2320,26 @@ fn a_reap_reaches_every_holder_past_one_still_held() {
     assert_eq!(core.reap(), 0, "no request holds a chunk");
 }
 
-/// An ERROR queued at a logical end is sent even when the drain predicate already holds; the request is released only after it.
+/// An ERROR queued at a logical end is sent even when the drain predicate already holds; the request is released only after it. Until then it keeps its table slot and its peer's share, draining, and the ERROR is the one frame it still sends.
 #[test]
 fn a_pending_error_is_sent_before_release() {
     let mut core = core();
     let request = get(1, 0, 2);
     let id = started(&mut core, &request, 2);
     core.read_refused(id, Status::Missing, 0);
+    assert!(core.is_ended(id), "the refusal ends the GET");
+    assert_eq!(core.retained(id), 0, "the ended GET retains no chunk");
     assert_eq!(
         core.release_drained(|_| true),
         0,
         "the ERROR is still queued"
     );
+    assert_eq!(
+        held_slot(&core, id),
+        DRAINING,
+        "the request keeps its table slot and peer share, draining, while its ERROR is queued"
+    );
+    assert_eq!(core.requests().census().draining, 1);
     assert_eq!(
         core.report().errors_of(Status::Missing),
         0,
@@ -2212,10 +2349,27 @@ fn a_pending_error_is_sent_before_release() {
     assert_eq!(core.report().errors_of(Status::Missing), 1);
     assert_eq!(core.report().errors_by_status.iter().sum::<u64>(), 1);
     assert_eq!(
-        (sent[0].header.kind, sent[0].header.status),
-        (Kind::Error, Status::Missing as u16)
+        kinds_and_statuses(&sent),
+        [(Kind::Error, Status::Missing as u16)],
+        "the queued ERROR is the one frame the ended request still sends"
     );
-    assert_eq!(core.release_drained(|_| true), 1);
+    assert_eq!(
+        held_slot(&core, id),
+        DRAINING,
+        "sending the ERROR releases nothing by itself"
+    );
+    assert_eq!(
+        release(&mut core, true),
+        (1, vec![id]),
+        "once the ERROR was sent the drained request, and only it, is released"
+    );
+    assert_eq!(held_slot(&core, id), RELEASED);
+    assert_eq!(core.requests().census().draining, 0);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "a released request sends nothing"
+    );
+    core.check_indexes();
     let pressed = started(&mut core, &get(2, 0, 2), 2);
     core.read_refused(pressed, Status::StoragePressure, 0);
     poll(&mut core, 0);
@@ -3439,34 +3593,337 @@ fn retries_without_progress_back_off_and_progress_restores_the_interval() {
     core.check_indexes();
 }
 
-/// A CANCEL clears the request's pending ERROR and its queued replays: nothing is sent for it afterwards.
+/// What the core did around one tick time after an ACK that follows a backoff.
+#[derive(Debug, PartialEq, Eq)]
+struct AfterBackoff {
+    /// Whether `check_indexes` held right after the ACK.
+    indexes_after_ack: bool,
+    /// Retries counted and frames sent by the tick one microsecond before the checked time.
+    retries_before: u64,
+    sent_before: Vec<(Kind, u32)>,
+    /// Retries counted and frames sent by the tick at the checked time.
+    retries_at: u64,
+    sent_at: Vec<(Kind, u32)>,
+    /// Whether `check_indexes` held after the tick at the checked time.
+    indexes_after_tick: bool,
+}
+
+/// The manifest of the three-fragment transfer of the backoff tests.
+const BACKOFF_MANIFEST: Manifest = Manifest {
+    allocation: 7,
+    metadata_len: 0,
+    body_len: 3 * 8192,
+};
+
+fn indexes_hold(core: &Core<Chunk>) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.check_indexes())).is_ok()
+}
+
+/// A core whose one GET sent START and three fragments at time 0 and then retried without progress at `backoff`, the times its doubling wait sets. With `start_acked`, an ACK at time 0 acknowledges START and no fragment before the retries. Each of those ticks retries once and resends from fragment 0, and no tick one microsecond earlier retries.
+fn backed_off(backoff: &[u64], start_acked: bool) -> (Core<Chunk>, Header) {
+    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
+    let config = ServeConfig {
+        attempts: 10,
+        ..CONFIG
+    };
+    let mut core = Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let request = get(1, 0, 4);
+    let id = started(&mut core, &request, 4);
+    core.chunk(
+        id,
+        BACKOFF_MANIFEST,
+        0..3 * 8192,
+        payload(3 * 8192).into(),
+        &[],
+        0,
+    );
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [
+            (Kind::Start, 0),
+            (Kind::Data, 0),
+            (Kind::Data, 1),
+            (Kind::Data, 2)
+        ],
+        "the first poll sends START and every fragment"
+    );
+    if start_acked {
+        core.ack(session(4), &ack(&request, &BACKOFF_MANIFEST, 0, 4), 0);
+        assert_eq!(
+            kinds(&poll(&mut core, 0)),
+            [],
+            "the START receipt releases nothing"
+        );
+    }
+    for (retry, &at) in backoff.iter().enumerate() {
+        core.tick(at - 1);
+        assert_eq!(core.report().retries, retry as u64, "no retry before {at}");
+        core.tick(at);
+        assert_eq!(core.report().retries, retry as u64 + 1, "the retry at {at}");
+        let resent = kinds(&poll(&mut core, at));
+        assert_eq!(
+            resent.iter().find(|frame| frame.0 == Kind::Data),
+            Some(&(Kind::Data, 0)),
+            "the retry at {at} resends from fragment 0: {resent:?}"
+        );
+    }
+    (core, request)
+}
+
+/// Delivers `ack` at `acked_us`, then ticks one microsecond before `checked_us` and at it.
+fn around(core: &mut Core<Chunk>, ack: &Header, acked_us: u64, checked_us: u64) -> AfterBackoff {
+    core.ack(session(4), ack, acked_us);
+    let indexes_after_ack = indexes_hold(core);
+    // What the ACK itself releases is sent here, so the later polls show retries alone.
+    poll(core, acked_us);
+    core.tick(checked_us - 1);
+    let retries_before = core.report().retries;
+    let sent_before = kinds(&poll(core, checked_us - 1));
+    core.tick(checked_us);
+    let retries_at = core.report().retries;
+    let sent_at = kinds(&poll(core, checked_us));
+    let indexes_after_tick = indexes_hold(core);
+    AfterBackoff {
+        indexes_after_ack,
+        retries_before,
+        sent_before,
+        retries_at,
+        sent_at,
+        indexes_after_tick,
+    }
+}
+
+/// Three retries at waits of one, two and four intervals leave the next retry eight intervals after the third. An ACK for fragment 0 half an interval after the third retry makes progress, so the request retries one interval after that ACK, not at the time the backoff set, and resends from fragment 1. The slot indexes hold right after the ACK, which lowered the request's due time, and after the retry.
+#[test]
+fn progress_after_backoff_retries_one_interval_after_the_ack() {
+    const RETRY_US: u64 = CONFIG.retry_us;
+    let backoff = [RETRY_US, 3 * RETRY_US, 7 * RETRY_US];
+    let (mut core, request) = backed_off(&backoff, false);
+    let acked_us = 7 * RETRY_US + RETRY_US / 2;
+    let progress = ack(&request, &BACKOFF_MANIFEST, 1, 5);
+    let seen = around(&mut core, &progress, acked_us, acked_us + RETRY_US);
+    drop(core);
+    assert_eq!(
+        seen,
+        AfterBackoff {
+            indexes_after_ack: true,
+            retries_before: 3,
+            sent_before: vec![],
+            retries_at: 4,
+            sent_at: vec![(Kind::Data, 1), (Kind::Data, 2)],
+            indexes_after_tick: true,
+        },
+        "progress at {acked_us} lowers the due time to the retry at {}",
+        acked_us + RETRY_US
+    );
+}
+
+/// The same check after the wait reached its cap: five retries, the last two at eight intervals, then an ACK for fragments 0 and 1 one microsecond after the fifth.
+#[test]
+fn progress_at_the_capped_wait_retries_one_interval_after_the_ack() {
+    const RETRY_US: u64 = CONFIG.retry_us;
+    let backoff = [1, 3, 7, 15, 23].map(|intervals| intervals * RETRY_US);
+    let (mut core, request) = backed_off(&backoff, false);
+    let acked_us = 23 * RETRY_US + 1;
+    let progress = ack(&request, &BACKOFF_MANIFEST, 2, 5);
+    let seen = around(&mut core, &progress, acked_us, acked_us + RETRY_US);
+    drop(core);
+    assert_eq!(
+        seen,
+        AfterBackoff {
+            indexes_after_ack: true,
+            retries_before: 5,
+            sent_before: vec![],
+            retries_at: 6,
+            sent_at: vec![(Kind::Data, 2)],
+            indexes_after_tick: true,
+        },
+        "progress at {acked_us} lowers the due time to the retry at {}",
+        acked_us + RETRY_US
+    );
+}
+
+/// The control: the same backoff on a request whose START was acknowledged at time 0, then an ACK that repeats that receipt. It makes no progress, so the wait stays at eight intervals: the tick one interval after the ACK retries nothing, and the retry comes eight intervals after the third.
+#[test]
+fn an_ack_without_progress_after_backoff_keeps_the_lengthened_wait() {
+    const RETRY_US: u64 = CONFIG.retry_us;
+    let backoff = [RETRY_US, 3 * RETRY_US, 7 * RETRY_US];
+    let (mut core, request) = backed_off(&backoff, true);
+    let acked_us = 7 * RETRY_US + RETRY_US / 2;
+    let repeated = ack(&request, &BACKOFF_MANIFEST, 0, 4);
+    let seen = around(&mut core, &repeated, acked_us, acked_us + RETRY_US);
+    core.tick(15 * RETRY_US - 1);
+    let retries_before_backoff_time = core.report().retries;
+    core.tick(15 * RETRY_US);
+    let retries_at_backoff_time = core.report().retries;
+    let resent = kinds(&poll(&mut core, 15 * RETRY_US));
+    drop(core);
+    assert_eq!(
+        seen,
+        AfterBackoff {
+            indexes_after_ack: true,
+            retries_before: 3,
+            sent_before: vec![],
+            retries_at: 3,
+            sent_at: vec![],
+            indexes_after_tick: true,
+        },
+        "an ACK without progress keeps the wait the backoff set"
+    );
+    assert_eq!(
+        (retries_before_backoff_time, retries_at_backoff_time),
+        (3, 4),
+        "the retry comes eight intervals after the third"
+    );
+    assert_eq!(
+        resent,
+        [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)],
+        "the retry resends from fragment 0"
+    );
+}
+
+/// A CANCEL clears the request's pending ERROR and its queued replays: nothing is sent for it afterwards, and with no ERROR owed the drained request is released. The second case releases with no poll after the CANCEL, so no send stands between the CANCEL and the release.
 #[test]
 fn a_cancel_clears_pending_errors_and_queued_replays() {
+    for (status, plain, poll_first) in [
+        (Status::DeviceError, false, true),
+        (Status::Missing, true, false),
+    ] {
+        let mut core = core();
+        let request = get(1, 0, 2);
+        let id = started(&mut core, &request, 2);
+        core.read_refused(id, status, 0);
+        assert!(core.is_ended(id), "{status:?}: the refusal ends the GET");
+        assert_eq!(held_slot(&core, id), DRAINING, "{status:?}");
+        // A CANCEL as a client sends it, and one that keeps the GET's other fields.
+        let cancel = if plain {
+            Header {
+                kind: Kind::Cancel,
+                ..request
+            }
+        } else {
+            Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                metadata_len: 0,
+                body_len: 0,
+                grant: 0,
+                remaining_ms: 0,
+                ..request
+            }
+        };
+        core.cancel(session(2), &cancel, 0);
+        if poll_first {
+            assert!(
+                poll(&mut core, 0).is_empty(),
+                "{status:?}: the pending ERROR was cleared"
+            );
+        }
+        assert_eq!(
+            release(&mut core, true),
+            (1, vec![id]),
+            "{status:?}: a matching CANCEL cleared the ERROR, so the drained request is released"
+        );
+        assert_eq!(held_slot(&core, id), RELEASED, "{status:?}");
+        assert!(
+            poll(&mut core, 0).is_empty(),
+            "{status:?}: the cleared ERROR is never sent"
+        );
+        assert_eq!(core.report().errors_of(status), 0, "{status:?}");
+        core.check_indexes();
+        assert_eq!(core.get(session(2), &request, 0), GetOutcome::Replayed);
+        core.cancel(session(2), &cancel, 0);
+        assert!(
+            poll(&mut core, 0).is_empty(),
+            "{status:?}: the queued replay was cleared"
+        );
+    }
+}
+
+/// The drain predicate alone holds an ended request: its ERROR was sent and no chunk is held, and it keeps its slot until the predicate answers true.
+#[test]
+fn a_read_not_yet_drained_holds_the_slot_after_the_error_was_sent() {
     let mut core = core();
-    let request = get(1, 0, 2);
-    let id = started(&mut core, &request, 2);
-    core.read_refused(id, Status::DeviceError, 0);
-    let cancel = Header {
-        kind: Kind::Cancel,
-        status: Status::Cancelled as u16,
-        metadata_len: 0,
-        body_len: 0,
-        grant: 0,
-        remaining_ms: 0,
-        ..request
+    let id = started(&mut core, &get(1, 0, 2), 2);
+    core.read_refused(id, Status::Missing, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::Missing as u16)]
+    );
+
+    assert_eq!(
+        release(&mut core, false),
+        (0, vec![id]),
+        "the predicate is asked and its refusal releases nothing"
+    );
+    assert_eq!(held_slot(&core, id), DRAINING);
+    assert_eq!(release(&mut core, true), (1, vec![id]));
+    assert_eq!(held_slot(&core, id), RELEASED);
+    core.check_indexes();
+}
+
+/// The device hold alone holds an ended request: its ERROR was sent and its read drained, and it keeps its slot, with the predicate not asked, until the device returned its chunk.
+#[test]
+fn a_chunk_a_device_reads_holds_the_slot_after_the_error_was_sent() {
+    let table = RequestTable::<Request<Tx>>::new(4, 2, 2);
+    let mut core =
+        Core::<Tx>::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let GetOutcome::Read { id, .. } = core.get(session(2), &get(1, 0, 2), 0) else {
+        panic!("a new request");
     };
-    core.cancel(session(2), &cancel, 0);
+    core.read_started(id);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    let device = std::rc::Rc::new(std::cell::Cell::new(true));
     assert!(
-        poll(&mut core, 0).is_empty(),
-        "the pending ERROR was cleared"
+        core.chunk(
+            id,
+            manifest,
+            0..8192,
+            Tx(payload(8192).into(), device.clone()),
+            &[],
+            0,
+        ),
+        "the core takes the first chunk"
     );
-    core.release_drained(|_| true);
-    assert_eq!(core.get(session(2), &request, 0), GetOutcome::Replayed);
-    core.cancel(session(2), &cancel, 0);
-    assert!(
-        poll(&mut core, 0).is_empty(),
-        "the queued replay was cleared"
+    core.read_refused(id, Status::IntegrityError, 0);
+    assert!(core.is_ended(id), "the refusal ends the GET");
+    assert_eq!(
+        core.retained(id),
+        1,
+        "the chunk the device reads outlives the logical end"
     );
+    let mut sent = Vec::new();
+    core.poll(0, 64, |frames| {
+        frames
+            .map(|out| sent.push((out.header.kind, out.header.status)))
+            .count()
+    });
+    assert_eq!(
+        sent,
+        [(Kind::Error, Status::IntegrityError as u16)],
+        "the ended request sends its ERROR and no other frame"
+    );
+
+    assert_eq!(
+        release(&mut core, true),
+        (0, vec![]),
+        "a held chunk releases nothing, whatever the predicate would answer"
+    );
+    assert_eq!(held_slot(&core, id), DRAINING);
+    device.set(false);
+    assert_eq!(
+        core.reap(),
+        1,
+        "the device's return ends the request's hold"
+    );
+    assert_eq!(core.retained(id), 0);
+    assert_eq!(release(&mut core, true), (1, vec![id]));
+    assert_eq!(held_slot(&core, id), RELEASED);
+    core.check_indexes();
 }
 
 /// A CANCEL targets its session's request by wire ID and key: one under another key leaves the live request sending with its chunk retained and clears only the queued replies under its own key.

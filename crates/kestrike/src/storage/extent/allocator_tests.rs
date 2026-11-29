@@ -810,6 +810,13 @@ fn a_full_index_drops_its_smallest_run_and_a_miss_falls_back_to_first_fit() {
         .into_iter()
         .map(|units| reserve(&mut allocator, units))
         .collect();
+    assert_eq!(
+        held.iter()
+            .map(|extent| (extent.start_unit(), extent.len_units()))
+            .collect::<Vec<_>>(),
+        [(0, 3), (3, 5), (8, 4), (12, 20)],
+        "the extents lie in a row from unit 0"
+    );
     assert_eq!(allocator.drops(), 0);
     release(&mut allocator, held[0]);
     // Four visits: one bitmap word each for the held check, the right run-end
@@ -828,12 +835,27 @@ fn a_full_index_drops_its_smallest_run_and_a_miss_falls_back_to_first_fit() {
     // Two units: the indexed tail is the only indexed fit.
     assert_eq!(reserve(&mut allocator, 2), at(32, 2));
     assert_eq!(allocator.indexed_runs(), [(34, 6)]);
+    assert_eq!(
+        (allocator.free_set(), allocator.drops()),
+        (vec![(0, 3), (34, 6)], 1),
+        "the dropped run at 0 fits two units too and stays free"
+    );
     // Seven units: the index misses, and first fit finds none below the tail either.
     let mut budget = WorkBudget::new(limit(&allocator, 7));
     assert_eq!(
         allocator.reserve(7, 0, limit(&allocator, 7), &mut budget),
         Err(ExtentRefusal::NoFit { units: 7 })
     );
+    assert_eq!(
+        (
+            allocator.indexed_runs(),
+            allocator.free_set(),
+            allocator.drops()
+        ),
+        (vec![(34, 6)], vec![(0, 3), (34, 6)], 1),
+        "the refusal changes no run and counts no drop"
+    );
+    allocator.check(METADATA_UNITS);
     release(&mut allocator, held[2]);
     // The dropped 3-unit run is back: the joined run at 8 holds four units and was dropped too.
     assert_eq!(allocator.free_set(), [(0, 3), (8, 4), (34, 6)]);

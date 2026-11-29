@@ -13,7 +13,9 @@ use kestrike_tools::json::{self, Text, Value};
 
 use super::{Check, Stop, checks};
 use crate::fis_support::Input::Grace;
-use crate::fis_support::{Inputs, Scratch, hardware_manifest, operator, profile, value};
+use crate::fis_support::{
+    Inputs, Scratch, hardware_manifest, member_mut, operator, profile, value,
+};
 
 const OWNER: &str = "{'profile': 'fis-read', 'role': 'owner'}";
 
@@ -36,15 +38,10 @@ fn with_lane(lane: Option<&str>) -> Value {
 /// The checked-in hardware manifest with `change` applied to the cases of `fis-read`'s owner role.
 fn hardware_with(change: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
     let mut manifest = value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
-    let mut at = &mut manifest;
-    for key in ["profiles", "fis-read", "roles", "owner", "cases"] {
-        at = match at {
-            Value::Object(object) => object
-                .get_mut(key)
-                .expect("the checked-in role holds cases"),
-            other => panic!("{other:?} holds no member {key}"),
-        };
-    }
+    let at = member_mut(
+        &mut manifest,
+        &["profiles", "fis-read", "roles", "owner", "cases"],
+    );
     let Value::Array(cases) = at else {
         panic!("the role's cases are a list");
     };
@@ -54,13 +51,7 @@ fn hardware_with(change: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
 
 fn with_role(change: impl FnOnce(&mut json::Object)) -> Vec<u8> {
     let mut manifest = value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));
-    let mut at = &mut manifest;
-    for key in ["profiles", "fis-read", "roles", "owner"] {
-        at = match at {
-            Value::Object(object) => object.get_mut(key).expect("the checked-in role stands"),
-            other => panic!("{other:?} holds no member {key}"),
-        };
-    }
+    let at = member_mut(&mut manifest, &["profiles", "fis-read", "roles", "owner"]);
     let Value::Object(role) = at else {
         panic!("the role is an object");
     };

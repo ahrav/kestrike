@@ -7,6 +7,8 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -39,7 +41,6 @@ for name in KESTRIKE_FIS_TIMEOUT_US KESTRIKE_FIS_STARTED KESTRIKE_FIS_ENDED KEST
 done > "$state/variables"
 printf '%s\n' "$PATH" > "$state/path"
 for fd in /proc/$$/fd/*; do /usr/bin/readlink "$fd"; done > "$state/descriptors"
-/usr/bin/readlink /proc/$$/fd/0 > "$state/stdin"
 read -r stat < /proc/$$/stat
 printf '%s\n' "$stat" > "$state/stat"
 if [ "$2" = stays ]; then
@@ -406,11 +407,19 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
 
 /// Whether this process has no child, running or unreaped: a wait for any child fails with `ECHILD`.
 fn childless() -> bool {
-    let mut status = 0;
-    // SAFETY: `waitpid` writes the status through a pointer to a local `c_int`, which lives across
-    // the call; `WNOHANG` returns at once.
-    let reaped = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-    reaped == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
+    // local that lives across the call; `WNOHANG` returns at once, and `WNOWAIT` leaves each child
+    // waitable.
+    let waited = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_ALL,
+            0,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    waited == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
 }
 
 /// Under SIGCHLD ignored, or set with `SA_NOCLDWAIT`, the start is refused with and without the
@@ -447,8 +456,13 @@ fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
             .expect("the reservation opens")
             .expect("the host is free");
         if role == "default" {
-            let run = started("e1", "4", reserved.then_some(&reservation), scratch);
+            let mut run = started("e1", "4", reserved.then_some(&reservation), scratch);
             assert!(!childless(), "reserved {reserved}: the stand-in runs");
+            assert_eq!(
+                run.case.ended().expect("the look reads"),
+                None,
+                "reserved {reserved}: the case is held unreaped"
+            );
             drop(run);
             continue;
         }
@@ -497,12 +511,34 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     .into();
     let mut case = start_of(&words, None, &scratch, "log").expect("the case starts");
     let id_file = scratch.path().join("id");
-    assert!(stands(&id_file), "the case writes its id");
-    let id: libc::pid_t = fs::read_to_string(&id_file)
-        .expect("the id reads")
-        .trim()
-        .parse()
-        .expect("the id is a number");
+    let begun = Instant::now();
+    let id: libc::pid_t = loop {
+        let written = match fs::read(&id_file) {
+            Ok(written) => written,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("{}: {error}", id_file.display()),
+        };
+        if let Some(digits) = written.strip_suffix(b"\n") {
+            let canonical =
+                !digits.is_empty() && digits[0] != b'0' && digits.iter().all(u8::is_ascii_digit);
+            assert!(canonical, "the case wrote no process ID: {written:?}");
+            let digits = std::str::from_utf8(digits).expect("digits are UTF-8");
+            break digits.parse().expect("the process ID fits");
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "the case writes its id: {written:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    // SAFETY: `pidfd_open` takes the PID and flags by value.
+    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    assert!(
+        opened >= 0,
+        "a descriptor names the case's process: {}",
+        std::io::Error::last_os_error()
+    );
+    let process = libc::c_int::try_from(opened).expect("a descriptor is a C int");
     assert_eq!(case.ended().expect("the look reads"), None, "the case runs");
     nocldwait();
     fs::write(scratch.path().join("go"), "").expect("the gate opens");
@@ -523,13 +559,32 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
     let again = case.ended().expect_err("the look finds no child");
     assert_eq!(again.raw_os_error(), Some(libc::ECHILD));
-    // SAFETY: `kill` with the signal 0 sends nothing and touches no memory; `id` is above zero.
-    let probe = unsafe { libc::kill(id, 0) };
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal 0 and the flags by value, and a
+    // null `siginfo_t` pointer that selects kernel-generated signal information.
+    let probe = || unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process,
+            0,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    let begun = Instant::now();
+    while probe() == 0 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(20),
+            "the kernel releases the case's process"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
-        (probe, std::io::Error::last_os_error().raw_os_error()),
-        (-1, Some(libc::ESRCH)),
-        "a signal to the id would fail"
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH),
+        "the case's process is gone, so a signal to it would fail"
     );
+    // SAFETY: `process` is a descriptor this case opened and closes once.
+    unsafe { libc::close(process) };
     case.terminate()
         .expect("no signal is sent to a lost case, so none fails");
     let delivered = Delivered::new();
@@ -551,12 +606,21 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
 /// byte refuses the start, and the case's report is not written.
 #[test]
 fn the_real_case_runs_under_the_start_s_environment_alone() {
+    let name = "fis_controller::lane_case::the_real_case_runs_under_the_start_s_environment_alone";
+    if role().is_none() {
+        passed(
+            "own",
+            &window(name, "own", &[], &[("KESTRIKE_FIS_OWN", "own")]),
+        );
+        return;
+    }
     for held_bad in [false, true] {
         let scratch = Scratch::new("lane-environment");
         let out = scratch.path().join("seen");
-        let script = "printf '%s|%s|%s|%s\\n' \"$KESTRIKE_MAPPINGS\" \"$TWICE\" \"$KESTRIKE_FIS_STARTED\" \"${CARGO_MANIFEST_DIR-unset}\" > \"$1\"\n";
-        assert!(
-            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        let script = "printf '%s|%s|%s|%s\\n' \"$KESTRIKE_MAPPINGS\" \"$TWICE\" \"$KESTRIKE_FIS_STARTED\" \"${KESTRIKE_FIS_OWN-unset}\" > \"$1\"\n";
+        assert_eq!(
+            std::env::var_os("KESTRIKE_FIS_OWN"),
+            Some(OsString::from("own")),
             "the test process holds a variable the base lacks"
         );
         let words: Vec<OsString> = [
@@ -572,7 +636,7 @@ fn the_real_case_runs_under_the_start_s_environment_alone() {
             ("KESTRIKE_MAPPINGS", "/the/base/mappings"),
             ("TWICE", "first"),
             ("TWICE", "second"),
-            ("KESTRIKE_FIS_STARTED", "stale"),
+            ("KESTRIKE_FIS_STARTED", "sta\0le"),
         ]
         .map(|(name, value)| (OsString::from(name), OsString::from(value)))
         .into();
@@ -651,27 +715,30 @@ fn the_real_start_refuses_the_launches_the_fake_start_refuses() {
     }
 }
 
-/// The case takes the controller's standard input, with the reservation and without: a window fed
-/// from a file of its own starts the stand-in, which reads that file as its standard input.
 #[test]
 fn the_real_case_inherits_the_controller_s_standard_input() {
     let name = "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input";
     let Some(role) = role() else {
         let scratch = Scratch::new("lane-stdin");
-        let input = scratch.file("input", b"");
-        let file = fs::File::open(&input).expect("the input opens");
-        let output = window_with_input(
-            name,
-            "stdin",
-            &[],
-            &[("KESTRIKE_FIS_STDIN", input.to_str().expect("a UTF-8 path"))],
-            std::process::Stdio::from(file),
-        );
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(scratch.path().join("input"))
+            .expect("the input is made");
+        let output = window_with_input(name, "stdin", &[], &[], std::process::Stdio::from(file));
         passed("stdin", &output);
         return;
     };
     assert_eq!(role, "stdin", "the window's one role");
-    let input = std::env::var("KESTRIKE_FIS_STDIN").expect("the window names its input");
+    let inherited = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("the window's standard input is duplicated");
+    let mut inherited = fs::File::from(inherited);
+    inherited
+        .write_all(b"one\ntwo\n")
+        .expect("the window writes its standard input's file");
     for reserved in [false, true] {
         let scratch = Scratch::new("lane-stdin");
         let custody = scratch.path().join("custody");
@@ -679,14 +746,65 @@ fn the_real_case_inherits_the_controller_s_standard_input() {
         let reservation = reserve_host(&custody)
             .expect("the reservation opens")
             .expect("the host is free");
-        let run = started("e1", "4", reserved.then_some(&reservation), scratch);
-        let stdin = fs::read_to_string(run.state.join("stdin")).expect("the stdin reads");
+        inherited
+            .seek(SeekFrom::Start(4))
+            .expect("the shared offset stands behind the first line");
+        let line = scratch.path().join("line");
+        let words: Vec<OsString> = [
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from("IFS= read -r line; printf '%s\\n' \"$line\" > \"$1\"\n"),
+            OsString::from("sh"),
+            line.as_os_str().to_os_string(),
+        ]
+        .into();
+        let mut case = start_of(&words, reserved.then_some(&reservation), &scratch, "log")
+            .expect("the case starts");
+        let delivered = Delivered::new();
+        let code = case
+            .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+            .expect("the wait reads");
+        assert_eq!(code, Some(0), "reserved {reserved}");
         assert_eq!(
-            stdin.trim_end_matches('\n'),
-            input,
-            "reserved {reserved}: the case reads the window's input"
+            fs::read_to_string(&line).expect("the case reports"),
+            "two\n",
+            "reserved {reserved}: the case reads from the offset the window left"
         );
-        drop(run);
+        assert_eq!(
+            inherited.stream_position().expect("the offset reads"),
+            8,
+            "reserved {reserved}: the case's read moved the window's own offset"
+        );
+    }
+}
+
+#[test]
+fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    for (label, added, prefix, entry) in [
+        ("empty", vec![pair("", "v")], &b"="[..], &b"=v"[..]),
+        (
+            "replaced",
+            vec![pair("GOOD", "v\0w"), pair("GOOD", "v")],
+            &b"GOOD="[..],
+            &b"GOOD=v"[..],
+        ),
+    ] {
+        let scratch = Scratch::new("lane-environment-entries");
+        let words = ["/usr/bin/cat", "/proc/self/environ"].map(OsString::from);
+        let mut case = start_under(Vec::new(), &words, &added, None, &scratch, "environ")
+            .expect("the case starts");
+        let delivered = Delivered::new();
+        let code = case
+            .wait(&mut Record::new(&delivered), Duration::from_secs(20))
+            .expect("the wait reads");
+        assert_eq!(code, Some(0), "{label}");
+        let written = fs::read(scratch.path().join("environ")).expect("the case reports");
+        let entries: Vec<&[u8]> = written
+            .split(|byte| *byte == 0)
+            .filter(|entry| entry.starts_with(prefix))
+            .collect();
+        assert_eq!(entries, [entry], "{label}: {written:?}");
     }
 }
 
@@ -723,6 +841,7 @@ fn an_invocation_s_debug_text_holds_no_value_of_its_environment() {
         top: Path::new("."),
         environ: &environ,
         reservation: None,
+        profiles_sha256: None,
     };
     let text = format!("{invocation:?}");
     assert!(!text.contains("sentinel-value-4711"), "{text}");

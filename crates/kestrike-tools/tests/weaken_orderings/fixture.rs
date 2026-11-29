@@ -18,6 +18,7 @@ use kestrike_tools::plants::{Creation, Staging, publish_staged};
 
 use super::standins::{suffixed, wrapper};
 use super::{BINARY, Scratch, top};
+use crate::restart::shell_word;
 
 pub const FILL_MODEL: &str = "storage::fill_model::";
 pub const RUN_FENCE: &str = "fill-run-fence";
@@ -456,14 +457,14 @@ impl Fixture {
         let bin = base.join("bin");
         fs::create_dir(&bin).expect("made");
         let stands = [
-            ("cargo", wrapper("cargo")),
+            ("cargo", wrapper("cargo", &bin)),
             ("rustc", "#!/bin/sh\necho \"rustc $1-stub\"\n".to_owned()),
-            ("lane", wrapper("lane")),
+            ("lane", wrapper("lane", &bin)),
         ];
         for (name, script) in stands {
             executable(&bin.join(name), &script);
         }
-        let lane = format!("exec '{}' \"$@\"\n", bin.join("lane").display());
+        let lane = format!("exec {} \"$@\"\n", shell_word(&bin.join("lane")));
         replace_entry(&repo, "scripts/rust-lane.sh", lane.as_bytes());
         let plan = base.join("plan.json");
         fs::write(&plan, "{}").expect("written");

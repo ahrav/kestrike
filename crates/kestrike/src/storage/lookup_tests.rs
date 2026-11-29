@@ -811,7 +811,8 @@ fn colliding_and_low_entropy_keys_return_their_own_bytes() {
 /// Pausing before the pin, the snapshot, the reservation and the final
 /// bracket while another thread removes, replaces or closes: no lease comes
 /// of the paused candidate, every reservation is back, the refusal names
-/// what happened, and the pin is cleared.
+/// what happened, and the pin is cleared. When nothing changes during the
+/// pause the lookup returns the hit on the published object.
 #[test]
 fn paused_races_yield_no_lease_and_exact_rollback() {
     let pauses = [
@@ -854,6 +855,7 @@ fn paused_races_yield_no_lease_and_exact_rollback() {
         };
         assert_eq!(outcome, Some(expected), "{at:?}");
         assert_eq!((refs(&storage, old), reserved(&storage)), (1, 0), "{at:?}");
+        assert_eq!(pinned(&storage, &reader), None, "{at:?}");
 
         // Replacement: the paused candidate is never the lease; the
         // replacement is, with its own bytes and right.
@@ -868,11 +870,31 @@ fn paused_races_yield_no_lease_and_exact_rollback() {
             || lookup(&mut reader, &key(0x83), 2).unwrap(),
         );
         let new = new.lock().unwrap().unwrap();
-        assert_eq!(lease.id(), new, "{at:?}");
+        assert_ne!(new, old, "{at:?}");
+        assert_eq!((lease.id(), hit_key(&lease)), (new, key(0x83)), "{at:?}");
         assert_eq!((refs(&storage, old), refs(&storage, new)), (1, 2), "{at:?}");
         assert_eq!(reserved(&storage), 1, "{at:?}");
         drop(lease);
         assert_eq!(reserved(&storage), 0, "{at:?}");
+        assert_eq!(pinned(&storage, &reader), None, "{at:?}");
+
+        // No change during the pause: the lookup returns the hit on the
+        // published object, with one attempt and with two; the object
+        // carries its anchor and the lease's right while the lease is held.
+        let same = publish(&storage, key(0x85), DEADLINE, &body(0x85));
+        for attempts in [1, 2] {
+            let lease = paused(
+                &storage,
+                at,
+                |_| {},
+                || lookup(&mut reader, &key(0x85), attempts).unwrap(),
+            );
+            assert_eq!((lease.id(), hit_key(&lease)), (same, key(0x85)), "{at:?}");
+            assert_eq!((refs(&storage, same), reserved(&storage)), (2, 1), "{at:?}");
+            drop(lease);
+            assert_eq!((refs(&storage, same), reserved(&storage)), (1, 0), "{at:?}");
+            assert_eq!(pinned(&storage, &reader), None, "{at:?}");
+        }
 
         // Close: refused Closed wherever the close lands before the
         // witness, with the reservation back if one was taken. A close
@@ -901,7 +923,7 @@ fn paused_races_yield_no_lease_and_exact_rollback() {
         );
         assert_eq!(spent.counters(), WorkBudget::new(0).counters());
         assert_eq!(samples(&storage), taken);
-        let entered = if at == Pause::Pin { 3 } else { 4 };
+        let entered = if at == Pause::Pin { 5 } else { 6 };
         assert_eq!(
             storage
                 .registration_report(reader.index())
@@ -909,6 +931,78 @@ fn paused_races_yield_no_lease_and_exact_rollback() {
                 .intervals,
             entered,
             "{at:?}"
+        );
+    }
+
+    // The cases above run in sequence on one storage and reader for each
+    // pause. At the final bracket each also holds as the first lookup of a
+    // fresh storage and reader; the removal with two attempts is the first
+    // case above.
+    let fresh = || {
+        let storage = ready(8);
+        ticks(&storage, &[Some(1)]);
+        let id = publish(&storage, key(0x51), DEADLINE, &body(0x51));
+        assert_eq!(refs(&storage, id), 1, "a published object holds its anchor");
+        (storage, id)
+    };
+    let (storage, old) = fresh();
+    let mut reader = storage.register().unwrap();
+    let outcome = paused(
+        &storage,
+        Pause::FinalBracket,
+        |storage| remove(storage, &key(0x51), old),
+        || lookup(&mut reader, &key(0x51), 1).err(),
+    );
+    assert_eq!(outcome, Some(LookupError::Contended));
+    assert_eq!(
+        (
+            refs(&storage, old),
+            reserved(&storage),
+            pinned(&storage, &reader)
+        ),
+        (1, 0, None)
+    );
+
+    let (storage, old) = fresh();
+    let mut reader = storage.register().unwrap();
+    let new = Mutex::new(None);
+    let lease = paused(
+        &storage,
+        Pause::FinalBracket,
+        |storage| {
+            *new.lock().unwrap() = Some(replace(storage, key(0x51), DEADLINE, &body(0x52)).id);
+        },
+        || lookup(&mut reader, &key(0x51), 2).unwrap(),
+    );
+    let new = new.lock().unwrap().unwrap();
+    assert_ne!(new, old);
+    assert_eq!((lease.id(), hit_key(&lease)), (new, key(0x51)));
+    assert_eq!(
+        (refs(&storage, old), refs(&storage, new), reserved(&storage)),
+        (1, 2, 1)
+    );
+    drop(lease);
+    assert_eq!((reserved(&storage), pinned(&storage, &reader)), (0, None));
+
+    for attempts in [1, 2] {
+        let (storage, same) = fresh();
+        let mut reader = storage.register().unwrap();
+        let lease = paused(
+            &storage,
+            Pause::FinalBracket,
+            |_| {},
+            || lookup(&mut reader, &key(0x51), attempts).unwrap(),
+        );
+        assert_eq!((lease.id(), hit_key(&lease)), (same, key(0x51)));
+        assert_eq!((refs(&storage, same), reserved(&storage)), (2, 1));
+        drop(lease);
+        assert_eq!(
+            (
+                refs(&storage, same),
+                reserved(&storage),
+                pinned(&storage, &reader)
+            ),
+            (1, 0, None)
         );
     }
 }

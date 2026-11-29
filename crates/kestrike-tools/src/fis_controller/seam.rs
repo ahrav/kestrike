@@ -9,6 +9,7 @@ use std::io;
 use std::time::Duration;
 
 use super::failure::Failure;
+use super::judge::{Judged, Judgment};
 use crate::hardware_host::{Clocks, Reservation};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::Value;
@@ -50,6 +51,12 @@ pub trait Seam {
     ///
     /// The error of the start.
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Self::Case>;
+
+    fn judge(
+        &mut self,
+        record: &mut Record<'_>,
+        judgment: &Judgment<'_>,
+    ) -> Result<Judged, Interrupted>;
 }
 
 /// What the case's start takes: its words, the variables added to the environment, the open log
@@ -65,6 +72,10 @@ pub struct Launch<'a> {
 
 /// The lane's started case. An exit code is Python's: the status a case exited with, or the negated
 /// number of the signal that ended it.
+///
+/// The caller must keep the implementing value as the case's sole waiter for the case's lifetime,
+/// and must keep `SIGCHLD` set to `SIG_DFL` or a signal handler, with `SA_NOCLDWAIT` cleared in
+/// either case.
 pub trait Case {
     /// The exit code of a case that ended, or none while it runs; the call does not block.
     ///
