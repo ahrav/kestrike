@@ -62,6 +62,24 @@ fn set_mode(path: &Path, mode: u32) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// A parent directory's default ACL filters the child directory's requested mode in place of the
+/// umask.
+fn clear_default_list(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    let name = c"system.posix_acl_default";
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), name.as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = [libc::ENODATA, libc::ENOTSUP, libc::EOPNOTSUPP].map(Some);
+    assert!(
+        removed == 0 || absent.contains(&error.raw_os_error()),
+        "{}: {error}",
+        path.display()
+    );
+}
+
 fn refused(fx: &Fixture, head: &str, held: &str, reason: &str) {
     let stderr = refused_with(fx, head, held);
     assert!(
@@ -576,6 +594,7 @@ fn a_configuration_file_above_a_linked_target_is_named_and_the_top_s_is_not() {
 fn a_checkout_whose_top_and_target_its_group_can_write_runs_the_row() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    clear_default_list(&fx.top);
     set_mode(&fx.top, 0o775);
     fx.umask = 0o002;
     let mut expected = vec![

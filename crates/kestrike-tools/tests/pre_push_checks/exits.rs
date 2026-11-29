@@ -85,10 +85,77 @@ fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_out
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
 
+fn unshared(fx: &Fixture, own_tmp: bool) -> Option<std::process::Command> {
+    // SAFETY: `getuid` and `getgid` take no argument and touch no memory.
+    let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
+    let mapped = [
+        "-U".to_owned(),
+        format!("--map-user={user}"),
+        format!("--map-group={group}"),
+    ];
+    let prepare = |program: &[&str]| {
+        let mut command = fx.command("unshare");
+        if own_tmp {
+            command
+                .args(["-U", "-m", "--map-root-user", "sh", "-c"])
+                .arg("mount -t tmpfs -o mode=1777 tmpfs /tmp && exec unshare \"$@\"");
+            command.arg("sh");
+        }
+        command.args(&mapped).args(program);
+        command
+    };
+    let probe = prepare(&["true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    match probe {
+        Ok(ran) if ran.status.success() => {
+            let mut command = prepare(&[super::push::BINARY]);
+            command
+                .arg(&fx.top)
+                .args(["pre-push-checks", "origin", "url"]);
+            Some(command)
+        }
+        Ok(ran) => {
+            eprintln!(
+                "skipped: this host starts no user namespace for the test's user: {}",
+                String::from_utf8_lossy(&ran.stderr).trim()
+            );
+            None
+        }
+        Err(error) => {
+            eprintln!("skipped: unshare does not start: {error}");
+            None
+        }
+    }
+}
+
+fn host_tmp_is_plain() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    let own = |path: &str| {
+        fs::symlink_metadata(path)
+            .is_ok_and(|found| found.is_dir() && [0, me].contains(&found.uid()))
+    };
+    let mode = |path: &str| fs::symlink_metadata(path).map_or(0o777, |found| found.mode());
+    let initial = fs::read_to_string("/proc/self/uid_map")
+        .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]));
+    let sticky = mode("/tmp") & 0o1000 != 0 || mode("/tmp") & 0o022 == 0;
+    own("/")
+        && own("/tmp")
+        && mode("/") & 0o022 == 0
+        && sticky
+        && (initial || !cfg!(target_os = "linux"))
+}
+
 #[test]
 fn an_empty_or_unset_tmpdir_puts_the_worktree_under_tmp() {
     let mut fx = Fixture::new();
     let head = reporting(&fx);
+    let input = Fixture::input(&[(&head, &fx.base)]);
     for set in [true, false] {
         fx.clear();
         if set {
@@ -96,12 +163,77 @@ fn an_empty_or_unset_tmpdir_puts_the_worktree_under_tmp() {
         } else {
             fx.unset("TMPDIR");
         }
-        let run = fx.push(&[(&head, &fx.base)]);
-        assert_eq!(run.code, Some(0), "{set}: {}", run.stderr);
-        let where_ = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
-        in_worktree(&where_, Path::new("/tmp"));
-        assert_eq!(fx.worktrees(), 1, "{set}");
+        if host_tmp_is_plain() {
+            let run = fx.push(&[(&head, &fx.base)]);
+            assert_eq!(run.code, Some(0), "{set}: {}", run.stderr);
+            let where_ =
+                fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+            in_worktree(&where_, Path::new("/tmp"));
+            assert_eq!(fx.worktrees(), 1, "{set}");
+        } else {
+            eprintln!(
+                "skipped: the host's /tmp or / is no sticky or private directory of id 0 or of \
+                 the test's user under the initial id map, so the tool may refuse it"
+            );
+        }
+        fx.clear();
+        if let Some(mut tool) = unshared(&fx, true) {
+            let run = finished(spawn_with_input(&mut tool, &input));
+            assert_eq!(run.code, Some(0), "{set}: {}", run.stderr);
+            let where_ =
+                fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+            in_worktree(&where_, Path::new("/tmp"));
+            assert_eq!(fx.worktrees(), 1, "{set}");
+        }
     }
+}
+
+#[test]
+fn a_tmp_that_reads_as_another_id_is_refused_with_the_id_and_a_private_directory_proposed() {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut fx = Fixture::new();
+    let head = reporting(&fx);
+    fx.unset("TMPDIR");
+    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or_default();
+    let overflow = overflow.trim_end();
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    let foreign = fs::metadata("/tmp").is_ok_and(|found| found.uid() != me);
+    if !foreign || overflow.is_empty() || ["0", me.to_string().as_str()].contains(&overflow) {
+        eprintln!(
+            "skipped: the host's /tmp is the test's user's own, or the overflow id is unread or \
+             reads as root or that user"
+        );
+        return;
+    }
+    let Some(mut tool) = unshared(&fx, false) else {
+        return;
+    };
+    let run = finished(spawn_with_input(
+        &mut tool,
+        Fixture::input(&[(&head, &fx.base)]),
+    ));
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "pre-push: the scratch directory /tmp reads as owned by the user id {overflow}, \
+             which is neither your id nor one the tool takes for root's; set TMPDIR to a private \
+             directory, one that you own and only you can write\n"
+        )
+    );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let private = fx.tmp.clone();
+    fx.set("TMPDIR", private.clone());
+    let mut tool = unshared(&fx, false).expect("the namespace starts a second time");
+    let run = finished(spawn_with_input(
+        &mut tool,
+        Fixture::input(&[(&head, &fx.base)]),
+    ));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let where_ = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+    in_worktree(&where_, &private);
 }
 
 #[test]
@@ -731,11 +863,12 @@ fn a_private_scratch_parent_under_a_directory_others_can_write_is_refused() {
     assert_eq!(
         run.stderr,
         format!(
-            "pre-push: the scratch directory {} is reached through {}, which is writable by its group \
-             or by other users and has no sticky bit; set TMPDIR to a directory that you own and only \
-             you can write\n",
+            "pre-push: the scratch directory {} is reached through {above}, which is writable by its \
+             group or by other users and has no sticky bit; clear those write bits of {above} or \
+             give it the sticky bit, or set TMPDIR to a private directory that is not reached \
+             through it\n",
             parent.display(),
-            above.display()
+            above = above.display()
         )
     );
     assert!(!trace.exists(), "a Git command started");
@@ -784,7 +917,120 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(!fx.logged(".git").exists(), "a worktree was added");
+    fx.clear();
+    let second = fx.commit(&[(INVENTORY.0, r#"{"rows": [ ]}"#)]);
+    fx.wrap_git_around(&format!(
+        "if [ \"$1 $2\" = 'worktree remove' ]; then chmod 777 \"$TMPDIR\"; fi\n{log_adds}"
+    ));
+    let run = fx.push(&[(&head, &fx.base), (&second, &head)]);
+    fs::set_permissions(&fx.tmp, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .ends_with(&format!("\n{}", writable_line(&fx.tmp))),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        fx.ran(),
+        ["test-select-tests.py", "verify-receipts.py admit"],
+        "the first tip's checks run and the second tip's do not"
+    );
+    assert_eq!(
+        fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
+        "add\n"
+    );
+    fx.clear();
+    fx.wrap_git_around(log_adds);
+    let run = fx.push(&[(&head, &fx.base), (&second, &head)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the adds"),
+        "add\nadd\n"
+    );
     fs::remove_file(fx.bin.join("git")).expect("the wrapper is removed");
+    assert_eq!(fx.worktrees(), 1);
+    assert!(fx.left().is_empty(), "{:?}", fx.left());
+}
+
+#[test]
+fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_bound() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut fx = Fixture::new();
+    let head = reporting(&fx);
+    let mut long = fx.temp.clone().into_os_string().into_vec();
+    for _ in 0..65_000 {
+        long.extend(b"/a");
+    }
+    let long = std::ffi::OsString::from_vec(long);
+    fx.set("TMPDIR", long.clone());
+    let bounded = |fx: &Fixture| {
+        let mut tool = fx.tool();
+        // SAFETY: the closure runs in the child before `execve`; `setrlimit` is async-signal-safe
+        // and the error path reads `errno` into a value that needs no allocation.
+        unsafe {
+            tool.pre_exec(|| {
+                let limit = libc::rlimit {
+                    rlim_cur: 1 << 30,
+                    rlim_max: 1 << 30,
+                };
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        finished(spawn_with_input(
+            &mut tool,
+            Fixture::input(&[(&head, &fx.base)]),
+        ))
+    };
+    let run = bounded(&fx);
+    assert_eq!(
+        run.code,
+        Some(1),
+        "{}",
+        &run.stderr[..run.stderr.len().min(200)]
+    );
+    let named = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    assert_eq!(
+        run.stderr,
+        format!("pre-push-checks: {}: {named}\n", Path::new(&long).display())
+    );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    fx.set("TMPDIR", fx.tmp.clone());
+    let run = bounded(&fx);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}
+
+#[test]
+fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_runs_the_check() {
+    let mut fx = Fixture::new();
+    let head = reporting(&fx);
+    DirBuilder::new()
+        .mode(0o700)
+        .create(fx.temp.join("p"))
+        .expect("the directory is made");
+    symlink("p/../second", fx.temp.join("first")).expect("the link is made");
+    let name = fx
+        .tmp
+        .file_name()
+        .expect("the scratch directory has a name");
+    symlink(Path::new("p/..").join(name), fx.temp.join("second")).expect("the link is made");
+    assert_eq!(fx.tmp.parent(), Some(fx.temp.as_path()));
+    let chained = fx.temp.join(format!("{}first", "p/../".repeat(780)));
+    let room = usize::try_from(libc::PATH_MAX).expect("the limit is positive") - 64;
+    if chained.as_os_str().len() >= room || fs::metadata(&chained).is_err() {
+        eprintln!("skipped: the fixture's path leaves no room for 780 parent steps");
+        return;
+    }
+    fx.set("TMPDIR", chained);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let where_ = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+    in_worktree(&where_, &fx.tmp);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
