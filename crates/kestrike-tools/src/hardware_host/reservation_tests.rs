@@ -14,8 +14,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{Reservation, reserve_host};
-use crate::hardware_host::probe::{Reaped, alone, chosen, finished, program, sigchld, vacate};
-use crate::hardware_host::within::{BOUND, within};
+use crate::hardware_host::probe::{
+    Reaped, alone, chosen, fill_table, finished, open_inheritable_null, opened_soon, program,
+    start_modes, vacate,
+};
+use crate::hardware_host::within::{BOUND, Opens, within};
 use crate::hardware_host::{Observer, ObserverError, System};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Object, Text};
@@ -194,17 +197,13 @@ fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
 /// descriptor named in `<directory>/number` and writes each step's result to `<directory>/outcome`.
 #[test]
 fn low_descriptor_probe() {
-    let Some(directory) = chosen(
-        "KESTRIKE_TOOLS_LOW_FD_PROBE",
-        "hardware_host::reservation::tests::low_descriptor_probe",
-    ) else {
+    let Some(directory) = chosen("hardware_host::reservation::tests::low_descriptor_probe") else {
         return;
     };
     let number: i32 = fs::read_to_string(directory.join("number"))
         .expect("a descriptor number")
         .parse()
         .expect("a number");
-    let started = directory.join("started");
     let stand_in = || {
         let mut command = Command::new(directory.join("program"));
         command
@@ -214,7 +213,9 @@ fn low_descriptor_probe() {
         command
     };
     let mut outcome = Vec::new();
-    vacate(number);
+    let mut opens = Opens::of(&directory.join("program"));
+    // SAFETY: `chosen` admitted this probe, which writes its results to a file.
+    unsafe { vacate(number) };
     let control = fs::File::open(directory.join("control")).expect("the control opens");
     outcome.push(format!("a plain open lands on {}", control.as_raw_fd()));
     drop(control);
@@ -234,15 +235,18 @@ fn low_descriptor_probe() {
         }
         Err(error) => outcome.push(format!("refused: {error}")),
     }
-    outcome.push(format!("started at the refusal: {}", started.exists()));
-    let filler = fs::File::open("/dev/null").expect("the null device opens");
-    outcome.push(format!("the null device fills {}", filler.as_raw_fd()));
+    outcome.push(format!(
+        "started at the refusal: {}",
+        opened_soon(&mut opens)
+    ));
+    let filler = open_inheritable_null();
+    outcome.push(format!("the null device fills {filler}"));
     let status = reservation
         .spawn_holding(stand_in())
         .and_then(|mut child| child.wait());
     outcome.push(format!(
         "started once filled: {}, exit {:?}",
-        started.exists(),
+        opens.any(),
         status.ok().and_then(|status| status.code())
     ));
     let child = Reaped(
@@ -264,7 +268,6 @@ fn low_descriptor_probe() {
         "taken after the child: {}",
         taken_soon(&directory).is_some()
     ));
-    drop(filler);
     fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
     finished(&directory);
 }
@@ -285,7 +288,6 @@ fn a_reservation_on_a_standard_descriptor_moves_above_it() {
         );
         alone(
             "hardware_host::reservation::tests::low_descriptor_probe",
-            "KESTRIKE_TOOLS_LOW_FD_PROBE",
             &scratch.0,
             None,
         );
@@ -293,8 +295,8 @@ fn a_reservation_on_a_standard_descriptor_moves_above_it() {
         let expected = format!(
             "a plain open lands on {number}\n\
              the reservation stands above 2: true, close-on-exec: true\n\
-             refused: the standard descriptors are not all open (closed: {number}), so a child's \
-             pipes would take a standard stream's number\n\
+             refused: the standard descriptors are not all open and inheritable (closed: \
+             {number}), so no child is started\n\
              started at the refusal: false\n\
              the null device fills {number}\n\
              started once filled: true, exit Some(0)\n\
@@ -331,30 +333,23 @@ fn the_lock_opens_by_its_pure_spelling() {
 /// slot available to `reserve_host`.
 #[test]
 fn full_table_probe() {
-    let Some(directory) = chosen(
-        "KESTRIKE_TOOLS_FULL_TABLE_PROBE",
-        "hardware_host::reservation::tests::full_table_probe",
-    ) else {
+    let Some(directory) = chosen("hardware_host::reservation::tests::full_table_probe") else {
         return;
     };
-    let mut held = Vec::new();
-    let full = loop {
-        match fs::File::open("/dev/null") {
-            Ok(file) => held.push(file),
-            Err(error) => break error,
-        }
-    };
-    assert_eq!(full.raw_os_error(), Some(libc::EMFILE));
-    vacate(0);
+    let held = fill_table();
+    // SAFETY: `chosen` admitted this probe, which writes its results to a file.
+    unsafe { vacate(0) };
     let said = |reserved: std::io::Result<Option<Reservation>>| match reserved {
         Ok(None) => "held".to_owned(),
         Ok(Some(_)) => "taken".to_owned(),
         Err(error) => format!("error {:?}", error.raw_os_error()),
     };
     let first = said(reserve_host(&directory));
+    let lowest = fs::File::open("/dev/null").map(|file| file.as_raw_fd());
     drop(held);
     let second = said(reserve_host(&directory));
-    fs::write(directory.join("outcome"), format!("{first}\n{second}")).expect("written");
+    let outcome = format!("{first}\na plain open lands on {lowest:?}\n{second}");
+    fs::write(directory.join("outcome"), outcome).expect("written");
     finished(&directory);
 }
 
@@ -372,37 +367,59 @@ fn a_held_host_reads_as_held_on_a_low_descriptor() {
         });
         alone(
             "hardware_host::reservation::tests::full_table_probe",
-            "KESTRIKE_TOOLS_FULL_TABLE_PROBE",
             &scratch.0,
             Some("ulimit -n 64"),
         );
         drop(holder);
         fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran")
     };
-    assert_eq!(run(true), "held\nheld");
-    assert_eq!(run(false), format!("error Some({})\ntaken", libc::EMFILE));
+    assert_eq!(run(true), "held\na plain open lands on Ok(0)\nheld");
+    assert_eq!(
+        run(false),
+        format!(
+            "error Some({})\na plain open lands on Ok(0)\ntaken",
+            libc::EMFILE
+        )
+    );
 }
 
 /// [`a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a separate
 /// process to isolate changes to standard descriptors and SIGCHLD handling.
 #[test]
 fn start_probe() {
-    let Some(directory) = chosen(
-        "KESTRIKE_TOOLS_START_PROBE",
-        "hardware_host::reservation::tests::start_probe",
-    ) else {
+    let Some(directory) = chosen("hardware_host::reservation::tests::start_probe") else {
         return;
     };
     let mode = fs::read_to_string(directory.join("mode")).expect("a mode");
+    if mode == "two-low" {
+        // SAFETY: `chosen` admitted this probe, which writes its results to a file.
+        unsafe {
+            vacate(0);
+            vacate(1);
+        }
+        let reservation = reserve_host(&directory)
+            .expect("the lock opens")
+            .expect("the reservation is taken");
+        let above = reservation.file.as_raw_fd() > libc::STDERR_FILENO;
+        let lowest = fs::File::open(directory.join("mode")).map(|file| file.as_raw_fd());
+        let outcome =
+            format!("the reservation stands above 2: {above}; a plain open lands on {lowest:?}");
+        fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
+        finished(&directory);
+        return;
+    }
     let reservation = reserve_host(&directory)
         .expect("the lock opens")
         .expect("the reservation is taken");
-    let attempt = |name: &str| {
+    let attempt = |present: bool| {
+        let name = if present { "program" } else { "absent" };
         let mut command = Command::new(directory.join(name));
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        if mode != "two-free" {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
         match reservation.spawn_holding(command) {
             Ok(mut child) => {
                 let code = child.wait().ok().and_then(|status| status.code());
@@ -414,18 +431,7 @@ fn start_probe() {
             },
         }
     };
-    let mut outcome = Vec::new();
-    if mode == "closed" {
-        outcome.push(attempt("absent"));
-        vacate(0);
-        vacate(1);
-        outcome.push(attempt("absent"));
-    } else {
-        sigchld(&mode);
-        outcome.push(attempt("program"));
-        let started = directory.join("started").exists();
-        outcome.push(format!("started: {started}"));
-    }
+    let outcome = start_modes(&directory, &directory.join("program"), attempt);
     fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
     finished(&directory);
 }
@@ -443,20 +449,37 @@ fn a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
             &scratch.0.join("program"),
             "#!/bin/sh\n: > \"${0%/*}/started\"\n",
         );
+        let limited = ["full", "two-free"].contains(&mode);
         alone(
             "hardware_host::reservation::tests::start_probe",
-            "KESTRIKE_TOOLS_START_PROBE",
             &scratch.0,
-            None,
+            limited.then_some("ulimit -n 64"),
         );
         fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran")
     };
+    let refusal = |found: &str| {
+        format!(
+            "refused: the standard descriptors are not all open and inheritable ({found}), so no \
+             child is started"
+        )
+    };
+    let closed = refusal("closed: 0, 1");
     assert_eq!(
         run("closed"),
         format!(
-            "os error {}\nrefused: the standard descriptors are not all open (closed: 0, 1), so a \
-             child's pipes would take a standard stream's number",
+            "os error {}\n{closed}\n{closed}\nstarted: false",
             libc::ENOENT
+        )
+    );
+    assert_eq!(
+        run("full"),
+        format!("{}\nstarted: false", refusal("closed: 0"))
+    );
+    assert_eq!(
+        run("close-on-exec"),
+        format!(
+            "{}\nstarted: false\nstarted, exit Some(0)\nstarted: true",
+            refusal("close-on-exec: 0")
         )
     );
     for (mode, reason) in [
@@ -465,5 +488,62 @@ fn a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
     ] {
         assert_eq!(run(mode), format!("refused: {reason}\nstarted: false"));
     }
-    assert_eq!(run("default"), "started, exit Some(0)\nstarted: true");
+    let started = "started, exit Some(0)\nstarted: true";
+    assert_eq!(run("default"), started);
+    assert_eq!(run("two-free"), started);
+    assert_eq!(
+        run("record-lock"),
+        "before: held\nstarted, exit Some(0)\nafter: held\nafter a closed duplicate: free"
+    );
+    assert_eq!(
+        run("two-low"),
+        "the reservation stands above 2: true; a plain open lands on Ok(0)"
+    );
+}
+
+/// A `pre_exec` closure registered before `spawn_holding` closes the child's copy of the
+/// reservation's descriptor, so the flag change in the child fails with `EBADF`.
+/// `spawn_holding` returns `EBADF` before the stand-in's `exec`. With the child's descriptor open,
+/// the stand-in starts and the parent retains the reservation.
+#[test]
+fn a_reservation_closed_in_the_child_fails_the_start() {
+    use std::os::unix::process::CommandExt;
+
+    let scratch = Scratch::new("reserve-pre-exec");
+    let stand_in = scratch.0.join("program");
+    program(&stand_in, "#!/bin/sh\n: > \"${0%/*}/started\"\n");
+    let reservation = reserve_host(&scratch.0)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    let fd = reservation.file.as_raw_fd();
+    let quiet = || {
+        let mut command = Command::new(&stand_in);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    let mut opens = Opens::of(&stand_in);
+    let mut command = quiet();
+    // SAFETY: `close` is async-signal-safe. The closure closes the forked child's copy of `fd`;
+    // the parent's copy stays open.
+    unsafe {
+        command.pre_exec(move || match libc::close(fd) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+        });
+    }
+    let error = reservation
+        .spawn_holding(command)
+        .expect_err("the flag change fails in the child");
+    assert_eq!(error.raw_os_error(), Some(libc::EBADF));
+    assert!(!opens.any(), "the stand-in was executed");
+    let status = reservation
+        .spawn_holding(quiet())
+        .and_then(|mut child| child.wait())
+        .expect("the control starts");
+    assert!(status.success());
+    assert!(opens.any(), "the control's exec is seen");
+    assert!(refused(&scratch.0));
 }

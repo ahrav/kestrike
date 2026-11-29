@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::{CustodyError, boot_id, held_custody};
-use crate::hardware_host::probe::{Reaped, alone, chosen, finished};
-use crate::hardware_host::within::{fifo, partner, released};
+use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
+use crate::hardware_host::within::{Opens, fifo, partner, released};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -868,24 +868,14 @@ fn an_entry_name_digit_is_one_python_3_9_isdigit_takes() {
 /// outcome to `<tree>/outcome`.
 #[test]
 fn descriptor_probe() {
-    let Some(tree) = chosen(
-        "KESTRIKE_TOOLS_CUSTODY_PROBE",
-        "hardware_host::custody::tests::descriptor_probe",
-    ) else {
+    let Some(tree) = chosen("hardware_host::custody::tests::descriptor_probe") else {
         return;
     };
     let free: usize = fs::read_to_string(tree.join("free"))
         .expect("a count of free descriptors")
         .parse()
         .expect("a count");
-    let mut held = Vec::new();
-    let full = loop {
-        match File::open("/dev/null") {
-            Ok(file) => held.push(file),
-            Err(error) => break error,
-        }
-    };
-    assert_eq!(full.raw_os_error(), Some(libc::EMFILE));
+    let mut held = fill_table();
     held.truncate(held.len() - free);
     let judged = held_custody(
         &tree.join("custody"),
@@ -918,7 +908,6 @@ fn the_read_needs_one_free_descriptor() {
         fs::write(one.scratch.0.join("free"), free.to_string()).expect("written");
         alone(
             "hardware_host::custody::tests::descriptor_probe",
-            "KESTRIKE_TOOLS_CUSTODY_PROBE",
             &one.scratch.0,
             Some("ulimit -n 64"),
         );
@@ -937,8 +926,9 @@ fn the_read_needs_one_free_descriptor() {
     }
 }
 
-/// An empty `proc` ends the read with [`CustodyError::Processes`] before any marker is judged, so
-/// the marker of the live group 800 and the marker `o.json` of another boot both stay. The control
+/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before opening the
+/// boot file or custody directory.
+/// The other-boot marker `a.json` sorts before the live group's `m.json`, and both stay. The control
 /// uses an empty directory as `proc`; the reader finds zero processes and removes both markers.
 #[test]
 fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
@@ -946,20 +936,27 @@ fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
     stat(&one.proc(), 800, "x", "S", 800, 7);
     let custody = one.scratch.0.join("custody");
     fs::write(
-        custody.join("o.json"),
+        custody.join("a.json"),
         format!(r#"{{"pgid": 1, "boot": "{OTHER}"}}"#),
     )
     .expect("written");
+    let mut boot = Opens::of(&one.scratch.0.join("boot"));
+    let mut listing = Opens::of(&custody);
     match one.judged_through(Path::new("")) {
         Err(CustodyError::Processes(error)) => {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         other => panic!("an empty proc is refused: {other:?}"),
     }
-    assert_eq!(left(&custody), ["m.json", "o.json"]);
+    assert!(!boot.any(), "the boot identity was opened");
+    assert!(!listing.any(), "the custody directory was opened");
+    assert_eq!(left(&custody), ["a.json", "m.json"]);
+    assert!(listing.any(), "a listing of the custody directory is seen");
     let vacant = one.scratch.0.join("vacant");
     fs::create_dir(&vacant).expect("made");
     assert!(one.judged_through(&vacant).expect("judged").is_empty());
+    assert!(boot.any(), "the control opens the boot identity");
+    assert!(listing.any(), "the control lists the custody directory");
     assert_eq!(left(&custody), [""; 0]);
 }
 

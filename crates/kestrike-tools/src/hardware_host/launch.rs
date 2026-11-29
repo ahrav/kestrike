@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -49,6 +49,10 @@ impl std::error::Error for RevisionError {}
 /// A name of `environ` that holds `=` after its first byte, which Python's `subprocess` refuses with
 /// `ValueError`, is [`RevisionError::Start`] with [`io::ErrorKind::InvalidInput`], and no `git` starts.
 ///
+/// `git_revision` returns [`RevisionError::Start`] before the spawn when descriptor 0, 1 or 2 of the
+/// caller is closed or close-on-exec, or when the caller ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on
+/// it.
+///
 /// # Errors
 ///
 /// A refused name, a start or a wait that fails, an exit other than 0, and a stream that is no UTF-8.
@@ -90,6 +94,9 @@ pub fn git_revision(top: &Path, environ: &Environ) -> Result<String, RevisionErr
 ///
 /// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`.
 /// Another process's write lease causes the open to fail, so `mappings_facts` returns `None`.
+/// If the path changes after lookup, `regular_bytes` opens the replacement with
+/// `O_NONBLOCK | O_NOCTTY`. `mappings_facts` returns `None` if the opened descriptor refers to a
+/// non-regular file.
 pub fn mappings_facts(path: &OsStr) -> Option<Object> {
     if path.is_empty() {
         return None;
@@ -108,11 +115,15 @@ fn regular_bytes(path: &OsStr) -> Option<Vec<u8>> {
     // open of a file under another process's write lease fails with `EWOULDBLOCK`. A blocking
     // read-only open waits until the lease holder or the kernel downgrades or removes the write
     // lease. The file's owner, or a process with `CAP_LEASE`, can hold a lease.
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .ok()?;
+    opened_bytes(file)
+}
+
+fn opened_bytes(mut file: File) -> Option<Vec<u8>> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }

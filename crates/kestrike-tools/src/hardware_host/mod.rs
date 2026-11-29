@@ -13,10 +13,11 @@
 //!   attempt fixes the deadline; each attempt another holder refuses is followed by one reading, which
 //!   ends the wait at or past the deadline, and else by a sleep of [`POLL`] that reads the signal
 //!   record.
-//!   When a monotonic reading reaches or exceeds the deadline and the armed record holds a signal,
-//!   [`Observer::events`] and [`Observer::append`] return [`ObserverError::Interrupted`] in place of
-//!   [`ObserverError::Held`]. [`Observer::append`] reads the record again after it formats the
-//!   event's line, and a stored signal ends the append before the write.
+//!   When a monotonic reading reaches or exceeds the deadline and an armed, unheld record holds a
+//!   signal, [`Observer::events`] and [`Observer::append`] return [`ObserverError::Interrupted`] in
+//!   place of [`ObserverError::Held`]. [`Observer::append`] reads the record again after it formats
+//!   the event's line, and a signal in an armed, unheld record ends the append before the write.
+//!   An unarmed or held record keeps its signal at both reads.
 //! - [`reserve_host`] takes `fis.lock` exclusively, and [`Reservation::spawn_holding`] passes its
 //!   descriptor to a child, which then holds the lock after the parent's value drops while it keeps
 //!   that descriptor open. A caller reserves the host before it reads the custody markers, and reads
@@ -41,7 +42,7 @@
 //! end the process.
 //!
 //! [`Reservation::spawn_holding`] and [`git_revision`] require descriptors 0, 1 and 2 to be open at
-//! the pre-spawn check.
+//! the pre-spawn check, each without `FD_CLOEXEC`.
 //!
 //! Paths open by their bytes. A path, a directory entry's name and the node name become text as UTF-8
 //! with each other byte held as the surrogate U+DC00 plus the byte, the text Python gives under a

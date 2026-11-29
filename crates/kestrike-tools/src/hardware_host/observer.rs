@@ -1,6 +1,6 @@
-//! The observer log of one episode, `<directory>/<episode>.jsonl`, holds one JSON event per line.
-//! [`Observer::append`] counts the log's lines and writes the next event under an exclusive `flock`,
-//! so each appended event gets its own ordinal. [`Observer::events`] reads under a shared `flock`.
+//! The observer log of one episode. Under an exclusive lock, [`Observer::append`] counts the log's
+//! nonblank lines, numbers its event one past that count unless a caller's `ordinal` field replaces
+//! the number, and writes the event and a line feed behind the log's last byte.
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -269,6 +269,17 @@ impl Observer {
         kind: &str,
         fields: Object,
     ) -> Result<Option<Object>, ObserverError> {
+        self.append_with(clocks, record, kind, fields, json::line_sorted)
+    }
+
+    fn append_with(
+        &self,
+        clocks: &mut impl Clocks,
+        record: &mut Record<'_>,
+        kind: &str,
+        fields: Object,
+        format: impl FnOnce(&Value) -> String,
+    ) -> Result<Option<Object>, ObserverError> {
         let deep = fields
             .iter()
             .find(|(_, value)| nesting(value) >= json::MAX_DEPTH)
@@ -323,9 +334,10 @@ impl Observer {
         for (key, value) in fields.iter() {
             event.insert(key.clone(), value.clone());
         }
-        let mut line = json::line_sorted(&Value::Object(event.clone()));
+        let mut line = format(&Value::Object(event.clone()));
         line.push('\n');
-        // A signal stored while the event was read and formatted ends the append before the write.
+        // If `record.read()` fails after formatting, the log receives no bytes from the formatted
+        // line.
         record.read().map_err(ObserverError::Interrupted)?;
         file.write_all(line.as_bytes())
             .map_err(ObserverError::Write)?;
@@ -342,8 +354,8 @@ impl Observer {
     /// ready event being awaited.
     ///
     /// Two strings compare lexicographically by code point. For numeric comparisons, `false` counts
-    /// as 0 and `true` as 1. A numeric ordinal passes the frontier only when `compare` returns
-    /// `Some(Ordering::Greater)`.
+    /// as 0 and `true` as 1. Numbers compare by exact value, including integer–float pairs, and a
+    /// NaN on either side gives no match for that event.
     ///
     /// # Errors
     ///
@@ -462,7 +474,11 @@ fn discard(fields: Object) {
     let mut pending = vec![Value::Object(fields)];
     while let Some(value) = pending.pop() {
         match value {
-            Value::Array(items) => pending.extend(items),
+            Value::Array(items) => pending.extend(
+                items
+                    .into_iter()
+                    .filter(|item| matches!(item, Value::Array(_) | Value::Object(_))),
+            ),
             Value::Object(mut members) => {
                 let mut keys = Vec::new();
                 let mut kept_deep = false;

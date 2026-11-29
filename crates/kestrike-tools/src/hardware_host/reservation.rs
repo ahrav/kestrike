@@ -68,8 +68,26 @@ pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
     if file.as_raw_fd() > libc::STDERR_FILENO {
         return Ok(Some(Reservation { file }));
     }
-    let high = file.try_clone()?;
-    fixtures::close(file)?;
+    let moved = file.try_clone().and_then(|high| {
+        if high.as_raw_fd() > libc::STDERR_FILENO {
+            Ok(high)
+        } else {
+            Err(io::Error::other(
+                "the duplicate of the reservation's descriptor took a standard descriptor's number",
+            ))
+        }
+    });
+    let high = match moved {
+        Ok(high) => high,
+        Err(error) => {
+            let _ = file.unlock();
+            return Err(error);
+        }
+    };
+    if let Err(error) = fixtures::close(file) {
+        let _ = high.unlock();
+        return Err(error);
+    }
     Ok(Some(Reservation { file: high }))
 }
 
@@ -79,16 +97,15 @@ impl Reservation {
     /// command is consumed, so no later start reuses the descriptor's number after the value drops.
     /// Every other descriptor the parent holds without close-on-exec reaches the child as well.
     ///
-    /// `spawn_holding` calls [`admitted`](super::start::admitted) after it registers its closure and
-    /// before the spawn. If `admitted` refuses, `spawn_holding` returns the error before spawning. A
+    /// `spawn_holding` returns an error before the spawn when descriptor 0, 1 or 2 of the caller is
+    /// closed or close-on-exec, or when the caller ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on it. A
     /// `pre_exec` closure the caller registered on `command` earlier runs in the child before the
     /// closure `spawn_holding` registers, so the caller's closures must leave the reservation's file
     /// open at its number. The child starts with `SIGXFSZ` ignored where the caller ignores it.
     ///
     /// # Errors
     ///
-    /// `spawn_holding` returns the refusal of `admitted`, or the error of the spawn, which includes a
-    /// failed flag change in the child.
+    /// `spawn_holding` returns errors from the pre-spawn checks or from the spawn.
     pub fn spawn_holding(&self, mut command: Command) -> io::Result<Child> {
         let fd = self.file.as_raw_fd();
         // SAFETY: the closure runs in the child between fork and exec and calls `fcntl` alone, which is

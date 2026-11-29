@@ -1,43 +1,53 @@
-//! Before a spawn, [`admitted`] checks that descriptors 0, 1 and 2 are open and that the SIGCHLD
-//! action permits a wait for the child.
+//! Before a spawn, [`admitted`] checks that descriptors 0, 1 and 2 are open and inheritable and that
+//! the SIGCHLD action permits a wait for the child.
 
 use std::io;
-use std::os::fd::AsFd;
 
 use crate::process::refuse_ignored_sigchld;
 
-/// `admitted` returns `Ok(())` when all three duplications succeed and [`refuse_ignored_sigchld`]
-/// succeeds. It duplicates each of descriptors 0, 1 and 2 once at 3 or above, close-on-exec, and
-/// closes each duplicate after all three duplication attempts; `EBADF` marks the source descriptor
-/// vacant. The caller must keep descriptors 0, 1 and 2 open from the check through the spawn.
+/// `admitted` returns `Ok(())` when each of descriptors 0, 1 and 2 is open without `FD_CLOEXEC` and
+/// [`refuse_ignored_sigchld`] succeeds. `F_GETFD` preserves the descriptor table. The caller must
+/// keep descriptors 0, 1 and 2 open and inheritable from the check through the spawn.
 ///
 /// # Errors
 ///
-/// If every duplication failure is `EBADF`, `admitted` reports all vacant standard descriptors
-/// together. Any other duplication error takes precedence. After all three duplications succeed,
-/// `admitted` maps any error from [`refuse_ignored_sigchld`] to `io::ErrorKind::Other`.
+/// `admitted` reports every descriptor that `F_GETFD` finds closed (`EBADF`) or close-on-exec in one
+/// refusal. Any other `F_GETFD` error takes precedence. After all three descriptors pass, `admitted`
+/// maps any error from [`refuse_ignored_sigchld`] to `io::ErrorKind::Other`.
 pub(super) fn admitted() -> io::Result<()> {
-    let streams = [
-        io::stdin().as_fd().try_clone_to_owned(),
-        io::stdout().as_fd().try_clone_to_owned(),
-        io::stderr().as_fd().try_clone_to_owned(),
-    ];
-    let mut vacant = Vec::new();
-    for (number, duplicate) in streams.into_iter().enumerate() {
-        match duplicate {
+    let mut closed = Vec::new();
+    let mut close_on_exec = Vec::new();
+    for number in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        match descriptor_flags(number) {
+            Ok(flags) if flags & libc::FD_CLOEXEC != 0 => close_on_exec.push(number.to_string()),
             Ok(_) => {}
             Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
-                vacant.push(number.to_string());
+                closed.push(number.to_string());
             }
             Err(error) => return Err(error),
         }
     }
-    if !vacant.is_empty() {
+    let found: Vec<String> = [("closed", closed), ("close-on-exec", close_on_exec)]
+        .into_iter()
+        .filter(|(_, numbers)| !numbers.is_empty())
+        .map(|(state, numbers)| format!("{state}: {}", numbers.join(", ")))
+        .collect();
+    if !found.is_empty() {
         return Err(io::Error::other(format!(
-            "the standard descriptors are not all open (closed: {}), so a child's pipes would take a \
-             standard stream's number",
-            vacant.join(", ")
+            "the standard descriptors are not all open and inheritable ({}), so no child is started",
+            found.join("; ")
         )));
     }
     refuse_ignored_sigchld().map_err(io::Error::other)
+}
+
+fn descriptor_flags(number: i32) -> io::Result<i32> {
+    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number by value and reads or writes no
+    // memory of the caller. For a number with no open descriptor it returns -1 with `EBADF`.
+    let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+    if flags < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(flags)
+    }
 }

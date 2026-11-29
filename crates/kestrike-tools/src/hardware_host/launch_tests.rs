@@ -1,18 +1,16 @@
 //! Each stand-in `git` stands alone on a `PATH` of its own directory, and each case writes its bytes in
 //! a scratch directory of its own.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 
 use super::{RevisionError, git_revision, mappings_facts};
 use crate::environ::Environ;
-use crate::hardware_host::probe::{alone, chosen, finished, program, sigchld, vacate};
-use crate::hardware_host::within::{fifo, partner, released};
+use crate::hardware_host::probe::{alone, chosen, finished, program, start_modes};
+use crate::hardware_host::within::{Opens, fifo, partner, released};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -189,8 +187,6 @@ fn the_recorded_path_holds_each_byte_of_the_name() {
     );
 }
 
-/// An empty path, an absent path, a name too long to look up, a directory and a FIFO give none, and
-/// the FIFO's open does not wait for a writer.
 #[test]
 fn a_path_that_is_no_regular_file_gives_none() {
     let scratch = Scratch::new("launch-none");
@@ -201,62 +197,6 @@ fn a_path_that_is_no_regular_file_gives_none() {
         None
     );
     assert_eq!(mappings_facts(scratch.0.as_os_str()), None);
-    let pipe = scratch.0.join("fifo");
-    fifo(&pipe);
-    assert!(
-        fs::symlink_metadata(&pipe)
-            .expect("the FIFO stands")
-            .file_type()
-            .is_fifo()
-    );
-    let probe = pipe.clone();
-    let none = released(
-        "the FIFO's facts",
-        move || mappings_facts(probe.as_os_str()).is_none(),
-        || partner(&pipe),
-    );
-    assert!(none);
-}
-
-/// The queue of `IN_OPEN` events of one path. After a successful `open` on the watched FIFO,
-/// [`Opens::seen`] can observe `IN_OPEN` immediately. Inotify may coalesce identical unread events.
-struct Opens(fs::File);
-
-impl Opens {
-    fn of(path: &Path) -> Self {
-        let name = CString::new(path.as_os_str().as_bytes()).expect("a path without a NUL byte");
-        // SAFETY: `inotify_init1` accepts these flags by value and transfers descriptor ownership
-        // to the caller on success.
-        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
-        // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
-        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch =
-            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
-        assert!(
-            watch >= 0,
-            "inotify_add_watch: {}",
-            io::Error::last_os_error()
-        );
-        Self(fs::File::from(queue))
-    }
-
-    /// Each inotify record starts with a 16-byte header, whose last four bytes hold the length of
-    /// the name that follows the header.
-    fn seen(&mut self) -> usize {
-        let mut events = 0;
-        let mut buffer = [0u8; 4096];
-        while let Ok(read) = self.0.read(&mut buffer) {
-            let mut at = 0;
-            while at < read {
-                let length: [u8; 4] = buffer[at + 12..at + 16].try_into().expect("four bytes");
-                at += 16 + u32::from_ne_bytes(length) as usize;
-                events += 1;
-            }
-        }
-        events
-    }
 }
 
 /// The test checks two independent results: `mappings_facts` returns `None` for the FIFO, and the
@@ -274,13 +214,13 @@ fn a_fifo_at_the_path_is_not_opened() {
         move || mappings_facts(probe.as_os_str()).is_none(),
         || partner(&blocked),
     ));
-    assert_eq!(opens.seen(), 0, "the FIFO was opened");
+    assert!(!opens.any(), "the FIFO was opened");
     let reader = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&pipe)
         .expect("the control's reader opens");
-    assert_eq!(opens.seen(), 1, "the control's open is counted");
+    assert!(opens.any(), "the control's open is seen");
     drop(reader);
 }
 
@@ -332,6 +272,7 @@ fn an_opened_object_of_another_type_gives_none() {
     let scratch = Scratch::new("launch-opened");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
+    let mut opens = Opens::of(&pipe);
     let (probe, blocked) = (pipe.clone(), pipe.clone());
     let read = released(
         "the open of a FIFO without a writer",
@@ -339,6 +280,7 @@ fn an_opened_object_of_another_type_gives_none() {
         || partner(&blocked),
     );
     assert_eq!(read, None);
+    assert!(opens.any(), "the FIFO is opened before its type is read");
     assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), None);
     assert_eq!(super::regular_bytes(scratch.0.as_os_str()), None);
     let file = scratch.0.join("m");
@@ -349,18 +291,33 @@ fn an_opened_object_of_another_type_gives_none() {
     );
 }
 
+#[test]
+fn the_type_check_reads_the_opened_descriptor_and_not_the_name() {
+    let scratch = Scratch::new("launch-descriptor");
+    let path = scratch.0.join("m");
+    fifo(&path);
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .expect("the FIFO opens with no writer");
+    fs::remove_file(&path).expect("removed");
+    fs::write(&path, b"format=1\n").expect("written");
+    assert!(fs::metadata(&path).expect("the name resolves").is_file());
+    assert_eq!(super::opened_bytes(opened), None);
+    let regular = fs::File::open(&path).expect("the regular file opens");
+    assert_eq!(super::opened_bytes(regular), Some(b"format=1\n".to_vec()));
+}
+
 /// [`a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a
 /// separate process to isolate changes to standard descriptors and SIGCHLD handling.
 #[test]
 fn start_probe() {
-    let Some(directory) = chosen(
-        "KESTRIKE_TOOLS_REVISION_PROBE",
-        "hardware_host::launch::tests::start_probe",
-    ) else {
+    let Some(directory) = chosen("hardware_host::launch::tests::start_probe") else {
         return;
     };
-    let mode = fs::read_to_string(directory.join("mode")).expect("a mode");
-    let attempt = |path: &str| {
+    let attempt = |present: bool| {
+        let path = if present { "bin" } else { "empty" };
         let environ = vec![(
             OsString::from("PATH"),
             directory.join(path).into_os_string(),
@@ -374,18 +331,7 @@ fn start_probe() {
             Err(other) => format!("other: {other}"),
         }
     };
-    let mut outcome = Vec::new();
-    if mode == "closed" {
-        outcome.push(attempt("empty"));
-        vacate(0);
-        vacate(1);
-        outcome.push(attempt("empty"));
-    } else {
-        sigchld(&mode);
-        outcome.push(attempt("bin"));
-        let started = directory.join("calls").exists();
-        outcome.push(format!("started: {started}"));
-    }
+    let outcome = start_modes(&directory, &directory.join("bin/git"), attempt);
     fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
     finished(&directory);
 }
@@ -406,18 +352,34 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         );
         alone(
             "hardware_host::launch::tests::start_probe",
-            "KESTRIKE_TOOLS_REVISION_PROBE",
             &scratch.0,
-            None,
+            (mode == "full").then_some("ulimit -n 64"),
         );
         fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran")
     };
+    let refusal = |found: &str| {
+        format!(
+            "refused: the standard descriptors are not all open and inheritable ({found}), so no \
+             child is started"
+        )
+    };
+    let closed = refusal("closed: 0, 1");
     assert_eq!(
         run("closed"),
         format!(
-            "os error {}\nrefused: the standard descriptors are not all open (closed: 0, 1), so a \
-             child's pipes would take a standard stream's number",
+            "os error {}\n{closed}\n{closed}\nstarted: false",
             libc::ENOENT
+        )
+    );
+    assert_eq!(
+        run("full"),
+        format!("{}\nstarted: false", refusal("closed: 0"))
+    );
+    assert_eq!(
+        run("close-on-exec"),
+        format!(
+            "{}\nstarted: false\nrevision abc\nstarted: true",
+            refusal("close-on-exec: 0")
         )
     );
     for (mode, reason) in [
@@ -427,4 +389,8 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         assert_eq!(run(mode), format!("refused: {reason}\nstarted: false"));
     }
     assert_eq!(run("default"), "revision abc\nstarted: true");
+    assert_eq!(
+        run("record-lock"),
+        "before: held\nrevision abc\nafter: held\nafter a closed duplicate: free"
+    );
 }
