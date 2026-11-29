@@ -13,6 +13,12 @@
 //! earlier build's binary causes a log mismatch. A successful call's standard error must equal the
 //! binary's line, and its standard output must start with the binary's marker. The pass-through, link and
 //! `CDPATH` rows compare standard output in full.
+//!
+//! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
+//! directory first there. Two rows tell forms of the attribute check apart on older releases alone: a
+//! readonly `RUSTC` with no value on bash 4.4, where `${name@a}` is empty for such a name, and the values
+//! that hold lines like records up to bash 5.1, where `declare -p` prints a value's line feed as it
+//! stands.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -50,6 +56,27 @@ const CLEARED: [&str; 13] = [
     "CARGO_BUILD_RUSTC",
     "CARGO_TARGET_DIR",
     "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+];
+
+/// Names the launcher's attribute check reads: each name it lists one by one, and one of each prefix
+/// class, which it reads where the name holds a value.
+const CHECKED: [&str; 16] = [
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "RUSTUP_AUTO_INSTALL",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "CARGO_ENCODED_RUSTDOCFLAGS",
+    "RUSTDOC",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_BUILD_DIR",
+    "CARGO_PROFILE_DEV_OPT_LEVEL",
+    "CARGO_BUILD_TARGET",
+    "CARGO_TARGET_DIR",
 ];
 
 const RUSTUP: &str = r#"#!/bin/sh
@@ -1002,8 +1029,9 @@ fn a_rustc_path_with_an_equals_sign_gets_the_empty_wrappers() {
 /// one before the host, a host with a `/`, a failing `toolchain list`, a list without the pin, a failing
 /// `which` or one whose reply is no absolute path, a `rustc` missing or not executable beside `cargo`, a
 /// `rustc -vV` that fails or cannot start, a cache path that is a link, a dangling link or a directory,
-/// a variable the launcher clears or sets made readonly through `BASH_ENV`, and a failed build, which
-/// also prints Cargo's output. The calls a refusal needs come first in the log, and nothing after them. A
+/// a variable the launcher clears or sets given an attribute other than export through `BASH_ENV`, a read
+/// of those variables' attributes that gives no record, and a failed build, which also prints Cargo's
+/// output. The calls a refusal needs come first in the log, and nothing after them. A
 /// failed probe or build removes the cache file, and the call after it builds again; a refused link
 /// leaves its target unchanged. A launcher whose directory is gone, read through a descriptor of its
 /// deleted file, cannot find the top level.
@@ -1088,12 +1116,21 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
             format!("the pinned toolchain {pinned} has no rustc"),
         ),
     ];
+    // Each row runs once in bash's own mode and once in posix mode, which `POSIXLY_CORRECT` sets.
     for (row, make, calls, line) in rows {
-        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-        make(&tree);
-        let output = tree.call(&["scan-weakened-tests"]);
-        refused(row, &output, &format!("tool.sh: {line}\n"));
-        assert_eq!(tree.take_log(), tree.resolved_until(calls), "{row}");
+        for posix in [&[][..], &[("POSIXLY_CORRECT", "1")][..]] {
+            let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+            make(&tree);
+            let output = tree.start(
+                &tree.launcher(),
+                &tree.at("caller"),
+                &tree.default_path(),
+                posix,
+                &["scan-weakened-tests"],
+            );
+            refused(row, &output, &format!("tool.sh: {line}\n"));
+            assert_eq!(tree.take_log(), tree.resolved_until(calls), "{row}");
+        }
     }
 
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
@@ -1207,6 +1244,30 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
         );
     }
 
+    // Each startup file runs in the launcher's shell through `BASH_ENV`, with `RUSTFLAGS` and
+    // `CARGO_PROFILE_DEV_OPT_LEVEL` set by the caller. Bash reads no startup file in posix mode, so the
+    // second call of each row sets that mode in the file's first line.
+    let refused_at_startup = |row: &str, startup: &str, line: &str| {
+        for startup in [startup.to_owned(), format!("set -o posix\n{startup}")] {
+            let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+            fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+            let file = tree.at("startup.sh").display().to_string();
+            let env = [
+                ("BASH_ENV", file.as_str()),
+                ("RUSTFLAGS", "caller's value"),
+                ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+            ];
+            let output = tree.start(
+                &tree.launcher(),
+                &tree.at("caller"),
+                &tree.default_path(),
+                &env,
+                &["scan-weakened-tests"],
+            );
+            refused_early(&tree, &format!("{row}: {startup:?}"), &output, line);
+        }
+    };
+
     let readonly = [
         ("an exported RUSTFLAGS", "readonly RUSTFLAGS\n", "RUSTFLAGS"),
         ("an unset RUSTC", "declare -r RUSTC\n", "RUSTC"),
@@ -1215,26 +1276,239 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
             "readonly CARGO_PROFILE_DEV_OPT_LEVEL\n",
             "CARGO_PROFILE_DEV_OPT_LEVEL",
         ),
+        (
+            "a RUSTC made readonly with no value",
+            "readonly RUSTC\n",
+            "RUSTC",
+        ),
+        (
+            "a readonly RUSTC_WRAPPER that holds a value",
+            "readonly RUSTC_WRAPPER=/usr/bin/true\n",
+            "RUSTC_WRAPPER",
+        ),
     ];
     for (row, startup, name) in readonly {
-        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-        fs::write(tree.at("readonly.sh"), startup).expect("the startup file is written");
-        let file = tree.at("readonly.sh").display().to_string();
-        let env = [
-            ("BASH_ENV", file.as_str()),
-            ("RUSTFLAGS", "caller's value"),
-            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
-        ];
-        let output = tree.start(
-            &tree.launcher(),
-            &tree.at("caller"),
-            &tree.default_path(),
-            &env,
-            &["scan-weakened-tests"],
-        );
-        let line = format!("the variable {name} is readonly");
-        refused_early(&tree, row, &output, &line);
+        refused_at_startup(row, startup, &format!("the variable {name} is readonly"));
     }
+    // One call for each name the check reads, so no earlier name's refusal stands in for a later one.
+    for name in CHECKED {
+        let startup = format!("export {name}=/value\nreadonly {name}\n");
+        let line = format!("the variable {name} is readonly");
+        refused_at_startup(&format!("a readonly {name}"), &startup, &line);
+    }
+
+    // `unset` and `export` of a name reference act on its target, so the name itself would reach the
+    // build unset or with the target's name as its value.
+    let references = [
+        (
+            "a reference named RUSTC",
+            "declare -n RUSTC=OTHER\n",
+            "RUSTC",
+        ),
+        (
+            "a reference named RUSTC_WRAPPER",
+            "declare -n RUSTC_WRAPPER=OTHER\n",
+            "RUSTC_WRAPPER",
+        ),
+        (
+            "a reference to a variable that holds a value",
+            "OTHER=/usr/bin/true\ndeclare -n RUSTC=OTHER\n",
+            "RUSTC",
+        ),
+        ("a reference with no target", "declare -n RUSTC\n", "RUSTC"),
+        ("a readonly reference", "declare -rn RUSTC=OTHER\n", "RUSTC"),
+        (
+            "a reference named as the caller's RUSTFLAGS",
+            "declare -n RUSTFLAGS=OTHER\n",
+            "RUSTFLAGS",
+        ),
+        (
+            "a reference named as the caller's CARGO_PROFILE_ name",
+            "declare -n CARGO_PROFILE_DEV_OPT_LEVEL=OTHER\n",
+            "CARGO_PROFILE_DEV_OPT_LEVEL",
+        ),
+    ];
+    for (row, startup, name) in references {
+        let line = format!("the variable {name} is a name reference");
+        refused_at_startup(row, startup, &line);
+    }
+
+    // An array is not exported, and an assignment stores its value changed under the integer and case
+    // attributes. The trace attribute stands for every attribute the launcher names no line for. A name
+    // with two refused attributes gets the line of the earlier one in the order name reference,
+    // readonly, array, integer, case, other. With `nocasematch` set, the name the launcher leaves alone
+    // is still that exact name.
+    let attributes = [
+        (
+            "an indexed array",
+            "declare -a RUSTC\n",
+            "RUSTC is an array",
+        ),
+        (
+            "an exported indexed array",
+            "declare -ax RUSTC_WRAPPER\n",
+            "RUSTC_WRAPPER is an array",
+        ),
+        (
+            "an associative array",
+            "declare -A RUSTC_WORKSPACE_WRAPPER\n",
+            "RUSTC_WORKSPACE_WRAPPER is an array",
+        ),
+        (
+            "an integer",
+            "declare -i CARGO_BUILD_BUILD_DIR\n",
+            "CARGO_BUILD_BUILD_DIR is an integer",
+        ),
+        (
+            "the caller's RUSTFLAGS made an integer",
+            "declare -i RUSTFLAGS\n",
+            "RUSTFLAGS is an integer",
+        ),
+        (
+            "a lower case attribute",
+            "declare -l RUSTC\n",
+            "RUSTC carries a case attribute",
+        ),
+        (
+            "an upper case attribute",
+            "declare -u RUSTUP_TOOLCHAIN\n",
+            "RUSTUP_TOOLCHAIN carries a case attribute",
+        ),
+        (
+            "a capitalizing attribute",
+            "declare -c RUSTUP_AUTO_INSTALL\n",
+            "RUSTUP_AUTO_INSTALL carries a case attribute",
+        ),
+        (
+            "a trace attribute on an exported name",
+            "declare -tx RUSTDOC=/usr/bin/true\n",
+            "RUSTDOC carries the attribute t",
+        ),
+        (
+            "an array named as the caller's CARGO_PROFILE_ name",
+            "declare -a CARGO_PROFILE_DEV_OPT_LEVEL\n",
+            "CARGO_PROFILE_DEV_OPT_LEVEL is an array",
+        ),
+        (
+            "a readonly array",
+            "declare -ar RUSTC\n",
+            "RUSTC is readonly",
+        ),
+        (
+            "an integer array",
+            "declare -ai RUSTC\n",
+            "RUSTC is an array",
+        ),
+        (
+            "an integer associative array",
+            "declare -Ai RUSTC\n",
+            "RUSTC is an array",
+        ),
+        (
+            "a lower case integer",
+            "declare -il RUSTC\n",
+            "RUSTC is an integer",
+        ),
+        (
+            "a traced lower case name",
+            "declare -lt RUSTC\n",
+            "RUSTC carries a case attribute",
+        ),
+        (
+            "an associative array with nocasematch set",
+            "shopt -s nocasematch\ndeclare -A RUSTC\n",
+            "RUSTC is an array",
+        ),
+        (
+            "a readonly CARGO_BUILD_jobs with nocasematch set",
+            "shopt -s nocasematch\nexport CARGO_BUILD_jobs=3\nreadonly CARGO_BUILD_jobs\n",
+            "CARGO_BUILD_jobs is readonly",
+        ),
+    ];
+    for (row, startup, tail) in attributes {
+        refused_at_startup(row, startup, &format!("the variable {tail}"));
+    }
+
+    // The check takes each name from the positional parameters, so an attribute that a working variable
+    // inherits from the caller's variable of its name, under `localvar_inherit` from bash 5.0 on, changes
+    // no name the check looks up. A function named `declare` is passed over for the builtin. Under
+    // `inherit_errexit`, as in posix mode, the check's subshell starts with errexit set.
+    let working = [
+        (
+            "a reference with a lower case name inherited",
+            "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\ndeclare -n RUSTC=OTHER\n",
+            "RUSTC is a name reference",
+        ),
+        (
+            "a readonly RUSTFLAGS with a lower case name inherited",
+            "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\nreadonly RUSTFLAGS\n",
+            "RUSTFLAGS is readonly",
+        ),
+        (
+            "a declare function that prints no record",
+            "readonly RUSTC\ndeclare() { :; }\n",
+            "RUSTC is readonly",
+        ),
+        (
+            "a declare function that fails",
+            "readonly RUSTC\ndeclare() { return 1; }\n",
+            "RUSTC is readonly",
+        ),
+        (
+            "errexit inherited by a command substitution",
+            "shopt -s inherit_errexit\nreadonly RUSTC\n",
+            "RUSTC is readonly",
+        ),
+    ];
+    for (row, startup, tail) in working {
+        refused_at_startup(row, startup, &format!("the variable {tail}"));
+    }
+
+    // The read gives no record for a name that is readonly: the `declare` builtin is disabled, or a
+    // shell function stands in the place of `builtin`.
+    let unread = [
+        ("a disabled declare", "readonly RUSTC\nenable -n declare\n"),
+        (
+            "a builtin function that prints no record",
+            "readonly RUSTC\nbuiltin() { :; }\n",
+        ),
+        (
+            "a builtin function that prints another text",
+            "readonly RUSTC\nbuiltin() { echo text; }\n",
+        ),
+        (
+            "a builtin function that fails",
+            "readonly RUSTC\nbuiltin() { return 1; }\n",
+        ),
+    ];
+    for (row, startup) in unread {
+        let line = "cannot read the attributes of the build's variables";
+        refused_at_startup(row, startup, line);
+    }
+
+    // With `set` disabled the launcher cannot list the names, and bash adds lines of its own for each
+    // `set` the launcher runs.
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    fs::write(tree.at("startup.sh"), "readonly RUSTFLAGS\nenable -n set\n")
+        .expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let env = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &env,
+        &["scan-weakened-tests"],
+    );
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert!(
+        text(&output.stderr)
+            .lines()
+            .any(|line| line == "tool.sh: cannot read the attributes of the build's variables"),
+        "a disabled set: {output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(tree.take_log(), Vec::<String>::new(), "a disabled set");
 
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let mut command = Command::new("sh");
@@ -1258,6 +1532,151 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
     );
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(tree.take_log(), Vec::<String>::new());
+}
+
+/// The attribute check reads each name from that name's own record and passes a name that carries the
+/// export attribute or none. A call runs where a caller's value holds lines that read as the records of
+/// other names, where each name is exported and empty, set and not exported, exported with no value or
+/// declared with no value, where `CARGO_BUILD_JOBS`, which the launcher neither clears nor sets, is
+/// readonly or an array, where a working variable of the check inherits the integer attribute, and in
+/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way.
+#[test]
+fn a_writable_variable_passes_the_attribute_check() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+    let file = tree.at("startup.sh").display().to_string();
+
+    let caller = [
+        ("RUSTFLAGS", "a\ndeclare -r RUSTC\nb"),
+        (
+            "CARGO_ENCODED_RUSTFLAGS",
+            "a\ndeclare -n RUSTC_WRAPPER=\"OTHER\"\n",
+        ),
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "3\ndeclare -rx CARGO_HOME"),
+        ("CARGO_TARGET_DIR", "\ndeclare -r RUSTFLAGS=\"a"),
+    ];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &caller,
+        &["x"],
+    );
+    ran("values that hold lines like records", &output, 1);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
+    built_with(&tree, &caller, &rustc, WRAPPER);
+
+    let names = CHECKED.join(" ");
+    let empty: Vec<(&str, &str)> = CHECKED.iter().map(|&name| (name, "")).collect();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &empty,
+        &["x"],
+    );
+    ran("each name exported and empty", &output, 2);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", ""), 2));
+    built_with(&tree, &[("CARGO_HOME", "")], &rustc, WRAPPER);
+
+    let assigned: String = CHECKED
+        .iter()
+        .map(|name| format!("{name}=/value\n"))
+        .collect();
+    let rows = [
+        ("each name set and not exported", assigned, None),
+        (
+            "each name exported with no value",
+            format!("export {names}\n"),
+            None,
+        ),
+        (
+            "each name declared with no value",
+            format!("declare {names}\n"),
+            None,
+        ),
+        (
+            "a readonly CARGO_BUILD_JOBS",
+            "readonly CARGO_BUILD_JOBS\n".to_owned(),
+            Some("3"),
+        ),
+        (
+            "an array CARGO_BUILD_JOBS",
+            "declare -a CARGO_BUILD_JOBS=(3)\n".to_owned(),
+            None,
+        ),
+        (
+            "an integer name inherited",
+            "shopt -s localvar_inherit 2>/dev/null\ndeclare -i name=0\n".to_owned(),
+            None,
+        ),
+    ];
+    for (build, (row, startup, jobs)) in (3..).zip(rows) {
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let mut caller = vec![("BASH_ENV", file.as_str())];
+        caller.extend(jobs.map(|jobs| ("CARGO_BUILD_JOBS", jobs)));
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["x"],
+        );
+        ran(row, &output, build);
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), build),
+            "{row}"
+        );
+        built_with(&tree, &caller, &rustc, WRAPPER);
+    }
+
+    // The clearing loop holds no name in a working variable either: with a caller's variable `name` that
+    // is lower case under `localvar_inherit`, or readonly, each of the caller's prefix-class variables is
+    // cleared.
+    let rows = [
+        (
+            "a lower case name inherited",
+            "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\n",
+        ),
+        ("a readonly name", "readonly name\n"),
+    ];
+    for (build, (row, startup)) in (9..).zip(rows) {
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let caller = [
+            ("BASH_ENV", file.as_str()),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+            ("CARGO_BUILD_TARGET", "caller's value"),
+            ("CARGO_TARGET_DIR", "caller's value"),
+            ("CARGO_BUILD_JOBS", "3"),
+        ];
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["x"],
+        );
+        ran(row, &output, build);
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), build),
+            "{row}"
+        );
+        built_with(&tree, &caller, &rustc, WRAPPER);
+    }
+
+    let caller = [("POSIXLY_CORRECT", "y"), ("RUSTFLAGS", "caller's value")];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &caller,
+        &["x"],
+    );
+    ran("posix mode", &output, 11);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 11));
+    built_with(&tree, &caller, &rustc, WRAPPER);
 }
 
 /// The launcher's preparation reads no byte of the caller's standard input, so the binary receives every

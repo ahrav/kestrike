@@ -119,7 +119,7 @@ impl Scalar {
     }
 
     /// Whether `value` passes the check. A member check reads `names` only for a string.
-    fn holds(self, value: &Value, names: &Names) -> bool {
+    pub(super) fn holds(self, value: &Value, names: &Names) -> bool {
         let count = |least: u64, most: u64| {
             matches!(value, Value::Integer(integer)
                 if Integer::from(least) <= *integer && *integer <= Integer::from(most))

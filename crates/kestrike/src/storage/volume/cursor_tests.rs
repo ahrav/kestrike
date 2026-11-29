@@ -2,7 +2,7 @@
 //!
 //! Each bound test alternates a call whose output has one spare slot with a call whose output has a fixed number of spare slots, at least two, stepping the device before each call.
 //! In the slot and waiting-read tests a call with exactly two spare slots serves one read, which pushes its `Chunk` and `Done`, so the cursor alone decides which read a call reaches.
-//! With `plant`, the test advances the cursor after each call without room, which restores the rule under which such a call moved it.
+//! With `plant`, the test advances the cursor and the waiting pass's cursor after each call without room, which restores the rule under which such a call moved them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -28,8 +28,8 @@ const ROOMY: usize = 2;
 /// Calls with room each alternating run makes, in multiples of `read_ops`.
 const LAPS: usize = 4;
 
-/// One device step, then a call whose output has one spare slot, which reports nothing and pushes nothing; with `plant`, the test then advances the cursor.
-/// The checks read the cursor only after this call returns, so a cursor the call itself moved yields the same trace as the planted one.
+/// One device step, then a call whose output has one spare slot, which reports nothing and pushes nothing; with `plant`, the test then advances the cursor and the waiting pass's cursor.
+/// The checks read the cursors only after this call returns, so a cursor the call itself moved yields the same trace as the planted one.
 fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, plant: bool) {
     control.tick(8);
     let mut narrow = Vec::with_capacity(BLOCKED);
@@ -37,6 +37,7 @@ fn blocked(volume: &mut TestVolume<'_, '_>, control: &SimControl, now: u64, plan
     assert!(narrow.is_empty(), "a call without room pushes no event");
     if plant {
         volume.cursor = (volume.cursor + 1) % volume.reads.len();
+        volume.waiting_cursor = (volume.waiting_cursor + 1) % volume.reads.len();
     }
 }
 
@@ -165,8 +166,8 @@ fn waiting_from(volume: &TestVolume<'_, '_>, cursor: u32) -> Vec<u32> {
 
 /// Four short reads on a share of one table slot under alternating room: one read holds the slot, three wait, and each completed read is reissued into the slot it freed, where it waits.
 ///
-/// Bound: each call with room applies the held read's terminal, which frees the share, delivers that read and then submits the first waiting read from the call's cursor; the cursor advances by one per such call, so a read that began waiting after call `c` is submitted by call `c + n`, `n = read_ops`.
-/// The check asserts that each call submits exactly the first waiting read from its cursor and that no read waits through `n` calls with room.
+/// Bound: each call with room applies the held read's terminal, which frees the share, delivers that read and then submits the first waiting read from the waiting pass's cursor, which then moves to the slot after it, so a read that began waiting after call `c` is submitted by call `c + n`, `n = read_ops`.
+/// The check asserts that each call submits exactly the first waiting read from the waiting pass's cursor and that no read waits through `n` calls with room.
 fn waiting_reads(plant: bool) {
     let storage = storage_shared(4, 1);
     let arena = arena_with(4, 1);
@@ -185,7 +186,7 @@ fn waiting_reads(plant: bool) {
     let mut since = [0; 4];
     for call in 1..=LAPS * n {
         blocked(&mut volume, &control, 0, plant);
-        let cursor = volume.cursor;
+        let cursor = volume.waiting_cursor;
         let before = waiting_from(&volume, cursor);
         let (report, ended, _) = roomy(&mut volume, &control, 0, ROOMY);
         let after = waiting_from(&volume, cursor);

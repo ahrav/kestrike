@@ -255,8 +255,9 @@ where
         if let Some(Source::Succession(refusal)) = tick.survey.observation.unobserved() {
             cli::report(format_args!(
                 "directory file {}: refused by succession ({refusal:?}) over the directory last admitted, so the tick \
-                 read no store record; the loop admits that listing and its report keys at its `version`, or a higher \
-                 `version` that keeps every host it listed, with its instance and zone, and every retired host retired",
+                 read no store record; the loop admits that listing and its report and request keys at its `version`, \
+                 or a higher `version` that keeps every host it listed, with its instance and zone, and every retired \
+                 host retired",
                 directory_path.display()
             ));
         }

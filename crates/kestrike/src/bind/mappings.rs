@@ -76,6 +76,18 @@ pub enum MappingsError {
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "3";
 
+pub(crate) const FORMAT_VERSION: u32 = {
+    let digits = FORMAT.as_bytes();
+    let mut version = 0;
+    let mut at = 0;
+    while at < digits.len() {
+        assert!(digits[at].is_ascii_digit());
+        version = version * 10 + (digits[at] - b'0') as u32;
+        at += 1;
+    }
+    version
+};
+
 /// One `eni.next_hops` entry at its longest, `255.255.255.255@ff:ff:ff:ff:ff:ff`, with its `;` separator.
 const NEXT_HOP_BYTES: u64 = 34;
 

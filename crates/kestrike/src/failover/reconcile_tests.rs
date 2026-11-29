@@ -648,7 +648,7 @@ fn provision_creates_one_provisioning_record() {
         reconciler.provision(below, small).map(drop),
         Err(ReconcileError::Layout(LayoutRefusal::BelowFloor {
             units: 9,
-            floor: 10
+            floor: 18
         }))
     );
     assert_eq!(commits(&store, Key::Volume(below)), 0);
@@ -1976,6 +1976,52 @@ fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     }
 }
 
+/// OWNER-FENCED-BEFORE-STANDBY at the generation ceiling: a page 0 fence of generation `2^32 - 1`, the generation
+/// [`crate::storage::recovery::session::Session::activate`] refuses, matches a shard record of that generation and
+/// carries an activated low word, and admits no standby.
+#[test]
+fn a_page_zero_fence_of_the_exhausted_generation_records_no_standby() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let last = ShardGeneration::new(u64::from(u32::MAX)).unwrap();
+    let store = Shared::new();
+    let exhausted = ShardRecord {
+        generation: last,
+        ..empty()
+    };
+    provisioner(&store).create_shard(exhausted).unwrap();
+    attach(&mut reconciler(&store), active, OWNER);
+    edit_volume(&store, active, |held| {
+        held.enroll(
+            host(OWNER),
+            crate::failover::evidence_tests::pair(1, 1, 1),
+            &wide(),
+        )
+        .unwrap()
+        .unwrap()
+    });
+    fence_page(&store, 0, (last.get() << 32) | 2);
+    bump(&store);
+    assert!(
+        !reconciler(&store)
+            .standby_ready(sid(), active, host(SPARE))
+            .unwrap(),
+        "an exhausted generation's fence shows no serving owner"
+    );
+    let before = commits(&store, Key::Volume(active));
+    let recorded = reconciler(&store).record_standby(
+        &gate,
+        sid(),
+        active,
+        host(SPARE),
+        ERA,
+        &wide(),
+        &crate::failover::sim::binding(host(SPARE)),
+    );
+    assert_eq!(recorded.map(drop), Err(ReconcileError::Conflict));
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+}
+
 fn plant_fence(store: &Shared, fence: u64) {
     use crate::storage::store::{Store, Tracked, Write};
     let key = Key::Page(sid(), 0);
@@ -2385,6 +2431,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
     keyless.push(EventKind::Attach, host(SPARE), 2).unwrap();
     keyless.events.last_mut().unwrap().instance =
         Some(crate::failover::sim::instance_of_host(host(SPARE)));
+    keyless.events[0].instance = Some(crate::failover::sim::instance_of_host(host(OWNER)));
     assert_eq!(keyless.live(host(SPARE)), Some(u32::MAX - 1));
     edit_volume(&store, active, |_| keyless.clone());
     let before = commits(&store, Key::Volume(active));
@@ -2423,6 +2470,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
             |_| false
@@ -2504,6 +2552,7 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
             |_| false
@@ -3229,6 +3278,73 @@ fn a_standby_attach_retry_needs_a_serving_volume() {
     }
 }
 
+/// A standby attach retry requires the attach write's binding invariants: every live entry binds an instance, and
+/// instance bindings are unique across attach and ended entries. When the owner's live entry has `instance == None`
+/// or binds the standby's instance, the retry returns `ReconcileError::Conflict`. On the stored record, the retry
+/// succeeds. The volume record's commit count stays the same in every row.
+#[test]
+fn a_standby_attach_retry_refuses_a_record_the_attach_write_would_not_leave() {
+    use crate::failover::sim::instance_of_host;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let written = stored_volume(&standby_world(&[SPARE], &[]), active);
+    let owner_entry = written.live(host(OWNER)).unwrap();
+    let owner_bound = |instance| {
+        let mut held = written.clone();
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|event| event.seq == owner_entry);
+        entry.unwrap().instance = instance;
+        held
+    };
+    let other_entry = |kind| {
+        let mut held = written.clone();
+        held.push(EventKind::Attach, host(SPARE + 5), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (kind, Some(instance_of_host(host(SPARE))));
+        held
+    };
+    let rows = [
+        ("the stored record", written.clone(), Ok(())),
+        (
+            "a gone entry binds the standby's instance",
+            other_entry(EventKind::Gone),
+            Ok(()),
+        ),
+        (
+            "the owner's live entry binds no instance",
+            owner_bound(None),
+            Err(ReconcileError::Conflict),
+        ),
+        (
+            "the owner's live entry binds the standby's instance",
+            owner_bound(Some(instance_of_host(host(SPARE)))),
+            Err(ReconcileError::Conflict),
+        ),
+        (
+            "an ended entry binds the standby's instance",
+            other_entry(EventKind::Ended),
+            Err(ReconcileError::Conflict),
+        ),
+    ];
+    for (name, held, expected) in rows {
+        let store = seeded_with(held);
+        let before = commits(&store, Key::Volume(active));
+        let retried = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(SPARE),
+            ERA,
+            &wide(),
+            &crate::failover::sim::binding(host(SPARE)),
+        );
+        assert_eq!(retried.map(drop), expected, "{name}");
+        assert_eq!(commits(&store, Key::Volume(active)), before, "{name}");
+    }
+}
+
 /// A standby attach on a volume whose recorded pairs fill the owner's `N_reg` conflicts before any write, and so
 /// does its enrollment before the standby persists anything. Once the pair is enrolled, the enrollment and the attach
 /// record replay with no write under a bound the stored pairs fill.
@@ -3716,6 +3832,7 @@ fn slot_for(store: &Shared, candidate: u64) -> Slot {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(candidate)),
             |_| None,
             |h| h != host(candidate),
@@ -3777,6 +3894,7 @@ fn report_claims_change_no_reservation() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(store, sid()),
             &report,
             known,
             |_| false,
@@ -3937,6 +4055,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
                 &wide(),
                 ZONE,
                 sid(),
+                crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(candidate)),
                 |_| None,
                 |h| h != host(candidate)
@@ -4005,6 +4124,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&unbumped, sid()),
             &roomy(host(first)),
             |_| None,
             |_| false
@@ -4096,6 +4216,7 @@ fn a_stale_reconciler_cannot_replace_a_newer_designation() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
             |h| Some(h.get()) == lost,
@@ -4141,6 +4262,7 @@ fn a_reserved_host_whose_attach_failed_releases_its_slot_on_the_callers_evidence
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
             |h| Some(h.get()) == failed,
@@ -4264,8 +4386,11 @@ fn release_drops_only_the_entry_its_caller_judged() {
 /// The attach rule `reserve` and `record_standby` share: a host with a live attach reads `Live`, an unattached host
 /// reads `Open` while the volume admits an attach, and `Closed` at `MAX_ATTACHED` live attaches, at `MAX_EVENTS`
 /// events with no gone entry, at a next number with no reservation key, or when the pairs and attaches awaiting
-/// enrollment reach the owner's pair cap. A full record with a gone entry reads `Open`, and a host whose latest
-/// event is a format-2 detach or force-detach reads as format 2 reads it.
+/// enrollment reach the owner's pair cap. At `MAX_EVENTS` events, a new host reads `Open` only while the record holds
+/// a gone entry that binds an instance and whose removal makes no other host's attach, detach or force-detach that
+/// host's latest event; a gone entry that binds none or hides another host's event leaves the new host `Closed`. A
+/// host that holds an ended entry, or whose latest event is a format-2 detach or force-detach, reads `Closed`
+/// (`OwnEntry`, ATTACH-AFTER-GONE), and a host whose latest entry is gone reads `Open`.
 /// For the unattached host z, `Closed::of` names the first bound the record stands at in the order live cap, entry
 /// cap, pair cap, so a record at two bounds reads the earlier one; `the_closed_cause_follows_the_attach_rule` checks
 /// the host-dependent bounds and the key bounds between them.
@@ -4749,6 +4874,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(x)),
             |_| None,
             |h| h == host(y),
@@ -4774,6 +4900,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(z)),
             |_| None,
             gone
@@ -4886,7 +5013,17 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
         "an AZ with no census lists no shard"
     );
     assert_eq!(
-        reconciler(&store).reserve(&gate, &one, &wide(), ZONE, sid(), &starved, |_| None, live),
+        reconciler(&store).reserve(
+            &gate,
+            &one,
+            &wide(),
+            ZONE,
+            sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
+            &starved,
+            |_| None,
+            live
+        ),
         Err(ReconcileError::Population(PopulationRefusal::Headroom))
     );
     assert_eq!(commits(&store, Key::Standbys(ZONE)), 0);
@@ -4907,6 +5044,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -4921,6 +5059,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -4941,6 +5080,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
                 &wide(),
                 ZONE,
                 third,
+                crate::storage::store_tests::target_now(&racing, third),
                 &roomy(host(SPARE + 3)),
                 |_| None,
                 |_| false,
@@ -4955,6 +5095,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -4968,6 +5109,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live
@@ -5031,6 +5173,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             &wide(),
             ZONE,
             other,
+            crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
             live,
@@ -5059,6 +5202,7 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
                 &wide(),
                 ZONE,
                 sid(),
+                crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(SPARE + 1)),
                 |_| None,
                 |_| false,
@@ -6529,6 +6673,9 @@ fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
             &holder,
             Target::of(&shard),
             crate::failover::evidence_tests::pair(1, 1, 1),
+            crate::failover::records::attachment_seq(
+                crate::failover::evidence_tests::pair(1, 1, 1).key,
+            ),
             Ok(&report),
             &Reads {
                 shard: Some(&shard),
@@ -7256,7 +7403,7 @@ fn an_unknown_standby_attach_write_leaves_one_entry() {
                 before + usize::from(commit)
             );
             let retry = if commit {
-                crate::failover::sim::binding(host(h))
+                binding_of(h, &[], None)
             } else {
                 binding_of(h, &owner, listing)
             };
@@ -7636,6 +7783,7 @@ fn a_designation_racing_the_end_is_reported_and_retires_nothing() {
             &wide(),
             ZONE,
             sid(),
+            crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(fresh)),
             |_| None,
             |_| false,
@@ -8619,6 +8767,9 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
             &holder,
             Target::of(&shard),
             crate::failover::evidence_tests::pair(1, 1, 1),
+            crate::failover::records::attachment_seq(
+                crate::failover::evidence_tests::pair(1, 1, 1).key
+            ),
             Ok(&crate::failover::evidence_tests::report(&entries)),
             &Reads {
                 shard: Some(&shard),
@@ -8696,6 +8847,7 @@ fn owners_poll(
         },
         Target::of(&shard),
         own,
+        crate::failover::records::attachment_seq(own.key),
         Ok(&report(&entries)),
         &Reads {
             shard: Some(&shard),

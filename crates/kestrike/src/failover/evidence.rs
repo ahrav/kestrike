@@ -183,8 +183,8 @@ pub enum NotSole {
     /// The header count exceeds `N_reg`, and the recorded pairs cannot account for the registrants.
     Excess,
     /// The Report is no observation: its count does not match its entries, its count exceeds `N_reg` while the
-    /// recorded pairs may account for the registrants, or the caller read no volume record and a non-holding
-    /// registrant is neither the own pair nor known to be recorded.
+    /// recorded pairs may account for the registrants, the caller read no volume record and a non-holding
+    /// registrant is neither the own pair nor known to be recorded, or its reservation type is a value NVMe reserves.
     Unreadable,
     /// The Report shows no type-2 reservation.
     ReservationType,

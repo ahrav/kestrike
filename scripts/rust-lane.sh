@@ -3,13 +3,34 @@ set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
 # Lanes and the processes they start may change directory, so a relative
-# EVIDENCE is anchored to the directory the lane started in.
-case $EVIDENCE in /*) ;; *) EVIDENCE=$PWD/$EVIDENCE ;; esac
+# EVIDENCE is anchored to the directory the lane started in. The judges' writer
+# refuses a path that holds a `..` step, so the leading `..` steps of a relative
+# EVIDENCE are folded here against the physical starting directory, which is
+# where the kernel takes them. Every later component stays as it is named: an
+# evidence directory that is a link stays a link, and that writer refuses it.
+case $EVIDENCE in
+  /*) ;;
+  .. | ../*)
+    EVIDENCE_ANCHOR=$(pwd -P)
+    while [[ $EVIDENCE == .. || $EVIDENCE == ../* ]]; do
+      EVIDENCE_ANCHOR=${EVIDENCE_ANCHOR%/*}
+      EVIDENCE=${EVIDENCE#..}
+      EVIDENCE=${EVIDENCE#/}
+    done
+    EVIDENCE=$EVIDENCE_ANCHOR${EVIDENCE:+/$EVIDENCE}
+    : "${EVIDENCE:=/}"
+    ;;
+  *) EVIDENCE=$PWD/$EVIDENCE ;;
+esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+# The bound on the library test process's peak resident memory in the workspace lane, in MiB, on four test threads.
+# The process peaks at 2.2 to 2.4 GiB on aarch64 and at 2385 MiB in the lane's run on the x86-64 build runner; the
+# bound leaves a margin of about 1.7 over both and fails the lane well below a build runner's memory.
+LIBRARY_PEAK_MIB=4096
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -29,12 +50,13 @@ stop_group() {
 }
 
 # Stops what remains of the process group a batch's leader led, once the leader has exited: TERM, up to 30
-# seconds for the group to empty, then KILL, so no CBMC process of one batch runs beside the next.
+# seconds for the group to empty, then KILL. The drain returns on the first probe that finds the group empty.
 drain_group() {
   local leader=$1 waited=0
   kill -0 -- "-$leader" 2>/dev/null || return 0
   kill -TERM -- "-$leader" 2>/dev/null || true
-  while kill -0 -- "-$leader" 2>/dev/null && [ "$waited" -lt 300 ]; do
+  while [ "$waited" -lt 300 ]; do
+    kill -0 -- "-$leader" 2>/dev/null || return 0
     sleep 0.1
     waited=$((waited + 1))
   done
@@ -59,9 +81,10 @@ on_signal() {
 }
 trap on_signal TERM INT
 
-# Runs a command as the leader of its own process group and stops the group when the limit passes. With --drain it
-# also stops what remains of the group after the leader exits, and the group stays registered for a stop of the
-# lane until that is done.
+# Runs a command as the leader of its own process group and stops the group with `stop_group` when the limit
+# passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
+# group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
+# `stop_group`.
 deadline() {
   local limit code=0 finished drain=
   [ "$1" != --drain ] || { drain=1; shift; }
@@ -73,15 +96,16 @@ deadline() {
   TIMER=$!
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then
+    TIMER=''
     echo "deadline: $1 passed $limit; stopping it" >&2
     stop_group "$CHILD"
     code=124
   else
     kill "$TIMER" 2>/dev/null || true
-  fi
-  if [ -n "$drain" ]; then
-    TIMER=''
-    drain_group "$CHILD"
+    if [ -n "$drain" ]; then
+      TIMER=''
+      drain_group "$CHILD"
+    fi
   fi
   CHILD='' TIMER=''
   return "$code"
@@ -96,6 +120,19 @@ fail() {
 
 on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
+}
+
+# Runs the judge command that follows its first argument in this shell and sets the array that argument names to the
+# command's output lines. A refusal fails the lane with the command's words and its own reason; the command's
+# messages of a run that passes go to stderr.
+judged() {
+  local -n lines=$1
+  local reason
+  shift
+  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "${*:2:3} refused: $reason"
+  [ -z "$reason" ] || printf '%s\n' "$reason" >&2
+  mapfile -t lines < "$EVIDENCE/judged.txt"
+  rm -f "$EVIDENCE/judged.txt"
 }
 
 summary() {
@@ -280,6 +317,24 @@ judge() {
     > "$EVIDENCE/report.json"
 }
 
+# The variable that names Cargo's target runner for the pinned stable's host target.
+runner_variable() {
+  local host
+  host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
+  [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  host=${host^^}
+  printf 'CARGO_TARGET_%s_RUNNER\n' "${host//-/_}"
+}
+
+# Fails the lane when the library's test process, `kestrike-<hash>`, peaked above LIBRARY_PEAK_MIB of resident
+# memory, with a message that names the figure, and adds the figure to the summary.
+peak_bound() {
+  local verdict
+  verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" 'kestrike-[0-9a-f]+' "$LIBRARY_PEAK_MIB") \
+    || fail "$verdict"
+  summary "- $verdict"
+}
+
 workspace() {
   # Debug assertions and overflow checks keep their dev-profile defaults.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
@@ -290,11 +345,17 @@ workspace() {
   step clippy deadline 25m "${STABLE_CARGO[@]}" clippy --workspace --all-targets -- -D warnings
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --workspace)
   listings --cfg ordinary
-  RUN=("${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
+  # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
+  # in peak-rss.txt.
+  RUNNER=$(runner_variable)
+  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"
+    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)
+  rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
   # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 5m python3 scripts/test-classify-atomics.py
+  peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. A run that
   # selects no case exits 0, so the lane also requires the case's passing line.
@@ -308,23 +369,31 @@ workspace() {
 # A test lane of the inventory's `qualified` map: its target built with the
 # pinned stable under the workspace profile, its rows' tests run by exact ID,
 # among the ignored cases when the lane declares them, with output uncaptured
-# so credit needs those tests passed and each row's lines in run.txt. It
+# so credit needs those tests passed and each row's lines in run.txt, a
+# library target's on one test thread. It
 # reuses the workspace lane's target cache when it
 # runs on the same host.
 qualified() {
-  local lane=$1 spec crate target ignored ids selector
+  local lane=$1 spec crate target ignored ids selector threads
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  mapfile -t spec < <(python3 -c 'import json, sys
+  mapfile -t spec < <(python3 -c 'import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
+select = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(select)
 lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
-  crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:3}")
-  selector=(--test "$target")
+print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "libtest" if select.libtest_lane(lane) else "custom",
+      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
+  crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
+  selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
+  # libtest prints a case's start line only on one test thread, and credit
+  # gives a libtest lane's case the lines between its start line and outcome.
+  [ "${spec[3]}" != libtest ] || threads=(--test-threads=1)
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}")
   listings --cfg qualified --module "$lane"
-  RUN=("${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}" -- ${ignored:+"$ignored"} --nocapture --exact "${ids[@]}")
+  RUN=("${STABLE_CARGO[@]}" test -p "$crate" "${selector[@]}" -- ${ignored:+"$ignored"} --nocapture "${threads[@]}" --exact "${ids[@]}")
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only %s\n' "${RUN[*]}" \
     > "$EVIDENCE/replay.txt"
   judge 30m --cfg qualified --module "$lane"
@@ -799,7 +868,8 @@ miri() {
 # must produce a nonzero exit and its declared diagnostic. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
 # leaves 124 in exit.txt, as a stopped step does. controls.txt records each run's id, exit and whether the diagnostic
-# appeared; the receipt binds it and credits the lane from those lines.
+# appeared, and control-N.txt holds the log of line N's run; the receipt binds both, and credit reads each control's
+# diagnostic and failed run from its own log, whose test must be the line's and whose flag the line must agree with.
 miri_controls() {
   local id diagnostic code n=0 controls found
   controls=$(python3 -c 'import json; [print(c["test"], c["diagnostic"], sep="\t") for c in json.load(open("scripts/test-inventory.json"))["miri"]["controls"]]') \
@@ -959,12 +1029,17 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun listed=1
+  local index count stem remaining begun left listed=1
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock"
+  # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
+  # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
+  # fails the lane before Kani is provisioned.
+  judged batches python3 scripts/judge-kani.py batches --profile "$profile"
+  [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   if [ "$profile" = pr ]; then kani_setup 2; else kani_setup 3; fi
   # Measured with the declaration's CBMC arguments on an aarch64 host. The pr
   # profile's 42 harnesses at this lane's two workers and two arenas: 779
@@ -998,20 +1073,19 @@ kani() {
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity python3 scripts/judge-kani.py identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
-  # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
-  # declared weights within the profile's `batch_budget`.
-  mapfile -t batches < <(python3 scripts/judge-kani.py batches --profile "$profile")
-  [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory.
+  # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
+  # file first, so the listing it judges is the one this step wrote.
+  rm -f crates/kestrike/kani-list.json
   step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
+  [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
   mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
   python3 scripts/judge-kani.py inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
-  mapfile -t cbmc < <(python3 scripts/judge-kani.py arguments)
+  judged cbmc python3 scripts/judge-kani.py arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   # Each batch is one `cargo kani` process, so kani-driver releases the parsed
   # CBMC output of a batch's harnesses when the batch exits. The batches run in
@@ -1030,7 +1104,8 @@ kani() {
   for ((index = 0; index < count; index++)); do
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
-    read -r remaining begun < <(python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE")
+    judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
       python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
@@ -1057,7 +1132,8 @@ kani() {
   # graph it proves against; the receipt binds that resolution.
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
-  python3 scripts/judge-kani.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || code=$?
+  python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+    --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1071,7 +1147,7 @@ kani_compare() {
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
-  mapfile -t cbmc < <(python3 scripts/judge-kani.py arguments)
+  judged cbmc python3 scripts/judge-kani.py arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
@@ -1173,7 +1249,7 @@ genmc() {
   done
   [ "$#" -eq 0 ] || return 0
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || code=$?
+  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1284,16 +1360,18 @@ tlc_tools() {
 }
 
 tlc() {
-  local profile=$1 prefix workers code=0 verdict=0 argv
+  local profile=$1 prefix workers code=0 verdict=0 argv jar output
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
   export PATH="$prefix/jdk/bin:$PATH"
-  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$prefix/tla2tools.jar" \
+  # The jar and output are recorded canonical, the form tla/check.py prints
+  # on its `Evidence:` line, so the judge compares them as written.
+  jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
+  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
   rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
-  argv=(python3 tla/check.py --jar "$prefix/tla2tools.jar" --workers "$workers" --tier "$profile"
-    --output "$EVIDENCE/tlc")
+  argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of 105 minutes
   # since the lane started, so a cold tool install shortens the run and the
@@ -1602,7 +1680,8 @@ barriers() {
     || fail "the build identity was refused; see identity.txt"
   code=0
   python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
-    --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" 2> "$EVIDENCE/scan.txt" || code=$?
+    --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
+    2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
 import json, sys
@@ -2259,7 +2338,7 @@ elif lane == "miri":
     print("- limit: one sampled schedule at seed 0; weak-memory emulation bounds store buffers and is incomplete, "
           "so an SC-fence weakening can go undetected")
     print("- limit: integer-to-pointer casts are accepted without warning across the run; the heap test platform's "
-          "deallocation pointer, rebuilt from a stored address, is the known site, and strict-provenance "
+          "unmap pointer, rebuilt from a stored address, is the known site, and strict-provenance "
           "compatibility is unestablished")
     print("- covers interpreted heap and simulated-device paths only")
     print("- pins; the native pins are build-time inputs, not interpreted coverage:")

@@ -23,6 +23,7 @@
 //! the file loads. The committed traces take `init` and every choice of `step` with each way the log records.
 //! A `write` preserves the file's bytes, so each replay state compares the store's page versions with the model's `store`.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -152,25 +153,27 @@ fn pages(argument: &Value) -> Vec<Key> {
         .collect()
 }
 
-/// The directory of the calling thread's replay. Each test thread replays one trace at a time, so the process id
-/// and the thread id isolate each running replay's directory.
-fn directory() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "marklog-replay-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ))
+thread_local! {
+    /// The directory of the calling thread's newest replay.
+    static NEWEST: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// `Scratch::new` removes any directory left at the replay's [`directory`] and creates it. Dropping the value
-/// attempts to remove the directory, including during panic unwinding, and ignores removal errors.
+/// The directory of the calling thread's newest replay. Each test thread replays one trace at a time.
+fn directory() -> PathBuf {
+    NEWEST
+        .with_borrow(Clone::clone)
+        .expect("a replay ran on this thread")
+}
+
+/// `Scratch::new` creates a directory of its own under the temporary directory and records it as the calling
+/// thread's newest, which [`directory`] returns. Dropping the value attempts to remove the directory, including
+/// during panic unwinding, and ignores removal errors.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let directory = directory();
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "marklog-replay", 0o777);
+        NEWEST.set(Some(directory.clone()));
         Self(directory)
     }
 }

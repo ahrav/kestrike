@@ -142,6 +142,16 @@ under `docs/policies/`. When it does, read every file there whenever you read a
 `docs/agents/` guide; `docs/agents/` wins where the two conflict. Specs and implementation plans belong in the issue tracker,
 not new local copies. Existing local references are not tracker state.
 
+When you change a row of `crates/kestrike/src/failover/report/alarms.json`,
+an operator entry point, or a report or status label an alarm reads, update the
+runbook the row's index entry names under `docs/runbooks/failover/` in the same
+change, as `docs/runbooks/failover/README.md` states. When you change the
+reconciler's unit file
+`crates/kestrike-reconciler/kestrike-reconciler.service`, update
+`docs/runbooks/failover/RB-control-plane.md` and
+`docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
+its restart settings, and no check anchors a unit file.
+
 ## Simulation testing
 
 Before you write or change a simulation profile or scripted history, run,

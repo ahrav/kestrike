@@ -6,14 +6,16 @@
 //! The crc32c folds the block's first [`HEAD`] bytes, a zero run carries that crc past every byte after the head, and the bytes from an offset to the block's end fold from a zero register, where every byte between the head and that offset is zero: [`seal`] takes the trailer's start, and [`open`] takes the start of the first whole [`CHUNK`]-byte chunk after the head that holds a nonzero byte, or the end of the last whole chunk when each whole chunk is zero. Either way it equals the crc32c of the whole block with the crc field read as zero.
 //! The issuance prefix, bytes 0..48 from the magic through the writer generation, keeps these offsets in every encoding version, so a reader of any version can read the generation a block carries.
 //!
-//! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] is `Unsupported` whatever follows it.
-//! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses the attach, where damage elsewhere reads as invalid.
+//! The crc field at bytes 64..68 and the crc's rule keep their offsets and meaning in every encoding version as well, so a reader of any version can tell a whole block of another version from a damaged one.
+//!
+//! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
+//! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
 use super::super::record::Crc32c;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
-/// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets.
-pub(crate) const VERSION: u16 = 0x8003;
+/// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
+pub(crate) const VERSION: u16 = 0x8004;
 pub(crate) const PAYLOAD: usize = 72;
 /// The end of a block's head: the header and the role's leading fields.
 pub(crate) const HEAD: usize = 144;
@@ -63,8 +65,11 @@ pub(crate) struct Header {
 pub(crate) enum Undecodable {
     /// The block has another length, or a field failed its check: the magic, the crc, the role, a zero format ID or generation, or the self-index; for a root, also a payload field `root::decode` refuses.
     Invalid,
-    /// The magic matched and the version differs from [`VERSION`].
+    /// The magic matched and the version differs from [`VERSION`], in a block whose role byte or crc does not check.
     Unsupported { version: u16 },
+    /// The magic matched, the version differs from [`VERSION`], and the role byte names the caller's role and the crc
+    /// checks over the whole block: a whole block another encoding version wrote.
+    Foreign { version: u16 },
     /// The magic and version matched and the recorded layout names another block length or prefix.
     ForeignLayout,
 }
@@ -105,11 +110,11 @@ fn frame(layout: Layout, header: Header, block: &mut [u8]) {
 ///
 /// # Errors
 ///
-/// `Invalid` for a block of another length or a wrong magic; `Unsupported` for another version; `ForeignLayout` for another recorded layout; then `Invalid` for a wrong crc, role, zero format ID, zero generation or self-index.
+/// `Invalid` for a block of another length or a wrong magic; for another version `Foreign` when the role byte is `role` and the crc checks, else `Unsupported`; `ForeignLayout` for another recorded layout; then `Invalid` for a wrong crc, role, zero format ID, zero generation or self-index.
 ///
 /// # Panics
 ///
-/// When a block of `layout.unit` bytes is shorter than [`HEAD`] and a check reads past its end: the magic, version and layout checks read its first 24 bytes in that order, and a block that passes them is read through the head.
+/// When a block of `layout.unit` bytes is shorter than [`HEAD`] and a check reads past its end: the magic, version and layout checks read its first 24 bytes in that order, and a block that passes them, or whose version differs, is read through the head.
 pub(crate) fn open(
     crc: Crc32c,
     layout: Layout,
@@ -122,7 +127,12 @@ pub(crate) fn open(
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
     if version != VERSION {
-        return Err(Undecodable::Unsupported { version });
+        let sealed = block[ROLE_AT] == role as u8
+            && u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block));
+        return Err(match sealed {
+            true => Undecodable::Foreign { version },
+            false => Undecodable::Unsupported { version },
+        });
     }
     if u32::from_le_bytes(field(block, UNIT_AT)) != layout.unit
         || u64::from_le_bytes(field(block, UNITS_AT)) != layout.metadata_units

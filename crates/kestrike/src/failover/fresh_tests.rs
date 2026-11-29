@@ -206,7 +206,7 @@ pub(crate) struct Card {
     entries: Vec<Registrant>,
     rtype: u8,
     unit0: Option<Vec<u8>>,
-    /// A predecessor's delayed unit-0 write, landing after the own write and before its read-back.
+    /// A predecessor's delayed activation-unit write, landing after the own write and before its read-back.
     landed: Option<Vec<u8>>,
     pub(crate) stop_at: Option<usize>,
     pub(crate) fail: Option<&'static str>,
@@ -216,7 +216,7 @@ pub(crate) struct Card {
     pub(crate) write_status: Option<DeviceStatus>,
     pub(crate) report_override: Option<Vec<u8>>,
     pub(crate) on: Option<OnCommand>,
-    /// The pair the unit-0 write and read must carry: [`own`] by default, or with `None` the pair last registered.
+    /// The pair the activation-unit write and read must carry: [`own`] by default, or with `None` the pair last registered.
     pub(crate) own: Option<Pair>,
     registered: Option<Pair>,
 }
@@ -315,7 +315,7 @@ impl Device for Card {
     ) -> Result<(), Failed> {
         assert_eq!(Some(fenced.own()), self.own.or(self.registered));
         self.command("write")?;
-        assert_eq!(unit, 0);
+        assert_eq!(unit, crate::storage::activation::UNIT);
         if let Some(status) = self.write_status.take() {
             return Err(Failed(Some(status)));
         }
@@ -326,7 +326,7 @@ impl Device for Card {
     fn read(&mut self, fenced: &Fenced, unit: u64) -> Result<Vec<u8>, Failed> {
         assert_eq!(Some(fenced.own()), self.own.or(self.registered));
         self.command("read")?;
-        assert_eq!(unit, 0);
+        assert_eq!(unit, crate::storage::activation::UNIT);
         if let Some(status) = self.read_status.take() {
             return Err(Failed(Some(status)));
         }
@@ -503,10 +503,10 @@ fn a_refused_coverage_fence_requests_no_replacement() {
     }
 }
 
-/// A predecessor's activation record or another volume's landing over the own unit-0 write, a crc-valid record that
+/// A predecessor's activation record or another volume's landing over the own activation-unit write, a crc-valid record that
 /// `encode` never writes, or two torn read-backs, refuse the attempt with no flip: the retention releases, no
 /// retirement is requested, the bump committed `E = 1`, and the next start takes the restart sequence on the same
-/// volume, which activates at `E = 2` with no unit-0 command and leaves the volume active.
+/// volume, which activates at `E = 2` with no activation-unit command and leaves the volume active.
 #[test]
 fn a_foreign_activation_read_back_requests_no_replacement() {
     let encoded = |activation: Activation| {
@@ -563,7 +563,7 @@ fn a_foreign_activation_read_back_requests_no_replacement() {
         assert_eq!(
             *log.borrow(),
             ["start", "ready", "host", "report", "preempt", "report"],
-            "{fault:?}: the restart issues no unit-0 command"
+            "{fault:?}: the restart issues no activation-unit command"
         );
         assert_eq!(
             (
@@ -2331,6 +2331,57 @@ fn the_monitored_entry_records_each_refusal_once() {
     );
 }
 
+/// ENDED-GRANTS-NOTHING at the serving poll of a fresh activation's authority.
+#[test]
+fn a_served_poll_after_a_fresh_activation_withdraws_once_the_own_entry_left_the_record() {
+    use crate::failover::poll::{Reads, Verdict};
+    use crate::storage::gate_fixture::{ZeroClock, arena, attach_reserving};
+    let log = Log::default();
+    let store = store(shard_record(0), volume_record());
+    let activated = run(
+        &store,
+        &mut plane(),
+        &mut records(&log),
+        &mut Card::new(&log),
+    )
+    .unwrap();
+    let target = activated.session().target();
+    let (authority, _) = crate::storage::ServingAuthority::activated(
+        bounds_of(limits()),
+        Box::new(ZeroClock),
+        activated,
+    );
+    let mut record = client(&store)
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap()
+        .value()
+        .clone();
+    assert_eq!(record.pinned_attach(host(), own()), Some(0));
+    record.pairs.clear();
+    record.events.clear();
+    let arena = arena();
+    let storage = crate::storage::owner_fixture::storage(8);
+    let (mut volume, _control, _registry) = attach_reserving(&storage, &arena, authority);
+    let reads = Reads {
+        shard: None,
+        volume: Some(&record),
+        listed: None,
+        peers: &[],
+    };
+    let sent_at = volume.serving_sample();
+    assert_eq!(
+        volume.owner_poll(
+            &holder(),
+            target,
+            own(),
+            Err(NotSole::Unreadable),
+            &reads,
+            sent_at
+        ),
+        Verdict::Withdraw
+    );
+}
+
 pub(crate) fn activate(log: &Log) -> (Activated, Pair) {
     let store = store(shard_record(0), volume_record());
     let activated = run(&store, &mut plane(), &mut records(log), &mut Card::new(log)).unwrap();
@@ -2696,7 +2747,25 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
             standby.host,
             2,
             &bounds_of(limits()),
-            &crate::failover::sim::binding(standby.host),
+            &crate::failover::reconcile::Binding {
+                instance: standby.instance,
+                unbound: &[crate::failover::attachments::Peer {
+                    host: holder().host,
+                    instance: holder().instance,
+                }],
+                listing: None,
+            },
         )
         .unwrap();
+    let held = client(&store)
+        .read::<VolumeRecord>(volume)
+        .unwrap()
+        .value()
+        .clone();
+    let bound = |h: Host| held.latest(h).and_then(|(_, event)| event.instance);
+    assert_eq!(
+        (bound(holder().host), bound(standby.host)),
+        (Some(holder().instance), Some(standby.instance)),
+        "the attach binds the owner's and the standby's own instances"
+    );
 }

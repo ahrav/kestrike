@@ -512,8 +512,7 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = std::env::temp_dir().join(format!("segment-v2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2", 0o777);
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -558,8 +557,7 @@ fn a_reader_over_absent_files_constructs_and_reads_missing() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = std::env::temp_dir().join(format!("segment-v2-absent-{}", std::process::id()));
-    std::fs::create_dir(&dir).expect("a fresh, empty test directory");
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-absent", 0o777);
     let mut reader = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),

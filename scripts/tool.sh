@@ -16,8 +16,7 @@ fail() {
 
 prepare() {
   local +x source directory top workflow line value at pin='' pins=0 rustup entry rest shown host='' hosts=0
-  local +x installed toolchain found cargo rustc wrapper name log extra cache built
-  local +x -n ref
+  local +x installed toolchain found cargo rustc wrapper log extra cache built
   local +x chunks=() fields=() lines=()
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
@@ -30,16 +29,52 @@ prepare() {
   done
   [[ $source == */* ]] || source=./$source
 
-  # Each variable the preparation clears or sets must be writable. Bash preserves the caller's value when
-  # `unset`, `export` or a prefix assignment of a readonly variable fails, so that value can reach the
-  # build. A name reference reads the attributes of a declared variable that holds no value too.
-  set +u
-  for ref in RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
+  # Each variable the preparation clears or sets may carry the export attribute and no other. Bash
+  # preserves the caller's value when `unset`, `export` or a prefix assignment of a readonly variable
+  # fails, applies each of them to the target of a name reference, exports no array, and stores an
+  # assigned value changed under the integer and case attributes, so any of them changes what reaches the
+  # build. `declare -p` prints a name's own attributes for a name that holds a value, a declared name that
+  # holds none and a name reference alike. One subshell assigns the empty string to each name and prints
+  # its record, so the record of a name the check passes is the one line `declare -- <name>=""` or
+  # `declare -x <name>=""`, whatever the caller's value held, and the records stand in the order of the
+  # names. The subshell turns errexit off, which it inherits in posix mode and under `inherit_errexit`
+  # and which would end it at a failed assignment to a readonly variable. The check reads the first line
+  # of what is left for each name in turn and stops at the first name whose attributes it refuses, so a
+  # line it reads is never text of a value. A line that is no record of its name is a failed read. Both
+  # loops take each name from the positional parameters by its number, and compare the one name the
+  # launcher leaves alone with `[`, which reads letters exactly.
+  set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
-    CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"; do
-    [[ ${!ref} == CARGO_BUILD_JOBS || ${ref@a} != *r* ]] || fail "the variable ${!ref} is readonly"
+    CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
+    fail "cannot read the attributes of the build's variables"
+  value=$(
+    set +e
+    for ((at = 1; at <= $#; at++)); do
+      if [ "${!at}" != CARGO_BUILD_JOBS ]; then
+        printf -v "${!at}" ''
+        builtin declare -p "${!at}"
+      fi
+    done 2>/dev/null
+  ) || true
+  for ((at = 1; at <= $#; at++)); do
+    if [ "${!at}" != CARGO_BUILD_JOBS ]; then
+      line=${value%%[=$'\n']*}
+      value=${value#*$'\n'}
+      [[ $line == 'declare -'+([![:space:]])" ${!at}" ]] ||
+        fail "cannot read the attributes of the build's variables"
+      line=${line#declare -}
+      line=${line%" ${!at}"}
+      case $line in
+        - | x) ;;
+        *n*) fail "the variable ${!at} is a name reference" ;;
+        *r*) fail "the variable ${!at} is readonly" ;;
+        *[aA]*) fail "the variable ${!at} is an array" ;;
+        *i*) fail "the variable ${!at} is an integer" ;;
+        *[lcu]*) fail "the variable ${!at} carries a case attribute" ;;
+        *) fail "the variable ${!at} carries the attribute ${line//x/}" ;;
+      esac
+    fi
   done
-  set -u
 
   # rustup and Cargo run in the top level. Before changing to it, the preparation resolves a relative
   # RUSTUP_HOME and CARGO_HOME, and finds `rustup` on PATH, in the caller's physical directory. The
@@ -143,8 +178,11 @@ prepare() {
     wrapper=/usr/bin/env
   fi
 
-  for name in "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"; do
-    [[ $name == CARGO_BUILD_JOBS ]] || unset "$name"
+  # The loop takes each name from the positional parameters by its number, as the attribute check does,
+  # so the name it unsets is the name bash listed.
+  set -- "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"
+  for ((at = 1; at <= $#; at++)); do
+    [[ ${!at} == CARGO_BUILD_JOBS ]] || unset "${!at}"
   done
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads

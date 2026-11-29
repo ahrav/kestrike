@@ -64,11 +64,17 @@ mod bucket_kani;
 mod geometry;
 mod hash;
 mod lanes;
+#[cfg(test)]
+mod reduce_oracle_tests;
 mod scan;
 #[cfg(all(test, loom))]
 mod scan_model;
+#[cfg(test)]
+mod scan_pending_pair_tests;
 mod sequence;
 mod summary;
+#[cfg(test)]
+mod summary_rate_tests;
 
 pub use bucket::{
     BucketLayout, BucketLayoutMismatch, CONTROL_MASK, FILTER_MASK, Identity, LANE_BITS,
