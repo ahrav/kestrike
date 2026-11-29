@@ -245,8 +245,12 @@ fn spelled(
 /// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
 /// keep theirs, as every case does where no case is linked. A first case with no exit code gives the
 /// roots too. A later call of `genmc` holds no roots of an earlier one, and a case of an earlier lane call
-/// is held to its own call's roots alone. A case under other roots whose intrinsics are no UTF-8 halts
-/// the run with that read's error, as the same case does under the first roots.
+/// is held to its own call's roots alone.
+///
+/// The arms `weaken-roots-unread` pin which failure is named for a case that has two: a linked case
+/// whose intrinsics file is no UTF-8 halts the run with the read's error, as the same case does under
+/// the first roots, where the judge script refuses it for its roots ahead of that read. Neither credits
+/// a verdict.
 #[test]
 fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let fields = |result: &Value| match result {
@@ -344,29 +348,24 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = other.iter().map(fields).collect();
     #[rustfmt::skip]
     assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
-    let scratch = Scratch::new("weaken-roots-unread");
-    let mut runner = standing(&scratch, &launch, spelled, |_| {});
-    let mut runs: Runs = BTreeMap::new();
-    let unread = Spelling {
-        graph: middle,
-        unread: middle,
-        ..PLAIN
+    let halted = |label: &str, spelling: Spelling| {
+        let scratch = Scratch::new(label);
+        let mut runner = standing(&scratch, &launch, spelled, |_| {});
+        let mut runs: Runs = BTreeMap::new();
+        match judged(&mut runner, &mut runs, &three, spelling) {
+            Err(Halt::Failed(message)) => message,
+            other => panic!("{label}: a failed step, not {other:?}"),
+        }
     };
-    assert!(
-        judged(&mut runner, &mut runs, &three, unread).is_err(),
-        "unread intrinsics"
-    );
-    let scratch = Scratch::new("weaken-roots-unread-plain");
-    let mut runner = standing(&scratch, &launch, spelled, |_| {});
-    let mut runs: Runs = BTreeMap::new();
-    let plain = Spelling {
-        unread: middle,
-        ..PLAIN
-    };
-    assert!(
-        judged(&mut runner, &mut runs, &three, plain).is_err(),
-        "unread intrinsics alone"
-    );
+    let unreadable = "invalid utf-8 sequence of 1 bytes from index 0";
+    #[rustfmt::skip]
+    let unread = [
+        ("weaken-roots-unread", Spelling { graph: middle, unread: middle, ..PLAIN }),
+        ("weaken-roots-unread-plain", Spelling { unread: middle, ..PLAIN }),
+    ];
+    for (label, spelling) in unread {
+        assert_eq!(halted(label, spelling), unreadable, "{label}");
+    }
 }
 
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());
