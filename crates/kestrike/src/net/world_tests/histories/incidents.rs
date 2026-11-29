@@ -3,9 +3,10 @@
 use super::*;
 
 use super::super::super::frame::{Kind, Status, retry_wait};
+use super::super::super::link::Landed;
 use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::super::owner_tests::client_config;
-use super::super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+use super::super::super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
 pub(crate) mod descending;
 pub(super) mod unknowns;
 use crate::storage::FillPublishError;
@@ -739,6 +740,254 @@ pub(super) fn judge_resolved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Uplo
     )
 }
 
+const STALE_ACK_ARMED: &str = "a fragment drop and a RESULT delay armed";
+const STALE_ACK_DELAYED: &str = "the link delayed the first ACK of base 1 toward the client";
+const STALE_ACK_PROMPT: &str =
+    "the link carried the first ACK of base 1 toward the client without delay";
+const STALE_ACK_LOWER: &str =
+    "the first ACK of base 1 carried a base and a grant below the complete receipt's";
+const STALE_ACK_AHEAD: &str =
+    "the client's receipt named every fragment before the first ACK of base 1 reached it";
+const STALE_ACK_BEHIND: &str =
+    "the client's receipt named every fragment after the first ACK of base 1 reached it";
+const STALE_ACK_UNDECIDED: &str =
+    "the upload was undecided after the first ACK of base 1 reached the client";
+const STALE_ACK_KEPT: &str = "the client's receipt stayed at or above the one read earlier";
+
+/// The fragment `lost_middle` drops once, which the owner's first ACK
+/// names as its receipt base.
+const STALE_ACK_LOST: u32 = 1;
+
+/// Link turns the link holds the first ACK of base 1: twice the upload's
+/// retry of 3,000 us.
+const STALE_ACK_DELAY_TURNS: u64 = 60;
+/// Link turns both histories hold every PUT RESULT, so the upload is
+/// undecided while the ACKs cross.
+const STALE_ACK_RESULT_DELAY_TURNS: u64 = 300;
+
+/// Drops the first send of the lost fragment and delays every PUT RESULT
+/// toward the client; with `delay_ack`, also delays the first PUT ACK of
+/// base 1 toward the client.
+fn stale_ack_arm(world: &mut Mixed<'_, '_, '_>, delay_ack: bool) -> u64 {
+    let results = Selector::All(vec![
+        Selector::Kind(Kind::PutResult),
+        Selector::Toward(CLIENT),
+    ]);
+    let mut rules = vec![
+        lost_middle(),
+        Rule::new(results, Effect::Delay(STALE_ACK_RESULT_DELAY_TURNS)),
+    ];
+    if delay_ack {
+        let first_ack = Selector::All(vec![
+            Selector::Kind(Kind::PutAck),
+            Selector::Toward(CLIENT),
+            Selector::Fragments {
+                first: STALE_ACK_LOST,
+                last: STALE_ACK_LOST,
+            },
+        ]);
+        rules.push(Rule::new(first_ack, Effect::Delay(STALE_ACK_DELAY_TURNS)).window(0, 1));
+    }
+    set_rules(world, rules);
+    mark(world, STALE_ACK_ARMED)
+}
+
+/// The fault: the first ACK of base 1 is delayed past the retry's ACK.
+fn stale_ack_arm_delayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    stale_ack_arm(world, true)
+}
+
+/// The history without the fault: no ACK is delayed.
+fn stale_ack_arm_prompt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    stale_ack_arm(world, false)
+}
+
+/// The link's capture of the first PUT ACK of base 1 it carried toward the
+/// client, or `None` while it carried none.
+fn stale_ack_first(world: &Mixed<'_, '_, '_>) -> Option<Capture> {
+    let net = world.scene.nets[0].borrow();
+    net.rules()
+        .captures()
+        .iter()
+        .filter(|capture| {
+            capture.kind == Some(Kind::PutAck)
+                && capture.toward == CLIENT
+                && capture.index == Some(STALE_ACK_LOST)
+                && capture.decision.drop.is_none()
+        })
+        .min_by_key(|capture| capture.ordinal)
+        .copied()
+}
+
+fn stale_ack_first_carried(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    stale_ack_first(world).is_some()
+}
+
+/// Whether the client's end took the datagram of the first ACK of base 1
+/// whole, by the link's delivery log: the log gains the entry in the
+/// client poll that receives the datagram. A delivery the log left out
+/// reads as not taken, so no step passes on it.
+fn stale_ack_reached(world: &Mixed<'_, '_, '_>) -> bool {
+    let Some(first) = stale_ack_first(world) else {
+        return false;
+    };
+    let net = world.scene.nets[0].borrow();
+    net.deliveries().0.iter().any(|delivery| {
+        delivery.toward == CLIENT
+            && delivery.ordinal == first.ordinal
+            && delivery.landed == Landed::Delivered
+    })
+}
+
+/// The first ACK of base 1 is on the link, delayed.
+fn stale_ack_delayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let delayed = stale_ack_first(world).is_some_and(|first| first.decision.delay.is_some());
+    premised(world, delayed, STALE_ACK_DELAYED)
+}
+
+/// The first ACK of base 1 is on the link with no delay.
+fn stale_ack_prompt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let prompt = stale_ack_first(world).is_some_and(|first| first.decision.delay.is_none());
+    premised(world, prompt, STALE_ACK_PROMPT)
+}
+
+/// The receipt base and grant the client holds for the upload.
+fn stale_ack_receipt(world: &Mixed<'_, '_, '_>) -> Option<(u32, u32)> {
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_receipt(id))
+        .map(|(_, base, grant)| (base, grant))
+}
+
+/// Begins the upload of the six-fragment object on the armed rule chain,
+/// and has the run reach the first microsecond past the upload's deadline
+/// and the owner's retention.
+fn stale_ack_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.deadline = now + super::super::WAIT_US + RETENTION_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    many_begin_untapped(world, now)
+}
+
+/// The client holds fewer supplied fragments above its receipt base than
+/// it has source slots, so the next supply finds a slot. A supply step
+/// that is ready while every slot is full keeps the world's time from
+/// reaching the upload's retry.
+fn stale_ack_supply_ready(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let base = stale_ack_receipt(world).map_or(0, |(base, _)| base);
+    let slots = world.scene.clients[0].sources().len() as u32;
+    world.history.fragment < base + slots
+}
+
+/// The client holds the owner's receipt of every fragment.
+fn stale_ack_receipt_complete(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let count = (MANY_FRAGMENTS_LEN as u32).div_ceil(FRAGMENT_LEN);
+    stale_ack_receipt(world).is_some_and(|(base, _)| base >= count)
+}
+
+/// Reads the complete receipt, and reports whether the first ACK of base 1
+/// carried a base and a grant below it: an arrival of that ACK behind the
+/// receipt then lowers both where a client takes them as sent.
+fn stale_ack_read(world: &mut Mixed<'_, '_, '_>) -> bool {
+    let (base, grant) = stale_ack_receipt(world).expect("the guard read a receipt");
+    world.history.receipt = (base, grant);
+    let lower = STALE_ACK_LOST < base
+        && stale_ack_first(world)
+            .and_then(|first| first.grant)
+            .is_some_and(|sent| sent < grant);
+    premised(world, lower, STALE_ACK_LOWER) != 0
+}
+
+/// Reads the complete receipt of the history whose first ACK of base 1 is
+/// delayed. The client must hold it while that ACK has not reached it.
+fn stale_ack_read_ahead(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !stale_ack_read(world) {
+        return 0;
+    }
+    let ahead = !stale_ack_reached(world);
+    premised(world, ahead, STALE_ACK_AHEAD)
+}
+
+/// Reads the complete receipt of the history with no ACK delayed, in which
+/// the first ACK of base 1 reached the client before its receipt named
+/// every fragment.
+fn stale_ack_read_behind(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !stale_ack_read(world) {
+        return 0;
+    }
+    let behind = stale_ack_reached(world);
+    premised(world, behind, STALE_ACK_BEHIND)
+}
+
+/// The client's receipt lies below the one read earlier in its base or its
+/// grant.
+fn stale_ack_regressed(world: &Mixed<'_, '_, '_>) -> bool {
+    let (base, grant) = world.history.receipt;
+    stale_ack_receipt(world)
+        .is_some_and(|(now_base, now_grant)| now_base < base || now_grant < grant)
+}
+
+/// The receipt regressed, or a client poll took the first ACK of base 1.
+fn stale_ack_arrived(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    stale_ack_regressed(world) || stale_ack_reached(world)
+}
+
+/// After the first ACK of base 1 reached the client, the receipt the
+/// client holds is not below the one read earlier.
+fn stale_ack_receipt_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if stale_ack_regressed(world) {
+        return fail(
+            world,
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+    }
+    let id = world.history.put.expect("a PUT");
+    let undecided =
+        world.scene.clients[0].put_outcome(id).is_none() && stale_ack_receipt(world).is_some();
+    if premised(world, undecided, STALE_ACK_UNDECIDED) == 0 {
+        return 0;
+    }
+    mark(world, STALE_ACK_KEPT)
+}
+
+/// The control judges the client's receipt against one whose base lies one
+/// above the receipt read earlier, as a late ACK that lowered the base
+/// would leave it.
+fn stale_ack_judged_regressed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.receipt.0 += 1;
+    stale_ack_receipt_kept(world, now)
+}
+
+/// The control judges the client's receipt against one whose grant lies
+/// one above the receipt read earlier and whose base is the one read, as a
+/// late ACK that lowered the grant alone would leave it. The base clause
+/// of the comparison holds, so the violation comes through the grant
+/// clause.
+fn stale_ack_judged_grant_regressed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.receipt.1 += 1;
+    stale_ack_receipt_kept(world, now)
+}
+
+/// Marks a published upload once the delayed RESULT decided it; any other
+/// end leaves the publication unmarked, which the last step reports as an
+/// unsuccessful run. A receipt that regressed on the way is the rule here
+/// as well.
+fn stale_ack_result(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if stale_ack_regressed(world) {
+        return fail(
+            world,
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+    }
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        return 1;
+    }
+    mark(world, "upload published")
+}
+
 const UNTIL_RESULT_UNDELAYED: &str = "no RESULT delay armed";
 const UNTIL_RESULT_FIRST: &str = "the upload published on its first RESULT";
 
@@ -851,6 +1100,15 @@ fn until_result_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
     let _ = world.scene.clients[0].retire(id);
     mark(world, "upload published")
+}
+
+/// The control judges the decided upload's receipt against one whose base
+/// lies one above the receipt read earlier. The check at the late ACK's
+/// arrival has passed by then, so the violation comes through the check
+/// at the upload's result.
+fn stale_ack_result_judged_regressed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.receipt.0 += 1;
+    stale_ack_result(world, now)
 }
 
 pub(super) fn long_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -1470,6 +1728,98 @@ const I3_PUT_LATE_UNRESOLVED: [Step; 16] = replaced(
     step("left-unknown", resolved_or_late, left_unknown),
 );
 
+/// A PUT ACK that arrives after a later one never lowers the client's
+/// receipt base or grant. One upload of the six-fragment object, two
+/// fragments more than the owner's window: the link loses the first send
+/// of fragment 1, so the owner's first receipt names base 1 under the
+/// grant of the window's four fragments, and holds every PUT RESULT toward
+/// the client, so the upload stays undecided long after its receipt is
+/// complete. The client sends fragment 1 again, the owner's receipt base
+/// passes the first window and its grant grows to the six fragments, and
+/// the client sends the rest. The link also delays the first ACK of base 1
+/// toward the client by twice the upload's retry. The history reads the
+/// client's receipt once it names every fragment, which must happen before
+/// the link's delivery log holds the delayed ACK, requires that ACK's base
+/// and grant to lie below the receipt, and waits until the log holds the
+/// ACK, which is when a client poll took it: a receipt base or grant below
+/// the one read earlier is the rule "the attempt's receipt base or grant
+/// regressed". The history then waits for the delayed RESULT and requires
+/// the upload published. `i3-put-ack-in-order` takes the same steps with
+/// no ACK delayed, so the first ACK of base 1 reaches the client before
+/// its receipt names every fragment.
+///
+/// The property is the one the receipt check of `oracle::attempts` states
+/// and asserts: the client holds one cumulative receipt per attempt, and
+/// from READY on each ACK's base and grant are at least the previous
+/// ones. The oracle judges it over the rows of every recorded run through
+/// this rule, which `narrate/rules.rs` lists among the oracle's texts, and
+/// the oracle's test `a_receipt_base_and_grant_never_regress` of
+/// `oracle::custody_tests::remote_put_sources` holds the oracle to it. The
+/// history raises the same rule from its own steps, once the late ACK
+/// reached the client and again at the upload's result.
+const I3_PUT_ACK_LATE: [Step; 9] = [
+    step("arm", always, stale_ack_arm_delayed),
+    step("put-begin", active_put, stale_ack_begin),
+    step("put-prepare", always, many_prepare),
+    step("put-supply", stale_ack_supply_ready, many_supply),
+    step("first-ack", stale_ack_first_carried, stale_ack_delayed),
+    step("receipt", stale_ack_receipt_complete, stale_ack_read_ahead),
+    step("late-ack", stale_ack_arrived, stale_ack_receipt_kept),
+    step("put-result", put_decided, stale_ack_result),
+    JUDGE,
+];
+
+const I3_PUT_ACK_IN_ORDER: [Step; 9] = replaced(
+    replaced(
+        replaced(
+            I3_PUT_ACK_LATE,
+            "arm",
+            step("arm", always, stale_ack_arm_prompt),
+        ),
+        "first-ack",
+        step("first-ack", stale_ack_first_carried, stale_ack_prompt),
+    ),
+    "receipt",
+    step("receipt", stale_ack_receipt_complete, stale_ack_read_behind),
+);
+
+/// The control judges the delayed ACK's arrival against a receipt one base
+/// above the one the history read.
+const I3_PUT_ACK_JUDGED_REGRESSED: [Step; 9] = replaced(
+    I3_PUT_ACK_LATE,
+    "late-ack",
+    step(
+        "late-ack-judged-regressed",
+        stale_ack_arrived,
+        stale_ack_judged_regressed,
+    ),
+);
+
+/// The control judges the delayed ACK's arrival against a receipt one
+/// grant above the one the history read, with the base as read.
+const I3_PUT_ACK_JUDGED_GRANT_REGRESSED: [Step; 9] = replaced(
+    I3_PUT_ACK_LATE,
+    "late-ack",
+    step(
+        "late-ack-judged-grant-regressed",
+        stale_ack_arrived,
+        stale_ack_judged_grant_regressed,
+    ),
+);
+
+/// The control judges the decided upload against a receipt one base above
+/// the one the history read, after the late ACK's arrival was judged as
+/// the history judges it.
+const I3_PUT_ACK_RESULT_JUDGED_REGRESSED: [Step; 9] = replaced(
+    I3_PUT_ACK_LATE,
+    "put-result",
+    step(
+        "put-result-judged-regressed",
+        put_decided,
+        stale_ack_result_judged_regressed,
+    ),
+);
+
 /// An upload that ended `Unknown` stays `Unknown` until a reply of the
 /// owner's settles it, and is `Published` only once a PUT RESULT reaches
 /// the client. The link delays every PUT RESULT toward the client
@@ -1598,6 +1948,26 @@ const I3_LATE_WITNESSES: &[&str] = &[
     "qualified exact read",
     "unrelated work progressed",
     "the GET agreed with the upload's outcome",
+];
+
+const I3_ACK_LATE_WITNESSES: &[&str] = &[
+    STALE_ACK_ARMED,
+    STALE_ACK_DELAYED,
+    STALE_ACK_LOWER,
+    STALE_ACK_AHEAD,
+    STALE_ACK_UNDECIDED,
+    STALE_ACK_KEPT,
+    "upload published",
+];
+
+const I3_ACK_IN_ORDER_WITNESSES: &[&str] = &[
+    STALE_ACK_ARMED,
+    STALE_ACK_PROMPT,
+    STALE_ACK_LOWER,
+    STALE_ACK_BEHIND,
+    STALE_ACK_UNDECIDED,
+    STALE_ACK_KEPT,
+    "upload published",
 ];
 
 const I3_UNTIL_RESULT_WITNESSES: &[&str] = &[
@@ -6676,6 +7046,7 @@ const I3_DUPLICATE: &[Obligation] = &[
 ];
 pub(super) const I3_CREDIT: &[Obligation] = &[Obligation::Resources];
 const I3_RESULT: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const I3_ACK_LATE: &[Obligation] = &[Obligation::Resources];
 const I3_UNTIL_RESULT: &[Obligation] = &[Obligation::History];
 const I4_SHARE: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
 const I4_GET_SPACE_OBLIGATIONS: &[Obligation] = &[Obligation::History, Obligation::Progress];
@@ -9627,6 +9998,112 @@ pub(crate) const PROVEN_STOP_CLOSES: [History; 2] = [
     ),
 ];
 
+/// The histories of a PUT ACK that arrives after a later one, and the
+/// three controls that fail through their rule: one through the
+/// comparison's base clause and one through its grant clause, both at the
+/// late ACK's arrival, and one through the check at the upload's result.
+/// They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
+pub(crate) const ACKS_AFTER_A_LATER_ONE: [History; 5] = [
+    sourcing(
+        getting(
+            uploading(
+                history(
+                    "i3-put-ack-late",
+                    &I3_PUT_ACK_LATE,
+                    I3_ACK_LATE_WITNESSES,
+                    I3_ACK_LATE,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    sourcing(
+        getting(
+            uploading(
+                history(
+                    "i3-put-ack-in-order",
+                    &I3_PUT_ACK_IN_ORDER,
+                    I3_ACK_IN_ORDER_WITNESSES,
+                    I3_ACK_LATE,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    control(
+        sourcing(
+            getting(
+                uploading(
+                    history(
+                        "i3-put-ack-judged-regressed",
+                        &I3_PUT_ACK_JUDGED_REGRESSED,
+                        I3_ACK_LATE_WITNESSES,
+                        I3_ACK_LATE,
+                        Expect::Violation(
+                            Obligation::Resources,
+                            "the attempt's receipt base or grant regressed",
+                        ),
+                    ),
+                    1,
+                ),
+                [0, 0],
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        &[STALE_ACK_DELAYED, STALE_ACK_AHEAD],
+    ),
+    control(
+        sourcing(
+            getting(
+                uploading(
+                    history(
+                        "i3-put-ack-judged-grant-regressed",
+                        &I3_PUT_ACK_JUDGED_GRANT_REGRESSED,
+                        I3_ACK_LATE_WITNESSES,
+                        I3_ACK_LATE,
+                        Expect::Violation(
+                            Obligation::Resources,
+                            "the attempt's receipt base or grant regressed",
+                        ),
+                    ),
+                    1,
+                ),
+                [0, 0],
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        &[STALE_ACK_DELAYED, STALE_ACK_AHEAD],
+    ),
+    control(
+        sourcing(
+            getting(
+                uploading(
+                    history(
+                        "i3-put-ack-result-judged-regressed",
+                        &I3_PUT_ACK_RESULT_JUDGED_REGRESSED,
+                        I3_ACK_LATE_WITNESSES,
+                        I3_ACK_LATE,
+                        Expect::Violation(
+                            Obligation::Resources,
+                            "the attempt's receipt base or grant regressed",
+                        ),
+                    ),
+                    1,
+                ),
+                [0, 0],
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        &[STALE_ACK_DELAYED, STALE_ACK_AHEAD, STALE_ACK_KEPT],
+    ),
+];
+
 /// The histories of an upload fragment resent after the owner consumed it.
 /// They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
 pub(crate) const CONSUMED_FRAGMENTS_RESENT: [History; 3] = [
@@ -9798,8 +10275,8 @@ mod tests {
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
     use super::{
-        CONSUMED_FRAGMENTS_RESENT, DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES,
-        RESENT_FRAGMENTS, SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
+        ACKS_AFTER_A_LATER_ONE, CONSUMED_FRAGMENTS_RESENT, DEADLINE_HELD_SOURCES, INCIDENTS,
+        PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
     };
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
@@ -10051,6 +10528,18 @@ mod tests {
         }
     }
 
+    /// A PUT ACK of base 1 that arrives behind the complete receipt leaves
+    /// the client's receipt base and grant where they were, under three
+    /// pinned roots, and so does the same ACK in order.
+    #[test]
+    fn a_late_put_ack_never_lowers_the_clients_receipt() {
+        for name in ["i3-put-ack-late", "i3-put-ack-in-order"] {
+            for root in [1, 250, 500] {
+                passes_at(name, root);
+            }
+        }
+    }
+
     /// An upload that went `Unknown` behind a delayed RESULT stays `Unknown`
     /// until that RESULT is accepted, under each sampled root, and an
     /// upload with no delay publishes on its first RESULT. The judgment
@@ -10121,6 +10610,44 @@ mod tests {
             first_failure_under(control, &PUBLISHED_AFTER_AN_ERROR),
             declared(control)
         );
+    }
+
+    /// The control that judges the late ACK against a receipt one base
+    /// above the one read, and the control that judges the decided upload
+    /// against such a receipt after the late ACK's check passed, each end
+    /// in the rule's violation under the three roots the passing histories
+    /// are pinned to and replay to an equal digest.
+    #[test]
+    fn a_receipt_judged_one_base_below_violates_at_the_late_ack_and_at_the_result() {
+        let rule = Failure::Violation(
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+        for name in [
+            "i3-put-ack-judged-regressed",
+            "i3-put-ack-result-judged-regressed",
+        ] {
+            for root in [1, 250, 500] {
+                violates_at(name, root, &rule);
+            }
+        }
+    }
+
+    /// The control that judges the late ACK against a receipt one grant
+    /// above the one read, with the base as read, ends in the rule's
+    /// violation under the three roots the passing histories are pinned to
+    /// and replays to an equal digest. Only the grant clause of the
+    /// comparison fails it: the client's base equals the base judged
+    /// against.
+    #[test]
+    fn i3_put_ack_judged_grant_regressed_violates_under_the_pinned_roots() {
+        let rule = Failure::Violation(
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+        for root in [1, 250, 500] {
+            violates_at("i3-put-ack-judged-grant-regressed", root, &rule);
+        }
     }
 
     /// The owner turn after a turn that unwound in an upload's write submit
@@ -10645,6 +11172,7 @@ mod tests {
             .iter()
             .chain(RESENT_FRAGMENTS.iter())
             .chain(PROVEN_STOP_CLOSES.iter())
+            .chain(ACKS_AFTER_A_LATER_ONE.iter())
             .chain(CONSUMED_FRAGMENTS_RESENT.iter())
             .chain(DEADLINE_HELD_SOURCES.iter())
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
@@ -11081,6 +11609,21 @@ mod tests {
                 "i17-put-judged-live",
                 History,
                 "attempt activity after a known result",
+            ),
+            (
+                "i3-put-ack-judged-regressed",
+                Resources,
+                "the attempt's receipt base or grant regressed",
+            ),
+            (
+                "i3-put-ack-judged-grant-regressed",
+                Resources,
+                "the attempt's receipt base or grant regressed",
+            ),
+            (
+                "i3-put-ack-result-judged-regressed",
+                Resources,
+                "the attempt's receipt base or grant regressed",
             ),
             (
                 "i31-put-resent-judged-validated-twice",

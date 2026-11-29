@@ -343,6 +343,7 @@ const HISTORY_SHARED: &[&str] = &[
     "attempt activity after a known result",
     "a source slot was taken after the attempt's result or cancel",
     "a source slot named a fragment beyond the attempt's manifest",
+    "the attempt's receipt base or grant regressed",
     "the rows of one attempt name two serials",
     "delivered identity differs from the acquired content",
     "an attempt validated one fragment twice",

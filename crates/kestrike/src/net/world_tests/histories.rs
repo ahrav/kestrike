@@ -149,6 +149,9 @@ pub(super) struct State<'s, 'm> {
     /// slot freed, or the carried ordinal the reader's link gives its next
     /// datagram when a census history's cancel began.
     carried: u64,
+    /// The receipt base and grant the client held when a late-ACK history
+    /// read its receipt of every fragment.
+    receipt: (u32, u32),
     /// Transmit references the links withheld when a cancel began.
     refs: u64,
     /// The time a bounded wait began.
@@ -802,7 +805,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 66] = [
+const CHECKS: [(&str, Obligation); 67] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -944,6 +947,10 @@ const CHECKS: [(&str, Obligation); 66] = [
     (
         "the owner validated no fragment after the known result",
         Obligation::History,
+    ),
+    (
+        "the client's receipt stayed at or above the one read earlier",
+        Obligation::Resources,
     ),
     (
         "the cancelled upload refused fragment 1",
@@ -6057,6 +6064,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::RETRIED_PREPARES.iter())
         .chain(incidents::RESENT_FRAGMENTS.iter())
         .chain(incidents::PROVEN_STOP_CLOSES.iter())
+        .chain(incidents::ACKS_AFTER_A_LATER_ONE.iter())
         .chain(incidents::CONSUMED_FRAGMENTS_RESENT.iter())
         .chain(incidents::DEADLINE_HELD_SOURCES.iter())
         .chain(incidents::SOURCES_PAST_A_LOST_SEND.iter())

@@ -2307,7 +2307,8 @@
         {"test": "net::world_tests::histories::incidents::tests::every_incident_control_fails_through_its_named_check", "violation": "a deferred upload published bytes its supplier never gave"},
         {"test": "net::world_tests::histories::incidents::tests::every_incident_control_fails_through_its_named_check", "violation": "the credit check saw no captured fragment"},
         {"test": "net::world_tests::histories::incidents::tests::every_incident_control_fails_through_its_named_check", "violation": "a known upload outcome regressed"},
-        {"test": "net::world_tests::histories::incidents::tests::every_incident_control_fails_through_its_named_check", "violation": "a GET disagreed with the upload's judged outcome"}
+        {"test": "net::world_tests::histories::incidents::tests::every_incident_control_fails_through_its_named_check", "violation": "a GET disagreed with the upload's judged outcome"},
+        {"test": "net::world_tests::histories::incidents::tests::every_incident_control_fails_through_its_named_check", "violation": "the attempt's receipt base or grant regressed"}
       ],
       "reference": "the world's content registry judged against bindings and raw media at every stopped boundary, each history's own expected versions, outcomes and custody counts, and the link's rule captures of each dropped or duplicated frame"
     },
