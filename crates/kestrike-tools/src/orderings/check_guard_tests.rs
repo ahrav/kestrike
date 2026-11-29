@@ -292,7 +292,7 @@ fn a_suffixed_string_or_a_raw_identifier_before_a_raw_string_reads_apart() {
 fn each_disagreement_is_refused_beside_a_control_that_passes() {
     let inner = "an invocation stands inside its group";
     let first_line = "the text starts with `#!` and not with `#![`";
-    let rows: [(&str, &str, Vec<String>, &str); 11] = [
+    let rows: [(&str, &str, Vec<String>, &str); 13] = [
         (
             "two pattern sites against one token site",
             "check!(a, c\"m\"); stringify!(check!(b, c\"m\"));\n",
@@ -359,10 +359,22 @@ fn each_disagreement_is_refused_beside_a_control_that_passes() {
             vec![counted(1, 1, 0, "m")],
             "macro m() {}\ncheck!(a, c\"m\");\n",
         ),
+        (
+            "a macro item's rules",
+            "macro m { () => { check!(a, c\"m\") } }\n",
+            vec![counted(1, 1, 0, "m")],
+            "macro m { () => {} }\ncheck!(a, c\"m\");\n",
+        ),
+        (
+            "a group behind a macro item's rules",
+            "fn f() { macro m { () => {} } { check!(a, c\"m\"); } }\n",
+            vec![],
+            "",
+        ),
     ];
     for (label, row, expected, control) in rows {
         let (report, code) = planted_check(row);
-        assert_eq!(code, 1, "{label}: {report:?}");
+        assert_eq!(code, u8::from(!expected.is_empty()), "{label}: {report:?}");
         assert_eq!(scope(&report), expected, "{label}");
         let (report, code) = planted_check(control);
         assert_eq!(code, 0, "{label}'s control: {report:?}");

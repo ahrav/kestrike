@@ -272,12 +272,20 @@ fn macro_body(text: &str, list: &[(usize, &Entry)], at: usize) -> Vec<usize> {
     if named(0) != Some(("macro", false)) || named(1).is_none() {
         return Vec::new();
     }
-    list[at + 2..]
-        .iter()
-        .take(2)
-        .take_while(|(_, entry)| is_group(entry, None))
-        .map(|&(group, _)| group)
-        .collect()
+    match list.get(at + 2..at + 4) {
+        Some(&[(parameters, first), (body, second)])
+            if is_group(first, Some(Bracket::Parenthesis))
+                && is_group(second, Some(Bracket::Brace)) =>
+        {
+            vec![parameters, body]
+        }
+        _ => list
+            .get(at + 2)
+            .filter(|(_, entry)| is_group(entry, None))
+            .map(|&(group, _)| group)
+            .into_iter()
+            .collect(),
+    }
 }
 
 fn attribute(
@@ -461,8 +469,8 @@ fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)])
     refused
 }
 
-fn file_name(path: &str) -> Option<&str> {
-    path.rsplit('/').next()
+fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 #[cfg(test)]
