@@ -26,11 +26,9 @@ fn built(function: &str, row: &Object) -> Value {
     let contract = changed(&operator("2"), row, "operator");
     let operator = check_operator(&contract).expect("the row's contract is admitted");
     let file = changed(&profiles(), row, "profiles");
-    let profile_name = Text::from(row.get("profile").map_or("fis-read-latency", text));
-    let profile = member(
-        &file,
-        &["profiles", text(&Value::String(profile_name.clone()))],
-    );
+    let name = row.get("profile").map_or("fis-read-latency", text);
+    let profile = member(&file, &["profiles", name]);
+    let profile_name = Text::from(name);
     let episode = Text::from(row.get("episode").map_or("unit", text));
     let default = least_latency(&profiles()).expect("the checked-in file holds the default");
     let least = row.get("least").unwrap_or(&default);
@@ -213,6 +211,33 @@ fn the_binding_compares_with_the_least_latency_it_is_given() {
         assert_eq!(
             binding.unbound(&mut section, &template, &later, sample),
             unbound
+        );
+    }
+}
+
+#[test]
+fn a_template_member_the_profile_lacks_fails_the_step_with_its_sentence() {
+    let contract = operator("2");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let file = profiles();
+    let (name, episode) = (Text::from("fis-read-latency"), Text::from("unit"));
+    let least = least_latency(&file).expect("the checked-in file holds the default");
+    for key in ["duration_seconds", "action", "read", "write", "latency_ms"] {
+        let Value::Object(mut profile) = member(&file, &["profiles", "fis-read-latency"]).clone()
+        else {
+            panic!("a profile is an object");
+        };
+        profile
+            .remove(key)
+            .unwrap_or_else(|| panic!("the profile holds {key}"));
+        let profile = Value::Object(profile);
+        let template = Template::new(&operator, &profile, &name, &episode);
+        assert_eq!(
+            template.document(&Text::from("request"), &least),
+            Err(Failure::Unreadable(Text::from(format!(
+                "the FIS profile holds no {key}"
+            )))),
+            "{key}"
         );
     }
 }

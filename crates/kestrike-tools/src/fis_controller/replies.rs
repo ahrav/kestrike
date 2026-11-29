@@ -5,6 +5,8 @@
 //! [`experiment`] makes up to three `get-experiment` calls and sleeps one poll after each reply
 //! [`observed`] refuses, the third included.
 
+use std::ffi::OsString;
+
 use super::aws::words;
 use super::deadline::{Deadlines, call};
 use super::failure::Failure;
@@ -175,7 +177,8 @@ pub fn partial(experiment: &Value) -> Option<bool> {
 /// # Errors
 ///
 /// A clock read can report a system error; a call or a sleep can report a signal from the
-/// [`Record`].
+/// [`Record`]. [`Failure::Refused`] for a call limit that passes the range of the call's timeout, with
+/// no call made, and for a sleep past the range of the clock's sleep, with no sleep made.
 pub fn experiment(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -191,14 +194,36 @@ pub fn experiment(
     );
     let request = words(&[&fis, &get, &flag, id], operator);
     for _ in 0..3 {
-        let got = match &request {
-            Some(request) => call(seam, deadlines, record, request, deadline)?,
-            None => None,
-        };
-        if let Some(experiment) = got.as_ref().and_then(observed) {
-            return Ok(Some(experiment.clone()));
+        let got = ask(seam, deadlines, record, request.as_deref(), deadline)?;
+        if let Some(got) = got
+            && observed(&got).is_some()
+            && let Value::Object(mut reply) = got
+        {
+            return Ok(reply.remove("experiment"));
         }
         deadlines.nap(seam.clocks(), record, &[deadline])?;
     }
     Ok(None)
+}
+
+/// `ask` makes one call of `words` through [`call`]. For `None`, the words of a request that no OS
+/// argument can carry, `ask` reads `record` and answers no reply with no clock read and no seam call.
+///
+/// # Errors
+///
+/// The errors of [`call`]; for `None`, the signal a stored signal under an armed `record` raises.
+pub(super) fn ask(
+    seam: &mut impl Seam,
+    deadlines: &Deadlines,
+    record: &mut Record<'_>,
+    words: Option<&[OsString]>,
+    deadline: Option<f64>,
+) -> Result<Option<Value>, Failure> {
+    match words {
+        Some(words) => call(seam, deadlines, record, words, deadline),
+        None => {
+            record.read()?;
+            Ok(None)
+        }
+    }
 }

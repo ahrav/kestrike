@@ -1,4 +1,5 @@
-//! The one `aws` child of a call, cut at a deadline on the monotonic clock.
+//! [`launch`] runs the one `aws` child of a host stop call, and [`output`] runs one command its caller
+//! prepared; each kills its child at a limit counted on the monotonic clock from the spawn's return.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -147,11 +148,7 @@ fn run(
         |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(call.argv, reason));
     record.read().map_err(Ended::Interrupted)?;
     environ::check(call.env).map_err(|error| no_answer(&error))?;
-    if ignored(libc::SIGCHLD).map_err(|error| no_answer(&error))? {
-        return Err(no_answer(
-            &"SIGCHLD is ignored, so the child's exit cannot be read",
-        ));
-    }
+    readable_exit(call.argv)?;
     let command = find(call.env).map(|program| command(program, call));
     record.read().map_err(Ended::Interrupted)?;
     let Some(command) = command else {
@@ -161,11 +158,15 @@ fn run(
 }
 
 /// `output` spawns `command` with piped standard output and standard error and leaves its standard input as the caller set it.
+/// It returns the child's standard output, read as UTF-8 with `\r\n` and `\r` as `\n`.
 /// The caller reads `record` before the call; `output` reads it in each turn of the wait.
 /// `output` drops `command` after the spawn, which releases the caller's copy of a pipe end given as standard input.
-/// `argv` names the call in a failure. `cut` counts from the spawn's return.
-/// At the cut or a raised signal, `output` kills the child and waits for it.
-/// A reader thread of a pipe that a descendant of the child holds open ends when that pipe closes or carries bytes.
+/// `argv` names the call in a failure.
+/// `cut` bounds the wait for the child's exit and both streams, counted from the spawn's return.
+/// At the cut or a raised signal, `output` sends the child SIGKILL and waits for its exit with no bound,
+/// so `output` can return after the cut.
+/// A reader thread that `output` abandons at the cut, on a pipe a descendant of the child holds open,
+/// ends when that pipe closes or carries bytes.
 ///
 /// # Errors
 ///
@@ -179,11 +180,7 @@ pub fn output(
     cut: Duration,
 ) -> Result<String, Ended> {
     let no_answer = |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(argv, reason));
-    if ignored(libc::SIGCHLD).map_err(|error| no_answer(&error))? {
-        return Err(no_answer(
-            &"SIGCHLD is ignored, so the child's exit cannot be read",
-        ));
-    }
+    readable_exit(argv)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| no_answer(&error))?;
     let started = Instant::now();
@@ -233,6 +230,18 @@ pub fn output(
         return Err(Ended::Failed(CallFailed::exited(argv, code, &stderr)));
     }
     Ok(stdout)
+}
+
+/// `readable_exit` refuses, before any spawn, a process whose SIGCHLD is ignored, since the child's
+/// exit status then cannot be read.
+fn readable_exit(argv: &[&str]) -> Result<(), Ended> {
+    let no_answer = |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(argv, reason));
+    if ignored(libc::SIGCHLD).map_err(|error| no_answer(&error))? {
+        return Err(no_answer(
+            &"SIGCHLD is ignored, so the child's exit cannot be read",
+        ));
+    }
+    Ok(())
 }
 
 fn unstopped(reason: impl fmt::Display, stopped: io::Result<()>) -> String {
