@@ -28,6 +28,13 @@
 //! one window, starts on a window multiple after the first, and starts where the chunk before it ends, and no
 //! index from the count on names a chunk.
 //!
+//! Two tests pick payloads by where the record ends. They search the rule for the payload whose header plus
+//! payload is exactly a window boundary `k * c`, one byte less or one byte more: for 1, 2, 3, 16 and 64 units
+//! at the boundaries 1 to 6, 64 and 500, where the header ends inside window 0 and the record's windows
+//! number `k`, `k` and `k + 1`; and for 1 and 2 units at boundaries past `c / 4`, where the header ends past
+//! window 0 and the count starts at the first payload window. The second also writes out the header's bound:
+//! a payload of `(c / 4 - 29) * c` bytes is the longest whose header ends inside window 0.
+//!
 //! Each sweep collects its disagreements into a list and asserts once that the list is empty; the tests of
 //! fixed values assert each value.
 
@@ -679,6 +686,128 @@ fn no_chunk_follows_the_last() {
         }
     }
     found.assert_none("no chunk follows the last");
+}
+
+/// The payload whose record, header plus payload, is `end` bytes under `chunk`-byte windows, searched with the
+/// rule. A header grows by a table entry at each window of payload, so a few record lengths have no
+/// payload; the tests ask for lengths that have one.
+fn payload_ending_at(chunk: u128, end: u128) -> u128 {
+    // No payload below `end` has a longer header than a payload of `end` bytes.
+    let lowest = end.saturating_sub(rule(end, chunk).header);
+    (lowest..=end)
+        .find(|&payload| rule(payload, chunk).record == end)
+        .unwrap_or_else(|| {
+            panic!("premise: a payload under {chunk}-byte windows ends its record at {end}")
+        })
+}
+
+/// Judges the layout of a `payload`-byte record under windows of `units` units against the rule, and
+/// `local_layout` against that layout where the header ends inside window 0, and returns the rule's values.
+fn judged(units: u128, payload: u128) -> Rule {
+    let (valid, chunk) = config(units);
+    let expected = rule(payload, chunk);
+    let layout = layout_of(&valid, payload);
+    assert_eq!(
+        reported(&layout).0,
+        expected,
+        "the layout of a {payload}-byte payload under {chunk}-byte windows against the rule"
+    );
+    if expected.header < chunk {
+        let local = valid.local_layout(
+            layout.metadata_len(),
+            layout.body_len(),
+            expected.header as u64,
+        );
+        assert!(
+            local == layout,
+            "the local layout of a {payload}-byte payload under {chunk}-byte windows is {local:?}, the \
+             layout {layout:?}"
+        );
+    }
+    expected
+}
+
+/// A record that ends exactly on window boundary `k` holds `k` full windows and no window follows; one
+/// byte short, window `k` lacks a byte and still counts; one byte past, a window more holds the byte. The
+/// empty payload counts no window although its header fills part of window 0. The window lengths are one
+/// unit, two, three (no power of two), sixteen and sixty-four.
+#[test]
+fn a_record_that_ends_on_or_beside_a_window_boundary_counts_its_windows() {
+    for units in [1, 2, 3, 16, 64] {
+        let chunk = units * UNIT;
+        let empty = judged(units, 0);
+        assert!(
+            0 < empty.header && empty.header < chunk && (empty.first, empty.count) == (0, 0),
+            "the empty payload's header fills part of window 0 and no window is counted, chunk_len \
+             {chunk}: {empty:?}"
+        );
+        for k in [1, 2, 3, 4, 5, 6, 64, 500] {
+            let exact = judged(units, payload_ending_at(chunk, k * chunk));
+            assert_eq!(
+                (exact.record, exact.first, exact.count),
+                (k * chunk, 0, k),
+                "a record that ends on boundary {k} with its header inside window 0 counts {k} windows, \
+                 chunk_len {chunk}"
+            );
+            let short = judged(units, payload_ending_at(chunk, k * chunk - 1));
+            assert_eq!(
+                short.count, k,
+                "window {k}, a byte short of full, is counted, chunk_len {chunk}"
+            );
+            let past = judged(units, payload_ending_at(chunk, k * chunk + 1));
+            assert_eq!(
+                past.count,
+                k + 1,
+                "the window the one byte past boundary {k} opens is counted, chunk_len {chunk}"
+            );
+        }
+    }
+}
+
+/// A payload of `(c / 4 - 29) * c` bytes is the longest whose header ends inside window 0; one byte more
+/// and the header is one whole window, so the first payload byte lies in window 1. Records whose header
+/// ends past window 0 count their windows from the first payload window, on a boundary and one byte
+/// around it.
+#[test]
+fn a_header_past_window_0_counts_from_the_first_payload_window() {
+    for units in [1, 2] {
+        let chunk = units * UNIT;
+        let bound = (chunk / 4 - 29) * chunk;
+        let inside = judged(units, bound);
+        assert!(
+            inside.header < chunk && inside.first == 0,
+            "a payload of (chunk_len / 4 - 29) * chunk_len bytes has first window 0, chunk_len {chunk}: \
+             {inside:?}"
+        );
+        let reached = judged(units, bound + 1);
+        assert_eq!(
+            (reached.header, reached.first),
+            (chunk, 1),
+            "one byte past that bound the header reaches chunk_len, chunk_len {chunk}"
+        );
+        let windows = chunk / 4;
+        for k in [windows + 2, windows + 3, 2 * windows, 3 * windows + 1] {
+            let exact = judged(units, payload_ending_at(chunk, k * chunk));
+            assert!(
+                exact.header >= chunk && exact.first >= 1,
+                "premise: the header of the record that ends on boundary {k} ends past window 0, \
+                 chunk_len {chunk}: {exact:?}"
+            );
+            assert_eq!(
+                exact.count,
+                k - exact.first,
+                "the windows from the first payload window to boundary {k} are counted, chunk_len {chunk}"
+            );
+            for end in [k * chunk - 1, k * chunk + 1] {
+                let beside = judged(units, payload_ending_at(chunk, end));
+                assert_eq!(
+                    beside.count,
+                    ceil_div(end, chunk) - beside.first,
+                    "the partial window of a record that ends at {end} is counted, chunk_len {chunk}"
+                );
+            }
+        }
+    }
 }
 
 /// A record length names the payload whose header plus payload it is, and no other length names a payload:

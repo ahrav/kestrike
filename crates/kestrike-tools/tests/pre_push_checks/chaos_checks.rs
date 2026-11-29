@@ -12,6 +12,9 @@ use super::push::{Fixture, STUB, ZERO};
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
 
+pub const RUN: &str =
+    "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
+
 /// `contract` commits a chaos contract with the validator and the judges' test as stubs and returns the
 /// commit.
 pub fn contract(fx: &Fixture) -> String {
@@ -22,9 +25,9 @@ pub fn contract(fx: &Fixture) -> String {
         ("chaos/tests/test_judges.py", STUB),
         ("chaos/harness/run_scenario.py", "h\n"),
         ("chaos/judges/core/common.py", "j\n"),
-        ("chaos/receipts/run/row.json", "{}\n"),
-        ("chaos/runs/run/run.json", "{}\n"),
-        ("chaos/project.yaml", "p\n"),
+        ("chaos/receipts/fences/row.json", "{}\n"),
+        ("chaos/runs/run/run.json", RUN),
+        ("chaos/project.yaml", "out_of_scope:\n  - p\n"),
         ("chaos/approval-policy.md", "a\n"),
         ("chaos/survey.md", "s\n"),
     ])
@@ -59,30 +62,46 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
     assert_eq!(fx.ran(), ["test_judges.py"]);
 }
 
-/// A chaos change at a tip that holds the replay runs it after the contract check, as `python3 -I`, and its
-/// failure fails the push; a push that removes the replay runs it and fails on the missing file.
+/// A chaos change at a tip that holds `chaos/ledger.json` runs the replay after the contract check, and
+/// a replay refusal blocks the push and reports its reason on standard output. Deleting the ledger runs
+/// the contract check and the judges' test only.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure_blocks() {
     let fx = Fixture::new();
-    let base = fx.commit(&[
-        ("chaos/ledger.json", "r\n"),
-        ("chaos/READINESS.md", "r\n"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("scripts/chaos-receipt-replay.py", STUB),
-    ]);
+    let base = contract(&fx);
     let head = fx.commit(&[("chaos/READINESS.md", "r\n\n")]);
-    let run = fx.push_with(&[(&head, &base)], &[("chaos_receipt_replay", 1)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, "chaos-receipt-replay.py"]);
+    let run = fx.push(&[(&head, &base)]);
+    let short = &head[..12];
+    let started = format!("pre-push: {short}: bash scripts/tool.sh chaos-receipt-replay\n");
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains(&started), "{}", run.stderr);
+    assert_eq!(run.stdout, "", "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     assert_eq!(fx.isolated(), fx.ran());
-    fx.git(&["rm", "-q", "--", "scripts/chaos-receipt-replay.py"]);
-    fx.git(&["commit", "-q", "-m", "remove"]);
-    let removed = fx.git(&["rev-parse", "HEAD"]);
-    let run = fx.push(&[(&removed, &head)]);
+    let refused = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let run = fx.push(&[(&refused, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
+         hexadecimal digits\n"
+    );
     assert!(
         run.stderr
-            .contains("failed: python3 -I scripts/chaos-receipt-replay.py"),
+            .contains("pre-push: failed: bash scripts/tool.sh chaos-receipt-replay\n"),
+        "{}",
+        run.stderr
+    );
+    fx.git(&["rm", "-q", "--", "chaos/ledger.json"]);
+    fx.git(&["commit", "-q", "-m", "remove"]);
+    let removed = fx.git(&["rev-parse", "HEAD"]);
+    fx.clear();
+    let run = fx.push(&[(&removed, &head)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, "test_judges.py"]);
+    assert!(
+        !run.stderr.contains("chaos-receipt-replay"),
         "{}",
         run.stderr
     );
@@ -436,4 +455,116 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
         run.stderr
     );
     assert_eq!(fx.ran(), Vec::<String>::new());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file() {
+    let fx = Fixture::new();
+    let base = contract(&fx);
+    let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let place = fx.temp.join("image");
+    fs::create_dir(&place).expect("the image's directory is made");
+    let (image, replacement) = (place.join("kestrike-tools"), place.join("replacement"));
+    let copied = std::process::Command::new("/bin/cp")
+        .arg(super::push::BINARY)
+        .arg(&image)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("cp starts");
+    assert!(copied.success(), "the image is copied: {copied}");
+    super::push::executable(
+        &replacement,
+        "#!/bin/sh\nprintf 'the replacement ran\\n'\nexit 97\n",
+    );
+    super::push::executable(
+        &fx.bin.join("python3"),
+        &format!(
+            "#!/bin/sh\nif [ \"$2\" = chaos/tools/validate_contract.py ]; then /bin/mv '{}' '{}'; fi\nexit 0\n",
+            replacement.display(),
+            image.display()
+        ),
+    );
+    let mut command = fx.command(&image);
+    command
+        .arg(&fx.top)
+        .args(["pre-push-checks", "origin", "url"]);
+    let input = Fixture::input(&[(&head, &base)]);
+    let run = super::push::finished(super::push::spawn_with_input(&mut command, &input));
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
+         hexadecimal digits\n"
+    );
+    assert!(!replacement.exists());
+    let replaced = fx
+        .command(&image)
+        .output()
+        .expect("the replaced file starts");
+    assert_eq!(
+        (replaced.status.code(), replaced.stdout.as_slice()),
+        (Some(97), &b"the replacement ran\n"[..])
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge() {
+    use crate::chaos_receipt_replay::{receipt, start_time};
+    let fx = Fixture::new();
+    let base = contract(&fx);
+    let mark = fx.temp.join("judge");
+    super::push::executable(
+        &fx.bin.join("python3"),
+        "#!/bin/sh\nif [ \"$1\" = -I ] && [ \"$2\" = -B ]; then shift 2; exec /bin/sh \"$@\"; fi\nexit 0\n",
+    );
+    let judge = format!(
+        "printf '%s\\n' \"$$\" > '{0}.tmp' && /bin/mv '{0}.tmp' '{0}' && exec /bin/sleep 600\n",
+        mark.display()
+    );
+    let head = fx.commit(&[
+        (
+            "chaos/ledger.json",
+            r#"{"invariants": [{"id": "row-a", "judge": "chaos/judges/wait.sh row-a"}]}"#,
+        ),
+        ("chaos/judges/wait.sh", &judge),
+        ("chaos/receipts/run-a/row-a.json", &receipt("d")),
+    ]);
+    let tool = fx.start(&Fixture::input(&[(&head, &base)]));
+    let pid = super::push::process_id(&mark);
+    let start = start_time(pid).expect("the judge runs while the row runs");
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the judge's record reads");
+    let group: libc::pid_t = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(2))
+        .and_then(|field| field.parse().ok())
+        .expect("the record names the judge's process group");
+    assert_ne!(group, pid, "the judge stays in the row's process group");
+    let parent = |of: libc::pid_t| -> u32 {
+        fs::read_to_string(format!("/proc/{of}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')
+                    .and_then(|(_, fields)| fields.split_whitespace().nth(1))
+                    .and_then(|field| field.parse().ok())
+            })
+            .expect("the record names its parent")
+    };
+    assert_eq!(
+        parent(pid),
+        u32::try_from(group).expect("a process id is positive"),
+        "the judge's parent is the row that leads the group"
+    );
+    assert_eq!(parent(group), tool.id(), "the row's parent is the hook");
+    super::push::signal(tool.id(), libc::SIGTERM);
+    let run = super::push::finished(tool);
+    assert_eq!(run.code, Some(143), "{}", run.stderr);
+    assert!(
+        super::push::group_ended(group),
+        "the row's group {group} ends"
+    );
+    assert_ne!(start_time(pid), Some(start), "the judge {pid} is gone");
 }

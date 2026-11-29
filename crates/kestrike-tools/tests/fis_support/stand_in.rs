@@ -119,12 +119,7 @@ fn canonical(bytes: &[u8]) -> u32 {
 /// It first requires `/proc` to show this process under its own ID, so a missing procfs or one of
 /// another PID namespace fails the case.
 pub(crate) fn gone(pid: u32) -> bool {
-    let own = fs::read_link("/proc/self").expect("/proc/self names this process");
-    assert_eq!(
-        own,
-        Path::new(&std::process::id().to_string()),
-        "/proc shows this process under its own ID"
-    );
+    crate::restart::own_proc();
     match fs::symlink_metadata(Path::new("/proc").join(pid.to_string())) {
         Ok(_) => false,
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,

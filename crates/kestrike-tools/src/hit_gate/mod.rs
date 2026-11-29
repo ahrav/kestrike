@@ -4,6 +4,8 @@
 //! ([`Kind::Refused`]), or the library where those rules word none ([`Kind::Fault`]). The module
 //! communicates outcomes through return values alone.
 
+mod admission;
+mod binding;
 mod campaign;
 mod cell;
 mod constants;
@@ -14,10 +16,14 @@ mod parse;
 mod qualification;
 mod read;
 mod refusal;
+#[cfg(test)]
+pub(crate) mod run_support;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use admission::{Admitted, Lane, admit};
+pub use binding::{Bound, bound_samples};
 pub use campaign::{Counts, Position, campaign_id, campaign_seed, draw, schedule};
 pub use cell::{compare, judge_cell, pacing, worst};
 pub use constants::{

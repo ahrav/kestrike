@@ -9,11 +9,11 @@ use std::io;
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{
-    Deadlines, Failure, Launch, Seam, call, duration, seconds, start,
+    Deadlines, Failure, Judged, Judgment, Launch, Seam, call, duration, seconds, start,
 };
 use kestrike_tools::hardware_host::Clocks;
 use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::json::{self, Text, Value};
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::case::Case;
@@ -525,6 +525,10 @@ impl Seam for Unread {
     fn start(&mut self, _: &Launch<'_>) -> io::Result<Case> {
         self.started += 1;
         Ok(Case::new(self.clock.clone()).0)
+    }
+
+    fn judge(&mut self, _: &mut Record<'_>, _: &Judgment<'_>) -> Result<Judged, Interrupted> {
+        Ok(Judged::Unjudged(Text::from("these cases judge nothing")))
     }
 }
 

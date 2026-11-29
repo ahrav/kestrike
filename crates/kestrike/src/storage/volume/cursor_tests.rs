@@ -20,10 +20,10 @@ use super::{
 };
 
 /// Spare output slots of a call without room.
-const BLOCKED: usize = 1;
+pub(super) const BLOCKED: usize = 1;
 
 /// Spare output slots of a call with room: one read's `Chunk` and `Done` fill them.
-const ROOMY: usize = 2;
+pub(super) const ROOMY: usize = 2;
 
 /// Calls with room each alternating run makes, in multiples of `read_ops`.
 const LAPS: usize = 4;

@@ -483,12 +483,18 @@ fn each_forged_field_yields_its_own_mismatch_in_order() {
             "field at {at} is checked before every later field"
         );
     }
+    // A change left unsealed is refused by the header crc, which reports the crc the header stores and
+    // the other one it computed over the changed bytes.
     let mut unsealed = record.bytes.clone();
     unsealed[KEY] ^= 1;
-    assert!(matches!(
-        verify_header(crc, &config(), &unsealed, &record.expected()),
-        Err(HeaderMismatch::HeaderCrc { .. })
-    ));
+    let sealed = u32_at(&record.bytes, HEADER_CRC);
+    match verify_header(crc, &config(), &unsealed, &record.expected()).err() {
+        Some(HeaderMismatch::HeaderCrc { stored, computed }) => assert!(
+            stored == sealed && computed != sealed,
+            "the refusal carries the stored crc {sealed:#x} and another computed one: {stored:#x}, {computed:#x}"
+        ),
+        other => panic!("a change left unsealed is refused by the header crc: {other:?}"),
+    }
     assert_eq!(
         verify_header(crc, &config(), &record.bytes[..107], &record.expected()).err(),
         Some(HeaderMismatch::Truncated {
@@ -497,6 +503,10 @@ fn each_forged_field_yields_its_own_mismatch_in_order() {
         })
     );
     let header = record.layout.header_bytes();
+    assert!(
+        header > 108,
+        "premise: the derived header holds a chunk table past the fixed fields"
+    );
     assert_eq!(
         verify_header(
             crc,

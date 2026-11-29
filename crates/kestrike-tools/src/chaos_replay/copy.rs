@@ -1,3 +1,6 @@
+//! [`copy`] copies a directory tree, skipping the top-level entry `receipts`, keeping links as links
+//! and refusing a FIFO, a socket or a device.
+
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
