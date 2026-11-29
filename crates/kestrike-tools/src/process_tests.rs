@@ -485,6 +485,7 @@ fn a_failed_signal_after_a_reap_elsewhere_sends_no_further_signal() {
 fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
     let scratch = crate::paths::tests::Scratch::new("zombie-group");
     let marker = scratch.0.join("member");
+    let started = Instant::now();
     let mut child = {
         use std::os::unix::process::CommandExt;
         Command::new("sh")
@@ -506,7 +507,7 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
     let state = super::leader_left_within(pid, WATCH_BEGINS, PAUSE, &|| false);
     assert_eq!(state.expect("the state reads"), super::Leader::Exited);
     let member = std::fs::read_to_string(&marker).expect("the leader wrote its member");
-    let member = Member::watch(&pid.to_string(), &member);
+    let member = Member::watch(&pid.to_string(), &member).began(started);
     let mut sent = Vec::new();
     let mut send = |group: libc::pid_t, signal: i32| {
         sent.push((signal, super::leader(pid).expect("the state reads")));
@@ -759,6 +760,21 @@ impl Member {
             .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
+    /// `started` marks the fixture's start.
+    ///
+    /// # Panics
+    ///
+    /// `began` panics when the watch opened [`WATCH_BEGINS`] or more after `started`.
+    pub(crate) fn began(self, started: Instant) -> Self {
+        let age = self.since.saturating_duration_since(started);
+        assert!(
+            age < WATCH_BEGINS,
+            "the watch of {} began {age:?} after its fixture's start",
+            self.pid
+        );
+        self
+    }
+
     /// `watch_under` is [`Member::watch`] with `root` as the procfs and `own` as this process's id.
     ///
     /// # Errors
@@ -837,6 +853,7 @@ impl Member {
 /// worker's never appears, so a case that fails leaves no process past its scratch directory.
 fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Child, Member) {
     let script = group_script(leader_ignores_term);
+    let start = Instant::now();
     let child = {
         use std::os::unix::process::CommandExt;
         Command::new("sh")
@@ -846,7 +863,6 @@ fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Chil
             .spawn()
             .expect("the leader starts")
     };
-    let start = Instant::now();
     while !marker.join("leader").exists() {
         assert!(
             start.elapsed() < WATCH_BEGINS,
@@ -855,7 +871,7 @@ fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Chil
         std::thread::sleep(Duration::from_millis(5));
     }
     let worker = std::fs::read_to_string(marker.join("worker")).expect("the worker wrote its pid");
-    let worker = Member::watch(&child.id().to_string(), &worker);
+    let worker = Member::watch(&child.id().to_string(), &worker).began(start);
     (child, worker)
 }
 
@@ -1395,4 +1411,17 @@ fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
         "the worker of the group {group} after SIGKILL"
     );
     assert!(matches!(late, Err(Stays::Late(_))), "{late:?}");
+}
+
+#[test]
+fn a_watch_that_begins_late_is_refused() {
+    let scratch = crate::paths::tests::Scratch::new("late-watch");
+    let (mut child, worker) = worker_group(&scratch.0, true);
+    let late = Instant::now()
+        .checked_sub(WATCH_BEGINS + Duration::from_secs(1))
+        .expect("the clock reads past the bound");
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.began(late)));
+    drop(scratch);
+    child.wait().expect("the leader ends with its directory");
+    assert!(refused.is_err(), "a watch past the bound is refused");
 }
