@@ -514,7 +514,9 @@ impl Scene {
         };
         let mut fis: Fis = self.fis(run.plan, run.lane);
         fis.signal = run.signal;
-        let (seen, mut inner) = run.aws.service(self.plane.clock.clone());
+        let (seen, mut inner) = run
+            .aws
+            .service(self.plane.clock.clone(), self.receipt_path());
         let held = Rc::clone(&seen);
         let Served {
             mut hook,
@@ -524,18 +526,23 @@ impl Scene {
             out_broken,
             err_broken,
         } = served;
-        let service: Service = Box::new(move |words: &[OsString], limit: Duration| {
-            let verb = words[1].to_string_lossy().into_owned();
-            let looked = match hook.as_mut() {
-                Some(hook) => hook(&verb, words, limit, &held.borrow()),
-                None => None,
-            };
-            let answer = looked.or_else(|| inner(words, limit));
-            match answer {
-                Some(Some(_)) if lost == Some(verb.as_str()) => Some(None),
-                answer => answer,
-            }
-        });
+        let service: Service = Box::new(
+            move |record: &mut Record<'_>, words: &[OsString], limit: Duration| {
+                let verb = words[1].to_string_lossy().into_owned();
+                let looked = match hook.as_mut() {
+                    Some(hook) => hook(&verb, words, limit, &held.borrow()),
+                    None => None,
+                };
+                let answer = match looked {
+                    Some(answer) => Some(answer),
+                    None => inner(record, words, limit)?,
+                };
+                Ok(match answer {
+                    Some(Some(_)) if lost == Some(verb.as_str()) => Some(None),
+                    answer => answer,
+                })
+            },
+        );
         fis.service = Some(service);
         for _ in 0..2 {
             self.plane.judges.answer(Judged::Reasons(Vec::new()));

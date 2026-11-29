@@ -1399,3 +1399,266 @@ fn a_stopping_experiment_behind_a_refused_stop_is_not_asked_again() {
         running.calls
     );
 }
+
+fn cleaning(
+    before: impl FnOnce(&mut Episode<'_, Unstarted>),
+    readings: &[u64],
+    replies: &[&str],
+    fails_first: bool,
+    fail_after: Option<usize>,
+) -> Left {
+    with_episode(
+        |episode| {
+            episode.ran = true;
+            episode.template_id = Some(Text::from("EXT1"));
+            before(episode);
+        },
+        |episode| {
+            let mut plane = plane(replies);
+            plane.clock.readings = RefCell::new(readings.iter().copied().collect());
+            plane.clock.fails.set(fails_first);
+            plane.fail_after = fail_after;
+            let quiet = Delivered::new();
+            let mut record = Record::new(&quiet);
+            let outcome = episode.cleanup(&mut plane, &Disk, &mut record, false);
+            Left {
+                outcome,
+                verbs: plane.log.iter().map(|words| words[1].clone()).collect(),
+                stops: plane
+                    .log
+                    .iter()
+                    .filter(|words| words[1] == "stop-experiment")
+                    .cloned()
+                    .collect(),
+                section: episode.section.clone(),
+                template_id: episode.template_id.clone(),
+                template_gone: episode.template_gone,
+                pending: record.pending(),
+                sleeps: plane.clock.sleeps,
+            }
+        },
+    )
+}
+
+fn string(text: &str) -> Option<Value> {
+    Some(Value::String(Text::from(text)))
+}
+
+const OWN_STOPPED: &str = r#"{"experiments": [{"id": "EXP1", "tags": {"request": "start-unit"},
+    "state": {"status": "stopped"}}]}"#;
+
+#[test]
+fn a_failed_reconciliation_leaves_the_end_unconfirmed_for_a_start_request_or_an_experiment_id() {
+    let requested = cleaning(
+        |episode| {
+            episode.requested_ns = Some(1);
+            assert_eq!(episode.section.get("fault_end_unconfirmed"), None);
+        },
+        &[],
+        &[DELETED, r#"{"experiments": []}"#],
+        true,
+        None,
+    );
+    let named = cleaning(
+        |episode| {
+            episode.experiment_id = Some(Text::from("EXP1"));
+            episode.insert("abort", Value::String(Text::from("issued")));
+            assert_eq!(episode.section.get("fault_end_unconfirmed"), None);
+        },
+        &[],
+        &[DELETED, OWN_STOPPED],
+        true,
+        None,
+    );
+    for (row, left) in [
+        ("a start request", &requested),
+        ("an experiment ID", &named),
+    ] {
+        assert_eq!(left.outcome, Ok(()), "{row}");
+        assert_eq!(
+            left.verbs,
+            verbs(&["delete-experiment-template", "list-experiments"]),
+            "{row}: the template's step still runs"
+        );
+        let section = &left.section;
+        assert_eq!(
+            section.get("fault_end_unconfirmed"),
+            Some(&Value::Bool(true)),
+            "{row}"
+        );
+        assert_eq!(
+            section.get("cleanup_failure").cloned(),
+            string("OSError: the clock failed"),
+            "{row}"
+        );
+        assert_eq!(
+            section.get("first_failure").cloned(),
+            string("cleanup failed: OSError: the clock failed"),
+            "{row}"
+        );
+        assert_eq!(
+            section.get("status").cloned(),
+            string("CONTROLLER_LOST"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_reading_equal_to_the_run_deadline_leaves_the_run_uncut_and_its_stop_makes_no_call() {
+    let deadline = 1_010_000_000_000;
+    let at = |reading: u64, replies: &[&str]| {
+        cleaning(
+            |episode| {
+                episode.experiment_id = Some(Text::from("EXP1"));
+                episode.requested_ns = Some(1);
+                episode.deadlines.set_run(Some(1010.0));
+            },
+            &[reading, deadline + 1_000_000],
+            replies,
+            false,
+            None,
+        )
+    };
+    let equal = at(deadline, &[DELETED, OWN_STOPPED]);
+    assert_eq!(equal.outcome, Ok(()));
+    assert_eq!(
+        equal.verbs,
+        verbs(&["delete-experiment-template", "list-experiments"]),
+        "the stop at a reading equal to the deadline starts no call"
+    );
+    assert_eq!(equal.section.get("abort").cloned(), string("refused"));
+    assert_eq!(
+        equal.section.get("fault_end_unconfirmed"),
+        Some(&Value::Bool(true))
+    );
+    let past = at(
+        deadline + 1,
+        &[r#"{"experiment": {}}"#, DELETED, OWN_STOPPED],
+    );
+    assert_eq!(past.outcome, Ok(()));
+    assert_eq!(
+        past.verbs,
+        verbs(&[
+            "stop-experiment",
+            "delete-experiment-template",
+            "list-experiments"
+        ]),
+        "the control arm: a reading past the deadline cuts the run and sends the stop"
+    );
+}
+
+#[test]
+fn a_reading_equal_to_the_discovery_window_s_end_naps_for_zero_and_lists_once_more() {
+    let window = START + 2_000_000_000;
+    let left = cleaning(
+        |episode| episode.requested_ns = Some(1),
+        &[START, START, window, window, window, window + 1],
+        &[r#"{"experiments": []}"#, DELETED],
+        false,
+        Some(2),
+    );
+    assert!(
+        matches!(left.outcome, Err(Failure::System(_))),
+        "{:?}",
+        left.outcome
+    );
+    assert_eq!(
+        left.verbs,
+        verbs(&["list-experiments", "delete-experiment-template"]),
+        "the listing behind the zero-length nap has no time left and reaches no plane"
+    );
+    assert_eq!(left.sleeps, [Duration::ZERO]);
+    assert_eq!(left.section.get("experiment_pages"), Some(&value("0")));
+    assert_eq!(
+        left.section.get("start_unconfirmed").cloned(),
+        string("no experiment listed")
+    );
+}
+
+#[test]
+fn a_failure_behind_an_accepted_listed_stop_leaves_the_abort_issued_beside_the_cleanup_failure() {
+    let own = r#"{"experiments": [{"id": "EXP1", "tags": {"request": "start-unit"},
+        "state": {"status": "running"}}]}"#;
+    let left = cleaning(
+        |episode| episode.requested_ns = Some(1),
+        &[],
+        &[own, r#"{"experiment": {}}"#, DELETED, OWN_STOPPED],
+        false,
+        Some(2),
+    );
+    assert_eq!(left.outcome, Ok(()));
+    assert_eq!(
+        left.verbs,
+        verbs(&[
+            "list-experiments",
+            "stop-experiment",
+            "delete-experiment-template",
+            "list-experiments"
+        ])
+    );
+    assert_eq!(left.section.get("abort").cloned(), string("issued"));
+    assert!(
+        left.section.get("cleanup_failure").is_some(),
+        "{:?}",
+        left.section
+    );
+}
+
+#[test]
+fn a_recorded_loss_of_the_controller_stands_at_the_discovery_s_end() {
+    let window = START + 2_000_000_000;
+    let ended = |status: Status| {
+        cleaning(
+            |episode| {
+                episode.requested_ns = Some(1);
+                episode.section.set_status(status);
+            },
+            &[START, START, window + 1],
+            &[r#"{"experiments": []}"#, DELETED, r#"{"experiments": []}"#],
+            false,
+            None,
+        )
+    };
+    let lost = ended(Status::ControllerLost);
+    assert_eq!(lost.outcome, Ok(()));
+    assert_eq!(
+        lost.section.get("status").cloned(),
+        string("CONTROLLER_LOST")
+    );
+    assert_eq!(lost.section.get("cleanup_failure"), None);
+    assert_eq!(
+        lost.section.get("start_unconfirmed").cloned(),
+        string("no experiment listed")
+    );
+    let unstarted = ended(Status::NotStarted);
+    assert_eq!(
+        unstarted.section.get("status").cloned(),
+        string("FAILED_TO_INJECT"),
+        "the control arm: an unstarted run reads failed to inject"
+    );
+}
+
+#[test]
+fn a_listed_entry_of_a_shape_the_listing_refuses_is_refused_before_any_change_or_call() {
+    with_episode(
+        |_| {},
+        |episode| {
+            let before = episode.section.clone();
+            let mut plane = plane(&[]);
+            let quiet = Delivered::new();
+            let mut record = Record::new(&quiet);
+            let refused = episode.stop_listed(
+                &mut plane,
+                &mut record,
+                &[value(r#"{"id": "EXP1", "tags": "start-unit"}"#)],
+            );
+            assert!(
+                matches!(refused, Err(Failure::Unreadable(_))),
+                "{refused:?}"
+            );
+            assert_eq!(plane.log.len(), 0);
+            assert_eq!(episode.section, before);
+        },
+    );
+}
