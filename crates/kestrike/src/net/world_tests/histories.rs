@@ -712,6 +712,82 @@ fn fresh_exact_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &version_b())
 }
 
+/// Judges the decided GET of the published replacement `object`: each
+/// fragment the client hands out carries the allocation word of the
+/// publishing lease, the value the record header stores. The step releases
+/// the lease. The world's read check judges the GET first, against the
+/// registry the fill registered the replacement in; a GET that ends another
+/// way than `Complete`, returns other bytes than the replacement's or hands
+/// out no fragment leaves the witness that did not form unmarked. The
+/// judgment compares with the lease's word changed in the bits of `plant`:
+/// 0 in the histories, and a control's other value makes it a word no
+/// fragment of the publication carries.
+fn read_named(world: &mut Mixed<'_, '_, '_>, object: &[u8], plant: u64) -> u64 {
+    let word = world
+        .history
+        .lease
+        .take()
+        .map(|lease| lease.id().record_tag() ^ plant);
+    let Some(word) = word else {
+        return premised(world, false, "the publishing lease held until the read");
+    };
+    let id = *world.history.ids.last().expect("a fresh GET");
+    let (mut bytes, mut handed, mut foreign) = (Vec::new(), 0_u32, 0_u32);
+    while let Some(fragment) = world.scene.clients[0].take(id) {
+        handed += 1;
+        foreign += u32::from(fragment.manifest().allocation != word);
+        bytes.extend_from_slice(fragment.bytes());
+    }
+    let outcome = world.collect_get(0, id);
+    let _ = world.scene.clients[0].retire(id);
+    let Some(outcome) = outcome else {
+        return premised(world, false, "the GET ended Complete");
+    };
+    if handout_misread(world, outcome, &bytes) {
+        return 0;
+    }
+    if foreign > 0 {
+        return fail(
+            world,
+            Obligation::Bytes,
+            "delivered identity differs from the acquired content",
+        );
+    }
+    if premised(
+        world,
+        outcome == Outcome::Complete,
+        "the GET ended Complete",
+    ) == 0
+        || premised(
+            world,
+            bytes == object,
+            "the GET returned the replacement's exact bytes",
+        ) == 0
+    {
+        return 0;
+    }
+    premised(
+        world,
+        handed > 0,
+        "every fragment handed out named the published allocation",
+    )
+}
+
+fn read_named_b(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    read_named(world, &version_b(), 0)
+}
+
+fn read_named_long(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    read_named(world, &long_b(), 0)
+}
+
+/// A control: the judgment compares each fragment with the lease's word
+/// changed in its lowest bit, as it reads a fragment that names another
+/// allocation than the published one.
+fn read_named_other(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    read_named(world, &version_b(), 1)
+}
+
 /// The judged mark of the two histories that read every ready upload's
 /// held count against its lane ring after the take turn and after the
 /// next.
@@ -719,7 +795,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 60] = [
+const CHECKS: [(&str, Obligation); 61] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -864,6 +940,10 @@ const CHECKS: [(&str, Obligation); 60] = [
     ),
     (BELOW_BASE_REFUSED, Obligation::Custody),
     (PAST_MANIFEST_REFUSED, Obligation::History),
+    (
+        "every fragment handed out named the published allocation",
+        Obligation::Bytes,
+    ),
 ];
 
 /// The obligations a history's marks activated.
@@ -2867,6 +2947,38 @@ const H1_PUT_PAST_MANIFEST_UNOFFERED: [Step; 6] = [
     JUDGE,
 ];
 
+/// H1 with no hold but the publishing lease: a replacement of one fragment
+/// is filled and published, and a GET of its key hands out fragments that
+/// each name the allocation the lease names. A fragment that names another
+/// allocation fails the oracle's rule for a delivery, "delivered identity
+/// differs from the acquired content" (`oracle::delivery`).
+const H1_GET_NAMED: [Step; 5] = [
+    step("fill", always, fill_b),
+    step("publish", fill_written, publish_fill),
+    step("get", active_put, fresh_get),
+    step("read", fresh_decided, read_named_b),
+    JUDGE,
+];
+
+/// The same for a replacement of three fragments, the last short.
+const H1_GET_NAMED_LONG: [Step; 5] = [
+    step("fill-long", always, fill_long),
+    step("publish-long", fill_written, publish_fill),
+    step("get", active_put, fresh_get),
+    step("read", fresh_decided, read_named_long),
+    JUDGE,
+];
+
+/// A control of `H1_GET_NAMED`: its read step judges the same fragments
+/// against another word than the lease names.
+const H1_GET_NAMED_OTHER: [Step; 5] = [
+    step("fill", always, fill_b),
+    step("publish", fill_written, publish_fill),
+    step("get", active_put, fresh_get),
+    step("read", fresh_decided, read_named_other),
+    JUDGE,
+];
+
 /// H2 for GET: a held read's GET cancelled, its request kept until the
 /// read's late terminal, then a successor on the same wire slot at a higher
 /// generation reading the resident version exactly.
@@ -3705,6 +3817,12 @@ const H1_PAST_MANIFEST_UNOFFERED_WITNESSES: &[&str] = &[
     PAST_MANIFEST_SECOND,
     "upload published",
 ];
+const H1_NAMED_WITNESSES: &[&str] = &[
+    "replacement published",
+    "the GET ended Complete",
+    "the GET returned the replacement's exact bytes",
+    "every fragment handed out named the published allocation",
+];
 const H2_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
@@ -3861,6 +3979,7 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
 const HISTORY: &[Obligation] = &[Obligation::History];
 const PROGRESS: &[Obligation] = &[Obligation::Progress];
+const BYTES: &[Obligation] = &[Obligation::Bytes];
 /// The declaration of `h1-put-below-base` and its control: the refusal of
 /// the second supply is a custody check, and the publication and the exact
 /// read are history checks.
@@ -4018,7 +4137,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 72] = [
+pub(crate) const HISTORIES: [History; 75] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -4220,6 +4339,33 @@ pub(crate) const HISTORIES: [History; 72] = [
             1,
         ),
         H1_PAST_MANIFEST_PREMISE,
+    ),
+    history(
+        "h1-get-names-its-allocation",
+        &H1_GET_NAMED,
+        H1_NAMED_WITNESSES,
+        BYTES,
+        Expect::Pass,
+    ),
+    history(
+        "h1-get-long-names-its-allocation",
+        &H1_GET_NAMED_LONG,
+        H1_NAMED_WITNESSES,
+        BYTES,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "h1-get-judged-by-another-allocation",
+            &H1_GET_NAMED_OTHER,
+            H1_NAMED_WITNESSES,
+            BYTES,
+            Expect::Violation(
+                Obligation::Bytes,
+                "delivered identity differs from the acquired content",
+            ),
+        ),
+        &["replacement published"],
     ),
     history(
         "h2-get",
@@ -5399,6 +5545,51 @@ mod tests {
         }
     }
 
+    /// A GET of a published replacement of one fragment, and of three, hands
+    /// out fragments that each name the published allocation under three
+    /// pinned roots. Passing requires completion: a run whose GET a limit
+    /// stops undecided records no failure, so each run must also end as
+    /// declared and replay equal.
+    #[test]
+    fn a_get_names_its_allocation_at_pinned_roots() {
+        for name in [
+            "h1-get-names-its-allocation",
+            "h1-get-long-names-its-allocation",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control that judges the same fragments by another allocation
+    /// word ends in its violation and replays equal under the same three
+    /// roots.
+    #[test]
+    fn a_get_judged_by_another_allocation_fails_bytes_under_pinned_roots() {
+        let name = "h1-get-judged-by-another-allocation";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::Bytes,
+                "delivered identity differs from the acquired content",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            assert_eq!(
+                first_failure(name, root),
+                history.expect.failure(),
+                "{name} under {root}"
+            );
+            ends_as_declared_at(history, root);
+        }
+    }
+
     /// The supply after a cancel and its uncancelled sibling end as declared
     /// and replay equal under three pinned roots. Passing requires
     /// completion: a run that a refused supply or retire holds at its step
@@ -5653,6 +5844,11 @@ mod tests {
                 "h1-put-past-manifest-judged-accepted",
                 History,
                 "a source slot named a fragment beyond the attempt's manifest",
+            ),
+            (
+                "h1-get-judged-by-another-allocation",
+                Bytes,
+                "delivered identity differs from the acquired content",
             ),
             (
                 "h1-put-before-ready-judged-accepted",
