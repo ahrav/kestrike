@@ -50,6 +50,9 @@ fn lexed(text: &str) -> Result<Leaves, String> {
                 starts_with_number: false,
             }
             | TokenKind::RawLifetime => Leaf::Lifetime,
+            TokenKind::Lifetime {
+                starts_with_number: true,
+            } if text[range.start + 1..].starts_with(lexer::is_id_start) => Leaf::Lifetime,
             TokenKind::Literal { kind, suffix_start } => {
                 match lexed_literal(range.start, kind, range.start + suffix_start as usize) {
                     Some(leaf) => leaf,
@@ -162,9 +165,66 @@ enum Outcome {
     ReaderRefuses(Refusal),
 }
 
+fn shape(text: &str, tokens: &Tokens) -> Result<(), String> {
+    let entries = tokens.entries();
+    let mut places = vec![0; entries.len() + 1];
+    let (mut line, mut counted) = (1, 0);
+    for (index, entry) in entries.iter().enumerate() {
+        let range = entry.range();
+        let fault = |what: &str| Err(format!("entry {index} at {range:?}: {what}"));
+        if index > 0 && entries[index - 1].range().start >= range.start {
+            return fault("starts at or before the entry ahead of it");
+        }
+        line += text[counted..range.start].matches('\n').count();
+        counted = range.start;
+        if entry.line() != line {
+            return fault("names another line");
+        }
+        let parent = entry.group().unwrap_or(entries.len());
+        if let Some(group) = entry.group() {
+            let Some(Kind::Group { open, close, .. }) = entries.get(group).map(Entry::kind) else {
+                return fault("names no group");
+            };
+            if group >= index || range.start <= *open || range.end > *close {
+                return fault("stands outside its group's brackets");
+            }
+        }
+        if entry.place() != places[parent] {
+            return fault("holds another place");
+        }
+        places[parent] += 1;
+        if let Kind::Group {
+            bracket,
+            open,
+            close,
+        } = entry.kind()
+        {
+            let pair = match bracket {
+                Bracket::Parenthesis => "()",
+                Bracket::Square => "[]",
+                Bracket::Brace => "{}",
+            };
+            let found = format!("{}{}", &text[*open..*open + 1], &text[*close..*close + 1]);
+            if (*open, *close + 1) != (range.start, range.end) || found != pair {
+                return fault("holds other brackets");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lexed_texts(text: &str) -> Vec<&str> {
+    lexed(text)
+        .expect("the lexer leaves the row unflagged")
+        .into_iter()
+        .map(|(range, _)| &text[range])
+        .collect()
+}
+
 fn compare(text: &str) -> Result<Outcome, String> {
     match (lexed(text), read(text)) {
         (Ok(expected), Ok(tokens)) => {
+            shape(text, &tokens)?;
             let actual = leaves(&tokens);
             if expected == actual {
                 return Ok(Outcome::Same);
@@ -269,15 +329,30 @@ const MEMBERS: [Member; 9] = [
     Member::BasedExponent,
 ];
 
+const fn listed(member: Member) -> usize {
+    match member {
+        Member::ReservedRaw => 0,
+        Member::UnknownEscape => 1,
+        Member::LoneReturn => 2,
+        Member::WideByte => 3,
+        Member::NulInC => 4,
+        Member::LongChar => 5,
+        Member::DigitPastBase => 6,
+        Member::BasedFraction => 7,
+        Member::BasedExponent => 8,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Expect {
     Same,
     Refused(usize, Reason),
     Class(Member, usize, Reason),
     Accepted(&'static [&'static str], usize, Reason),
+    Compiled(&'static [&'static str]),
 }
 
-use Expect::{Accepted, Class, Refused, Same};
+use Expect::{Accepted, Class, Compiled, Refused, Same};
 use Reason::{
     BasedFloat, EmptyExponent, Frontmatter, Gap, GuardedPrefix, Lex, LifetimeBeforeString, Prefix,
 };
@@ -388,6 +463,21 @@ const ROWS: &[(&str, Expect)] = &[
     ("0o8", Class(Member::DigitPastBase, 1, Lex)),
     ("0b1e5", Class(Member::BasedExponent, 1, BasedFloat)),
     ("0o7e-2", Class(Member::BasedExponent, 1, BasedFloat)),
+    ("0b1.", Class(Member::BasedFraction, 1, BasedFloat)),
+    ("", Same),
+    ("\u{feff}", Same),
+    (" // c\n/* d */\n", Same),
+    ("cr#\"x\"#s", Same),
+    ("br##\"v\"##s", Same),
+    ("b'z'u8", Same),
+    ("1e1\u{301}", Refused(1, Lex)),
+    ("1.5e1\u{b7}", Refused(1, Lex)),
+    ("1e5_\u{200c}", Refused(1, Lex)),
+    ("'\u{2139}", Compiled(&["'\u{2139}"])),
+    (
+        "pub fn f<'\u{2139}>(x: &'\u{2139} u8) -> &'\u{2139} u8 { x }",
+        Compiled(&["pub", "fn", "f", "<", "'\u{2139}", ">", "(", "x", ":", "&", "'\u{2139}", "u8", ")", "-", ">", "&", "'\u{2139}", "u8", "{", "x", "}"]),
+    ),
     ("'b\"x\"", Accepted(&["'b", "\"x\""], 1, LifetimeBeforeString)),
     ("'r\"x\"", Accepted(&["'r", "\"x\""], 1, LifetimeBeforeString)),
     ("'c\"x\"", Accepted(&["'c", "\"x\""], 1, LifetimeBeforeString)),
@@ -407,13 +497,11 @@ fn every_row_reads_as_it_expects() {
             | (Outcome::ReaderRefuses(refusal), Class(_, line, reason)) => {
                 refusal.line() == line && refusal.reason() == reason
             }
+            (Outcome::Same, Compiled(compiled)) => lexed_texts(text) == compiled,
             (Outcome::ReaderRefuses(refusal), Accepted(compiled, line, reason)) => {
-                let lexed: Vec<&str> = lexed(text)
-                    .expect("the lexer leaves the row unflagged")
-                    .into_iter()
-                    .map(|(range, _)| &text[range])
-                    .collect();
-                lexed == compiled && refusal.line() == line && refusal.reason() == reason
+                lexed_texts(text) == compiled
+                    && refusal.line() == line
+                    && refusal.reason() == reason
             }
             _ => false,
         };
@@ -426,7 +514,8 @@ fn every_row_reads_as_it_expects() {
 
 #[test]
 fn every_member_of_the_class_has_a_row() {
-    for member in MEMBERS {
+    for (at, member) in MEMBERS.into_iter().enumerate() {
+        assert_eq!(listed(member), at);
         assert!(
             ROWS.iter()
                 .any(|&(_, expect)| matches!(expect, Class(found, ..) if found == member)),
@@ -524,7 +613,7 @@ fn lines_count_line_feeds_behind_a_mark_a_dropped_line_and_carriage_returns() {
 
 #[test]
 fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
-    let cases: [(&str, &[(usize, usize)]); 11] = [
+    let cases: [(&str, &[(usize, usize)]); 15] = [
         ("x==>y", &[(1, 2), (2, 3), (3, 4)]),
         ("x<=>y", &[(1, 2), (2, 3), (3, 4)]),
         ("x>=>y", &[(1, 2), (2, 3), (3, 4)]),
@@ -536,6 +625,10 @@ fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
         ("x->y", &[(1, 3)]),
         ("x..y", &[(1, 3)]),
         ("x: :y", &[(1, 2), (3, 4)]),
+        ("x-->y", &[(1, 2), (2, 4)]),
+        ("x<-y", &[(1, 2), (2, 3)]),
+        ("x!=>y", &[(1, 2), (2, 3), (3, 4)]),
+        ("x..::y", &[(1, 3), (3, 5)]),
     ];
     for (text, signs) in cases {
         let found: Vec<(usize, usize)> = rows(text)
@@ -568,9 +661,12 @@ fn each_refusal_names_its_line_beside_an_accepted_text_one_character_apart() {
         ("x\n#\"s\"", "x\n!\"s\"", GuardedPrefix),
         ("x\n1e;", "x\n1e3", EmptyExponent),
         ("x\n0x1.5", "x\n0x1_5", BasedFloat),
+        ("x\n'b\"s\"", "x\n'b \"s\"", LifetimeBeforeString),
     ];
     for (refused, accepted, reason) in pairs {
         let refusal = read(refused).expect_err(refused);
+        let lexer_flags = !matches!(reason, BasedFloat | LifetimeBeforeString);
+        assert_eq!(lexed(refused).is_err(), lexer_flags, "{refused:?}");
         assert_eq!(
             (refusal.line(), refusal.reason()),
             (2, reason),
@@ -613,4 +709,109 @@ fn read_clears_the_threads_source_map_on_each_return() {
         first_span_after(|| assert!(read("a ## b").is_err())),
         "bytes(1..2)"
     );
+}
+
+#[test]
+fn the_error_marker_is_an_empty_parenthesis_group() {
+    let expected: Vec<Row> = vec![
+        (IDENT, 0..1, 1, None, 0),
+        (
+            Kind::Group {
+                bracket: Bracket::Parenthesis,
+                open: 1,
+                close: 11,
+            },
+            1..12,
+            1,
+            None,
+            1,
+        ),
+        (IDENT, 12..13, 1, None, 2),
+    ];
+    assert_eq!(rows("f(/*ERROR*/)x"), expected);
+}
+
+const FRAGMENTS: [&str; 66] = [
+    "a",
+    "r",
+    "b",
+    "c",
+    "k",
+    "_",
+    "br",
+    "r#a",
+    "é",
+    "\u{301}",
+    "'",
+    "\"",
+    "\"x\"",
+    "'x'",
+    "b'x'",
+    "r\"x\"",
+    "r#\"x\"#",
+    "c\"x\"",
+    "#",
+    "0",
+    "1",
+    "0x1",
+    "0b1",
+    "0o7",
+    "1.0",
+    "e",
+    "E",
+    "e5",
+    "f32",
+    ".",
+    "..",
+    "+",
+    "-",
+    "=",
+    ">",
+    "<",
+    ":",
+    "!",
+    "&",
+    "|",
+    "*",
+    "/",
+    "$",
+    ";",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "//c\n",
+    "/*c*/",
+    "///d\n",
+    "//!d\n",
+    "/**d*/",
+    "/*",
+    "*/",
+    "\r",
+    "\u{c}",
+    "\n",
+    " ",
+    "\u{a0}",
+    "\u{2028}",
+    "(/*ERROR*/)",
+    "#!",
+    "---",
+];
+
+#[test]
+fn every_text_of_three_fragments_reads_as_the_lexer_reads_it() {
+    let mut text = String::new();
+    for first in FRAGMENTS {
+        for second in FRAGMENTS {
+            for third in FRAGMENTS {
+                text.clear();
+                text.extend([first, second, third]);
+                if let Err(difference) = compare(&text) {
+                    panic!("{text:?}: {difference}");
+                }
+            }
+        }
+    }
 }

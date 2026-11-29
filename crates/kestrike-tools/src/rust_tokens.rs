@@ -3,6 +3,7 @@
 //!
 //! Entries stand in source order, each group before its contents. Each holds its byte range and line in
 //! the text as given, a leading U+FEFF counted, the index of the group that holds it and its place there.
+//! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
 use std::fmt;
 use std::ops::Range;
@@ -164,8 +165,6 @@ const TWO_SIGNS: [&str; 21] = [
 
 const THREE_SIGNS: [&str; 4] = ["<<=", ">>=", "...", "..="];
 
-const STRING_PREFIXES: [&str; 5] = ["b\"", "r\"", "c\"", "br\"", "cr\""];
-
 pub fn read(text: &str) -> Result<Tokens, Refusal> {
     let _clear = ClearSpans::new();
     if text.len() >= LIMIT {
@@ -246,8 +245,7 @@ enum Check {
     Plain,
     Word,
     Pound,
-    Number,
-    Quote,
+    Refuse(Reason),
 }
 
 struct Leaf {
@@ -295,13 +293,13 @@ impl Walk<'_> {
                         Delimiter::Brace => Bracket::Brace,
                         Delimiter::None => unreachable!("a group lexed from text has brackets"),
                     };
-                    let close = range.end - 1;
+                    let close = Some(range.end - 1);
                     let index = self.group(frame, bracket, range);
                     stack.push(Frame {
                         trees: group.stream().into_iter().peekable(),
                         group: Some(index),
                         places: 0,
-                        close: Some(close),
+                        close,
                     });
                 }
                 TokenTree::Ident(_) => {
@@ -313,47 +311,60 @@ impl Walk<'_> {
                     self.group(frame, Bracket::Parenthesis, range.clone());
                     self.leaf(range.end - 1..range.end, Check::Plain);
                 }
-                TokenTree::Literal(_) => {
-                    let (kind, content) = literal(self.text, range.clone());
-                    let check = if content.is_none() {
-                        Check::Number
-                    } else {
-                        Check::Plain
-                    };
-                    self.push(frame, Kind::Literal { kind, content }, range.clone());
-                    self.leaf(range, check);
-                }
-                TokenTree::Punct(_) if range.len() != 1 => {
-                    while frame
-                        .trees
-                        .peek()
-                        .is_some_and(|next| self.range(next.span()) == range)
-                    {
-                        frame.trees.next();
-                    }
-                    self.push(frame, Kind::DocComment, range.clone());
-                    self.leaf(range, Check::Plain);
-                }
-                TokenTree::Punct(sign) if sign.as_char() == '\'' => {
-                    let mut range = range;
-                    if let Some(TokenTree::Ident(name)) = frame.trees.peek() {
-                        let name = self.range(name.span());
-                        if name.start == range.end {
-                            range.end = name.end;
-                            frame.trees.next();
-                        }
-                    }
-                    let (kind, check) = if range.len() == 1 {
-                        (Kind::Punct, Check::Quote)
-                    } else {
-                        (Kind::Lifetime, Check::Plain)
-                    };
-                    self.push(frame, kind, range.clone());
-                    self.leaf(range, check);
-                }
+                TokenTree::Literal(_) => self.literal(frame, range),
+                TokenTree::Punct(_) if range.len() != 1 => self.doc_comment(frame, range),
+                TokenTree::Punct(sign) if sign.as_char() == '\'' => self.lifetime(frame, range),
                 TokenTree::Punct(sign) => self.signs(frame, sign.as_char(), range.start),
             }
         }
+    }
+
+    fn literal(&mut self, frame: &mut Frame, range: Range<usize>) {
+        let (kind, content, check) = match quoted(self.text, range.clone()) {
+            Some((kind, content)) => (kind, Some(content), Check::Plain),
+            None => {
+                let number = number(self.text, range.start);
+                let check = match number.refusal {
+                    Some(reason) => Check::Refuse(reason),
+                    None if number.end != range.end => Check::Refuse(Reason::Lex),
+                    None => Check::Plain,
+                };
+                let kind = if number.float {
+                    LiteralKind::Float
+                } else {
+                    LiteralKind::Integer
+                };
+                (kind, None, check)
+            }
+        };
+        self.push(frame, Kind::Literal { kind, content }, range.clone());
+        self.leaf(range, check);
+    }
+
+    fn doc_comment(&mut self, frame: &mut Frame, range: Range<usize>) {
+        while frame
+            .trees
+            .peek()
+            .is_some_and(|next| self.range(next.span()) == range)
+        {
+            frame.trees.next();
+        }
+        self.push(frame, Kind::DocComment, range.clone());
+        self.leaf(range, Check::Plain);
+    }
+
+    fn lifetime(&mut self, frame: &mut Frame, mut range: Range<usize>) {
+        if let Some(TokenTree::Ident(name)) = frame.trees.peek() {
+            let name = self.range(name.span());
+            if name.start == range.end {
+                range.end = name.end;
+                frame.trees.next();
+                self.push(frame, Kind::Lifetime, range.clone());
+                self.leaf(range, Check::Plain);
+                return;
+            }
+        }
+        self.leaf(range, Check::Refuse(Reason::LifetimeBeforeString));
     }
 
     fn signs(&mut self, frame: &mut Frame, first: char, start: usize) {
@@ -378,21 +389,20 @@ impl Walk<'_> {
             } else {
                 1
             };
-            if GLUED.iter().any(|sign| rest.starts_with(sign)) && width == 2 {
+            let chunk = &rest[..width];
+            if GLUED.contains(&chunk) {
                 self.push(frame, Kind::Punct, start + at..start + at + 2);
                 self.leaf(start + at..start + at + 2, Check::Plain);
             } else {
-                for (offset, sign) in rest[..width].char_indices() {
+                for (offset, sign) in chunk.char_indices() {
                     let range = start + at + offset..start + at + offset + 1;
+                    let check = if sign == '#' {
+                        Check::Pound
+                    } else {
+                        Check::Plain
+                    };
                     self.push(frame, Kind::Punct, range.clone());
-                    self.leaf(
-                        range,
-                        if sign == '#' {
-                            Check::Pound
-                        } else {
-                            Check::Plain
-                        },
-                    );
+                    self.leaf(range, check);
                 }
             }
             at += width;
@@ -436,7 +446,7 @@ impl Walk<'_> {
     }
 }
 
-fn literal(text: &str, range: Range<usize>) -> (LiteralKind, Option<Range<usize>>) {
+fn quoted(text: &str, range: Range<usize>) -> Option<(LiteralKind, Range<usize>)> {
     let token = &text[range.clone()];
     let kind = match token.as_bytes() {
         [b'"', ..] => LiteralKind::Str,
@@ -447,7 +457,7 @@ fn literal(text: &str, range: Range<usize>) -> (LiteralKind, Option<Range<usize>
         [b'c', b'"', ..] => LiteralKind::CStr,
         [b'c', b'r', ..] => LiteralKind::RawCStr,
         [b'\'', ..] => LiteralKind::Char,
-        _ => return (number_kind(token), None),
+        _ => return None,
     };
     let quote = if matches!(kind, LiteralKind::Char | LiteralKind::Byte) {
         '\''
@@ -457,96 +467,83 @@ fn literal(text: &str, range: Range<usize>) -> (LiteralKind, Option<Range<usize>
     let (Some(open), Some(close)) = (token.find(quote), token.rfind(quote)) else {
         unreachable!("a quoted literal lexed from text holds its two quotes")
     };
-    (kind, Some(range.start + open + 1..range.start + close))
+    Some((kind, range.start + open + 1..range.start + close))
 }
 
-fn number_kind(token: &str) -> LiteralKind {
-    let bytes = token.as_bytes();
-    if bytes.len() > 1 && bytes[0] == b'0' && matches!(bytes[1], b'b' | b'o' | b'x') {
-        return LiteralKind::Integer;
-    }
-    let mut at = digits(bytes, 0);
-    match bytes.get(at) {
-        Some(b'.') => LiteralKind::Float,
-        Some(b'e' | b'E') => {
-            at += 1;
-            if matches!(bytes.get(at), Some(b'+' | b'-')) {
-                at += 1;
-            }
-            if bytes[at.min(bytes.len())..]
-                .iter()
-                .take_while(|&&byte| byte.is_ascii_digit() || byte == b'_')
-                .any(u8::is_ascii_digit)
-            {
-                LiteralKind::Float
-            } else {
-                LiteralKind::Integer
-            }
-        }
-        _ => LiteralKind::Integer,
-    }
+struct Number {
+    end: usize,
+    float: bool,
+    refusal: Option<Reason>,
 }
 
-fn digits(bytes: &[u8], mut at: usize) -> usize {
-    while bytes
-        .get(at)
-        .is_some_and(|&byte| byte.is_ascii_digit() || byte == b'_')
-    {
-        at += 1;
-    }
-    at
-}
-
-fn number_refusal(text: &str, start: usize) -> Option<Reason> {
+fn number(text: &str, start: usize) -> Number {
     let bytes = text.as_bytes();
     let base = match bytes.get(start..start + 2) {
         Some([b'0', base @ (b'b' | b'o' | b'x')]) => Some(*base),
         _ => None,
     };
-    let mut at = match base {
-        Some(b'x') => {
-            let mut at = start + 2;
-            while bytes
-                .get(at)
-                .is_some_and(|&byte| byte.is_ascii_hexdigit() || byte == b'_')
-            {
-                at += 1;
-            }
-            at
-        }
-        Some(_) => digits(bytes, start + 2),
-        None => digits(bytes, start),
+    let refused = |reason| Number {
+        end: start,
+        float: false,
+        refusal: Some(reason),
     };
-    match bytes.get(at) {
-        Some(b'.') if !text[at + 1..].starts_with(|c: char| c == '.' || is_id_start(c)) => {
-            if base.is_some() {
-                return Some(Reason::BasedFloat);
-            }
-            at += 1;
-            if !bytes.get(at).is_some_and(u8::is_ascii_digit) {
-                return None;
-            }
-            at = digits(bytes, at);
-            if !matches!(bytes.get(at), Some(b'e' | b'E')) {
-                return None;
-            }
+    let mut at = match base {
+        Some(b'x') => digits(bytes, start + 2, u8::is_ascii_hexdigit),
+        Some(_) => digits(bytes, start + 2, u8::is_ascii_digit),
+        None => digits(bytes, start, u8::is_ascii_digit),
+    };
+    let mut float = false;
+    if bytes.get(at) == Some(&b'.')
+        && !text[at + 1..].starts_with(|c: char| c == '.' || is_id_start(c))
+    {
+        if base.is_some() {
+            return refused(Reason::BasedFloat);
         }
-        Some(b'e' | b'E') if base.is_some_and(|base| base != b'x') => {
-            return Some(Reason::BasedFloat);
+        float = true;
+        at += 1;
+        if !bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            return Number {
+                end: at,
+                float,
+                refusal: None,
+            };
         }
-        Some(b'e' | b'E') if base.is_none() => {}
-        _ => return None,
+        at = digits(bytes, at, u8::is_ascii_digit);
     }
-    at += 1;
-    if matches!(bytes.get(at), Some(b'+' | b'-')) {
+    if matches!(bytes.get(at), Some(b'e' | b'E')) && base != Some(b'x') {
+        if base.is_some() {
+            return refused(Reason::BasedFloat);
+        }
+        at += 1;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        let end = digits(bytes, at, u8::is_ascii_digit);
+        if !bytes[at..end].iter().any(u8::is_ascii_digit) {
+            return refused(Reason::EmptyExponent);
+        }
+        (at, float) = (end, true);
+    }
+    if text[at..].starts_with(is_id_start) {
+        at += text[at..]
+            .find(|c: char| !unicode_ident::is_xid_continue(c))
+            .unwrap_or(text.len() - at);
+    }
+    Number {
+        end: at,
+        float,
+        refusal: None,
+    }
+}
+
+fn digits(bytes: &[u8], mut at: usize, digit: fn(&u8) -> bool) -> usize {
+    while bytes
+        .get(at)
+        .is_some_and(|byte| digit(byte) || *byte == b'_')
+    {
         at += 1;
     }
-    let exponent = &bytes[at..digits(bytes, at)];
-    if exponent.iter().any(u8::is_ascii_digit) {
-        None
-    } else {
-        Some(Reason::EmptyExponent)
-    }
+    at
 }
 
 fn check(text: &str, start: usize, leaves: &[Leaf]) -> Result<(), (usize, Reason)> {
@@ -559,11 +556,7 @@ fn check(text: &str, start: usize, leaves: &[Leaf]) -> Result<(), (usize, Reason
             Check::Plain => None,
             Check::Word => matches!(next, Some(b'#' | b'"' | b'\'')).then_some(Reason::Prefix),
             Check::Pound => matches!(next, Some(b'#' | b'"')).then_some(Reason::GuardedPrefix),
-            Check::Number => number_refusal(text, leaf.range.start),
-            Check::Quote => STRING_PREFIXES
-                .iter()
-                .any(|prefix| text[leaf.range.end..].starts_with(prefix))
-                .then_some(Reason::LifetimeBeforeString),
+            Check::Refuse(reason) => Some(reason),
         };
         if let Some(reason) = reason {
             return Err((leaf.range.start, reason));
@@ -574,6 +567,15 @@ fn check(text: &str, start: usize, leaves: &[Leaf]) -> Result<(), (usize, Reason
 }
 
 fn gap(text: &str, from: usize, to: usize) -> Result<(), (usize, Reason)> {
+    let at = trivia_end(text, from, to);
+    if at < to {
+        Err((at, Reason::Gap))
+    } else {
+        Ok(())
+    }
+}
+
+fn trivia_end(text: &str, from: usize, to: usize) -> usize {
     let mut at = from;
     while let Some(c) = text[at..to].chars().next() {
         let rest = &text[at..to];
@@ -584,10 +586,10 @@ fn gap(text: &str, from: usize, to: usize) -> Result<(), (usize, Reason)> {
         } else if plain_block_comment(rest) {
             block_comment_len(rest)
         } else {
-            return Err((at, Reason::Gap));
+            break;
         };
     }
-    Ok(())
+    at
 }
 
 fn shebang_end(text: &str) -> usize {
@@ -598,26 +600,11 @@ fn shebang_end(text: &str) -> usize {
     };
     let rest = &text[bom..];
     match rest.strip_prefix("#!") {
-        Some(tail) if !opens_attribute(tail) => bom + rest.find('\n').unwrap_or(rest.len()),
+        Some(tail) if !tail[trivia_end(tail, 0, tail.len())..].starts_with('[') => {
+            bom + rest.find('\n').unwrap_or(rest.len())
+        }
         _ => bom,
     }
-}
-
-fn opens_attribute(tail: &str) -> bool {
-    let mut at = 0;
-    while let Some(c) = tail[at..].chars().next() {
-        let rest = &tail[at..];
-        at += if is_white(c) {
-            c.len_utf8()
-        } else if plain_line_comment(rest) {
-            rest.find('\n').unwrap_or(rest.len())
-        } else if plain_block_comment(rest) {
-            block_comment_len(rest)
-        } else {
-            return c == '[';
-        };
-    }
-    false
 }
 
 fn skip_white(text: &str, mut at: usize) -> usize {
