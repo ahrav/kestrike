@@ -1,6 +1,8 @@
-//! [`Aws`] runs the `--aws` command as one child process per call, bounded by the call's `limit`.
+//! [`Aws`] runs the `--aws` command as one child process per call. At the call's `limit`, counted
+//! from the spawn's return, the child gets SIGKILL, and the call returns once it is reaped.
 //! [`Aws::new`] shell-splits `--aws`; [`Aws::call`] appends its `words` as separate arguments.
-//! The child inherits the caller's environment and standard input.
+//! The child inherits the caller's environment and standard input, and starts with each signal the
+//! caller ignores still ignored, SIGXFSZ among them where the calling process ignores it.
 //! For `fis start-experiment`, `AWS_MAX_ATTEMPTS=1` limits the AWS CLI to its initial request attempt.
 //! The reply is the JSON value of the standard output of a child that exits 0.
 //! [`Aws::call`] returns `Ok(None)` on launch failure, unsuccessful exit, timeout, invalid UTF-8, or invalid JSON.
@@ -39,8 +41,9 @@ impl Aws {
     }
 
     /// If a command word contains an unrepresentable surrogate, [`Aws::call`] returns `Ok(None)` before launching the child.
-    /// A zero `limit` still permits [`Aws::call`] to launch a child.
-    /// Phases invoke [`Aws::call`] through [`call`](super::call) only while time remains.
+    /// [`Aws::call`] makes no test of a spent limit: handed a zero `limit`, it starts the child and
+    /// kills it at the first turn of the wait. A caller that holds a deadline asks through
+    /// [`call`](super::call), which reaches the seam only with a positive limit.
     ///
     /// # Errors
     ///

@@ -10,16 +10,16 @@ use kestrike_tools::fis_controller::{
     Deadlines, Failure, MAPPINGS_BYTES, Operator, Target, Targets, Template, Verdict,
     check_operator, check_targets, least_latency, mapped_volume, words,
 };
-use kestrike_tools::host_stop::{Delivered, Record};
+use kestrike_tools::host_stop::{Delivered, Interrupted, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::equal;
 
 use crate::fis_support::calls::Reply;
 use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::rows::{RAISES, changed, is, rows, text};
+use crate::fis_support::rows::{RAISES, changed, is, patch, rows, text};
 use crate::fis_support::takeover::takeover_free;
-use crate::fis_support::{Scratch, VOLUME, member, operator, profiles, value};
+use crate::fis_support::{Scratch, VOLUME, delivered, member, operator, profiles, value};
 
 const START: f64 = 100.0;
 
@@ -94,7 +94,7 @@ fn answer(row: &Object) -> Answer {
         deadline,
         &mut least,
     );
-    let shown = scratch.path().join("mappings").display().to_string();
+    let shown = Text::from_os(scratch.path().join("mappings").as_os_str()).repr();
     let (kind, verdict, sentence) = match &checked {
         Ok(Target::Eligible) => ("eligible", "HELD", Value::Null),
         Ok(Target::Cut) => ("cut", "HELD", Value::Null),
@@ -102,7 +102,7 @@ fn answer(row: &Object) -> Answer {
             let sentence = sentence
                 .to_str()
                 .expect("UTF-8")
-                .replace(&shown, "<mappings>");
+                .replace(&shown, "'<mappings>'");
             ("refused", verdict.as_str(), Value::String(sentence.into()))
         }
         Err(Failure::Unreadable(_)) => (RAISES, "HELD", Value::Null),
@@ -379,8 +379,8 @@ fn the_mappings_file_is_a_regular_file_within_the_binder_s_byte_bound() {
         .expect("the check ends");
         if fifo {
             let sentence = format!(
-                "the mappings file cannot be read: [Errno 22] not a regular file: '{}'",
-                path.display()
+                "the mappings file cannot be read: [Errno 22] not a regular file: {}",
+                Text::from_os(path.as_os_str()).repr()
             );
             assert_eq!(checked, Target::Refused(Verdict::Invalid, sentence.into()));
             assert!(
@@ -434,7 +434,7 @@ fn check(
     deadlines.set_run(run);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
-    let mut least = least_latency(file).expect("the file holds the default");
+    let mut least = least_latency(&profiles()).expect("the checked-in file holds the default");
     let answer = check_targets(
         &mut plane,
         &deadlines,
@@ -453,23 +453,7 @@ fn check(
 
 fn set(document: &Value, path: &[&str], new: Option<Value>) -> Value {
     let mut out = document.clone();
-    let (last, parents) = path.split_last().expect("a path names a member");
-    let mut at = &mut out;
-    for key in parents {
-        at = match at {
-            Value::Object(members) => members.get_mut(key).expect("the member stands"),
-            other => panic!("{other:?} holds no member {key}"),
-        };
-    }
-    let Value::Object(members) = at else {
-        panic!("{at:?} holds no member {last}");
-    };
-    match new {
-        Some(new) => members.insert(*last, new),
-        None => {
-            members.remove(last);
-        }
-    }
+    patch(&mut out, path, new);
     out
 }
 
@@ -656,45 +640,54 @@ fn a_member_read_without_a_check_of_its_own_fails_the_step_with_its_sentence() {
             ),
             "the latency bound [1] and [5] are no two numbers to compare",
         ),
+        (
+            "fis-read-latency",
+            set(&file, &["bounds", "latency_min_ms"], list("5")),
+            "bounds.latency_min_ms is no object to look a volume type up in",
+        ),
+        (
+            "fis-read-latency",
+            set(&file, &["bounds", "latency_min_ms", "default"], None),
+            "bounds.latency_min_ms holds no default",
+        ),
+        (
+            "fis-read-latency",
+            set(&file, &["bounds", "latency_min_ms"], None),
+            "bounds holds no latency_min_ms",
+        ),
+        (
+            "fis-read-latency",
+            set(&file, &["bounds"], None),
+            "the FIS profiles file holds no bounds",
+        ),
+        (
+            "fis-read-latency",
+            set(&file, &at(latency, "action"), None),
+            "the FIS profile holds no action",
+        ),
+        (
+            "fis-read-latency",
+            set(
+                &file,
+                &["eligible_types"],
+                list(r#"{"aws:ebs:pause-volume-io": ["gp3"]}"#),
+            ),
+            "the FIS profiles file's eligible_types {'aws:ebs:pause-volume-io': ['gp3']} holds no member for the action 'aws:ebs:volume-io-latency'",
+        ),
+        (
+            "fis-pause",
+            set(
+                &set(&file, &["eligible_types"], list("[true]")),
+                &at(pause, "action"),
+                list("true"),
+            ),
+            "the FIS profiles file's eligible_types [True] holds no member for the action True",
+        ),
     ];
     for (name, changed, sentence) in cases {
         let checked = check(&contract, &changed, name, Some(ELIGIBLE), None, None);
         assert_eq!(checked.answer, Err(unreadable(sentence)), "{sentence}");
     }
-    let minimum = set(&file, &["bounds", "latency_min_ms"], list("5"));
-    let operator = check_operator(&contract).expect("the contract is admitted");
-    let profile = member(&file, &["profiles", "fis-read-latency"]);
-    let scratch = Scratch::new("targets-minimum");
-    let mappings = scratch.file(
-        "mappings",
-        format!("format=3\nnvme.volume={VOLUME}\n").as_bytes(),
-    );
-    let scripted = Reply {
-        request: request(&operator),
-        value: Some(value(ELIGIBLE)),
-        takes: Duration::ZERO,
-        teardown: Duration::ZERO,
-    };
-    let mut plane = Plane::new(Clock::at(START), vec![scripted]);
-    let deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
-    let mut least = value("10");
-    let answer = check_targets(
-        &mut plane,
-        &deadlines,
-        &mut record,
-        &Targets::new(&operator, &minimum, profile),
-        Some(mappings.as_os_str()),
-        None,
-        &mut least,
-    );
-    assert_eq!(
-        answer,
-        Err(unreadable(
-            "bounds.latency_min_ms is no object to look a volume type up in"
-        ))
-    );
 }
 
 #[test]
@@ -737,5 +730,181 @@ fn the_template_takes_the_least_latency_the_target_check_wrote() {
             ["100", "2000", "0.1", least],
             "{kind}"
         );
+    }
+}
+
+/// `describe_under` runs the target check of the checked-in profile over `replies` on `clock`, with
+/// `record` and `deadlines`, and returns its answer with the count of calls the plane logged.
+fn describe_under(
+    contract: &Value,
+    clock: &Clock,
+    replies: Vec<Reply>,
+    record: &mut Record<'_>,
+    deadlines: &Deadlines,
+    deadline: Option<f64>,
+) -> (Result<Target, Failure>, usize) {
+    let scratch = Scratch::new("targets-under");
+    let mappings = scratch.file(
+        "mappings",
+        format!("format=3\nnvme.volume={VOLUME}\n").as_bytes(),
+    );
+    let operator = check_operator(contract).expect("the contract is admitted");
+    let file = profiles();
+    let profile = member(&file, &["profiles", "fis-read-latency"]);
+    let mut plane = Plane::new(clock.clone(), replies);
+    let mut least = least_latency(&file).expect("the checked-in file holds the default");
+    let answer = check_targets(
+        &mut plane,
+        deadlines,
+        record,
+        &Targets::new(&operator, &file, profile),
+        Some(mappings.as_os_str()),
+        deadline,
+        &mut least,
+    );
+    (answer, plane.calls.log.len())
+}
+
+#[test]
+fn the_target_check_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
+    let contract = operator("2");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let reply = |takes| Reply {
+        request: request(&operator),
+        value: Some(value(ELIGIBLE)),
+        takes,
+        teardown: Duration::ZERO,
+    };
+    let deadlines = Deadlines::new(0.05, 10.0).expect("the seconds are admitted");
+    let terminate = Err(Failure::Interrupted(Interrupted(Signal::Terminate)));
+    for armed in [true, false] {
+        let store = delivered();
+        store.deliver(Signal::Terminate);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let clock = Clock::at(START);
+        let (answer, calls) = describe_under(
+            &contract,
+            &clock,
+            vec![reply(Duration::ZERO)],
+            &mut record,
+            &deadlines,
+            None,
+        );
+        if armed {
+            assert_eq!(answer, terminate);
+            assert_eq!(calls, 0, "a stored signal makes no describe");
+        } else {
+            assert_eq!(answer, Ok(Target::Eligible));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    let store = delivered();
+    let mut record = Record::new(store);
+    record.arm();
+    let clock = Clock::at(START);
+    clock.signal_at(START + 0.5, Signal::Interrupt, store);
+    let (answer, calls) = describe_under(
+        &contract,
+        &clock,
+        vec![reply(Duration::from_secs(1))],
+        &mut record,
+        &deadlines,
+        Some(START + 60.0),
+    );
+    assert_eq!(
+        answer,
+        Err(Failure::Interrupted(Interrupted(Signal::Interrupt))),
+        "a signal in the describe is no refusal and no cut"
+    );
+    assert_eq!(calls, 1);
+
+    let region = Value::String(with_point("us-east-", 0xd800));
+    let unencodable = set(&contract, &["region"], Some(region));
+    for armed in [true, false] {
+        let store = delivered();
+        store.deliver(Signal::Terminate);
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let clock = Clock::at(START);
+        let (answer, calls) = describe_under(
+            &unencodable,
+            &clock,
+            Vec::new(),
+            &mut record,
+            &deadlines,
+            None,
+        );
+        if armed {
+            assert_eq!(
+                answer, terminate,
+                "a stored signal wins ahead of the refusal"
+            );
+        } else {
+            assert_eq!(answer, could_not_describe());
+        }
+        assert_eq!(calls, 0, "a region no argument can carry makes no describe");
+    }
+
+    let store = delivered();
+    let mut record = Record::new(store);
+    let clock = Clock::at(START);
+    clock.fail();
+    let (answer, calls) = describe_under(
+        &unencodable,
+        &clock,
+        Vec::new(),
+        &mut record,
+        &deadlines,
+        Some(START + 60.0),
+    );
+    assert!(
+        matches!(answer, Err(Failure::System(_))),
+        "the clock read behind a lost reply fails the step: {answer:?}"
+    );
+    assert_eq!(calls, 0);
+
+    let wide = Deadlines::new(0.05, 3_000_000.0).expect("the seconds are admitted");
+    let store = delivered();
+    let mut record = Record::new(store);
+    let clock = Clock::at(START);
+    let (answer, calls) = describe_under(
+        &contract,
+        &clock,
+        vec![reply(Duration::ZERO)],
+        &mut record,
+        &wide,
+        None,
+    );
+    assert!(matches!(answer, Err(Failure::Refused(_))), "{answer:?}");
+    assert_eq!(calls, 0, "a limit past the call's range makes no describe");
+}
+
+/// An unassigned code point of a target's name stands in the refusal as itself, and an ASCII name as
+/// Python writes it.
+#[test]
+fn a_refused_target_name_keeps_an_unassigned_code_point_as_itself() {
+    let file = profiles();
+    for (volume, sentence) in [
+        (
+            with_point("vol-", 0x378),
+            "unexpected targets ['vol-\u{378}']",
+        ),
+        (Text::from("vol-other"), "unexpected targets ['vol-other']"),
+    ] {
+        let volumes = Value::Array(vec![Value::String(volume)]);
+        let contract = set(&operator("2"), &["volumes"], Some(volumes));
+        let checked = check(&contract, &file, "fis-read-latency", None, None, None);
+        assert_eq!(
+            checked.answer,
+            Ok(Target::Refused(Verdict::Invalid, Text::from(sentence))),
+            "{sentence}"
+        );
+        assert_eq!(checked.calls, 0, "{sentence}");
     }
 }

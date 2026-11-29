@@ -26,6 +26,8 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
     Value::Object(object)
 }
 
+/// The experiment template of one episode: the contract, the profile, the profile's name and the
+/// episode's name it is built from.
 #[derive(Clone, Copy, Debug)]
 pub struct Template<'a> {
     operator: &'a Operator,
@@ -35,6 +37,7 @@ pub struct Template<'a> {
 }
 
 impl<'a> Template<'a> {
+    /// `name` is the profile's name, which the template's description holds before `episode`.
     pub fn new(
         operator: &'a Operator,
         profile: &'a Value,
@@ -137,8 +140,15 @@ impl<'a> Template<'a> {
         ]))
     }
 
-    /// `bound` compares the `fault` action's ID, parameters and targets, the `Volumes` target group, `roleArn` and `stopConditions` of `experiment` with [`Template::document`].
-    /// `bound` returns `false` if [`Template::document`] returns an error.
+    /// `bound` compares `experiment` with [`Template::document`] built at `least`: its `actions`
+    /// must hold the `fault` action alone, with the document's `actionId`, `parameters` and
+    /// `targets`; its `targets` must hold the `Volumes` group alone, equal to the document's once
+    /// both drop their falsy members and sort `resourceArns`; its `roleArn` must equal the
+    /// document's; and its `stopConditions`, each written as sorted one-line JSON, must equal the
+    /// document's in sorted order. `resourceArns` iterates as Python iterates it, so an object's keys
+    /// stand for its entries. The comparison reads those members alone.
+    /// `bound` returns `false` for an experiment of another shape and where [`Template::document`]
+    /// returns an error.
     pub fn bound(&self, least: &Value, experiment: &Value) -> bool {
         let Ok(expected) = self.document(&Text::new(), least) else {
             return false;
@@ -231,8 +241,11 @@ fn group(group: &Value) -> Option<Value> {
     Some(Value::Object(kept))
 }
 
-/// `sorted` matches Python's `sorted(value)` for lists of strings, lists of numbers, and all single-item lists.
-/// `sorted` returns `None` for every other value.
+/// `sorted` gives Python's `sorted(value)` over the members [`iterated`] gives: an array's
+/// elements, an object's keys or a string's code points. Zero or one member returns as it stands;
+/// two or more sort where all are strings, or all are numbers with no NaN among them.
+/// `sorted` returns `None` for a value Python cannot iterate and for two or more members of any other
+/// kind.
 fn sorted(value: &Value) -> Option<Vec<Value>> {
     let mut items = iterated(value)?.into_owned();
     if items.len() < 2 {
@@ -254,12 +267,17 @@ fn sorted(value: &Value) -> Option<Vec<Value>> {
     Some(paired.into_iter().map(|(_, item)| item).collect())
 }
 
+/// Whether an episode's binding comparison has run. One `Binding` serves one episode, handed the
+/// same [`Section`] on every call from the first full observation on: the first call compares and
+/// records, and every later call answers from that section's `unbound_targets`. A section that
+/// another caller edits, or another section, gives another answer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Binding {
     checked: bool,
 }
 
 impl Binding {
+    /// A binding whose comparison has not run.
     pub fn new() -> Self {
         Self::default()
     }
