@@ -1,7 +1,7 @@
 use super::*;
 use crate::hit_gate::Kind;
 use crate::json::Value;
-use crate::measurement_frame::vocabulary::tests::{items, members, recorded};
+use crate::measurement_frame::test_support::{items, members, recorded};
 use crate::text::Text;
 
 const TESTS: [(&str, ValueTest); 6] = [
@@ -99,4 +99,39 @@ fn malformed_records_are_refused_with_the_prefix_and_the_message() {
         refusal.sentence(),
         &Text::from("malformed measurement records: the frame names no classes")
     );
+    let surrogate = Text::from_code_points([0x61, 0xd800]).expect("code points");
+    let mut sentence = Text::from("malformed measurement records: ");
+    sentence.push_text(&surrogate);
+    assert_eq!(malformed(&surrogate).sentence(), &sentence);
+}
+
+#[test]
+fn the_recorded_inputs_decode_to_the_kinds_the_tests_read() {
+    let kind = |value: &Value| match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Integer(_) => "integer",
+        Value::Float(float) if float.is_nan() => "nan",
+        Value::Float(float) if float.is_infinite() => "infinity",
+        Value::Float(_) => "float",
+        Value::String(text) if text.to_str().is_none() => "surrogate",
+        Value::String(_) => "text",
+        Value::Array(_) => "list",
+        Value::Object(_) => "object",
+    };
+    let kinds: Vec<&str> = items(recorded("inputs")).iter().map(kind).collect();
+    let mut expected = vec!["null", "boolean", "boolean"];
+    expected.extend(["integer"; 5]);
+    expected.extend(["float"; 4]);
+    expected.extend([
+        "nan",
+        "infinity",
+        "infinity",
+        "text",
+        "text",
+        "surrogate",
+        "list",
+    ]);
+    expected.extend(["object", "text", "object", "object", "list"]);
+    assert_eq!(kinds, expected);
 }

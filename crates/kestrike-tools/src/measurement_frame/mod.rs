@@ -2,6 +2,8 @@
 
 mod floors;
 mod patterns;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod values;
 mod vocabulary;
 

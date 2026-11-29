@@ -15,6 +15,7 @@ static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
 
 /// The refusal of kind [`Kind::Refused`](crate::hit_gate::Kind::Refused) whose sentence is
 /// `malformed measurement records: ` and then `message`.
+#[must_use = "the records are refused only where the caller returns the refusal"]
 pub fn malformed(message: &Text) -> Refusal {
     let mut sentence = Text::from("malformed measurement records: ");
     sentence.push_text(message);
@@ -34,23 +35,21 @@ pub fn digest(value: &Value) -> bool {
 /// Whether `value` is an object of the two keys `version` and `sha256`, with an integer from 1 to
 /// 2⁶⁴ − 1 under `version` and a [`digest`] under `sha256`.
 pub fn is_pin(value: &Value) -> bool {
-    let Value::Object(object) = value else {
-        return false;
-    };
-    match (object.len(), object.get("version"), object.get("sha256")) {
-        (2, Some(version), Some(sha256)) => integer(version, Some(&ONE), None) && digest(sha256),
-        _ => false,
-    }
+    pair(value, "version", from_one)
 }
 
 /// Whether `value` is an object of the two keys `path` and `sha256`, with a [`text`] under `path` and a
 /// [`digest`] under `sha256`.
 pub fn is_ref(value: &Value) -> bool {
+    pair(value, "path", text)
+}
+
+fn pair(value: &Value, key: &str, test: ValueTest) -> bool {
     let Value::Object(object) = value else {
         return false;
     };
-    match (object.len(), object.get("path"), object.get("sha256")) {
-        (2, Some(path), Some(sha256)) => text(path) && digest(sha256),
+    match (object.len(), object.get(key), object.get("sha256")) {
+        (2, Some(member), Some(sha256)) => test(member) && digest(sha256),
         _ => false,
     }
 }
@@ -66,18 +65,13 @@ pub fn texts(value: &Value) -> bool {
     let Value::Array(members) = value else {
         return false;
     };
-    let Some(members) = members
-        .iter()
-        .map(|member| match member {
-            Value::String(text) if !text.is_empty() => Some(text),
-            _ => None,
-        })
-        .collect::<Option<Vec<&Text>>>()
-    else {
+    if members.is_empty() || !members.iter().all(text) {
         return false;
-    };
+    }
     let mut seen = HashSet::with_capacity(members.len());
-    !members.is_empty() && members.into_iter().all(|member| seen.insert(member))
+    members
+        .iter()
+        .all(|member| matches!(member, Value::String(text) if seen.insert(text)))
 }
 
 fn from_zero(value: &Value) -> bool {

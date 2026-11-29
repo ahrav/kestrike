@@ -66,18 +66,6 @@ static VARIANT_TEXT: LazyLock<Regex> =
 static PATHED_BYTES: LazyLock<BytesRegex> =
     LazyLock::new(|| compiled_bytes(r"(?-u)\bpath[\s\x80-\xff]*[=/]"));
 
-fn commit(text: &str) -> bool {
-    COMMIT_TEXT.is_match(text)
-}
-
-fn ticket(text: &str) -> bool {
-    TICKET_TEXT.is_match(text)
-}
-
-fn snake(text: &str) -> bool {
-    SNAKE_TEXT.is_match(text)
-}
-
 /// A public name that equals one of [`KEYWORD`] declares nothing, and a name that only starts with one,
 /// such as `fnx`, is a name.
 fn declaration(text: &str) -> bool {
@@ -87,23 +75,15 @@ fn declaration(text: &str) -> bool {
             .is_some_and(|groups| !KEYWORD.contains(&&groups[1]))
 }
 
-fn variant(text: &str) -> bool {
-    VARIANT_TEXT.is_match(text)
-}
-
-fn pathed(bytes: &[u8]) -> bool {
-    PATHED_BYTES.is_match(bytes)
-}
-
 /// Forty digits of `0` to `9` and `a` to `f`.
-pub const COMMIT: Pattern = Pattern(commit);
+pub const COMMIT: Pattern = Pattern(|text| COMMIT_TEXT.is_match(text));
 
 /// `#` and a decimal number without a leading zero, in ASCII digits.
-pub const TICKET: Pattern = Pattern(ticket);
+pub const TICKET: Pattern = Pattern(|text| TICKET_TEXT.is_match(text));
 
 /// Lower-case ASCII words of letters and digits joined by single `_`, the first word opening with a
 /// letter.
-pub const SNAKE: Pattern = Pattern(snake);
+pub const SNAKE: Pattern = Pattern(|text| SNAKE_TEXT.is_match(text));
 
 /// A Rust or Python declaration: an optional `pub` or `pub(scope)` with a space, one of [`KEYWORD`], a
 /// space and a name of word characters; or `pub` or `pub(scope)`, a space and a name of word characters
@@ -111,10 +91,10 @@ pub const SNAKE: Pattern = Pattern(snake);
 pub const DECLARATION: Pattern = Pattern(declaration);
 
 /// An ASCII capital and then word characters.
-pub const VARIANT: Pattern = Pattern(variant);
+pub const VARIANT: Pattern = Pattern(|text| VARIANT_TEXT.is_match(text));
 
 /// `path` with no word byte before it, then bytes of ASCII white space or from 0x80 up, then `=` or `/`.
-pub const PATHED: BytesPattern = BytesPattern(pathed);
+pub const PATHED: BytesPattern = BytesPattern(|bytes| PATHED_BYTES.is_match(bytes));
 
 #[cfg(test)]
 #[path = "patterns_tests.rs"]

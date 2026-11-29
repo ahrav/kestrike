@@ -1,7 +1,8 @@
 //! The constants the measurement records' rules read.
 //!
 //! An array that stands for a set holds its texts in ascending order of code points. A decoded value
-//! holds its members in the order it is built, an integer as an [`Integer`] and a fraction as a float.
+//! preserves insertion order and holds an [`Integer`] where the records write an integer and a float
+//! where they write a float.
 
 use std::sync::LazyLock;
 
@@ -209,6 +210,9 @@ pub(super) const QUANTILE_FLOOR: (&str, u64) = ("quantile", 10);
 /// The floor kind and the fewest expected exceedances that report a quantile as an edge rate.
 pub(super) const EDGE_FLOOR: (&str, u64) = ("edge", 1);
 
+/// Quantiles with fewer than one expected exceedance use this floor kind.
+pub(super) const BEYOND: &str = "beyond the sample";
+
 pub static FLOORS: LazyLock<Value> = LazyLock::new(|| {
     object([
         (QUANTILE_FLOOR.0, integer(QUANTILE_FLOOR.1)),
@@ -333,7 +337,6 @@ const RULE_TEXTS: [(&str, &str); 8] = [
     ),
 ];
 
-/// The statistics record's rules: `bounds` first, then each member of [`RULE_TEXTS`] in its order.
 pub static RULES: LazyLock<Value> = LazyLock::new(|| {
     let bounds = object([
         ("method", string("Bonferroni")),
@@ -401,7 +404,7 @@ pub const ARRIVAL_KEYS: [&str; 7] = [
 ];
 
 /// The statistics record's keys: `record`, `version`, each of [`PROSE`], each key of [`RULES`] and
-/// seven more.
+/// eight more.
 pub const STATISTICS_KEYS: [&str; 27] = [
     "aa",
     "attempts",
@@ -531,4 +534,4 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
 
 #[cfg(test)]
 #[path = "vocabulary_tests.rs"]
-pub(crate) mod tests;
+mod tests;

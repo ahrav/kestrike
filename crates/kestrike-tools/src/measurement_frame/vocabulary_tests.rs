@@ -3,49 +3,18 @@
 //! and a table of texts as an object. Equality is the decoded value's own, under which an integer and a
 //! float differ and an object's members compare in order.
 
-use std::sync::LazyLock;
-
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::hit_gate::MAX_RUNS;
-use crate::json::{self, Object, Value};
-
-static RECORDED: LazyLock<Object> = LazyLock::new(|| {
-    match json::parse(include_str!("recorded.json")).expect("the recorded document is JSON") {
-        Value::Object(document) => document,
-        other => panic!("the recorded document is an object, not {other:?}"),
-    }
-});
-
-/// The recorded document's member `name`, which each section of the document holds.
-pub(crate) fn recorded(name: &str) -> &'static Value {
-    RECORDED
-        .get(name)
-        .unwrap_or_else(|| panic!("the recorded document holds {name}"))
-}
-
-/// The members of an object of the recorded document.
-pub(crate) fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(members) => members,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-/// The members of an array of the recorded document.
-pub(crate) fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
+use crate::json::{Object, Value};
+use crate::measurement_frame::test_support::{document, members, recorded};
 
 fn table(rows: &[(&str, &str)]) -> Value {
     let mut object = Object::new();
     for (key, value) in rows {
         object.insert(*key, string(value));
     }
+    assert_eq!(object.len(), rows.len(), "each key of {rows:?} once");
     Value::Object(object)
 }
 
@@ -56,6 +25,7 @@ fn constants() -> Vec<(&'static str, Value)> {
         for (key, values) in LABELS {
             object.insert(key, strings(&values));
         }
+        assert_eq!(object.len(), LABELS.len(), "each key of LABELS once");
         Value::Object(object)
     };
     vec![
@@ -165,15 +135,36 @@ fn no_patch_is_the_sha256_of_no_bytes() {
 }
 
 #[test]
-fn the_host_and_cell_bounds_are_the_gates_run_bound() {
-    assert_eq!((MAX_HOSTS, MAX_CELLS), (MAX_RUNS, MAX_RUNS));
+fn the_statistics_keys_are_the_sorted_prose_rules_and_eight_more() {
+    let Value::Object(rules) = &*RULES else {
+        panic!("RULES is an object");
+    };
+    let mut keys: Vec<&str> = ["record", "version"].into_iter().chain(PROSE).collect();
+    keys.extend(
+        rules
+            .iter()
+            .map(|(key, _)| key.to_str().expect("a key of ASCII")),
+    );
+    keys.extend([
+        "horizon",
+        "familywise_alpha",
+        "power",
+        "sample_size",
+        "plateau_bands",
+        "drift_band",
+        "budget_bound",
+        "comparison_strata",
+    ]);
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys, STATISTICS_KEYS);
 }
 
 /// The document's first member names the commit it was recorded at and the interpreter's release, whose
 /// Unicode tables decide the word class of the recorded patterns.
 #[test]
 fn the_document_names_its_commit_and_interpreter() {
-    let (name, recorded) = RECORDED.iter().next().expect("the document has members");
+    let (name, recorded) = document().iter().next().expect("the document has members");
     assert_eq!(*name, "recorded");
     let recorded = members(recorded);
     let commit = match recorded.get("commit") {

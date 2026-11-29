@@ -1,15 +1,15 @@
 //! `floor_kind` classifies a quantile by its expected number of exceedances.
 
-use super::vocabulary::{EDGE_FLOOR, QUANTILE_FLOOR};
+use super::vocabulary::{BEYOND, EDGE_FLOOR, QUANTILE_FLOOR};
 
 /// `floor_kind` compares the expected exceedances `requests * (denominator - numerator) / denominator`
-/// with the floors of [`QUANTILE_FLOOR`] and [`EDGE_FLOOR`] and returns the word of the first floor they
-/// reach, or `beyond the sample` below both. `floor_kind` also returns `beyond the sample` when
+/// with `QUANTILE_FLOOR.1` and `EDGE_FLOOR.1`, in that order, and returns the word of the first floor
+/// they reach, or `beyond the sample` below both. `floor_kind` also returns `beyond the sample` when
 /// `numerator >= denominator`, including when `denominator == 0`.
 pub fn floor_kind(requests: u64, quantile: (u64, u64)) -> &'static str {
     let (numerator, denominator) = quantile;
     if numerator >= denominator {
-        return "beyond the sample";
+        return BEYOND;
     }
     // Both factors are below 2⁶⁴, so the product and each floor times the denominator fit in a u128,
     // and the comparisons are exact.
@@ -20,7 +20,7 @@ pub fn floor_kind(requests: u64, quantile: (u64, u64)) -> &'static str {
     } else if at_least(EDGE_FLOOR.1) {
         EDGE_FLOOR.0
     } else {
-        "beyond the sample"
+        BEYOND
     }
 }
 

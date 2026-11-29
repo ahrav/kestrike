@@ -1,7 +1,7 @@
 use super::*;
 use crate::json::{Integer, Value};
-use crate::measurement_frame::vocabulary::tests::{items, recorded};
-use crate::measurement_frame::{FLOORS, vocabulary};
+use crate::measurement_frame::test_support::{items, members, recorded};
+use crate::measurement_frame::vocabulary;
 
 fn count(value: &Value) -> u64 {
     match value {
@@ -48,12 +48,14 @@ fn each_recorded_count_and_quantile_gives_the_recorded_kind() {
 }
 
 #[test]
-fn the_floors_of_floor_kind_are_the_members_of_floors() {
+fn the_floors_of_floor_kind_are_the_recorded_members_of_floors() {
     let floors = [vocabulary::QUANTILE_FLOOR, vocabulary::EDGE_FLOOR];
-    let Value::Object(members) = &*FLOORS else {
-        panic!("FLOORS is an object");
-    };
-    let held: Vec<(&str, &Value)> = members
+    let recorded = members(
+        members(recorded("constants"))
+            .get("FLOORS")
+            .expect("FLOORS is recorded"),
+    );
+    let held: Vec<(&str, &Value)> = recorded
         .iter()
         .map(|(key, value)| (key.to_str().expect("a key of ASCII"), value))
         .collect();
@@ -69,6 +71,7 @@ fn the_floors_of_floor_kind_are_the_members_of_floors() {
         assert_eq!(floor_kind(floor, (0, 1)), kind);
         assert_ne!(floor_kind(floor - 1, (0, 1)), kind);
     }
+    assert_eq!(floor_kind(0, (0, 1)), vocabulary::BEYOND);
 }
 
 #[test]

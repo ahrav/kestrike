@@ -1,6 +1,6 @@
 use super::*;
 use crate::json::Value;
-use crate::measurement_frame::vocabulary::tests::{items, members, recorded};
+use crate::measurement_frame::test_support::{items, members, recorded};
 use crate::text::Text;
 
 fn rows(name: &str) -> Vec<(&'static Text, bool)> {
@@ -66,14 +66,29 @@ fn pathed_gives_the_recorded_result_on_each_row() {
 }
 
 #[test]
-fn a_letter_assigned_after_unicode_13_passes_declaration_and_variant_and_no_recorded_row_holds_it()
-{
-    let letter = '\u{1e290}';
-    for text in [format!("pub fn {letter}"), format!("pub {letter}")] {
-        assert!(
-            DECLARATION.fullmatch(&Text::from(text.as_str())),
-            "{text:?}"
-        );
+fn a_letter_or_a_number_assigned_after_unicode_13_passes_declaration_and_variant_and_no_recorded_row_holds_one()
+ {
+    let later = ['\u{1e290}', '\u{1d2c0}'];
+    for code in later {
+        for text in [format!("pub fn {code}"), format!("pub {code}")] {
+            assert!(
+                DECLARATION.fullmatch(&Text::from(text.as_str())),
+                "{text:?}"
+            );
+        }
+        assert!(VARIANT.fullmatch(&Text::from(format!("A{code}").as_str())));
     }
-    assert!(VARIANT.fullmatch(&Text::from(format!("A{letter}").as_str())));
+    let holds = |text: &Text| {
+        text.code_points()
+            .any(|code| later.iter().any(|&one| u32::from(one) == code))
+    };
+    assert!(holds(&Text::from("pub \u{1d2c0}")));
+    for (_, rows) in members(recorded("patterns")).iter() {
+        for row in items(rows) {
+            let Value::String(text) = &items(row)[0] else {
+                panic!("a row opens with a text, not {row:?}");
+            };
+            assert!(!holds(text), "{text:?}");
+        }
+    }
 }
