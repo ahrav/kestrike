@@ -316,7 +316,7 @@ const WORLD: &[&str] = &[
 /// BEGIN's, the covered version's, the prepared manifest's, the known-result
 /// incident histories', the incident histories of a PUT frame that names
 /// another key, the incident history's that publishes without a clock
-/// sample and a custody history's.
+/// sample, a custody history's and the upload supply histories'.
 const HISTORY_SHARED: &[&str] = &[
     "the owner filled after the attempt's authority",
     "a hit of a version an acknowledged invalidation covered",
@@ -339,6 +339,7 @@ const HISTORY_SHARED: &[&str] = &[
     "a publication before every write of its attempt delivered success",
     "a publication acknowledged without a clock sample",
     "a source slot was taken after the attempt's result or cancel",
+    "a source slot named a fragment beyond the attempt's manifest",
 ];
 
 /// The cluster checker and the tenure-binding history steps raise the same

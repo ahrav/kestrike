@@ -25,7 +25,7 @@ use crate::storage::{CacheVersion, CommandToken, ExtentLease, Operation, Writabl
 use super::super::datagram::PeerId;
 use super::super::fetch::Outcome;
 use super::super::frame::Status;
-use super::super::geometry::FRAGMENT_LEN;
+use super::super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::super::observe::Failure;
 use super::super::owner_tests::{collect, key, payload};
 use super::super::requests::{PeerCensus, RequestId};
@@ -718,7 +718,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 56] = [
+const CHECKS: [(&str, Obligation); 57] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -856,6 +856,7 @@ const CHECKS: [(&str, Obligation); 56] = [
         "the cancelled upload refused fragment 1",
         Obligation::Custody,
     ),
+    (PAST_MANIFEST_REFUSED, Obligation::History),
 ];
 
 /// The obligations a history's marks activated.
@@ -1074,6 +1075,117 @@ fn judge_cancel(world: &mut Mixed<'_, '_, '_>, live: u64, now: u64) -> u64 {
         );
     }
     mark(world, "cancel kept custody")
+}
+
+/// Fragments in the manifest of the past-manifest histories' object, and so
+/// the first index past it.
+const PAST_MANIFEST_COUNT: u32 = 2;
+
+const PAST_MANIFEST_PREPARED: &str = "upload of two whole fragments prepared";
+const PAST_MANIFEST_OPEN: &str = "upload takes DATA at receipt base 0 with no slot held";
+const PAST_MANIFEST_REFUSED: &str = "the fragment at the fragment count was refused by its index";
+const PAST_MANIFEST_FIRST: &str = "fragment 0 supplied";
+const PAST_MANIFEST_SECOND: &str = "fragment 1 supplied";
+
+/// The uploaded object: `PAST_MANIFEST_COUNT` whole fragments.
+fn past_manifest_object() -> Vec<u8> {
+    payload((PAST_MANIFEST_COUNT * FRAGMENT_LEN) as usize, 7)
+}
+
+fn past_manifest_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    put_begin_with(world, CacheVersion(0), past_manifest_object(), LABEL_B, now)
+}
+
+/// Prepares the upload with no metadata. The premise reads the count the
+/// client's manifest derives for the body, `FragmentGeometry::fragments`
+/// of its length, so an object the manifest counts otherwise ends the run
+/// unsuccessful here and not at the offer.
+fn past_manifest_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let body = past_manifest_object().len() as u32;
+    match world.scene.clients[0].prepare(id, 0, body, super::TTL_MS) {
+        Ok(()) => {
+            let counted =
+                FragmentGeometry::fragments(u64::from(body)) == u64::from(PAST_MANIFEST_COUNT);
+            premised(world, counted, PAST_MANIFEST_PREPARED)
+        }
+        Err(_) => STAY,
+    }
+}
+
+/// Offers the client an empty fragment at index `PAST_MANIFEST_COUNT`
+/// before any other supply. The client answers `NotReady` until the owner's
+/// READY, and the step stays through those answers. The premise is read
+/// from the client around the offer: the upload undecided, at receipt base
+/// 0, with no slot held. The client must then refuse the fragment by its
+/// index and take no slot for it; an accepted fragment, or one more slot
+/// holding a fragment after the offer, is the rule. A control passes
+/// `planted`, the answer its judgment reads in place of the client's; the
+/// offer and the premise are the client's own.
+fn past_manifest_offered(
+    world: &mut Mixed<'_, '_, '_>,
+    planted: Option<Result<(), SupplyRefused>>,
+) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let before = sources_held(world);
+    let answer = world.scene.clients[0]
+        .supply(id, PAST_MANIFEST_COUNT, &[])
+        .map(|_| ());
+    if answer == Err(SupplyRefused::NotReady) {
+        return STAY;
+    }
+    let after = sources_held(world);
+    let open = put_undecided(world, id)
+        && world.scene.clients[0]
+            .put_receipt(id)
+            .is_some_and(|(_, base, _)| base == 0)
+        && before == 0;
+    if premised(world, open, PAST_MANIFEST_OPEN) == 0 {
+        return 0;
+    }
+    match planted.unwrap_or(answer) {
+        Ok(()) => fail(
+            world,
+            Obligation::History,
+            "a source slot named a fragment beyond the attempt's manifest",
+        ),
+        Err(_) if after > before => fail(
+            world,
+            Obligation::History,
+            "a source slot named a fragment beyond the attempt's manifest",
+        ),
+        Err(SupplyRefused::Index) => mark(world, PAST_MANIFEST_REFUSED),
+        Err(_) => premised(world, false, PAST_MANIFEST_REFUSED),
+    }
+}
+
+fn past_manifest_offer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_offered(world, None)
+}
+
+/// A control: the client's answer to the fragment at the fragment count is
+/// read as an acceptance, as a client that takes a fragment past its
+/// manifest would answer.
+fn past_manifest_offer_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_offered(world, Some(Ok(())))
+}
+
+/// Supplies fragment `index`, and stays while the client refuses it.
+fn past_manifest_supply(world: &mut Mixed<'_, '_, '_>, index: u32, witness: &'static str) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = past_manifest_object();
+    match world.scene.clients[0].supply(id, index, fragment_of(&object, index as usize)) {
+        Ok(_) => mark(world, witness),
+        Err(_) => STAY,
+    }
+}
+
+fn past_manifest_supply_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_supply(world, 0, PAST_MANIFEST_FIRST)
+}
+
+fn past_manifest_supply_second(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    past_manifest_supply(world, 1, PAST_MANIFEST_SECOND)
 }
 
 /// Cancels the upload after its DATA was accepted.
@@ -2357,6 +2469,46 @@ const H1_PUT_JUDGED_UNSUPPLIED: [Step; 14] = replaced(
     step("put-result-unsupplied", put_decided, put_published),
 );
 
+/// A supply past the manifest: one upload of an object of two whole
+/// fragments, so its manifest counts fragments 0 and 1 and a fragment at
+/// index 2 would hold no byte. Once the upload is prepared, and before any
+/// other supply, the history offers the client an empty fragment at index
+/// 2. The client must refuse it with `SupplyRefused::Index` and take no
+/// slot for it; anything else is the rule "a source slot named a fragment
+/// beyond the attempt's manifest". The history then supplies fragments 0
+/// and 1 and requires the upload published. `h1-put-past-manifest-unoffered`
+/// takes the same steps without the offered fragment.
+const H1_PUT_PAST_MANIFEST: [Step; 7] = [
+    step("put-begin", active_put, past_manifest_begin),
+    step("put-prepare", always, past_manifest_prepare),
+    step("offer-past-manifest", always, past_manifest_offer),
+    step("supply-first", always, past_manifest_supply_first),
+    step("supply-second", always, past_manifest_supply_second),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
+/// The control of the supply past the manifest: the same steps, with the
+/// client's answer to the offered fragment judged as an acceptance.
+const H1_PUT_PAST_MANIFEST_ACCEPTED: [Step; 7] = replaced(
+    H1_PUT_PAST_MANIFEST,
+    "offer-past-manifest",
+    step(
+        "offer-past-manifest-accepted",
+        always,
+        past_manifest_offer_accepted,
+    ),
+);
+
+const H1_PUT_PAST_MANIFEST_UNOFFERED: [Step; 6] = [
+    step("put-begin", active_put, past_manifest_begin),
+    step("put-prepare", always, past_manifest_prepare),
+    step("supply-first", always, past_manifest_supply_first),
+    step("supply-second", always, past_manifest_supply_second),
+    step("published", put_decided, put_published),
+    JUDGE,
+];
+
 /// H2 for GET: a held read's GET cancelled, its request kept until the
 /// read's late terminal, then a successor on the same wire slot at a higher
 /// generation reading the resident version exactly.
@@ -3097,6 +3249,24 @@ const H1_PUT_WITNESSES: &[&str] = &[
     "DATA references held past the old GET",
     "qualified exact read",
 ];
+const H1_PAST_MANIFEST_WITNESSES: &[&str] = &[
+    "upload begun",
+    PAST_MANIFEST_PREPARED,
+    PAST_MANIFEST_OPEN,
+    PAST_MANIFEST_REFUSED,
+    PAST_MANIFEST_FIRST,
+    PAST_MANIFEST_SECOND,
+    "upload published",
+];
+/// The marks the offer step holds before it judges the client's answer.
+const H1_PAST_MANIFEST_PREMISE: &[&str] = &[PAST_MANIFEST_PREPARED, PAST_MANIFEST_OPEN];
+const H1_PAST_MANIFEST_UNOFFERED_WITNESSES: &[&str] = &[
+    "upload begun",
+    PAST_MANIFEST_PREPARED,
+    PAST_MANIFEST_FIRST,
+    PAST_MANIFEST_SECOND,
+    "upload published",
+];
 const H2_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
@@ -3242,6 +3412,8 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 /// `H1` with `Progress`: the declaration of `h1-get-publish-revoked`, whose
 /// violation fails the replacement's publication.
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const HISTORY: &[Obligation] = &[Obligation::History];
+const PROGRESS: &[Obligation] = &[Obligation::Progress];
 const CUSTODY: &[Obligation] = &[Obligation::Custody];
 const CUSTODY_RESOURCES: &[Obligation] = &[Obligation::Custody, Obligation::Resources];
 const CUSTODY_HISTORY: &[Obligation] = &[
@@ -3395,7 +3567,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 60] = [
+pub(crate) const HISTORIES: [History; 63] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -3495,6 +3667,42 @@ pub(crate) const HISTORIES: [History; 60] = [
             "invalidation acknowledged",
             "upload published",
         ],
+    ),
+    uploading(
+        history(
+            "h1-put-past-manifest",
+            &H1_PUT_PAST_MANIFEST,
+            H1_PAST_MANIFEST_WITNESSES,
+            HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "h1-put-past-manifest-unoffered",
+            &H1_PUT_PAST_MANIFEST_UNOFFERED,
+            H1_PAST_MANIFEST_UNOFFERED_WITNESSES,
+            PROGRESS,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "h1-put-past-manifest-judged-accepted",
+                &H1_PUT_PAST_MANIFEST_ACCEPTED,
+                H1_PAST_MANIFEST_WITNESSES,
+                HISTORY,
+                Expect::Violation(
+                    Obligation::History,
+                    "a source slot named a fragment beyond the attempt's manifest",
+                ),
+            ),
+            1,
+        ),
+        H1_PAST_MANIFEST_PREMISE,
     ),
     history(
         "h2-get",
@@ -4519,6 +4727,42 @@ mod tests {
         }
     }
 
+    /// A fragment offered at the fragment count is refused by its index under
+    /// three pinned roots, and the upload publishes with and without the
+    /// offer. Passing requires completion: a run that a refused supply
+    /// holds at its step until a limit records no failure, so each run must
+    /// also end as declared and replay equal.
+    #[test]
+    fn a_supply_past_the_manifest_is_refused_at_pinned_roots() {
+        for name in ["h1-put-past-manifest", "h1-put-past-manifest-unoffered"] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(history.expect, Expect::Pass, "{name}");
+            for root in [1, 250, 500] {
+                assert_eq!(first_failure(name, root), None, "{name} under {root}");
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
+    /// The control of the supply past the manifest ends in its violation
+    /// and replays equal under the same three roots.
+    #[test]
+    fn a_supply_past_the_manifest_judged_accepted_fails_history_under_pinned_roots() {
+        let name = "h1-put-past-manifest-judged-accepted";
+        let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+        assert_eq!(
+            history.expect,
+            Expect::Violation(
+                crate::oracle::Obligation::History,
+                "a source slot named a fragment beyond the attempt's manifest",
+            ),
+            "{name}"
+        );
+        for root in [1, 250, 500] {
+            ends_as_declared_at(history, root);
+        }
+    }
+
     /// The supply after a cancel and its uncancelled sibling end as declared
     /// and replay equal under three pinned roots. Passing requires
     /// completion: a run that a refused supply or retire holds at its step
@@ -4703,6 +4947,11 @@ mod tests {
                 "h2-put-cancelled-judged-accepted",
                 Custody,
                 "a source slot was taken after the attempt's result or cancel",
+            ),
+            (
+                "h1-put-past-manifest-judged-accepted",
+                History,
+                "a source slot named a fragment beyond the attempt's manifest",
             ),
             (
                 "h3-get-releasing",
