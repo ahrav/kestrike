@@ -118,9 +118,7 @@ pub(crate) struct Ended {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum How {
     Complete,
-    Finish {
-        abandon: bool,
-    },
+    Finish { abandon: bool },
     Again,
     Twice,
 }
