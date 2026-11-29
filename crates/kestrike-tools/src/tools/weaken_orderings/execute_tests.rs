@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::{Launch, execute, stop};
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
-use crate::process::tests::Member;
+use crate::process::tests::{Member, WATCH_BEGINS, group_script};
 use crate::process::{
     GroupStopped, INTERRUPT, Interrupt, Leader, install_handlers, leader_left_within,
 };
@@ -14,8 +14,8 @@ use crate::tools::weaken_orderings::halt::Halt;
 
 /// `watched` begins the watch of the worker of the [`group`] whose marker directory is `marker`, once
 /// the leader has written its pid.
-fn watched(marker: &Path) -> Member {
-    Member::watch(&read(&marker.join("leader")), &read(&marker.join("worker")))
+fn watched(marker: &Path, started: Instant) -> Member {
+    Member::watch(&read(&marker.join("leader")), &read(&marker.join("worker"))).began(started)
 }
 
 fn words(argv: &[&str]) -> Vec<OsString> {
@@ -28,24 +28,7 @@ fn words(argv: &[&str]) -> Vec<OsString> {
 /// the worker's never appears, so a case's group ends with the case's scratch directory, or within that
 /// bound where the directory stays, and the teardown signals no process.
 fn group(marker: &Path, leader_ignores_term: bool) -> Vec<OsString> {
-    let trap = if leader_ignores_term {
-        "trap '' TERM; "
-    } else {
-        ""
-    };
-    let mut argv = words(&[
-        "sh",
-        "-c",
-        &format!(
-            "{trap}sh -c 'trap \"\" TERM; echo $$ > \"$1/worker\"; n=0; \
-             while [ -d \"$1\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done' sh \"$1\" & \
-             n=0; while [ ! -s \"$1/worker\" ]; do \
-             if [ ! -d \"$1\" ] || [ $n -ge 2400 ]; then exit 1; fi; sleep 0.05; n=$((n+1)); done; \
-             echo $$ > \"$1/leader\"; \
-             n=0; while [ -d \"$1\" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done"
-        ),
-        "sh",
-    ]);
+    let mut argv = words(&["sh", "-c", &group_script(leader_ignores_term), "sh"]);
     argv.push(marker.as_os_str().to_owned());
     argv
 }
@@ -58,8 +41,8 @@ fn wait_for(path: &Path) {
     let start = Instant::now();
     while !std::fs::metadata(path).is_ok_and(|status| status.len() > 0) {
         assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "{} within 30 s",
+            start.elapsed() < WATCH_BEGINS,
+            "{} within {WATCH_BEGINS:?}",
             path.display()
         );
         std::thread::sleep(Duration::from_millis(10));
@@ -98,6 +81,7 @@ fn an_interrupted_command_leaves_no_process_behind() {
         .map_or("", |(_, rest)| rest)
         .to_owned()
         + "::an_interrupted_command_leaves_no_process_behind";
+    let started = Instant::now();
     let mut child = Command::new(std::env::current_exe().expect("the test executable"))
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(ROLE, &scratch.0)
@@ -106,7 +90,10 @@ fn an_interrupted_command_leaves_no_process_behind() {
         .expect("the role starts");
     wait_for(&scratch.0.join("leader"));
     let pid = read(&scratch.0.join("leader"));
-    let (leader, worker) = (Member::watch(&pid, &pid), watched(&scratch.0));
+    let (leader, worker) = (
+        Member::watch(&pid, &pid).began(started),
+        watched(&scratch.0, started),
+    );
     let role = libc::pid_t::try_from(child.id()).expect("a pid");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(role, libc::SIGTERM) }, 0);
@@ -139,9 +126,10 @@ fn a_deadline_ends_the_whole_process_group() {
     let interrupt = Interrupt::new();
     let leader_file = scratch.0.join("leader");
     let worker = std::cell::RefCell::new(None);
+    let started = Instant::now();
     let on_start = |_: &Child| {
         wait_for(&leader_file);
-        worker.replace(Some(watched(&scratch.0)));
+        worker.replace(Some(watched(&scratch.0, started)));
     };
     let (code, seconds) = execute(
         &Launch {
@@ -190,8 +178,9 @@ fn leader(marker: &Path) -> Child {
 #[test]
 fn a_second_signal_during_the_grace_still_kills_the_group() {
     let scratch = Scratch::new("weaken-grace");
+    let started = Instant::now();
     let mut child = leader(&scratch.0);
-    let worker = watched(&scratch.0);
+    let worker = watched(&scratch.0, started);
     let interrupt = Interrupt::new();
     let launch = Launch {
         grace: Duration::from_secs(30),
@@ -365,9 +354,10 @@ fn a_further_signal_ends_the_grace_and_the_one_that_ended_the_wait_keeps_it() {
         let sent = std::cell::Cell::new(None);
         let worker = std::cell::RefCell::new(None);
         let leader_file = scratch.0.join("leader");
+        let started = Instant::now();
         let on_start = |_: &Child| {
             wait_for(&leader_file);
-            worker.replace(Some(watched(&scratch.0)));
+            worker.replace(Some(watched(&scratch.0, started)));
             for &signal in at_once {
                 interrupt.record(signal);
             }
@@ -483,9 +473,10 @@ fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
     let interrupt = Interrupt::new();
     let leader_file = scratch.0.join("leader");
     let worker = std::cell::RefCell::new(None);
+    let started = Instant::now();
     let on_start = |_: &Child| {
         wait_for(&leader_file);
-        worker.replace(Some(watched(&scratch.0)));
+        worker.replace(Some(watched(&scratch.0, started)));
         std::thread::sleep(Duration::from_millis(1500));
         interrupt.record(libc::SIGHUP);
     };

@@ -4,7 +4,8 @@
 
 use crate::json::{
     Integer, MAX_DEPTH, MAX_INTEGER_DIGITS, Text, UniqueError, Value, dump, indented,
-    indented_in_order, line, line_sorted, parse, parse_members, parse_unique, text, text_sorted,
+    indented_in_order, indented_unescaped, line, line_sorted, parse, parse_members, parse_unique,
+    text, text_sorted,
 };
 
 fn round_trip(text: &str) -> String {
@@ -508,4 +509,41 @@ fn line_writes_python_s_default_separators_on_one_line() {
         let value = super::parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
         assert_eq!(super::line(&value), expected, "{source}");
     }
+}
+
+#[test]
+fn the_unescaped_layout_writes_code_points_past_ascii_as_they_are() {
+    let expression = "json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False)";
+    let value = parse(
+        r#"{"\ud83d\ude00k": 1, "a\u007fb": "\u0001\u001f\n\t\"\\/", "f": [1.5, 1e16, -0.0, 1e-7, 123456789012345678.0, NaN, Infinity], "e": [], "o": {}, "u": "\u00e9\u2028\ufeff"}"#,
+    )
+    .expect("the value parses");
+    let written = "{\n \"a\u{7f}b\": \"\\u0001\\u001f\\n\\t\\\"\\\\/\",\n \"e\": [],\n \"f\": [\n  1.5,\n  1e+16,\n  -0.0,\n  1e-07,\n  1.2345678901234568e+17,\n  NaN,\n  Infinity\n ],\n \"o\": {},\n \"u\": \"\u{e9}\u{2028}\u{feff}\",\n \"\u{1f600}k\": 1\n}";
+    assert_eq!(
+        indented_unescaped(&value, 1).as_deref(),
+        Ok(written),
+        "{expression}"
+    );
+    let two = indented_unescaped(&parse(r#"{"b": [1, {"c": "\u00e9"}]}"#).expect("parses"), 2);
+    assert_eq!(
+        two.as_deref(),
+        Ok("{\n  \"b\": [\n    1,\n    {\n      \"c\": \"\u{e9}\"\n    }\n  ]\n}")
+    );
+}
+
+#[test]
+fn the_unescaped_layout_refuses_a_surrogate_of_a_string_or_a_key() {
+    for (text, code) in [
+        (r#"{"k": ["a", "\ud800"]}"#, 0xd800),
+        (r#"{"\udfff": 1}"#, 0xdfff),
+    ] {
+        let value = parse(text).expect("the value parses");
+        let refused = indented_unescaped(&value, 1).expect_err("a surrogate has no UTF-8 form");
+        assert_eq!(refused.code(), code, "{text}");
+    }
+    let paired = parse(r#"["\ud83d\ude00"]"#).expect("the pair parses");
+    assert_eq!(
+        indented_unescaped(&paired, 1).as_deref(),
+        Ok("[\n \"\u{1f600}\"\n]")
+    );
 }

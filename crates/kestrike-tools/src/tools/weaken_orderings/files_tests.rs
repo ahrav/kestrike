@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{fresh_write, regular_digest};
+use super::{fresh_write, regular_digest, save_through};
 use crate::paths::tests::Scratch;
 
 /// A fresh write is a new file, a link beside it named after the file and the staging suffix stays, it
@@ -129,5 +129,31 @@ fn a_fresh_write_over_an_old_file_takes_the_wall_clock() {
     assert!(
         written + slack >= before && written <= after + slack,
         "{written:?}"
+    );
+}
+
+#[test]
+fn a_gate_that_fails_after_its_rename_says_the_file_is_in_place() {
+    let scratch = Scratch::new("weaken-late-gate");
+    let path = scratch.0.join("report.json");
+    let data = crate::json::parse(r#"{"rows": {}}"#).expect("parses");
+    let early = |_: &mut dyn FnMut() -> std::io::Result<()>| Err(std::io::Error::other("refused"));
+    let error = save_through(&path, &data, &early).expect_err("the gate refuses");
+    assert!(error.to_string().ends_with("refused"), "{error}");
+    assert!(!path.exists());
+    let late = |rename: &mut dyn FnMut() -> std::io::Result<()>| {
+        rename()?;
+        Err(std::io::Error::other("the mask stays"))
+    };
+    let error = save_through(&path, &data, &late).expect_err("the gate fails late");
+    assert!(
+        error
+            .to_string()
+            .ends_with("the mask stays, after the file took its place"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("reads"),
+        "{\n  \"rows\": {}\n}\n"
     );
 }
