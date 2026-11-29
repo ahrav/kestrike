@@ -1,5 +1,5 @@
 {
- "recorded": "scripts/hit-gate.py and scripts/test-hit-gate.py as of their last change, commit 5419a78fbacf882bb0781f554d8c97ad45ae2370, Python 3.9.25",
+ "recorded": "scripts/hit-gate.py and scripts/test-hit-gate.py as of their last change, commit 5419a78fbacf882bb0781f554d8c97ad45ae2370, Python 3.9.25, over scripts/hardware-profiles.json blob 939154371143db0b9a543d999f5b7e5fae65ef62 and verification/obligations.json blob 8208e18eeba7fa45eac8437ba2f778e24350f332",
  "cases": {
   "the_committed_manifest_validates_and_lists_what_blocks_a_pass": {
    "committed": {
@@ -404,6 +404,167 @@
   "an_obligation_that_is_an_array_or_an_object_is_refused/object": {
    "raises": "TypeError"
   },
+  "values_nested_two_hundred_levels_compare_by_value": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "a_band_coverage_of_0_8_passes_under_four_null_blocks": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "key_sets_compare_as_sets_and_the_phases_in_order": {
+   "the phases reordered": {
+    "refused": "malformed qualification: phases ('idle', 'publish', 'takeover', 'scan')"
+   },
+   "the interface's roles reordered": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "the qualification's keys reordered": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "the protocol's keys reordered": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "the tolerances reordered": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "the interface's keys reordered": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   }
+  },
+  "the_deadline_is_the_first_case_of_the_cell_in_role_order": {
+   "refused": "malformed qualification: the owner's serving window and the close tail outlast the cell's deadline"
+  },
+  "the_witness_may_stand_in_any_case_of_the_cell": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "each_bound_holds_at_equality": {
+   "requests of 2^22": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "the protocol declares no null_blocks",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "a cell of 4096 runs": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "the protocol declares no requests",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "a cell of 2^25 samples": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "a deadline of 720": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "a ladder that repeats a share": {
+    "refused": "malformed qualification: pacing ladder"
+   },
+   "a ladder that ends at 0": {
+    "refused": "malformed qualification: pacing ladder"
+   }
+  },
+  "a_serve_text_of_4300_nines_outlasts_every_finite_deadline": {
+   "refused": "malformed qualification: the owner's serving window and the close tail outlast the cell's deadline"
+  },
+  "a_serve_text_of_4300_nines_ends_before_an_infinite_deadline": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "a_serving_window_past_u128_holds_every_request": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "cases_that_are_a_non_empty_object_are_a_fault": {
+   "raises": "TypeError"
+  },
+  "a_witness_that_is_an_object_before_a_hit_is_a_fault": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "roles_that_are_no_object_are_a_fault": {
+   "raises": "AttributeError"
+  },
+  "platforms_of_the_profile_that_are_no_object_are_a_fault": {
+   "raises": "AttributeError"
+  },
+  "the_platforms_are_read_only_for_a_row_that_runs": {
+   "open": [
+    "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+    "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+    "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+    "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+   ]
+  },
+  "a_profile_name_with_a_code_point_unicode_13_0_leaves_unassigned_is_written_as_it_is": {
+   "refused": "malformed qualification: profile '\\u0378' is not declared"
+  },
   "undeclared_lists_each_value_the_qualification_leaves_undeclared": {
    "committed": [
     "the workload manifest declares no offered_rate",
@@ -563,6 +724,60 @@
    "declared_cells without pacing": {
     "raises": "KeyError"
    }
+  },
+  "a_share_that_is_no_integer_is_a_fault_of_declared_cells": {
+   "value": [
+    [
+     "request-weighted",
+     "idle",
+     0
+    ],
+    [
+     "request-weighted",
+     "takeover",
+     0
+    ],
+    [
+     "request-weighted",
+     "scan",
+     0
+    ],
+    [
+     "large-object",
+     "idle",
+     0
+    ],
+    [
+     "large-object",
+     "takeover",
+     0
+    ],
+    [
+     "large-object",
+     "scan",
+     0
+    ],
+    [
+     "request-weighted",
+     "publish",
+     100
+    ],
+    [
+     "large-object",
+     "publish",
+     100
+    ],
+    [
+     "request-weighted",
+     "publish",
+     50.0
+    ],
+    [
+     "large-object",
+     "publish",
+     50.0
+    ]
+   ]
   },
   "revisions_are_two_distinct_non_empty_texts": [
    [

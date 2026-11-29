@@ -102,6 +102,10 @@ fn count(value: &Value) -> Option<u64> {
     }
 }
 
+/// # Errors
+///
+/// [`Refusal::refused`] holds the message of the first condition that fails; [`Refusal::fault`]
+/// names a field that is missing or of another kind than the condition reads.
 pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal> {
     let Value::Object(top) = document else {
         return Err(fault(format!(
@@ -120,16 +124,7 @@ pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal
         "sections are objects",
     )?;
     let profile = profile(top, q)?;
-    let roles_object = match profile.get("roles") {
-        Some(Value::Object(roles)) => roles,
-        Some(other) => {
-            return Err(fault(format!(
-                "profile.roles is no object: {}",
-                shown(other)
-            )));
-        }
-        None => return Err(fault("profile.roles is missing".to_owned())),
-    };
+    let roles_object = section(profile, "roles", "profile")?;
     let roles = roles(roles_object)?;
     let cell = field(q, "cell");
     need(
@@ -169,11 +164,11 @@ pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal
         text!("build_environment must pin ", OPT_LEVEL),
     )?;
     phases(part(q, "phases"))?;
-    let protocol = protocol(
+    let requests = protocol(
         part(q, "protocol"),
         count(min_hits).expect("min_hits is an integer"),
     )?;
-    serving(roles_object, &roles, cell, protocol.requests, count(rate))?;
+    serving(roles_object, &roles, cell, requests, count(rate))?;
     pacing(part(q, "pacing"))?;
     let recovery = part(q, "recovery");
     recovered(recovery)?;
@@ -348,11 +343,7 @@ fn phases(phases: &Object) -> Result<(), Refusal> {
     Ok(())
 }
 
-struct Protocol {
-    requests: Option<u64>,
-}
-
-fn protocol(protocol: &Object, min_hits: u64) -> Result<Protocol, Refusal> {
+fn protocol(protocol: &Object, min_hits: u64) -> Result<Option<u64>, Refusal> {
     need(keys_are(protocol, &PROTOCOL_KEYS), "protocol keys")?;
     let one = Integer::from(1_u64);
     let cap = Integer::from(MAX_CELL_SAMPLES);
@@ -432,7 +423,7 @@ fn protocol(protocol: &Object, min_hits: u64) -> Result<Protocol, Refusal> {
                     .all(|(_, value)| matches!(value, Value::Null) || positive(value))),
         "protocol tolerance_ms",
     )?;
-    Ok(Protocol { requests })
+    Ok(requests)
 }
 
 fn serving(
@@ -443,7 +434,6 @@ fn serving(
     rate: Option<u64>,
 ) -> Result<(), Refusal> {
     let env = match roles_object.get("owner") {
-        None => None,
         Some(Value::Object(owner)) => match owner.get("env") {
             None => None,
             Some(Value::Object(env)) => Some(env),
@@ -454,12 +444,7 @@ fn serving(
                 )));
             }
         },
-        Some(other) => {
-            return Err(fault(format!(
-                "profile.roles.owner is no object: {}",
-                shown(other)
-            )));
-        }
+        _ => None,
     };
     let seconds = match env.and_then(|env| env.get(SERVE)) {
         Some(Value::String(serve))
@@ -667,17 +652,19 @@ fn witnessed(roles: &[Role<'_>], cell: &Value, witness: &Text) -> Result<bool, R
     Ok(false)
 }
 
-fn open_items(top: &Object, profile: &Object, q: &Object) -> Result<Vec<Text>, Refusal> {
-    let rows = match profile.get("platforms") {
-        Some(Value::Object(rows)) => rows,
-        Some(other) => {
-            return Err(fault(format!(
-                "profile.platforms is no object: {}",
-                shown(other)
-            )));
+fn blocked(items: &mut Vec<Text>, label: &str, section: &Object) {
+    for (name, member) in section.iter() {
+        if let Value::Object(member) = member
+            && let Some(Value::String(blocked)) = member.get("blocked")
+            && !blocked.is_empty()
+        {
+            items.push(text!(label, name, " is blocked: ", blocked));
         }
-        None => return Err(fault("profile.platforms is missing".to_owned())),
-    };
+    }
+}
+
+fn open_items(top: &Object, profile: &Object, q: &Object) -> Result<Vec<Text>, Refusal> {
+    let rows = section(profile, "platforms", "profile")?;
     let mut items = Vec::new();
     for (at, (row, disposition)) in rows.iter().enumerate() {
         if !matches!(disposition, Value::String(disposition) if *disposition == "runs") {
@@ -702,22 +689,8 @@ fn open_items(top: &Object, profile: &Object, q: &Object) -> Result<Vec<Text>, R
             items.push(text!("platform row ", row, " is unsupported"));
         }
     }
-    for (name, workload) in part(q, "workloads").iter() {
-        if let Value::Object(workload) = workload
-            && let Some(Value::String(blocked)) = workload.get("blocked")
-            && !blocked.is_empty()
-        {
-            items.push(text!("workload ", name, " is blocked: ", blocked));
-        }
-    }
-    for (name, phase) in part(q, "phases").iter() {
-        if let Value::Object(phase) = phase
-            && let Some(Value::String(blocked)) = phase.get("blocked")
-            && !blocked.is_empty()
-        {
-            items.push(text!("phase ", name, " is blocked: ", blocked));
-        }
-    }
+    blocked(&mut items, "workload ", part(q, "workloads"));
+    blocked(&mut items, "phase ", part(q, "phases"));
     items.extend(undeclared_in(q)?);
     let recovery = part(q, "recovery");
     match recovery.get("n_max") {
@@ -744,6 +717,7 @@ fn open_items(top: &Object, profile: &Object, q: &Object) -> Result<Vec<Text>, R
     Ok(items)
 }
 
+/// `q` is the manifest's `qualification` object.
 pub fn undeclared(q: &Value) -> Result<Vec<Text>, Refusal> {
     match q {
         Value::Object(q) => undeclared_in(q),
@@ -793,6 +767,8 @@ fn undeclared_in(q: &Object) -> Result<Vec<Text>, Refusal> {
     Ok(items)
 }
 
+/// `q` is the manifest's `qualification` object. Each cell is a workload, a phase and a share in
+/// permille, in that order.
 pub fn declared_cells(q: &Value) -> Result<Vec<(Text, Text, u64)>, Refusal> {
     let Value::Object(q) = q else {
         return Err(fault(format!("qualification is no object: {}", shown(q))));

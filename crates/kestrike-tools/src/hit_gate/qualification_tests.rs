@@ -4,7 +4,7 @@ use super::super::statistics::tests::case;
 use super::{check, declared_cells, revisions, undeclared};
 use crate::hit_gate::test_support::{CANDIDATE, MAIN, RATE, REQUESTS, document, filled, ids};
 use crate::hit_gate::{Kind, Refusal};
-use crate::json::{self, Value};
+use crate::json::{self, Object, Value};
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -22,7 +22,15 @@ const OWNER: &[&str] = &["profiles", "hit-gate", "roles", "owner"];
 const ENV: &[&str] = &["profiles", "hit-gate", "roles", "owner", "env"];
 const OWNER_CASE: &[&str] = &["profiles", "hit-gate", "roles", "owner", "cases", "0"];
 const CLIENT_CASE: &[&str] = &["profiles", "hit-gate", "roles", "client", "cases", "0"];
-const WITNESS: &str = "observe: hit-gate samples ";
+
+fn json(text: &str) -> Value {
+    json::parse(text).expect("the value is JSON")
+}
+
+fn witnesses(document: &mut Value, members: impl FnOnce(Value) -> Value) {
+    let witness = node(document, &["qualification", "interface", "witness"]).clone();
+    put(document, CLIENT_CASE, "witnesses", members(witness));
+}
 
 fn recorded(name: &str) -> &'static Value {
     case(&RECORDED, name)
@@ -637,7 +645,7 @@ fn an_empty_object_of_cases_is_no_case() {
 #[test]
 fn a_witness_that_is_no_text_behind_a_hit_is_not_read() {
     passes("a_witness_that_is_no_text_behind_a_hit_is_not_read", |d| {
-        set(d, CLIENT_CASE, "witnesses", &format!(r#"["{WITNESS}", 5]"#));
+        witnesses(d, |w| Value::Array(vec![w, json("5")]));
     });
 }
 
@@ -779,7 +787,7 @@ const WITNESSES: &str = "profile.roles[1].cases[0].witnesses";
 fn a_witness_that_is_a_number_before_a_hit_is_a_fault() {
     let name = "a_witness_that_is_a_number_before_a_hit_is_a_fault";
     let found = faulted(name, |d| {
-        set(d, CLIENT_CASE, "witnesses", &format!(r#"[5, "{WITNESS}"]"#));
+        witnesses(d, |w| Value::Array(vec![json("5"), w]));
     });
     assert_eq!(found, format!("{WITNESSES}[0] is no text: 5"));
     let name = "a_case_of_the_cell_without_witnesses_is_a_fault";
@@ -802,18 +810,20 @@ fn stated(name: &str, edit: Edit, gate: &str) -> Refusal {
 #[test]
 fn witnesses_that_are_no_list_are_a_fault() {
     let name = "witnesses_that_are_a_text_are_a_fault";
-    let edit: Edit = |d| set(d, CLIENT_CASE, "witnesses", &format!(r#""{WITNESS}""#));
+    let edit: Edit = |d| witnesses(d, |w| w);
     let refusal = stated(name, edit, "refused");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(sentence(&refusal), format!("{WITNESSES} is no list: str"));
     let name = "witnesses_that_are_an_object_are_a_fault";
     let edit: Edit = |d| {
-        set(
-            d,
-            CLIENT_CASE,
-            "witnesses",
-            &format!(r#"{{"{WITNESS}": 1}}"#),
-        )
+        witnesses(d, |w| {
+            let Value::String(w) = w else {
+                panic!("the interface's witness is a text");
+            };
+            let mut object = Object::new();
+            object.insert(w, json("1"));
+            Value::Object(object)
+        });
     };
     let refusal = stated(name, edit, "open");
     assert_eq!(refusal.kind(), Kind::Fault);
@@ -824,18 +834,21 @@ fn witnesses_that_are_no_list_are_a_fault() {
 fn a_witness_that_is_an_array_before_a_hit_is_a_fault() {
     let name = "a_witness_that_is_an_array_before_a_hit_is_a_fault";
     let edit: Edit = |d| {
-        set(
-            d,
-            CLIENT_CASE,
-            "witnesses",
-            &format!(r#"[["{WITNESS}"], "{WITNESS}"]"#),
-        );
+        witnesses(d, |w| Value::Array(vec![Value::Array(vec![w.clone()]), w]));
     };
     let refusal = stated(name, edit, "open");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(
         sentence(&refusal),
         format!("{WITNESSES}[0] is no text: list")
+    );
+    let name = "a_witness_that_is_an_object_before_a_hit_is_a_fault";
+    let edit: Edit = |d| witnesses(d, |w| Value::Array(vec![json("{}"), w]));
+    let refusal = stated(name, edit, "open");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        sentence(&refusal),
+        format!("{WITNESSES}[0] is no text: dict")
     );
 }
 
@@ -987,4 +1000,264 @@ fn revisions_are_two_distinct_non_empty_texts() {
     let text = |value: &str| Value::String(Text::from(value));
     assert!(revisions(&text(MAIN), &text(CANDIDATE)));
     assert!(!revisions(&text(MAIN), &text(MAIN)));
+}
+
+#[test]
+fn a_band_coverage_of_0_8_passes_under_four_null_blocks() {
+    passes(
+        "a_band_coverage_of_0_8_passes_under_four_null_blocks",
+        |d| {
+            set(d, PROTOCOL, "null_blocks", "4");
+            set(d, PROTOCOL, "band_coverage", "0.8");
+        },
+    );
+}
+
+fn reverse(document: &mut Value, path: &[&str]) {
+    let Value::Object(object) = node(document, path) else {
+        panic!("{path:?} is an object");
+    };
+    let mut reversed = Object::new();
+    let members: Vec<_> = object.iter().cloned().collect();
+    for (key, value) in members.into_iter().rev() {
+        reversed.insert(key, value);
+    }
+    *object = reversed;
+}
+
+fn grouped(group: &str, edits: &[(&str, Edit)]) -> Vec<Result<Vec<Text>, Refusal>> {
+    let outcomes = recorded(group);
+    edits
+        .iter()
+        .map(|&(name, edit)| agrees(check(&edited(edit), &ids()), entry(outcomes, name), name))
+        .collect()
+}
+
+#[test]
+fn key_sets_compare_as_sets_and_the_phases_in_order() {
+    let found = grouped(
+        "key_sets_compare_as_sets_and_the_phases_in_order",
+        &[
+            ("the phases reordered", |d| reverse(d, PHASES)),
+            ("the interface's roles reordered", |d| {
+                reverse(d, &["qualification", "interface", "roles"]);
+            }),
+            ("the qualification's keys reordered", |d| reverse(d, Q)),
+            ("the protocol's keys reordered", |d| reverse(d, PROTOCOL)),
+            ("the tolerances reordered", |d| {
+                reverse(d, &["qualification", "protocol", "tolerance_ms"]);
+            }),
+            ("the interface's keys reordered", |d| reverse(d, INTERFACE)),
+        ],
+    );
+    assert!(found[0].is_err());
+    assert!(found[1..].iter().all(Result::is_ok));
+}
+
+fn owner_case_of_the_cell(document: &mut Value) {
+    let cell = node(document, &["qualification", "cell"]).clone();
+    put(document, OWNER_CASE, "id", cell.clone());
+    put(
+        document,
+        &["qualification", "interface", "roles"],
+        "owner",
+        Value::Array(vec![cell]),
+    );
+}
+
+#[test]
+fn the_deadline_is_the_first_case_of_the_cell_in_role_order() {
+    let found = refused(
+        "the_deadline_is_the_first_case_of_the_cell_in_role_order",
+        |d| {
+            owner_case_of_the_cell(d);
+            set(d, OWNER_CASE, "deadline", "719");
+        },
+    );
+    assert_eq!(
+        message(&found),
+        "the owner's serving window and the close tail outlast the cell's deadline"
+    );
+}
+
+#[test]
+fn the_witness_may_stand_in_any_case_of_the_cell() {
+    passes("the_witness_may_stand_in_any_case_of_the_cell", |d| {
+        owner_case_of_the_cell(d);
+        set(d, OWNER_CASE, "witnesses", r#"["nothing"]"#);
+    });
+}
+
+#[test]
+fn each_bound_holds_at_equality() {
+    let found = grouped(
+        "each_bound_holds_at_equality",
+        &[
+            ("requests of 2^22", |d| {
+                set(d, PROTOCOL, "null_blocks", "null");
+                set(d, PROTOCOL, "requests", &(1_u64 << 22).to_string());
+                set(d, Q, "offered_rate", "10000");
+            }),
+            ("a cell of 4096 runs", |d| {
+                set(d, PROTOCOL, "blocks", "1022");
+                set(d, PROTOCOL, "requests", "null");
+            }),
+            ("a cell of 2^25 samples", |d| {
+                set(d, PROTOCOL, "requests", &(1_u64 << 21).to_string());
+                set(d, Q, "offered_rate", "5000");
+            }),
+            ("a deadline of 720", |d| {
+                set(d, CLIENT_CASE, "deadline", "720")
+            }),
+            ("a ladder that repeats a share", |d| {
+                set(d, PACING, "ladder_permille", "[50, 50]");
+            }),
+            ("a ladder that ends at 0", |d| {
+                set(d, PACING, "ladder_permille", "[50, 0]");
+            }),
+        ],
+    );
+    assert!(found[..4].iter().all(Result::is_ok));
+    assert!(found[4..].iter().all(Result::is_err));
+}
+
+#[test]
+fn a_serve_text_of_4300_nines_outlasts_every_finite_deadline() {
+    let nines = format!("\"{}\"", "9".repeat(4300));
+    let name = "a_serve_text_of_4300_nines_outlasts_every_finite_deadline";
+    let found = refused(name, |d| set(d, ENV, "KESTRIKE_SERVE_SECONDS", &nines));
+    assert_eq!(
+        message(&found),
+        "the owner's serving window and the close tail outlast the cell's deadline"
+    );
+    let name = "a_serve_text_of_4300_nines_ends_before_an_infinite_deadline";
+    passes(name, |d| {
+        set(d, ENV, "KESTRIKE_SERVE_SECONDS", &nines);
+        put(d, CLIENT_CASE, "deadline", Value::Float(f64::INFINITY));
+    });
+}
+
+#[test]
+fn a_serving_window_past_u128_holds_every_request() {
+    passes("a_serving_window_past_u128_holds_every_request", |d| {
+        set(
+            d,
+            ENV,
+            "KESTRIKE_SERVE_SECONDS",
+            &format!("\"1{}\"", "0".repeat(40)),
+        );
+        set(d, CLIENT_CASE, "deadline", &format!("1{}", "0".repeat(50)));
+    });
+}
+
+#[test]
+fn roles_platforms_and_cases_of_another_kind_are_a_fault() {
+    let cases: [(&str, Edit, &str); 3] = [
+        (
+            "cases_that_are_a_non_empty_object_are_a_fault",
+            |d| set(d, OWNER, "cases", r#"{"a": 1}"#),
+            "profile.roles[0].cases[0] is no object: str",
+        ),
+        (
+            "roles_that_are_no_object_are_a_fault",
+            |d| set(d, &["profiles", "hit-gate"], "roles", "[]"),
+            "profile.roles is no object: list",
+        ),
+        (
+            "platforms_of_the_profile_that_are_no_object_are_a_fault",
+            |d| set(d, &["profiles", "hit-gate"], "platforms", "[]"),
+            "profile.platforms is no object: list",
+        ),
+    ];
+    for (name, edit, expected) in cases {
+        assert_eq!(faulted(name, edit), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_platforms_are_read_only_for_a_row_that_runs() {
+    let found = passes("the_platforms_are_read_only_for_a_row_that_runs", |d| {
+        set(
+            d,
+            &["profiles", "hit-gate", "platforms"],
+            "x86_64-nitro-ebs",
+            r#""pending""#,
+        );
+        remove(d, &[], "platforms");
+    });
+    assert!(
+        !found
+            .iter()
+            .any(|open| open.starts_with(&Text::from("platform row")))
+    );
+}
+
+#[test]
+fn a_profile_name_with_a_code_point_unicode_13_0_leaves_unassigned_is_written_as_it_is() {
+    let name =
+        "a_profile_name_with_a_code_point_unicode_13_0_leaves_unassigned_is_written_as_it_is";
+    let edit: Edit = |d| set(d, Q, "profile", "\"\u{378}\"");
+    let refusal = stated(name, edit, "refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        sentence(&refusal),
+        "malformed qualification: profile '\u{378}' is not declared"
+    );
+    let Value::Object(outcome) = recorded(name) else {
+        panic!("{name}: an outcome is an object");
+    };
+    assert_eq!(
+        outcome.get("refused"),
+        Some(&Value::String(Text::from(
+            r"malformed qualification: profile '\u0378' is not declared"
+        )))
+    );
+}
+
+#[test]
+fn a_share_that_is_no_integer_is_a_fault_of_declared_cells() {
+    assert!(matches!(
+        recorded("a_share_that_is_no_integer_is_a_fault_of_declared_cells"),
+        Value::Object(outcome) if outcome.get("value").is_some()
+    ));
+    let mut q = qualification_of(filled());
+    set(&mut q, &["pacing"], "ladder_permille", "[100, 50.0]");
+    let refusal = declared_cells(&q).expect_err("a float share is a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        sentence(&refusal),
+        "qualification.pacing.ladder_permille holds a share that is no integer from 0 to \
+         18446744073709551615: 50.0"
+    );
+}
+
+fn nested(mut value: Value, depth: usize) -> Value {
+    for _ in 0..depth {
+        value = Value::Array(vec![value]);
+    }
+    value
+}
+
+/// Cell comparisons recurse once per nesting level, so the test sets the thread's stack size to
+/// accommodate that depth.
+#[test]
+fn values_nested_two_hundred_levels_compare_by_value() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            passes("values_nested_two_hundred_levels_compare_by_value", |d| {
+                let cell = nested(node(d, &["qualification", "cell"]).clone(), 200);
+                put(d, Q, "cell", cell.clone());
+                put(d, CLIENT_CASE, "id", cell.clone());
+                put(
+                    d,
+                    &["qualification", "interface", "roles"],
+                    "client",
+                    Value::Array(vec![cell]),
+                );
+            });
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the case passes");
 }
