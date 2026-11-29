@@ -1,17 +1,22 @@
-//! The bounded read of one regular file: one open of the path, then the status, the kind and the size of
-//! the opened file before any byte of it is read, the read of at most one byte past that size, and the
-//! refusal of a file that read longer than its size. The open follows links and never blocks, so a named
-//! pipe or a device at the path opens and is refused as no regular file.
+//! The reader accepts only regular files. It opens the path once and checks the opened file's status,
+//! kind and size before reading at most one byte past the reported size. The reader rejects the file if
+//! it reads more bytes than the reported size. `O_NONBLOCK` lets the reader open a named pipe without
+//! waiting for a writer. After a successful open, the reader rejects named pipes and devices by kind.
+//!
+//! The read requests whole blocks of the file's block size straight into the result, then fills one
+//! block-sized buffer until it holds the rest or the file ends. When the file reports a size of 0, the
+//! reader requests one block. If a subsequent read would block, the reader returns the bytes already
+//! read.
 //!
 //! The opened file is closed once on every path, and a failed close stands in place of every outcome
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
 //! written in the [`Form`] the caller names.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::constants::READ_LIMIT;
@@ -21,7 +26,16 @@ use crate::paths::pure_os;
 use crate::plants::files::strerror;
 use crate::text::{Text, text};
 
+/// The reader uses `DEFAULT_BLOCK` when the reported block size is at most 1.
+const DEFAULT_BLOCK: usize = 8192;
+
 /// The form of the path a caller names: a string, or a path object, whose text is its pure POSIX form.
+///
+/// [`Text::from_os`] decodes the path bytes for display, mapping each undecodable byte to a surrogate. A
+/// caller holding a decoded string converts it with [`Text::to_os`] and refuses a string with a
+/// surrogate outside U+DC80 to U+DCFF as `<what> <repr> is unreadable`. For surrogates in U+DC80 to
+/// U+DCFF, the caller opens the path using the corresponding bytes and displays the name decoded from
+/// the path bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     /// The path stands as given and is written as Python's `repr` writes a string: `'scripts//x.json'`.
@@ -79,7 +93,8 @@ pub fn read_file(
 
 /// `read_open` returns the bytes of `file` when it is a regular file of at most `limit` bytes
 /// ([`READ_LIMIT`] where the caller names none). The caller opened `file` read-only from `path` as `form`
-/// holds it, and has read none of it, so the read starts at offset 0; `path` names the file in a
+/// holds it. The caller must keep the shared file offset at 0 until the call and give `read_open`
+/// exclusive use of that offset during the call; `path` names the file in a
 /// refusal. The read takes the size from the opened file's status, asks for one byte past it, and returns
 /// a shorter read as it stands. It closes `file`.
 ///
@@ -97,54 +112,107 @@ pub fn read_open(
     what: &Text,
     limit: Option<u64>,
 ) -> Result<Vec<u8>, Refusal> {
-    read_open_with(file, path, form, what, limit, &read_at_most, &close)
+    let steps = Steps {
+        status: &File::metadata,
+        read: &|file, most, block| read_at_most(file, most, block),
+        close: &close,
+    };
+    read_open_with(file, path, form, what, limit, &steps)
 }
 
-/// The read of at most a count of bytes of an open file, to its end where that comes first.
-type Reader<'r> = &'r dyn Fn(&File, u64) -> io::Result<Vec<u8>>;
+/// `Steps` lets callers of `read_open_with` supply the status, read, and close operations.
+struct Steps<'s> {
+    status: &'s dyn Fn(&File) -> io::Result<Metadata>,
+    read: &'s dyn Fn(&File, u64, usize) -> io::Result<Vec<u8>>,
+    close: &'s dyn Fn(File) -> io::Result<()>,
+}
 
-/// The close of an open file, which reports a failed `close(2)`.
-type Closer<'c> = &'c dyn Fn(File) -> io::Result<()>;
-
-/// At most `most` bytes of `file`, read until that count or the end, into room reserved for all of them.
-/// An interrupted read is retried.
-fn read_at_most(file: &File, most: u64) -> io::Result<Vec<u8>> {
+/// `read_at_most` returns at most `most` bytes of `source` and reserves room for all of them first. It
+/// requests multiples of `block` directly into the result; `source` may return a short read. For a
+/// partial final block, `read_at_most` requests the unused space in a `block`-byte buffer, so it can
+/// consume more bytes from `source` than it returns. When a read would block, it returns the bytes
+/// already read, or the error when it has none. It retries an interrupted read.
+fn read_at_most(mut source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8>> {
+    let room = |_| io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory");
+    let mut remaining = usize::try_from(most).unwrap_or(usize::MAX);
     let mut data = Vec::new();
-    data.try_reserve_exact(usize::try_from(most).unwrap_or(usize::MAX))
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
-        })?;
-    file.take(most).read_to_end(&mut data)?;
+    data.try_reserve_exact(remaining).map_err(room)?;
+    loop {
+        let whole = remaining - remaining % block;
+        if whole == 0 {
+            break;
+        }
+        let start = data.len();
+        data.resize(start + whole, 0);
+        let got = request(&mut source, &mut data[start..]);
+        data.truncate(start + got.as_ref().map_or(0, |&got| got));
+        match got {
+            Ok(0) => return Ok(data),
+            Ok(got) => remaining -= got,
+            Err(error) => return partial(data, error),
+        }
+    }
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(block).map_err(room)?;
+    buffer.resize(block, 0);
+    let mut end = 0;
+    while remaining > 0 && end < block {
+        match request(&mut source, &mut buffer[end..]) {
+            Ok(0) => break,
+            Ok(got) => {
+                let taken = got.min(remaining);
+                data.extend_from_slice(&buffer[end..end + taken]);
+                end += got;
+                remaining -= taken;
+            }
+            Err(error) => return partial(data, error),
+        }
+    }
     Ok(data)
 }
 
-/// `read_open_with` reads as [`read_open`] does, with `read` in place of the read of the file's bytes and
-/// `close` in place of its close.
+fn request(source: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match source.read(buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            outcome => return outcome,
+        }
+    }
+}
+
+fn partial(data: Vec<u8>, error: io::Error) -> io::Result<Vec<u8>> {
+    if error.kind() == io::ErrorKind::WouldBlock && !data.is_empty() {
+        Ok(data)
+    } else {
+        Err(error)
+    }
+}
+
+/// `read_open_with` reports a close failure even when `read_sized` also fails.
 fn read_open_with(
     file: File,
     path: &Path,
     form: Form,
     what: &Text,
     limit: Option<u64>,
-    read: Reader<'_>,
-    close: Closer<'_>,
+    steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
     let name = || named(path, form, what);
-    let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), read);
-    close(file)
+    let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
+    (steps.close)(file)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
     outcome
 }
 
-/// The bytes `read` gives for the open file when it is a regular file of at most `limit` bytes that
+/// The bytes `steps` read for the open file when it is a regular file of at most `limit` bytes that
 /// reads no longer than its size.
 fn read_sized(
     file: &File,
     name: &dyn Fn() -> Text,
     limit: u64,
-    read: Reader<'_>,
+    steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let info = file.metadata().map_err(|error| {
+    let info = (steps.status)(file).map_err(|error| {
         Refusal::fault(text!(name(), " has no status to read: ", strerror(&error)))
     })?;
     if !info.file_type().is_file() {
@@ -159,7 +227,11 @@ fn read_sized(
             " bytes"
         )));
     }
-    let data = read(file, size.saturating_add(1))
+    let block = usize::try_from(info.blksize())
+        .ok()
+        .filter(|&block| block > 1)
+        .unwrap_or(DEFAULT_BLOCK);
+    let data = (steps.read)(file, size.saturating_add(1), block)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
         return Err(Refusal::refused(text!(name(), " grew while it was read")));

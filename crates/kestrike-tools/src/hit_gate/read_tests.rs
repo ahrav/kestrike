@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::ffi::CString;
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Form, read_at_most, read_file, read_open, read_open_with};
+use super::{Form, Steps, read_at_most, read_file, read_open, read_open_with};
 use crate::fixtures::close;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::paths::tests::Scratch;
@@ -21,6 +22,18 @@ use crate::text::Text;
 
 fn file() -> Text {
     Text::from("file")
+}
+
+/// The read of at most a count of bytes in requests of one block size.
+type ReadStep<'s> = &'s dyn Fn(&File, u64, usize) -> io::Result<Vec<u8>>;
+
+/// The steps of a read with the opened file's own status and the given read and close.
+fn steps<'s>(read: ReadStep<'s>, close: &'s dyn Fn(File) -> io::Result<()>) -> Steps<'s> {
+    Steps {
+        status: &File::metadata,
+        read,
+        close,
+    }
 }
 
 /// The result of `read` on a thread of its own, which fails the case where it does not return within ten
@@ -100,11 +113,11 @@ fn a_read_stops_at_the_limit() {
 fn a_read_refuses_a_file_over_its_callers_limit_before_reading_it() {
     let (scratch, path) = sixty_four();
     let asked = Cell::new(Vec::new());
-    let counted = |opened: &File, most: u64| {
+    let counted = |opened: &File, most: u64, block: usize| {
         let mut calls = asked.take();
         calls.push(most);
         asked.set(calls);
-        read_at_most(opened, most)
+        read_at_most(opened, most, block)
     };
     let opened = File::open(&path).expect("the file opens");
     let read = read_open_with(
@@ -113,8 +126,7 @@ fn a_read_refuses_a_file_over_its_callers_limit_before_reading_it() {
         Form::Path,
         &file(),
         Some(64),
-        &counted,
-        &close,
+        &steps(&counted, &close),
     );
     assert_eq!(read, Ok(vec![b'x'; 64]));
     assert_eq!(
@@ -129,8 +141,7 @@ fn a_read_refuses_a_file_over_its_callers_limit_before_reading_it() {
         Form::Path,
         &file(),
         Some(63),
-        &counted,
-        &close,
+        &steps(&counted, &close),
     );
     assert_eq!(
         refused(read),
@@ -352,9 +363,11 @@ fn a_path_object_is_read_and_named_in_its_pure_form() {
 #[test]
 fn a_file_that_reads_longer_than_its_size_is_refused() {
     let (scratch, path) = sixty_four();
-    let longer = |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
-    let shorter =
-        |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most - 1).expect("a size fits")]);
+    let longer =
+        |_: &File, most: u64, _: usize| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
+    let shorter = |_: &File, most: u64, _: usize| {
+        Ok(vec![b'x'; usize::try_from(most - 1).expect("a size fits")])
+    };
     let top = scratch.0.display();
     for (form, shown) in [
         (Form::Text, format!("'{top}/f'")),
@@ -368,14 +381,13 @@ fn a_file_that_reads_longer_than_its_size_is_refused() {
                 form,
                 &file(),
                 None,
-                &longer,
-                &close
+                &steps(&longer, &close)
             )),
             format!("file {shown} grew while it was read")
         );
         let opened = File::open(&path).expect("the file opens");
         assert_eq!(
-            read_open_with(opened, &path, form, &file(), None, &shorter, &close),
+            read_open_with(opened, &path, form, &file(), None, &steps(&shorter, &close)),
             Ok(vec![b'x'; 64])
         );
     }
@@ -403,8 +415,10 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
         close(opened)?;
         Err(std::io::Error::from_raw_os_error(libc::EIO))
     };
-    let longer = |_: &File, most: u64| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
-    let broken = |_: &File, _: u64| Err(std::io::Error::from_raw_os_error(libc::EIO));
+    let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
+    let longer =
+        |_: &File, most: u64, _: usize| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
+    let broken = |_: &File, _: u64, _: usize| Err(std::io::Error::from_raw_os_error(libc::EIO));
     let top = scratch.0.display().to_string();
     let rows: [CloseRow<'_>; 5] = [
         (&path, None, Reading::Own, Ok(vec![b'x'; 64])),
@@ -434,13 +448,13 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
         ),
     ];
     for (at, limit, reading, outcome) in rows {
-        let read: &dyn Fn(&File, u64) -> std::io::Result<Vec<u8>> = match reading {
-            Reading::Own => &read_at_most,
+        let read: ReadStep<'_> = match reading {
+            Reading::Own => &own,
             Reading::Longer => &longer,
             Reading::Failing => &broken,
         };
         let opened = File::open(at).expect("the path opens");
-        let found = read_open_with(opened, at, Form::Text, &file(), limit, read, &close);
+        let found = read_open_with(opened, at, Form::Text, &file(), limit, &steps(read, &close));
         assert_eq!(
             found.map_err(|refusal| refusal.to_string()),
             outcome,
@@ -448,7 +462,7 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
             at.display()
         );
         let opened = File::open(at).expect("the path opens");
-        let refusal = read_open_with(opened, at, Form::Text, &file(), limit, read, &failing)
+        let refusal = read_open_with(opened, at, Form::Text, &file(), limit, &steps(read, &failing))
             .expect_err("a failed close is a fault");
         assert_eq!(refusal.kind(), Kind::Fault);
         let shown = if at == path {
@@ -469,11 +483,11 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
 fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
     let (scratch, path) = sixty_four();
     let opened = File::open(&path).expect("the file opens");
-    let error = read_at_most(&opened, u64::MAX).expect_err("no room is reserved");
+    let error = read_at_most(&opened, u64::MAX, 4096).expect_err("no room is reserved");
     assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
-    let whole = |opened: &File, _: u64| read_at_most(opened, u64::MAX);
+    let whole = |opened: &File, _: u64, block: usize| read_at_most(opened, u64::MAX, block);
     let opened = File::open(&path).expect("the file opens");
-    let refusal = read_open_with(opened, &path, Form::Text, &file(), None, &whole, &close)
+    let refusal = read_open_with(opened, &path, Form::Text, &file(), None, &steps(&whole, &close))
         .expect_err("the read is a fault");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(
@@ -483,4 +497,205 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
             scratch.0.display()
         )
     );
+}
+
+struct Source {
+    bytes: Vec<u8>,
+    at: usize,
+    multiple: usize,
+    asked: Vec<usize>,
+    blocks_after: Option<usize>,
+}
+
+impl Source {
+    fn new(bytes: Vec<u8>, multiple: usize) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            multiple,
+            asked: Vec::new(),
+            blocks_after: None,
+        }
+    }
+}
+
+impl io::Read for &mut Source {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.asked.push(buffer.len());
+        if self.blocks_after.is_some_and(|after| self.at >= after) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        if buffer.len() % self.multiple != 0 {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let got = buffer.len().min(self.bytes.len() - self.at);
+        buffer[..got].copy_from_slice(&self.bytes[self.at..self.at + got]);
+        self.at += got;
+        Ok(got)
+    }
+}
+
+/// `/proc/self/pagemap` reports a size of zero but requires read counts divisible by 8. A block-sized
+/// request lets `read_at_most` probe for one byte.
+#[test]
+fn a_file_of_size_zero_is_asked_for_one_block() {
+    let mut source = Source::new(vec![7; 4096], 8);
+    assert_eq!(read_at_most(&mut source, 1, 1024).expect("the read"), [7]);
+    assert_eq!(source.asked, [1024]);
+    for (form, shown) in [
+        (Form::Text, "'/proc/self/pagemap'"),
+        (Form::Path, "PosixPath('/proc/self/pagemap')"),
+    ] {
+        assert_eq!(
+            refused(read_file(Path::new("/proc/self/pagemap"), form, &file(), None)),
+            format!("file {shown} grew while it was read")
+        );
+    }
+}
+
+/// After a short read, `read_at_most` requests the unused portion of the block to check for the end.
+#[test]
+fn the_read_asks_for_whole_blocks_then_fills_one_block() {
+    let mut source = Source::new(vec![1; 9_999], 1);
+    let data = read_at_most(&mut source, 10_000, 4096).expect("the read");
+    assert_eq!(data.len(), 9_999);
+    assert_eq!(source.asked, [8192, 4096, 2289]);
+    let mut source = Source::new(vec![1; 100], 1);
+    let data = read_at_most(&mut source, 65, 4096).expect("the read");
+    assert_eq!(data, [1; 65]);
+    assert_eq!(source.asked, [4096]);
+}
+
+/// `read_at_most` treats `WouldBlock` as partial success after the first byte, including within the
+/// final block, and as an error before it.
+#[test]
+fn a_read_that_would_block_after_bytes_returns_them() {
+    for most in [10_000, 100] {
+        let mut source = Source::new(vec![3; 20_000], 1);
+        source.blocks_after = Some(0);
+        let error = read_at_most(&mut source, most, 4096).expect_err("nothing was read");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+    let mut source = Source::new(vec![3; 20_000], 1);
+    source.blocks_after = Some(8192);
+    assert_eq!(
+        read_at_most(&mut source, 10_000, 4096).expect("the read"),
+        vec![3; 8192]
+    );
+    let mut source = Source::new(vec![3; 5], 1);
+    source.blocks_after = Some(5);
+    assert_eq!(
+        read_at_most(&mut source, 100, 4096).expect("the read"),
+        [3; 5]
+    );
+}
+
+#[test]
+fn the_files_own_read_finds_growth_and_a_shorter_file() {
+    let (scratch, path) = sixty_four();
+    let grow = |opened: &File, most: u64, block: usize| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(scratch.0.join("f"))
+            .and_then(|mut more| io::Write::write_all(&mut more, b"yy"))?;
+        read_at_most(opened, most, block)
+    };
+    let opened = File::open(&path).expect("the file opens");
+    assert_eq!(
+        refused(read_open_with(
+            opened,
+            &path,
+            Form::Text,
+            &file(),
+            None,
+            &steps(&grow, &close)
+        )),
+        format!("file '{}/f' grew while it was read", scratch.0.display())
+    );
+    fs::write(&path, [b'x'; 64]).expect("the file is written again");
+    let cut = |opened: &File, most: u64, block: usize| {
+        opened.set_len(63)?;
+        read_at_most(opened, most, block)
+    };
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("the file opens");
+    assert_eq!(
+        read_open_with(opened, &path, Form::Text, &file(), None, &steps(&cut, &close)),
+        Ok(vec![b'x'; 63])
+    );
+}
+
+#[test]
+fn a_failed_status_is_a_fault_and_reads_no_byte() {
+    let (scratch, path) = sixty_four();
+    let reads = Cell::new(0);
+    let closes = Cell::new(0);
+    let status = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let read = |opened: &File, most: u64, block: usize| {
+        reads.set(reads.get() + 1);
+        read_at_most(opened, most, block)
+    };
+    let counted = |opened: File| {
+        closes.set(closes.get() + 1);
+        close(opened)
+    };
+    let failing = |opened: File| {
+        close(opened)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let top = scratch.0.display();
+    for (closer, expected) in [
+        (
+            &counted as &dyn Fn(File) -> io::Result<()>,
+            format!("file '{top}/f' has no status to read: Input/output error"),
+        ),
+        (
+            &failing,
+            format!("file '{top}/f' cannot be closed: Input/output error"),
+        ),
+    ] {
+        let steps = Steps {
+            status: &status,
+            read: &read,
+            close: closer,
+        };
+        let opened = File::open(&path).expect("the file opens");
+        let refusal = read_open_with(opened, &path, Form::Text, &file(), None, &steps)
+            .expect_err("the status fails");
+        assert_eq!(refusal.kind(), Kind::Fault);
+        assert_eq!(refusal.to_string(), expected);
+    }
+    assert_eq!(reads.get(), 0);
+    assert_eq!(closes.get(), 1);
+}
+
+#[test]
+fn a_read_takes_the_opened_file_and_not_its_path() {
+    let (scratch, path) = sixty_four();
+    let opened = File::open(&path).expect("the file opens");
+    fs::rename(&path, scratch.0.join("g")).expect("the file is renamed");
+    fs::write(&path, [b'z'; 65]).expect("another file stands at the path");
+    assert_eq!(
+        read_open(opened, &path, Form::Text, &file(), Some(64)),
+        Ok(vec![b'x'; 64])
+    );
+}
+
+#[test]
+fn an_unassigned_code_point_stands_in_the_sentence_as_itself() {
+    let scratch = plain_scratch();
+    let path = scratch.0.join("x\u{378}");
+    let top = scratch.0.display();
+    for (form, shown) in [
+        (Form::Text, format!("'{top}/x\u{378}'")),
+        (Form::Path, format!("PosixPath('{top}/x\u{378}')")),
+    ] {
+        assert_eq!(
+            refused(read_file(&path, form, &file(), None)),
+            format!("file {shown} is unreadable: No such file or directory")
+        );
+    }
 }
