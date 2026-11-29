@@ -1,11 +1,16 @@
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use crate::environ::{Environ, first_of_each, get};
+use crate::environ::Environ;
 use crate::git::{
-    Bodyless, GitError, batch_texts, blob_bytes, blob_texts, caller_environ, command, git, label,
-    merge_base, push_environ, replies, without_pathspec_modes,
+    Bodyless, GitError, batch_bytes, batch_texts, blob_bytes, blob_texts, caller_environ, git,
+    label, merge_base, prepared, replies, resolved, without_pathspec_modes,
 };
+use crate::paths::tests::Scratch;
 use crate::text::strip_str;
 
 fn specs(names: &[&str]) -> Vec<String> {
@@ -174,17 +179,6 @@ fn the_repository_variables_are_the_five_in_order() {
     );
 }
 
-/// `bytes` reads `reply` for `names` as the bytes reader does.
-fn bytes(reply: &[u8], names: &[String]) -> Result<Vec<Option<Vec<u8>>>, GitError> {
-    let read = replies(
-        reply,
-        names,
-        Bodyless::Absent,
-        |_, kind: &[u8], body: &[u8]| Ok((kind == b"blob").then(|| body.to_vec())),
-    )?;
-    Ok(read.into_iter().map(Option::flatten).collect())
-}
-
 /// The bytes reader answers a missing name and a tree with `None` and an empty blob with its empty bytes.
 #[test]
 fn a_batch_reply_of_bytes_tells_an_absent_name_and_a_tree_from_an_empty_blob() {
@@ -192,7 +186,7 @@ fn a_batch_reply_of_bytes_tells_an_absent_name_and_a_tree_from_an_empty_blob() {
         b"1111 blob 3\nabc\nHEAD:gone missing\n3333 tree 4\n\x01\x02\x03\x04\n4444 blob 0\n\n";
     let names = specs(&["HEAD:a", "HEAD:gone", "HEAD:dir", "HEAD:empty"]);
     assert_eq!(
-        bytes(reply, &names).expect("the reply reads"),
+        batch_bytes(reply, &names).expect("the reply reads"),
         [Some(b"abc".to_vec()), None, None, Some(Vec::new())]
     );
 }
@@ -206,15 +200,23 @@ fn a_batch_reply_of_bytes_reads_an_ambiguous_name_and_a_submodule_as_absent() {
     let reply = format!("HEAD:x ambiguous\n{module} submodule\n1111 blob 2\nab\n");
     let names = specs(&["HEAD:x", "HEAD:m", "HEAD:a"]);
     assert_eq!(
-        bytes(reply.as_bytes(), &names).expect("the reply reads"),
+        batch_bytes(reply.as_bytes(), &names).expect("the reply reads"),
         [None, None, Some(b"ab".to_vec())]
     );
-    assert!(matches!(
-        batch_texts(reply.as_bytes(), &names),
-        Err(GitError::Truncated(_))
-    ));
+    for (bodyless, name) in [
+        ("HEAD:x ambiguous\n".to_owned(), "HEAD:x"),
+        (format!("{module} submodule\n"), "HEAD:m"),
+    ] {
+        let error = batch_texts(bodyless.as_bytes(), &specs(&[name]))
+            .expect_err("the text reader takes no bodyless reply");
+        assert!(matches!(error, GitError::Truncated(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!("git cat-file --batch: the answer for {name} has another form")
+        );
+    }
     for refused in ["HEAD:y ambiguous\n", "cccc submodule\n"] {
-        let error = bytes(refused.as_bytes(), &specs(&["HEAD:x"])).expect_err("another form");
+        let error = batch_bytes(refused.as_bytes(), &specs(&["HEAD:x"])).expect_err("another form");
         assert_eq!(
             error.to_string(),
             "git cat-file --batch: the answer for HEAD:x has another form"
@@ -223,7 +225,7 @@ fn a_batch_reply_of_bytes_reads_an_ambiguous_name_and_a_submodule_as_absent() {
     let asked = "a".repeat(40);
     let other = format!("{module} submodule\n");
     assert!(matches!(
-        bytes(other.as_bytes(), &specs(&[&asked])),
+        batch_bytes(other.as_bytes(), &specs(&[&asked])),
         Err(GitError::Truncated(_))
     ));
 }
@@ -289,58 +291,223 @@ fn the_bytes_reader_refuses_a_line_feed_a_nul_or_a_final_carriage_return_in_a_na
     ));
 }
 
-/// Both environments set replace objects off; the push's drops each pathspec mode variable and keeps every
-/// other variable in order.
+fn pairs(entries: &[(&str, &str)]) -> Environ {
+    entries
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect()
+}
+
+fn changes(command: &Command) -> Vec<(String, Option<String>)> {
+    let mut changes: Vec<(String, Option<String>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.map(|value| value.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    changes.sort();
+    changes
+}
+
 #[test]
-fn the_push_environment_removes_the_pathspec_modes() {
+fn the_pathspec_modes_are_removed_and_the_other_variables_keep_their_order() {
+    let given = pairs(&[
+        ("A", "1"),
+        ("GIT_LITERAL_PATHSPECS", "1"),
+        ("GIT_GLOB_PATHSPECS", "1"),
+        ("B", "2"),
+        ("GIT_NOGLOB_PATHSPECS", "1"),
+        ("A", "3"),
+        ("GIT_ICASE_PATHSPECS", "1"),
+        ("GIT_GLOB_PATHSPECS", "0"),
+    ]);
     assert_eq!(
-        get(&caller_environ(), "GIT_NO_REPLACE_OBJECTS"),
-        Some(&"1".into())
-    );
-    assert_eq!(
-        get(&push_environ(), "GIT_NO_REPLACE_OBJECTS"),
-        Some(&"1".into())
-    );
-    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
-    let given = vec![
-        pair("A", "1"),
-        pair("GIT_LITERAL_PATHSPECS", "1"),
-        pair("GIT_GLOB_PATHSPECS", "1"),
-        pair("B", "2"),
-        pair("GIT_NOGLOB_PATHSPECS", "1"),
-        pair("A", "3"),
-        pair("GIT_ICASE_PATHSPECS", "1"),
-        pair("GIT_GLOB_PATHSPECS", "1"),
-    ];
-    assert_eq!(
-        without_pathspec_modes(first_of_each(given)),
-        [pair("A", "1"), pair("B", "2")]
+        without_pathspec_modes(given),
+        pairs(&[("A", "1"), ("B", "2"), ("A", "3")])
     );
 }
 
-/// A command started in an environment sets only the variables whose values differ from this process's
-/// and removes those the environment lacks, so it leaves `PATH` to the process when the value's is the
-/// same; of a repeated name it sets the last value.
 #[test]
-fn a_command_sets_only_the_variables_that_differ_from_the_process() {
-    let mut environ: Environ = std::env::vars_os()
-        .filter(|(name, _)| name != "HOME")
-        .collect();
-    environ.push((OsString::from("KESTRIKE_GIT_TEST_A"), OsString::from("1")));
-    environ.push((OsString::from("KESTRIKE_GIT_TEST_A"), OsString::from("2")));
-    let changed: Vec<(OsString, Option<OsString>)> = command(&environ, "git")
-        .get_envs()
-        .map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned)))
-        .collect();
-    let mut expected = vec![(
-        OsString::from("KESTRIKE_GIT_TEST_A"),
-        Some(OsString::from("2")),
-    )];
-    if std::env::var_os("HOME").is_some() {
-        expected.push((OsString::from("HOME"), None));
+fn a_command_sets_each_changed_or_repeated_name_and_removes_each_absent_one() {
+    let own = pairs(&[
+        ("PATH", "/own"),
+        ("SAME", "1"),
+        ("CHANGED", "old"),
+        ("GONE", "x"),
+        ("TWICE", "1"),
+        ("TWICE", "2"),
+        ("TWICE_GONE", "1"),
+        ("TWICE_GONE", "2"),
+    ]);
+    let environ = pairs(&[
+        ("PATH", "/own"),
+        ("SAME", "1"),
+        ("CHANGED", "new"),
+        ("CHANGED", "later"),
+        ("TWICE", "1"),
+        ("NEW", "n"),
+    ]);
+    let command = prepared(&environ, OsStr::new("git"), &own, || None);
+    let set = |name: &str, value: &str| (name.to_owned(), Some(value.to_owned()));
+    let removed = |name: &str| (name.to_owned(), None);
+    assert_eq!(
+        changes(&command),
+        [
+            set("CHANGED", "new"),
+            removed("GONE"),
+            set("NEW", "n"),
+            set("TWICE", "1"),
+            removed("TWICE_GONE"),
+        ]
+    );
+    assert_eq!(command.get_program(), "git");
+}
+
+fn tool(dir: &Path, mode: u32) -> PathBuf {
+    fs::create_dir_all(dir).expect("the directory is made");
+    let path = dir.join("tool");
+    fs::write(&path, "#!/bin/sh\n").expect("the file is written");
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    path
+}
+
+#[test]
+fn a_program_is_found_along_the_child_s_path_where_the_process_s_differs_or_repeats() {
+    let scratch = Scratch::new("git-path");
+    let (one, two) = (scratch.0.join("one"), scratch.0.join("two"));
+    let (first, second) = (tool(&one, 0o755), tool(&two, 0o755));
+    let (one, two) = (one.to_str().expect("UTF-8"), two.to_str().expect("UTF-8"));
+    let path = |value: &str| (OsString::from("PATH"), OsString::from(value));
+    let started = |environ: &[(OsString, OsString)], own: &[(OsString, OsString)]| {
+        let unsearched = environ == own && own.len() < 2;
+        let command = prepared(&environ.to_vec(), OsStr::new("tool"), &own.to_vec(), || {
+            assert!(!unsearched, "the working directory is read for no search");
+            None
+        });
+        let set = changes(&command)
+            .into_iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value);
+        (PathBuf::from(command.get_program()), set)
+    };
+    let bare = PathBuf::from("tool");
+    let set = |value: &str| Some(Some(value.to_owned()));
+    for (state, environ, own, program, change) in [
+        (
+            "once and unchanged",
+            vec![path(one)],
+            vec![path(one)],
+            &bare,
+            None,
+        ),
+        (
+            "once and changed",
+            vec![path(two)],
+            vec![path(one)],
+            &second,
+            set(two),
+        ),
+        (
+            "twice and equal",
+            vec![path(one)],
+            vec![path(one), path(one)],
+            &first,
+            set(one),
+        ),
+        (
+            "twice and different, the process's own",
+            vec![path(one), path(two)],
+            vec![path(one), path(two)],
+            &first,
+            set(one),
+        ),
+        (
+            "twice and different, the second wanted",
+            vec![path(two)],
+            vec![path(one), path(two)],
+            &second,
+            set(two),
+        ),
+        ("absent", vec![], vec![], &bare, None),
+        ("added", vec![path(two)], vec![], &second, set(two)),
+    ] {
+        assert_eq!(
+            started(&environ, &own),
+            (program.clone(), change),
+            "{state}"
+        );
     }
-    expected.sort();
-    let mut changed = changed;
-    changed.sort();
-    assert_eq!(changed, expected);
+    let under = prepared(
+        &vec![path("two")],
+        OsStr::new("tool"),
+        &vec![path(one)],
+        || Some(scratch.0.clone()),
+    );
+    assert_eq!(under.get_program(), second.as_os_str());
+    let removed = prepared(&Vec::new(), OsStr::new("sh"), &vec![path(one)], || None);
+    assert_eq!(removed.get_program(), "/bin/sh");
+    assert_eq!(changes(&removed), [("PATH".to_owned(), None)]);
+    for named in ["./tool", "dir/tool", "/abs/tool", ""] {
+        let command = prepared(
+            &vec![path(two)],
+            OsStr::new(named),
+            &vec![path(one)],
+            || None,
+        );
+        assert_eq!(command.get_program(), named);
+    }
+}
+
+#[test]
+fn a_resolved_program_keeps_its_name_as_the_child_s_first_argument() {
+    let own = pairs(&[("PATH", "/nowhere")]);
+    let environ = pairs(&[("PATH", "/bin:/usr/bin")]);
+    let mut command = prepared(&environ, OsStr::new("sh"), &own, || None);
+    assert_eq!(command.get_program(), "/bin/sh");
+    let output = command
+        .args(["-c", r#"printf '%s' "$0""#])
+        .output()
+        .expect("the shell starts");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "sh", "{output:?}");
+}
+
+#[test]
+fn a_search_selects_the_first_executable_file_then_a_denied_entry_then_the_first() {
+    let scratch = Scratch::new("git-resolved");
+    let top = &scratch.0;
+    let runs = tool(&top.join("runs"), 0o755);
+    let plain = tool(&top.join("plain"), 0o644);
+    fs::create_dir_all(top.join("holds/tool")).expect("the directory is made");
+    let joined = |entries: &[&str]| {
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|entry| top.join(entry).to_string_lossy().into_owned())
+            .collect();
+        OsString::from(entries.join(":"))
+    };
+    let found = |path: &OsStr, here: Option<&Path>| resolved(OsStr::new("tool"), path, here);
+    assert_eq!(
+        found(&joined(&["none", "plain", "holds", "runs"]), None),
+        runs
+    );
+    assert_eq!(found(&joined(&["none", "plain", "holds"]), None), plain);
+    assert_eq!(
+        found(&joined(&["none", "holds", "plain"]), None),
+        top.join("holds/tool")
+    );
+    assert_eq!(
+        found(&joined(&["none", "gone"]), None),
+        top.join("none/tool")
+    );
+    assert_eq!(found(OsStr::new("runs"), Some(top)), runs);
+    assert_eq!(found(OsStr::new(""), Some(&top.join("runs"))), runs);
+    assert_eq!(found(OsStr::new(":runs"), Some(top)), runs);
+    assert_eq!(found(OsStr::new(""), None), Path::new("./tool"));
+    assert_eq!(
+        found(OsStr::new("no-such-entry"), None),
+        Path::new("no-such-entry/tool")
+    );
 }

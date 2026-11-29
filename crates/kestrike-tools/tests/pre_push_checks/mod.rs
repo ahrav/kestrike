@@ -6,6 +6,7 @@
 mod cancelled;
 mod chaos_checks;
 mod exits;
+mod file_size;
 mod functions;
 mod guard;
 mod guarded;
@@ -21,3 +22,6 @@ mod row_unit;
 mod scanned;
 mod selected;
 mod selection;
+mod starts;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod validated;
