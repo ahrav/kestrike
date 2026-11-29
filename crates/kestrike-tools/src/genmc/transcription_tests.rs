@@ -1,9 +1,8 @@
 use std::fs;
-use std::io;
 
 use super::{calls, package_path, transcription_drift};
 use crate::genmc::case::tests::root;
-use crate::genmc::refusal::Error;
+use crate::genmc::refusal::{Code, Error};
 use crate::json::parse;
 use crate::paths::tests::Scratch;
 
@@ -18,7 +17,7 @@ fn a_kernel_path_joins_the_package_as_a_path_join_does() {
 }
 
 #[test]
-fn an_empty_package_reads_kernel_files_under_the_root_and_a_root_package_reads_from_slash() {
+fn an_empty_package_reads_kernel_files_under_the_root_and_a_root_package_is_refused() {
     let scratch = Scratch::new("transcription-package");
     fs::create_dir_all(scratch.0.join("src")).expect("the directory is made");
     fs::copy(
@@ -46,8 +45,118 @@ fn an_empty_package_reads_kernel_files_under_the_root_and_a_root_package_reads_f
         unbound
     );
     match transcription_drift(&declared("/"), &scratch.0) {
-        Err(Error::Os(error)) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
-        other => panic!("the file /src/grace_kernel.rs is read, not {other:?}"),
+        Err(Error::Refusal(refusal)) => assert_eq!(
+            (refusal.code(), refusal.reason()),
+            (
+                Code::ToolFailure,
+                "the declared file '/src/grace_kernel.rs' is absolute"
+            )
+        ),
+        other => panic!("the file /src/grace_kernel.rs is refused, not {other:?}"),
+    }
+}
+
+/// A declared file of a strength or of a binding's production or kernel side that is absolute, holds a
+/// `..` component or is a link to a file outside the checkout is refused before it is read: the file
+/// outside holds bytes that are no UTF-8, which a read would report as a value error, and the check
+/// returns the tool failure that names the path it joined. In each control the declaration names the
+/// same bytes inside the checkout, and the read reports them.
+#[test]
+fn a_declared_file_out_of_the_checkout_is_refused_unread() {
+    let scratch = Scratch::new("transcription-outside");
+    let root = scratch.0.join("top");
+    fs::create_dir_all(root.join("package/src")).expect("the package is made");
+    fs::create_dir_all(root.join("crates")).expect("the crate is made");
+    let outside = scratch.0.join("outside.rs");
+    fs::write(&outside, b"\xff\n").expect("the file writes");
+    for inside in ["package/src/in.rs", "crates/in.rs"] {
+        fs::write(root.join(inside), b"\xff\n").expect("the file writes");
+    }
+    for link in ["package/src/link.rs", "crates/link.rs"] {
+        std::os::unix::fs::symlink(&outside, root.join(link)).expect("the link is made");
+    }
+    let strength = |file: &str| {
+        format!(
+            r#"{{"package": "package", "transcribed": [], "bindings": [],
+                "strengths": [{{"file": "{file}", "impl": "impl S for T"}}]}}"#
+        )
+    };
+    let binding = |side: &str, file: &str| {
+        format!(
+            r#"{{"package": "package", "transcribed": ["{file}"], "bindings": [
+                {{"id": "b", "kind": "load", "operands": [], "orderings": [],
+                  "{side}": {{"file": "{file}", "scope": [], "call": "x.load"}}}}]}}"#
+        )
+    };
+    let absolute = outside.display().to_string();
+    let rows: [(String, String, &str); 9] = [
+        (strength(&absolute), absolute.clone(), "is absolute"),
+        (
+            strength("../../outside.rs"),
+            "package/../../outside.rs".to_owned(),
+            "holds a .. component",
+        ),
+        (
+            strength("src/link.rs"),
+            "package/src/link.rs".to_owned(),
+            "leaves the checkout through a link",
+        ),
+        (
+            binding("kernel", &absolute),
+            absolute.clone(),
+            "is absolute",
+        ),
+        (
+            binding("kernel", "src/../src/in.rs"),
+            "package/src/../src/in.rs".to_owned(),
+            "holds a .. component",
+        ),
+        (
+            binding("kernel", "src/link.rs"),
+            "package/src/link.rs".to_owned(),
+            "leaves the checkout through a link",
+        ),
+        (
+            binding("production", &absolute),
+            absolute.clone(),
+            "is absolute",
+        ),
+        (
+            binding("production", "../outside.rs"),
+            "../outside.rs".to_owned(),
+            "holds a .. component",
+        ),
+        (
+            binding("production", "crates/link.rs"),
+            "crates/link.rs".to_owned(),
+            "leaves the checkout through a link",
+        ),
+    ];
+    for (declared, named, reason) in rows {
+        match transcription_drift(&parse(&declared).expect("JSON"), &root) {
+            Err(Error::Refusal(refusal)) => assert_eq!(
+                (refusal.code(), refusal.reason()),
+                (
+                    Code::ToolFailure,
+                    format!("the declared file '{named}' {reason}").as_str()
+                ),
+                "{declared}"
+            ),
+            other => panic!("{declared}: a refusal, not {other:?}"),
+        }
+    }
+    for declared in [
+        strength("src/in.rs"),
+        binding("kernel", "src/in.rs"),
+        binding("production", "crates/in.rs"),
+    ] {
+        assert!(
+            matches!(
+                transcription_drift(&parse(&declared).expect("JSON"), &root),
+                Err(Error::Value(_))
+            ),
+            "{declared} is read"
+        );
     }
 }
 

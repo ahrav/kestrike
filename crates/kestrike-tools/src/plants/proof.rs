@@ -5,7 +5,10 @@
 //! target directory `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
 //! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
 //! changes. The verdict check is the staged helper's own: once the helpers are copied, and after each
-//! rerun that exits 0 or 1, the run asks the copy. A setup that fails, an apply or a reset of the proof's
+//! rerun that exits 0 or 1, the run asks the helper, loaded from the bytes the setup read once; a
+//! selector the helper loads by its path through `SourceFileLoader` comes from those bytes too, and
+//! every other read of a staged file, each rerun's start of the helper by its name included, takes
+//! the file as it stands. A setup that fails, an apply or a reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
 //! rerun that prints no UTF-8 text gets that no verdict first, and the next proof still reruns.
@@ -22,7 +25,7 @@ use super::entry::Entry;
 use super::git::{CallError, Done};
 use super::record::Plant;
 use super::rerun::{HelperVerdict, Rerun, judge_rerun};
-use super::run::{Run, write_new};
+use super::run::{Judge, Run, write_new};
 use super::verdict::{Kind, NoVerdict};
 use crate::text::{Text, text};
 
@@ -46,11 +49,19 @@ fn os(text: &Text) -> OsString {
 /// The most bytes a copied helper may hold; the head's two helpers hold under 64 KiB each.
 const HELPER_BOUND: u64 = 16 << 20;
 
-/// `copy` opens `from` once, following links and waiting for no writer, refuses an opened file that is
-/// no regular file (a named pipe, a device, a socket or a directory), judged on the opened file, and
-/// reads through that descriptor at most one byte past [`HELPER_BOUND`] and past the soft file size
-/// limit, so a source longer than either is refused before it is read whole.
+/// `copy` is [`copy_within`] under the bound the soft file size limit gives when `copy` starts.
 fn copy(from: &Path, to: &Path) -> io::Result<Vec<u8>> {
+    copy_within(from, to, size_bound()?)
+}
+
+/// `copy_within` opens `from` once, following links and waiting for no writer, refuses an opened file
+/// that is no regular file (a named pipe, a device, a socket or a directory), judged on the opened
+/// file, and reads through that descriptor at most one byte past [`HELPER_BOUND`] and at most `bound`
+/// bytes, one byte past the soft file size limit. A read past [`HELPER_BOUND`] is refused first; a
+/// read that filled `bound` is refused with `EFBIG` by that same bound, whatever the limit reads
+/// later, so the bytes staged at `to` and returned are the whole source. A source refused by its kind
+/// or by either bound leaves no file at `to`; a write that fails leaves what [`write_new`] leaves.
+fn copy_within(from: &Path, to: &Path, bound: u64) -> io::Result<Vec<u8>> {
     let source = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -70,19 +81,24 @@ fn copy(from: &Path, to: &Path) -> io::Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     source
-        .take(size_bound()?.min(HELPER_BOUND + 1))
+        .take(bound.min(HELPER_BOUND + 1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > HELPER_BOUND {
+    let read = bytes.len() as u64;
+    if read > HELPER_BOUND {
         return Err(io::Error::other(format!(
             "`{}` holds more than {HELPER_BOUND} bytes",
             from.display()
         )));
     }
+    if read >= bound {
+        return Err(io::Error::from_raw_os_error(libc::EFBIG));
+    }
     write_new(to, &bytes)?;
     Ok(bytes)
 }
 
-/// `size_bound` is one byte past the soft file size limit, or no bound when the limit is infinite.
+/// `size_bound` is one byte past the soft file size limit, or `u64::MAX`, which no read fills, when the
+/// limit is infinite.
 fn size_bound() -> io::Result<u64> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -105,6 +121,10 @@ impl Run<'_> {
 
     fn helper(&self) -> PathBuf {
         self.proof_place().join("scripts").join(HELPER[0])
+    }
+
+    fn selector(&self) -> PathBuf {
+        self.proof_place().join("scripts").join(HELPER[1])
     }
 
     /// `applies` adds the plant's worktree, stages the patch bytes read at the start in the plant's
@@ -157,32 +177,35 @@ impl Run<'_> {
                 super::files::strerror(&error)
             ))
         })?;
-        let mut sources = Vec::new();
-        for name in HELPER {
-            let copied =
-                copy(&tree.join("scripts").join(name), &scripts.join(name)).map_err(|error| {
-                    NoVerdict::plain(text!(
-                        "the head's scripts/",
-                        name,
-                        " cannot be copied: ",
-                        super::files::strerror(&error)
-                    ))
-                })?;
-            sources.push(copied);
-        }
-        let source = sources.swap_remove(0);
+        let copied = |name: &str| {
+            copy(&tree.join("scripts").join(name), &scripts.join(name)).map_err(|error| {
+                NoVerdict::plain(text!(
+                    "the head's scripts/",
+                    name,
+                    " cannot be copied: ",
+                    super::files::strerror(&error)
+                ))
+            })
+        };
+        let (helper, selector) = (copied(HELPER[0])?, copied(HELPER[1])?);
         self.interrupt.check()?;
+        let paths = (self.helper(), self.selector());
         let staged = Staged {
             env: self.inputs.env(),
             dir: &place,
-            helper: &self.helper(),
-            source: &source,
+            helper: (&paths.0, &helper),
+            selector: (&paths.1, &selector),
         };
         let answer = verdict_texts(&staged, self.interrupt);
-        self.helper_source = source;
         self.interrupt.check()?;
         match answer {
-            Ok(results) => self.results = Some(results),
+            Ok(results) => {
+                self.judge = Some(Judge {
+                    helper,
+                    selector,
+                    results,
+                });
+            }
             Err(why) => {
                 return Err(Step::NoVerdict(NoVerdict::plain(text!(
                     "the head's scripts/",
@@ -288,19 +311,19 @@ impl Run<'_> {
             code,
             out: &out,
         };
-        let results = self
-            .results
+        let judge = self
+            .judge
             .as_ref()
             .expect("a rerun follows the helper's setup");
-        let helper = self.helper();
+        let paths = (self.helper(), self.selector());
         let staged = Staged {
             env: self.inputs.env(),
             dir: &place,
-            helper: &helper,
-            source: &self.helper_source,
+            helper: (&paths.0, &judge.helper),
+            selector: (&paths.1, &judge.selector),
         };
         let judged = judge_rerun(&rerun, |code, line| {
-            let expected = results[usize::from(code == 1)].clone();
+            let expected = judge.results[usize::from(code == 1)].clone();
             match counts(&staged, code, line, self.interrupt) {
                 Ok(true) => Ok(HelperVerdict::Counted),
                 Ok(false) => Ok(HelperVerdict::Uncounted { expected }),
@@ -384,3 +407,7 @@ impl Run<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "proof_tests.rs"]
+mod tests;

@@ -1,6 +1,9 @@
 //! [`loom_result`] judges a loom test's output and [`genmc_result`] a GenMC case's evidence directory,
 //! each as killed, survived or no verdict with a reason. The caller vouches for the evidence directory
-//! and the checkout root it names. [`genmc_result`] treats files under both as trusted input.
+//! and the checkout root it names. [`genmc_result`] treats files under both as trusted input, builds
+//! each evidence path from the case's name, which its caller holds to
+//! [`is_case_name`](crate::genmc::is_case_name), and reads the kernel file a kill names where
+//! [`check_line`](crate::genmc::case::check_line) finds it under the root.
 
 use std::path::Path;
 use std::sync::LazyLock;
