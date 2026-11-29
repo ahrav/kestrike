@@ -3,8 +3,11 @@
 //!
 //! `merge` is a pure function of the held route and one frame, so the first test checks every merge of every
 //! route that any sequence of frames reaches, over three generations, four epochs, two hosts and the four frame
-//! kinds. The other tests name two sequences: a retirement of the held generation whose epoch is below the held
-//! epoch, and a frame of an earlier generation with a higher epoch.
+//! kinds. The other tests name the retirements and the earlier frames: a retirement of the held generation
+//! below, at and above the held epoch, a retirement of a later generation, and a frame of an earlier generation
+//! at every epoch order. The last compares the whole route and what it answers to `requests()`, `response()`
+//! and `host()`, because the pair `(generation(), epoch())` alone does not tell a routed successor from a
+//! darkened one.
 //!
 //! The route core holds no fixture, so each test reads its verdict into a value and then asserts it.
 
@@ -146,11 +149,13 @@ fn no_merge_of_any_reachable_route_lowers_its_generation_and_epoch() {
     );
 }
 
-/// A retirement frame of the held generation whose epoch is below the held epoch darkens the route at the held
-/// epoch, from a Candidate, a Bound and a Conflict route; the Dark route then keeps that epoch against every
-/// later frame of its generation, a retirement at a lower or a higher epoch included.
+/// A retirement frame of the held generation whose epoch is below or at the held epoch darkens the route at the
+/// held epoch, from a Candidate, a Bound and a Conflict route, from the held host, the conflicting host and a third
+/// one, and with or without a retirement of the earlier generation ahead of it. The Dark route takes no request,
+/// admits no response and names no host, and keeps that epoch against every later frame of its generation or
+/// the earlier one, a retirement at a lower or a higher epoch included.
 #[test]
-fn a_lower_epoch_retirement_of_the_held_generation_darkens_at_the_held_epoch() {
+fn a_retirement_of_the_held_generation_at_or_below_the_held_epoch_darkens_at_the_held_epoch() {
     let candidate = fold(None, &[frame(2, 6, 0xA1, FrameKind::Candidate)]);
     let bound = fold(None, &[frame(2, 6, 0xA1, FrameKind::Ready)]);
     let conflict = fold(
@@ -166,73 +171,156 @@ fn a_lower_epoch_retirement_of_the_held_generation_darkens_at_the_held_epoch() {
         matches!(held[1], HighWater::Bound(_)),
         matches!(held[2], HighWater::Conflict { .. }),
     );
-    let retirement = frame(2, 2, 0xB2, FrameKind::Retired);
-    let darkened = held.map(|route| HighWater::merge(Some(route), retirement));
+    let stale = frame(1, 8, 0xC3, FrameKind::Retired);
+    let mut undarkened = Vec::new();
+    for route in held {
+        for epoch in [2, 6] {
+            for host in [0xA1, 0xB2, 0xC3] {
+                let retirement = frame(2, epoch, host, FrameKind::Retired);
+                for history in [&[retirement][..], &[stale, retirement][..]] {
+                    let new = fold(Some(route), history)[history.len() - 1];
+                    if new != dark(2, 6) {
+                        undarkened.push((route, history.to_vec(), new));
+                    }
+                }
+            }
+        }
+    }
+    let answers = (
+        dark(2, 6).requests(),
+        dark(2, 6).response(tenure(2, 6, 0xA1)),
+        dark(2, 6).host(),
+    );
     let later = [
         frame(2, 0, 0xA1, FrameKind::Retired),
         frame(2, 2, 0xA1, FrameKind::Retired),
         frame(2, 8, 0xA1, FrameKind::Retired),
         frame(2, 8, 0xA1, FrameKind::Ready),
+        frame(2, 6, 0xA1, FrameKind::Ready),
         frame(2, 8, 0xB2, FrameKind::Candidate),
         frame(2, 8, 0xB2, FrameKind::Invalid),
         frame(1, 8, 0xA1, FrameKind::Ready),
+        frame(1, 8, 0xB2, FrameKind::Retired),
     ];
     let kept = fold(Some(dark(2, 6)), &later);
 
     assert_eq!(kinds, (true, true, true), "the three held routes: {held:?}");
+    assert!(
+        undarkened.is_empty(),
+        "the held generation darkens at the larger epoch, the held one: {undarkened:?}"
+    );
     assert_eq!(
-        darkened,
-        [dark(2, 6); 3],
-        "the held generation darkens at the larger epoch, the held one"
+        answers,
+        (false, false, None),
+        "a Dark route takes no request, admits no response and names no host"
     );
     assert_eq!(
         kept,
-        [dark(2, 6); 7],
+        [dark(2, 6); 9],
         "a Dark route keeps the epoch it recorded"
     );
 }
 
-/// The other two retirements: a retirement of the held generation at a higher epoch darkens at
-/// the frame's epoch, and a retirement of a later generation darkens that generation at the frame's epoch, so
-/// neither lowers the pair.
+/// The other two retirements, from a Candidate, a Bound and a Conflict route: a retirement of the held generation
+/// at a higher epoch darkens at the frame's epoch, and a retirement of a later generation darkens that generation
+/// at the frame's epoch, so neither lowers the pair.
 #[test]
 fn a_higher_retirement_darkens_at_its_own_epoch() {
-    let held = fold(None, &[frame(2, 2, 0xA1, FrameKind::Ready)])[0];
-    let same = HighWater::merge(Some(held), frame(2, 6, 0xB2, FrameKind::Retired));
-    let later = HighWater::merge(Some(held), frame(3, 0, 0xB2, FrameKind::Retired));
-    assert_eq!((same, later), (dark(2, 6), dark(3, 0)));
-}
-
-/// A frame of an earlier generation with a higher epoch leaves the route as it is, whatever the frame's kind and
-/// whatever the route holds: generation orders ahead of the epoch.
-#[test]
-fn a_frame_of_an_earlier_generation_with_a_higher_epoch_keeps_the_route() {
     let held = [
         fold(None, &[frame(2, 2, 0xA1, FrameKind::Candidate)])[0],
         fold(None, &[frame(2, 2, 0xA1, FrameKind::Ready)])[0],
         fold(
             None,
             &[
-                frame(2, 2, 0xA1, FrameKind::Candidate),
+                frame(2, 2, 0xA1, FrameKind::Ready),
                 frame(2, 2, 0xB2, FrameKind::Candidate),
             ],
         )[1],
-        fold(None, &[frame(2, 2, 0xA1, FrameKind::Retired)])[0],
     ];
+    let kinds = (
+        matches!(held[0], HighWater::Candidate(_)),
+        matches!(held[1], HighWater::Bound(_)),
+        matches!(held[2], HighWater::Conflict { .. }),
+    );
+    let same =
+        held.map(|route| HighWater::merge(Some(route), frame(2, 6, 0xB2, FrameKind::Retired)));
+    let later =
+        held.map(|route| HighWater::merge(Some(route), frame(3, 0, 0xB2, FrameKind::Retired)));
+    assert_eq!(kinds, (true, true, true), "the three held routes: {held:?}");
+    assert_eq!((same, later), ([dark(2, 6); 3], [dark(3, 0); 3]));
+}
+
+/// A frame of an earlier generation leaves the route as it is, whatever the frame's kind, its host and its epoch
+/// (below, at and above the held epoch, and the largest one) and whatever the route holds: generation orders
+/// ahead of the epoch. The route answers as its state does: a Candidate or Bound route takes requests and names
+/// its host, only a Bound one admits its tenure's responses, and a Conflict or Dark route does none of these.
+#[test]
+fn a_frame_of_an_earlier_generation_keeps_the_route_at_any_epoch() {
+    let mut kinds = Vec::new();
     let mut moved = Vec::new();
-    for route in held {
-        for kind in KINDS {
-            for host in HOSTS {
-                let earlier = frame(1, 6, host, kind);
-                let new = HighWater::merge(Some(route), earlier);
-                if new != route {
-                    moved.push((route, earlier, new));
+    let mut answered = Vec::new();
+    for held_epoch in [2, 4] {
+        let successor = tenure(2, held_epoch, 0xA1);
+        let named = Some(successor.host);
+        let held = [
+            (
+                fold(None, &[frame(2, held_epoch, 0xA1, FrameKind::Candidate)])[0],
+                (true, false, named),
+            ),
+            (
+                fold(None, &[frame(2, held_epoch, 0xA1, FrameKind::Ready)])[0],
+                (true, true, named),
+            ),
+            (
+                fold(
+                    None,
+                    &[
+                        frame(2, held_epoch, 0xA1, FrameKind::Candidate),
+                        frame(2, held_epoch, 0xB2, FrameKind::Candidate),
+                    ],
+                )[1],
+                (false, false, None),
+            ),
+            (
+                fold(None, &[frame(2, held_epoch, 0xA1, FrameKind::Retired)])[0],
+                (false, false, None),
+            ),
+        ];
+        kinds.push((
+            matches!(held[0].0, HighWater::Candidate(_)),
+            matches!(held[1].0, HighWater::Bound(_)),
+            matches!(held[2].0, HighWater::Conflict { .. }),
+            matches!(held[3].0, HighWater::Dark { .. }),
+        ));
+        for (route, answers) in held {
+            for kind in KINDS {
+                for host in [0xA1, 0xB2, 0xC3, 0xD4] {
+                    for epoch in [0, 2, 4, 6, ActivatedEpoch::MAX] {
+                        let earlier = frame(1, epoch, host, kind);
+                        let new = HighWater::merge(Some(route), earlier);
+                        if new != route {
+                            moved.push((route, earlier, new));
+                        }
+                        let given = (new.requests(), new.response(successor), new.host());
+                        if given != answers {
+                            answered.push((route, earlier, given));
+                        }
+                    }
                 }
             }
         }
     }
+    assert_eq!(
+        kinds,
+        [(true, true, true, true); 2],
+        "the four held routes at each held epoch"
+    );
     assert!(
         moved.is_empty(),
         "an earlier generation moved the route: {moved:?}"
+    );
+    assert!(
+        answered.is_empty(),
+        "an earlier generation changed what the route answers: {answered:?}"
     );
 }
