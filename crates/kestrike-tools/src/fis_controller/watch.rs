@@ -345,7 +345,7 @@ impl<C: Case> Episode<'_, C> {
         if state == "stopped" && !self.abort_is(Abort::Stopped) {
             self.remove("stop_under_fault");
             let reason = "a stop condition ended the experiment, so its fault window is unknown";
-            self.fail_read(record, Verdict::Inconclusive, reason, None)?;
+            self.fail(record, Verdict::Inconclusive, Text::from(reason), None)?;
         }
         if !self.restored(seam, record)? {
             return Ok(());
@@ -370,7 +370,7 @@ impl<C: Case> Episode<'_, C> {
         reason: impl Into<Text>,
         status: Status,
     ) -> Result<(), Failure> {
-        self.fail_read(record, verdict, reason, Some(status))?;
+        self.fail(record, verdict, reason.into(), Some(status))?;
         self.stop(seam, record)?;
         Ok(())
     }
@@ -384,7 +384,7 @@ impl<C: Case> Episode<'_, C> {
         reason: impl Into<Text>,
         status: Option<Status>,
     ) -> Result<(), Failure> {
-        self.fail_read(record, verdict, reason, status)?;
+        self.fail(record, verdict, reason.into(), status)?;
         self.restored(seam, record)?;
         Ok(())
     }

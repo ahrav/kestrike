@@ -41,7 +41,7 @@ use super::failure::Failure;
 use super::replies::{object, observed, terminal};
 use super::seam::{Case, Seam};
 use super::seconds::Seconds;
-use super::section::{Status, Verdict};
+use super::section::Verdict;
 use super::template::Template;
 use crate::host_stop::Record;
 use crate::json::{Object, Value};
@@ -93,7 +93,25 @@ impl<C: Case> Episode<'_, C> {
                 "the episode has observed its experiment's end",
             )));
         }
-        let accepted = self.ask(seam, record, request.as_deref(), None)?;
+        self.request_stop(seam, record, request.as_deref())?;
+        self.await_end(seam, record)
+    }
+
+    /// Sends the stop `request` with no phase deadline and records `abort` as `issued` for a truthy
+    /// reply and `refused` otherwise. `request_stop` sets `fault_end_unconfirmed` to `true`; `stop`
+    /// then calls `await_end`.
+    ///
+    /// # Errors
+    ///
+    /// `request_stop` propagates clock-read failures and call signals before updating `abort` or
+    /// `fault_end_unconfirmed`.
+    pub(super) fn request_stop<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+        request: Option<&[OsString]>,
+    ) -> Result<(), Failure> {
+        let accepted = self.watch_call(seam, record, request, None)?;
         let abort = if accepted.as_ref().is_some_and(truthy) {
             Abort::Issued
         } else {
@@ -101,7 +119,7 @@ impl<C: Case> Episode<'_, C> {
         };
         self.set_abort(abort);
         self.insert("fault_end_unconfirmed", Value::Bool(true));
-        self.await_end(seam, record)
+        Ok(())
     }
 
     /// Waits one effect window for the acknowledged experiment's end, as the module states, and
@@ -120,7 +138,7 @@ impl<C: Case> Episode<'_, C> {
         let request = self.by_id("get-experiment")?;
         let deadline = self.effect_window(seam)?;
         while now(seam.clocks())? < deadline {
-            let got = self.ask(seam, record, request.as_deref(), Some(deadline))?;
+            let got = self.watch_call(seam, record, request.as_deref(), Some(deadline))?;
             if let Some(experiment) = got.as_ref().and_then(observed) {
                 let state = status(experiment)?;
                 if terminal(&state) {
@@ -144,7 +162,7 @@ impl<C: Case> Episode<'_, C> {
 
     /// The words of `fis <verb> --id <the acknowledged experiment>`, none where [`words`] finds a
     /// word no argument can carry.
-    fn by_id(&self, verb: &str) -> Result<Option<Vec<OsString>>, Failure> {
+    pub(super) fn by_id(&self, verb: &str) -> Result<Option<Vec<OsString>>, Failure> {
         let id = self.acknowledged()?;
         let (fis, verb, flag) = (Text::from("fis"), Text::from(verb), Text::from("--id"));
         Ok(words(&[&fis, &verb, &flag, &id], self.operator))
@@ -152,7 +170,7 @@ impl<C: Case> Episode<'_, C> {
 
     /// One call of `request` within `deadline` by [`call`], none without a call where `request` is
     /// none; the record is read behind it.
-    fn ask<S: Seam>(
+    fn watch_call<S: Seam>(
         &self,
         seam: &mut S,
         record: &mut Record<'_>,
@@ -230,7 +248,7 @@ impl<C: Case> Episode<'_, C> {
         call_words.extend(volumes.iter().cloned());
         let request = words(&call_words.iter().collect::<Vec<_>>(), self.operator);
         loop {
-            let status = self.ask(seam, record, request.as_deref(), Some(deadline))?;
+            let status = self.watch_call(seam, record, request.as_deref(), Some(deadline))?;
             let rows = rows(status.as_ref());
             let reported = reported(&rows)?;
             if status.is_some() {
@@ -243,31 +261,13 @@ impl<C: Case> Episode<'_, C> {
             }
             if now(seam.clocks())? > deadline {
                 self.insert("fault_end_unconfirmed", Value::Bool(true));
-                let reason = "the volume's I/O was not restored";
-                self.fail_read(record, Verdict::Inconclusive, reason, None)?;
+                let reason = Text::from("the volume's I/O was not restored");
+                self.fail(record, Verdict::Inconclusive, reason, None)?;
                 return Ok(false);
             }
             self.deadlines
                 .nap(seam.clocks(), record, &[Some(deadline)])?;
         }
-    }
-
-    /// Reads the record, then records the failure by [`Section::fail`](super::Section::fail): a
-    /// signal stored behind the step that found the failure raises in its place.
-    ///
-    /// # Errors
-    ///
-    /// The signal the record raised, with nothing recorded.
-    pub(super) fn fail_read(
-        &mut self,
-        record: &mut Record<'_>,
-        verdict: Verdict,
-        reason: impl Into<Text>,
-        status: Option<Status>,
-    ) -> Result<(), Failure> {
-        record.read()?;
-        self.section.fail(verdict, reason.into(), status);
-        Ok(())
     }
 
     /// The experiment the run's start acknowledged.
