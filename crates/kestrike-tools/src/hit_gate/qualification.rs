@@ -92,12 +92,7 @@ fn whole(value: u64) -> Value {
 
 fn count(value: &Value) -> Option<u64> {
     match value {
-        Value::Integer(integer) => Some(
-            integer
-                .to_string()
-                .parse()
-                .expect("an admitted count fits a u64"),
-        ),
+        Value::Integer(integer) => integer.to_string().parse().ok(),
         _ => None,
     }
 }
@@ -171,11 +166,11 @@ pub fn check(document: &Value, ids: &ObligationIds) -> Result<Vec<Text>, Refusal
     serving(roles_object, &roles, cell, requests, count(rate))?;
     pacing(part(q, "pacing"))?;
     let recovery = part(q, "recovery");
-    recovered(recovery)?;
+    let recovery_blocked = recovered(recovery)?;
     let preservation = part(q, "preservation");
-    preserved(preservation, ids)?;
+    let handoff = preserved(preservation, ids)?;
     interface(part(q, "interface"), &roles, cell)?;
-    open_items(top, profile, q)
+    open_items(top, profile, q, recovery_blocked, handoff)
 }
 
 fn field<'q>(object: &'q Object, key: &str) -> &'q Value {
@@ -311,28 +306,26 @@ fn workloads(workloads: &Object) -> Result<(), Refusal> {
 }
 
 fn phases(phases: &Object) -> Result<(), Refusal> {
-    let tuple = PHASES.map(|phase| format!("'{phase}'")).join(", ");
     need(
         phases.len() == PHASES.len()
             && phases
                 .iter()
                 .zip(PHASES)
                 .all(|((name, _), phase)| *name == phase),
-        format!("phases ({tuple})"),
+        "phases ('idle', 'publish', 'takeover', 'scan')",
     )?;
     for (name, phase) in phases.iter() {
         let blocked = match phase {
-            Value::Object(phase) if keys_within(phase, &["blocked"]) => {
-                match phase.get("blocked") {
-                    None => None,
-                    Some(Value::String(blocked)) => Some(blocked),
-                    Some(_) => return Err(refuse(text!("phase ", name))),
-                }
+            Value::Object(phase)
+                if keys_within(phase, &["blocked"])
+                    && matches!(phase.get("blocked"), None | Some(Value::String(_))) =>
+            {
+                phase.get("blocked")
             }
             _ => return Err(refuse(text!("phase ", name))),
         };
         need(
-            *name == "idle" || blocked.is_some_and(|blocked| !blocked.is_empty()),
+            *name == "idle" || filled_text(blocked),
             text!(
                 "phase ",
                 name,
@@ -474,30 +467,34 @@ fn serving(
             )));
         }
     };
-    let case = roles
+    let (at, index, case) = roles
         .iter()
-        .flat_map(|role| &role.cases)
-        .find(|case| python::equal(id(case), cell))
+        .enumerate()
+        .flat_map(|(at, role)| {
+            role.cases
+                .iter()
+                .enumerate()
+                .map(move |(index, case)| (at, index, case))
+        })
+        .find(|(_, _, case)| python::equal(id(case), cell))
         .ok_or_else(|| {
             fault("no case of profile.roles has an id equal to qualification.cell".to_owned())
         })?;
+    let path = format!("profile.roles[{at}].cases[{index}].deadline");
     let deadline = case
         .get("deadline")
-        .ok_or_else(|| fault("the deadline of the cell's case is missing".to_owned()))?;
+        .ok_or_else(|| fault(format!("{path} is missing")))?;
     let ends = match Integer::sum([&seconds, &margin]) {
         Some(end) => at_most(&Value::Integer(end), deadline),
+        // Past MAX_INTEGER_DIGITS digits the sum exceeds every decoded integer and every finite
+        // float, so only positive infinity holds it.
         None => match deadline {
             Value::Float(deadline) => Some(*deadline == f64::INFINITY),
             Value::Integer(_) | Value::Bool(_) => Some(false),
             _ => None,
         },
     }
-    .ok_or_else(|| {
-        fault(format!(
-            "the deadline of the cell's case is no number: {}",
-            shown(deadline)
-        ))
-    })?;
+    .ok_or_else(|| fault(format!("{path} is no number: {}", shown(deadline))))?;
     need(
         ends,
         "the owner's serving window and the close tail outlast the cell's deadline",
@@ -505,7 +502,7 @@ fn serving(
     need(
         match (requests, rate) {
             (Some(requests), Some(rate)) => {
-                window(&seconds, rate).is_none_or(|window| u128::from(requests) <= window)
+                Integer::from(requests.div_ceil(rate) + SERVE_MARGIN_S) <= seconds
             }
             _ => true,
         },
@@ -513,15 +510,6 @@ fn serving(
             "a run's requests at the offered rate leave less than {SERVE_MARGIN_S} s of the owner's serving window"
         ),
     )
-}
-
-fn window(seconds: &Integer, rate: u64) -> Option<u128> {
-    seconds
-        .to_string()
-        .parse::<u128>()
-        .ok()?
-        .checked_sub(u128::from(SERVE_MARGIN_S))?
-        .checked_mul(u128::from(rate))
 }
 
 fn pacing(pacing: &Object) -> Result<(), Refusal> {
@@ -547,7 +535,7 @@ fn pacing(pacing: &Object) -> Result<(), Refusal> {
     )
 }
 
-fn recovered(recovery: &Object) -> Result<(), Refusal> {
+fn recovered(recovery: &Object) -> Result<&Text, Refusal> {
     let get = |key: &str| recovery.get(key).unwrap_or(&NULL);
     let (first, target) = (get("first_hit_s"), get("target_s"));
     let bounded = |value: &Value, bound: &Value| {
@@ -569,31 +557,38 @@ fn recovered(recovery: &Object) -> Result<(), Refusal> {
             if causes.iter().all(|cause| filled_text(Some(cause)))),
         "recovery loss_causes",
     )?;
-    need(
-        filled_text(recovery.get("blocked")),
-        "recovery is unblocked, but no case prints a receipt-bound recovery record",
-    )
+    match recovery.get("blocked") {
+        Some(Value::String(blocked)) if !blocked.is_empty() => Ok(blocked),
+        _ => Err(refuse(
+            "recovery is unblocked, but no case prints a receipt-bound recovery record",
+        )),
+    }
 }
 
-fn preserved(preservation: &Object, ids: &ObligationIds) -> Result<(), Refusal> {
+fn preserved<'q>(
+    preservation: &'q Object,
+    ids: &ObligationIds,
+) -> Result<Option<&'q Text>, Refusal> {
     let obligation = preservation.get("obligation").unwrap_or(&NULL);
     let listed = match obligation {
         Value::Array(_) | Value::Object(_) => false,
         scalar => ids.contains(scalar)?,
     };
     need(listed, "preservation names no catalog obligation")?;
-    need(
-        matches!(preservation.get("qualified"), Some(Value::Bool(_)))
-            && filled_text(preservation.get("handoff")),
-        "preservation",
-    )
+    match (preservation.get("qualified"), preservation.get("handoff")) {
+        (Some(Value::Bool(qualified)), Some(Value::String(handoff))) if !handoff.is_empty() => {
+            Ok((!qualified).then_some(handoff))
+        }
+        _ => Err(refuse("preservation")),
+    }
 }
 
 fn interface(interface: &Object, roles: &[Role<'_>], cell: &Value) -> Result<(), Refusal> {
     need(
         keys_are(interface, &INTERFACE_KEYS)
-            && INTERFACE_KEYS[1..]
+            && INTERFACE_KEYS
                 .iter()
+                .filter(|key| **key != "roles")
                 .all(|key| filled_text(interface.get(key))),
         "interface keys",
     )?;
@@ -663,7 +658,13 @@ fn blocked(items: &mut Vec<Text>, label: &str, section: &Object) {
     }
 }
 
-fn open_items(top: &Object, profile: &Object, q: &Object) -> Result<Vec<Text>, Refusal> {
+fn open_items(
+    top: &Object,
+    profile: &Object,
+    q: &Object,
+    recovery_blocked: &Text,
+    handoff: Option<&Text>,
+) -> Result<Vec<Text>, Refusal> {
     let rows = section(profile, "platforms", "profile")?;
     let mut items = Vec::new();
     for (at, (row, disposition)) in rows.iter().enumerate() {
@@ -698,20 +699,16 @@ fn open_items(top: &Object, profile: &Object, q: &Object) -> Result<Vec<Text>, R
         Some(_) => {}
         None => return Err(fault("qualification.recovery.n_max is missing".to_owned())),
     }
-    items.push(text!(
-        "recovery is blocked: ",
-        python::str_of(field(recovery, "blocked"))
-    ));
-    let preservation = part(q, "preservation");
-    if matches!(field(preservation, "qualified"), Value::Bool(false)) {
-        let obligation = preservation
+    items.push(text!("recovery is blocked: ", recovery_blocked));
+    if let Some(handoff) = handoff {
+        let obligation = part(q, "preservation")
             .get("obligation")
             .ok_or_else(|| fault("qualification.preservation.obligation is missing".to_owned()))?;
         items.push(text!(
             "preservation ",
             python::str_of(obligation),
             " is unqualified: ",
-            python::str_of(field(preservation, "handoff"))
+            handoff
         ));
     }
     Ok(items)
@@ -791,13 +788,14 @@ pub fn declared_cells(q: &Value) -> Result<Vec<(Text, Text, u64)>, Refusal> {
     };
     let shares = ladder
         .iter()
-        .map(|share| match share {
-            Value::Integer(_) if integer(share, None, None) => Ok(count(share).expect("an integer")),
-            other => Err(fault(format!(
-                "qualification.pacing.ladder_permille holds a share that is no integer from 0 to {}: {}",
-                u64::MAX,
-                shown(other)
-            ))),
+        .map(|share| {
+            count(share).ok_or_else(|| {
+                fault(format!(
+                    "qualification.pacing.ladder_permille holds a share that is no integer from 0 to {}: {}",
+                    u64::MAX,
+                    shown(share)
+                ))
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut cells = Vec::new();
