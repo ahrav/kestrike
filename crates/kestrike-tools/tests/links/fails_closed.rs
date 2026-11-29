@@ -3,14 +3,7 @@ use std::fs;
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::links::Outcome;
 
-use super::support::{MODEL, REGISTRY, Tree, ended, lines, runner, string};
-
-fn object(value: &mut Value) -> &mut kestrike_tools::json::Object {
-    match value {
-        Value::Object(object) => object,
-        _ => panic!("an object"),
-    }
-}
+use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, object, string};
 
 fn first_anchor(tree: &Tree, name: &str, change: impl FnOnce(&mut kestrike_tools::json::Object)) {
     tree.change_row(name, |rows, at| {
@@ -33,6 +26,7 @@ fn registry_row(plant: impl FnOnce(&Tree) -> String) {
     let refusal = plant(&tree);
     assert_eq!(tree.check(), ended(&refusal));
     tree.unstarted();
+    super::support::passing_control("closed-control");
 }
 
 fn models_of(data: &mut Value) -> &mut Vec<Value> {
@@ -161,7 +155,7 @@ fn fails_closed() {
     child_row("no-next", |tree| {
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
         tree.model("no-next");
-        tree.models(&runner(), &["Identity", "Recovery"]);
+        tree.models("runner", &ALL[1..]);
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     });
     child_row("load-judge", |tree| {
@@ -175,4 +169,68 @@ fn child_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
     let expected = plant(&mut tree);
     assert_eq!(tree.check(), expected, "{label}");
     tree.asked();
+}
+
+#[test]
+fn each_shape_rule_of_the_registry_ends_the_check_alone() {
+    let label = |tree: &Tree, name: &str| {
+        format!(
+            "{REGISTRY}: row {} ({MODEL} action {name})",
+            tree.index(name)
+        )
+    };
+    registry_row(|tree| {
+        fs::write(tree.path(REGISTRY), "[]").expect("the registry is written");
+        format!(
+            "{REGISTRY}: the registry is not an object with ['models', 'rows'] among ['models', 'rows']"
+        )
+    });
+    registry_row(|tree| {
+        let mut data = tree.registry();
+        models_of(&mut data)[0] = string("tla/Lifecycle.tla");
+        tree.write_registry(&data);
+        format!(
+            "{REGISTRY}: model 0 is not an object with ['kinds', 'path'] among ['kinds', 'path']"
+        )
+    });
+    for (kinds, at) in [
+        (Value::Array(Vec::new()), 0),
+        (Value::Array(vec![string("action"), string("action")]), 0),
+        (Value::Array(vec![string("state")]), 0),
+        (string("action"), 0),
+    ] {
+        registry_row(|tree| {
+            let mut data = tree.registry();
+            object(&mut models_of(&mut data)[at]).insert("kinds", kinds);
+            tree.write_registry(&data);
+            format!("{REGISTRY}: model {at} kinds are not a list of distinct ['action']")
+        });
+    }
+    registry_row(|tree| {
+        let mut data = tree.registry();
+        object(&mut models_of(&mut data)[1]).insert("path", string(" \t"));
+        tree.write_registry(&data);
+        format!("{REGISTRY}: model 1 has no path text")
+    });
+    for key in ["model", "kind", "name", "note"] {
+        registry_row(|tree| {
+            let at = tree.index("CSend");
+            tree.change_row("CSend", |rows, at| {
+                object(&mut rows[at]).insert(key, Value::Null)
+            });
+            format!("{REGISTRY}: row {at} has no {key} text")
+        });
+    }
+    registry_row(|tree| {
+        tree.change_row("CBegin", |rows, at| {
+            object(&mut rows[at]).insert("anchors", string("docs/anchors.txt"))
+        });
+        format!("{} anchors are not a non-empty list", label(tree, "CBegin"))
+    });
+    for key in ["path", "quote"] {
+        registry_row(|tree| {
+            first_anchor(tree, "CBegin", |anchor| anchor.insert(key, string("")));
+            format!("{} anchor 0 has no {key} text", label(tree, "CBegin"))
+        });
+    }
 }

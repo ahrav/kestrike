@@ -13,11 +13,14 @@ while IFS= read -r request; do
     printf '%s\n' "$request" >> "$d/requests" || exit 104
     if [ "$k" = "${LINKS_CLOSE_AFTER:-}" ]; then
         exec 1>&-
-        while IFS= read -r request; do :; done
-        exit "${LINKS_EXIT:-0}"
+        while IFS= read -r request; do
+            printf '%s\n' "$request" >> "$d/requests" || exit 104
+        done
+        break
     fi
     IFS= read -r answer <&3 || exit 105
     printf '%s\n' "$answer"
     k=$((k + 1))
 done
+: > "$d/eof" || exit 106
 exit "${LINKS_EXIT:-0}"

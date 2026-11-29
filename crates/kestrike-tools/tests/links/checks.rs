@@ -1,20 +1,11 @@
 use kestrike_tools::json::Value;
 
-use super::support::{MODEL, Tree, lines, runner, string};
-
-const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
-
-fn object(value: &mut Value) -> &mut kestrike_tools::json::Object {
-    match value {
-        Value::Object(object) => object,
-        _ => panic!("an object"),
-    }
-}
+use super::support::{ALL, MODEL, Tree, lines, object, string};
 
 #[test]
 fn sandbox_passes() {
     let mut tree = Tree::new("passes");
-    tree.models(&runner(), &ALL);
+    tree.models("runner", &ALL);
     assert_eq!(tree.check(), lines(&[]));
     tree.asked();
 }
@@ -32,11 +23,9 @@ fn new_next_disjunct_without_a_row() {
         "Done == (Finished",
         "Fresh == UNCHANGED vars\nDone == (Finished",
     );
-    let mut cases = runner();
-    cases[1].coverage.push("Fresh");
     tree.model("fresh");
-    tree.cases(&cases, "Lifecycle.tla");
-    tree.models(&cases, &ALL[1..]);
+    tree.cases("runner-fresh", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
     assert_eq!(
         tree.check(),
         lines(&["tla/Lifecycle.tla action Fresh: the action has no row"])
@@ -66,8 +55,8 @@ fn quantifier_bounds_and_strings_name_no_action() {
         "Lim == {1}\nCap == 2\nAll == {1}\nDone == (Finished",
     );
     tree.model("bounds");
-    tree.cases(&runner(), "Lifecycle.tla");
-    tree.models(&runner(), &ALL[1..]);
+    tree.cases("runner", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[]));
     tree.asked();
 }
@@ -102,8 +91,8 @@ fn next_disjunct_that_names_no_definition() {
             &format!("    \\/ Done\n    {step}\n\nSpec =="),
         );
         tree.model(&format!("disjunct-{at}"));
-        tree.cases(&runner(), "Lifecycle.tla");
-        tree.models(&runner(), &ALL[1..]);
+        tree.cases("runner", "Lifecycle.tla");
+        tree.models("runner", &ALL[1..]);
         let refusal = format!(
             "tla/Lifecycle.tla: the disjunct {piece} of Next names no definition or takes a step of its own"
         );
@@ -121,7 +110,7 @@ fn quantifier_bound_that_never_ends() {
         "    \\/ Done\n    \\/ \\E k \\in {1\n\nSpec ==",
     );
     tree.model("never-ends");
-    tree.models(&runner(), &ALL[1..]);
+    tree.models("runner", &ALL[1..]);
     assert_eq!(
         tree.check(),
         lines(&[
@@ -140,8 +129,8 @@ fn action_removed_from_next_keeps_its_definition() {
         "\\/ CExpire \\/ CClose",
     );
     tree.model("removed");
-    tree.cases(&runner(), "Lifecycle.tla");
-    tree.models(&runner(), &ALL[1..]);
+    tree.cases("runner", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
     assert_eq!(
         tree.check(),
         lines(&[
@@ -160,7 +149,7 @@ fn row_case(
 ) {
     let mut tree = Tree::new(label);
     tree.change_row(name, change);
-    tree.models(&runner(), &ALL);
+    tree.models("runner", &ALL);
     assert_eq!(tree.check(), lines(expected));
     tree.asked();
 }
@@ -257,7 +246,7 @@ fn rows_are_matched_to_actions_of_their_own_model() {
         .expect("Identity's Done row stands");
     object(done).insert("model", string("tla/Recovery.tla"));
     tree.write_registry(&data);
-    tree.models(&runner(), &ALL);
+    tree.models("runner", &ALL);
     assert_eq!(
         tree.check(),
         lines(&[
@@ -293,7 +282,7 @@ fn model_outside_tla() {
     std::fs::remove_file(tree.path(MODEL)).expect("the model is removed");
     std::os::unix::fs::symlink(outside.0.join("Lifecycle.tla"), tree.path(MODEL))
         .expect("the link is made");
-    tree.models(&runner(), &ALL[1..]);
+    tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[&format!("{MODEL}{OUTSIDE}")]));
     tree.asked();
     for model in [
@@ -314,7 +303,7 @@ fn model_outside_tla() {
             _ => panic!("the registry holds models"),
         }
         tree.write_registry(&data);
-        tree.models(&runner(), &ALL);
+        tree.models("runner", &ALL);
         assert_eq!(
             tree.check(),
             lines(&[&format!("{model}{OUTSIDE}")]),
@@ -324,15 +313,11 @@ fn model_outside_tla() {
     }
 }
 
-fn runner_case(
-    label: &str,
-    change: impl FnOnce(&mut Vec<super::support::Case>),
-    expected: &[&str],
-) {
+fn runner_case(label: &str, runner: &str, expected: &[&str]) {
     let mut tree = Tree::new(label);
-    let mut cases = runner();
-    change(&mut cases);
-    tree.models(&cases, &ALL);
+    tree.model("Lifecycle");
+    tree.cases(runner, "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(expected));
     tree.asked();
 }
@@ -341,7 +326,7 @@ fn runner_case(
 fn runner_coverage_that_omits_an_action() {
     runner_case(
         "omits",
-        |cases| cases[0].coverage.retain(|action| *action != "CNicReturn"),
+        "runner-omits",
         &[
             "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in tla/check.py",
         ],
@@ -352,25 +337,14 @@ fn runner_coverage_that_omits_an_action() {
 fn runner_coverage_that_names_no_action() {
     runner_case(
         "ghost",
-        |cases| cases[2].coverage.push("Ghost"),
+        "runner-ghost",
         &["tla/Lifecycle.tla: coverage name Ghost in tla/check.py is no action of Next"],
     );
 }
 
 #[test]
 fn coverage_of_a_violation_case_is_outside_the_union() {
-    runner_case(
-        "violation",
-        |cases| {
-            let ghost = super::support::Case {
-                target: "Lifecycle.tla",
-                completes: false,
-                coverage: vec!["Ghost"],
-            };
-            cases.insert(1, ghost);
-        },
-        &[],
-    );
+    runner_case("violation", "runner-violation", &[]);
 }
 
 #[test]
@@ -387,6 +361,7 @@ fn empty_anchor_list() {
         assert_eq!(tree.check(), super::support::ended(&refusal), "{name}");
         tree.unstarted();
     }
+    super::support::passing_control("empty-control");
 }
 
 #[test]
@@ -411,6 +386,7 @@ fn registry_that_drops_the_lifecycle_enrollment() {
         );
         tree.unstarted();
     }
+    super::support::passing_control("dropped-control");
 }
 
 #[test]
@@ -425,7 +401,140 @@ fn a_registry_breach_starts_no_child() {
     ));
     tree.unstarted();
     let mut control = Tree::new("breach-control");
-    control.models(&runner(), &ALL);
+    control.models("runner", &ALL);
     assert_eq!(control.check(), lines(&[]));
     control.asked();
+}
+
+fn enroll(tree: &Tree, path: Value) {
+    let mut data = tree.registry();
+    match object(&mut data).get_mut("models") {
+        Some(Value::Array(models)) => {
+            let mut enrolled = kestrike_tools::json::Object::new();
+            enrolled.insert("path", path);
+            enrolled.insert("kinds", Value::Array(vec![string("action")]));
+            models.push(Value::Object(enrolled));
+        }
+        _ => panic!("the registry holds models"),
+    }
+    tree.write_registry(&data);
+}
+
+#[test]
+fn the_path_rule_reads_dots_and_surrogates_as_the_name_test_and_the_encoding_give_them() {
+    use kestrike_tools::links::Outcome;
+    use kestrike_tools::text::Text;
+    let outside = |path: &Text| {
+        Outcome::Refused(vec![kestrike_tools::text::Text::join(
+            "",
+            [path, &Text::from(OUTSIDE)],
+        )])
+    };
+    let unread = |path: &Text, reason: &str| {
+        Outcome::Ended(Text::join(
+            "",
+            [path, &Text::from(" cannot be read: "), &Text::from(reason)],
+        ))
+    };
+    let high = super::support::text(&["tla/", ".tla"], 0xd800);
+    let escaped = super::support::text(&["tla/", ".tla"], 0xdc80);
+    let rows = [
+        (Text::from("tla/."), outside(&Text::from("tla/."))),
+        (Text::from("tla/"), outside(&Text::from("tla/"))),
+        (
+            Text::from("tla/.."),
+            unread(&Text::from("tla/.."), "Is a directory (os error 21)"),
+        ),
+        (high.clone(), outside(&high)),
+        (
+            escaped.clone(),
+            unread(&escaped, "No such file or directory (os error 2)"),
+        ),
+    ];
+    for (path, expected) in rows {
+        let mut tree = Tree::new("dots");
+        enroll(&tree, Value::String(path.clone()));
+        tree.models("runner", &ALL);
+        assert_eq!(tree.check(), expected, "{path:?}");
+        tree.asked();
+    }
+}
+
+#[test]
+fn refusals_of_several_models_and_names_come_sorted() {
+    let mut tree = Tree::new("sorted-rows");
+    let mut data = tree.registry();
+    match object(&mut data).get_mut("rows") {
+        Some(Value::Array(rows)) => rows.retain(|row| match row {
+            Value::Object(row) => !matches!(row.get("name"), Some(name) if *name == string("CBegin") || *name == string("Admit")),
+            _ => true,
+        }),
+        _ => panic!("the registry holds rows"),
+    }
+    tree.write_registry(&data);
+    tree.models("runner", &ALL);
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Identity.tla action Admit: the action has no row",
+            "tla/Lifecycle.tla action CBegin: the action has no row",
+        ])
+    );
+    tree.asked();
+    runner_case(
+        "sorted-coverage",
+        "runner-omits-two",
+        &[
+            "tla/Lifecycle.tla: action CAbandon of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: action CSend of Next is in no completing case's coverage in tla/check.py",
+        ],
+    );
+}
+
+#[test]
+fn a_third_row_of_one_action_adds_no_line() {
+    row_case(
+        "thrice",
+        "CBegin",
+        |rows, at| {
+            let row = rows[at].clone();
+            rows.push(row.clone());
+            rows.push(row);
+        },
+        &["tla/Lifecycle.tla action CBegin: two rows name this action"],
+    );
+}
+
+#[test]
+fn a_model_read_with_carriage_returns_asks_the_text_with_line_feeds() {
+    let mut tree = Tree::new("crlf");
+    let text = std::fs::read_to_string(tree.path(MODEL)).expect("the model reads");
+    std::fs::write(tree.path(MODEL), text.replace('\n', "\r\n")).expect("the model is written");
+    tree.models("runner", &ALL);
+    assert_eq!(tree.check(), lines(&[]));
+    tree.asked();
+}
+
+#[test]
+fn literals_bounds_and_word_edges_of_next_read_as_their_rules_give() {
+    let mut tree = Tree::new("edges");
+    tree.edit(
+        MODEL,
+        "    \\/ Done\n\nSpec ==",
+        concat!(
+            "    \\/ Done\n",
+            "    \\/ (Done /\\ \"a\\\"b\" # \"x\")\n",
+            "    \\/ (Done /\\ \"a\\\n       \" # \"x\")\n",
+            "    \\/ (Done /\\ \\lorx = \\Ex)\n",
+            "    \\/ (Done /\\ xUNCHANGED = UNCHANGEDx)\n",
+            "    \\/ \\E k \\in S) : Done\n",
+            "    \\/ \\Eé \\in S : Done\n",
+            "    \\/ (Done /\\ éUNCHANGED)\n\nSpec ==",
+        ),
+    );
+    tree.model("edges");
+    tree.cases("runner", "Lifecycle.tla");
+    tree.models("runner", &ALL[1..]);
+    assert_eq!(tree.check(), lines(&[]));
+    tree.asked();
 }

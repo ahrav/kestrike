@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::anchor::{Across, anchor};
 use super::next;
-use super::registry::{self, Registry};
+use super::registry::{self, ACTION, Registry};
 use super::{Definitions, Failed, Failure, Links, Started, start};
 use crate::text::{Text, text};
 
@@ -46,11 +46,11 @@ fn stopped(failure: &Failure) -> Text {
     text!("the check stopped: ", failure.0)
 }
 
-fn raised(class: &Text, text: &Text) -> Text {
+pub(super) fn raised(class: &Text, text: &Text) -> Text {
     text!("the check stopped on ", class, ": ", text)
 }
 
-fn typed(what: &str, class: &Text) -> Text {
+pub(super) fn typed(what: &str, class: &Text) -> Text {
     text!(
         "the check stopped on TypeError: ",
         what,
@@ -59,6 +59,7 @@ fn typed(what: &str, class: &Text) -> Text {
     )
 }
 
+#[must_use]
 pub fn check(
     root: &Path,
     env: &[(OsString, OsString)],
@@ -95,7 +96,7 @@ pub fn check(
 
 fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<Text>, End> {
     let mut refusals = Vec::new();
-    let mut named: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
+    let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
         let Some((name, file)) = inside(root, path) else {
@@ -111,11 +112,11 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             .and_then(|bytes| {
                 String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
             });
-        let text = match read {
-            Ok(text) => Text::from(crate::text::newlines(text)),
+        let model_text = match read {
+            Ok(read) => Text::from(crate::text::newlines(read)),
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
         };
-        let Some((body, defined)) = actions(asker, &text)? else {
+        let Some((body, defined)) = actions(asker, &model_text)? else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
         };
@@ -126,7 +127,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         };
-        let (defined, unnamed) = disjuncts(asker, &body, &defined)?;
+        let (defined, unnamed) = named(asker, &body, &defined)?;
         for piece in unnamed {
             refusals.push(text!(
                 path,
@@ -152,10 +153,10 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
                 " in tla/check.py is no action of Next"
             ));
         }
-        named.insert(path.clone(), defined);
+        known.insert(path.clone(), defined);
     }
     let mut seen: BTreeMap<(Text, Text, Text), usize> = BTreeMap::new();
-    let mut across = Across;
+    let mut across = Across::default();
     for row in &registry.rows {
         let label = text!(row.model, " ", row.kind, " ", row.name);
         let Some(model) = registry.models.iter().find(|model| model.path == row.model) else {
@@ -173,7 +174,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         }
-        if let Some(actions) = named.get(&row.model)
+        if let Some(actions) = known.get(&row.model)
             && !actions.contains(&row.name)
         {
             refusals.push(text!(
@@ -204,9 +205,9 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             anchor(asker, &mut across, root, &label, held, &mut refusals)?;
         }
     }
-    for (model, actions) in &named {
+    for (model, actions) in &known {
         for action in actions {
-            let key = (model.clone(), Text::from("action"), action.clone());
+            let key = (model.clone(), Text::from(ACTION), action.clone());
             if !seen.contains_key(&key) {
                 refusals.push(text!(model, " action ", action, ": the action has no row"));
             }
@@ -225,9 +226,9 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     resolved.starts_with(root).then_some((name, file))
 }
 
-type Read = (Vec<u32>, BTreeSet<Text>);
+type NextBody = (Vec<u32>, BTreeSet<Text>);
 
-fn actions(asker: &mut Asker<'_>, text: &Text) -> Result<Option<Read>, End> {
+fn actions(asker: &mut Asker<'_>, text: &Text) -> Result<Option<NextBody>, End> {
     match asker.ask(|links| links.definitions(text))? {
         Ok(Definitions { next: None, .. }) => Ok(None),
         Ok(Definitions {
@@ -249,22 +250,21 @@ fn actions(asker: &mut Asker<'_>, text: &Text) -> Result<Option<Read>, End> {
     }
 }
 
-/// `disjuncts` relies on `identifiers` returning one list per text in request order: each `true`
+/// `named` relies on `identifiers` returning one list per text in request order: each `true`
 /// entry in `asked` consumes one list, and `body` consumes the last.
-fn disjuncts(
+fn named(
     asker: &mut Asker<'_>,
     body: &[u32],
     defined: &BTreeSet<Text>,
 ) -> Result<(BTreeSet<Text>, Vec<Text>), End> {
-    let pieces = next::disjuncts(body);
-    let asked: Vec<bool> = pieces
-        .iter()
-        .map(|piece| next::structured(piece) && !next::steps(piece))
+    let pieces: Vec<(&[u32], bool)> = next::disjuncts(body)
+        .into_iter()
+        .filter(|piece| next::structured(piece))
+        .map(|piece| (piece, !next::steps(piece)))
         .collect();
     let mut texts: Vec<Text> = pieces
         .iter()
-        .zip(&asked)
-        .filter(|(_, asked)| **asked)
+        .filter(|(_, asked)| *asked)
         .map(|(piece, _)| next::text_of(piece))
         .collect();
     texts.push(next::text_of(body));
@@ -287,10 +287,7 @@ fn disjuncts(
             .expect("the child answers one list for each text")
     };
     let mut unnamed = Vec::new();
-    for (piece, asked) in pieces.iter().zip(asked) {
-        if !next::structured(piece) {
-            continue;
-        }
+    for (piece, asked) in pieces {
         let names = asked && taken().iter().any(|name| defined.contains(name));
         if !names {
             unnamed.push(next::collapsed(piece));

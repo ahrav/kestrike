@@ -42,56 +42,13 @@ pub(super) fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
-/// Each `Case` stands for one entry of the runner's `cases()`.
-pub(super) struct Case {
-    pub(super) target: &'static str,
-    pub(super) completes: bool,
-    pub(super) coverage: Vec<&'static str>,
-}
+pub(super) const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
 
-/// The fourth case and the last are violations.
-pub(super) fn runner() -> Vec<Case> {
-    let case = |target, completes, coverage: &[&'static str]| Case {
-        target,
-        completes,
-        coverage: coverage.to_vec(),
-    };
-    vec![
-        case(
-            "Lifecycle.tla",
-            true,
-            &[
-                "CBegin",
-                "CSend",
-                "CNicReturn",
-                "CExpire",
-                "CAbandon",
-                "CClose",
-            ],
-        ),
-        case("Lifecycle.tla", true, &["DTerminal", "Done"]),
-        case("Lifecycle.tla", true, &["RChunk", "RDone"]),
-        case("Lifecycle.tla", false, &["CBegin"]),
-        case("Identity.tla", true, &["Admit", "Tick", "Done"]),
-        case("Recovery.tla", true, &["Fill", "Land", "Crash"]),
-        case("Recovery.tla", false, &["Fill"]),
-    ]
-}
-
-fn cases_answer(cases: &[Case], name: &str) -> Value {
-    let rows = cases
-        .iter()
-        .map(|case| {
-            if case.target == name && case.completes {
-                Value::Array(case.coverage.iter().map(|action| string(action)).collect())
-            } else {
-                Value::Null
-            }
-        })
-        .collect();
-    let mut answer = Object::new();
-    answer.insert("ok", Value::Array(rows));
-    Value::Object(answer)
+pub(super) fn object(value: &mut Value) -> &mut Object {
+    match value {
+        Value::Object(object) => object,
+        _ => panic!("an object"),
+    }
 }
 
 pub(super) struct Scratch(pub(super) PathBuf);
@@ -229,22 +186,23 @@ impl Tree {
         self.exchange(name, &["definitions", "identifiers"]);
     }
 
-    pub(super) fn cases(&mut self, cases: &[Case], name: &str) {
+    pub(super) fn cases(&mut self, runner: &str, name: &str) {
+        let entry = record(runner)[1..]
+            .iter()
+            .find(|entry| *member(member(entry, "request"), "name") == string(name))
+            .unwrap_or_else(|| panic!("{runner} answers no cases of {name}"));
         let number = self.exchanges.len() + 1;
-        let mut request = Object::new();
-        request.insert("ask", string("cases"));
-        request.insert("name", string(name));
         let answered = (
-            line(number, &Value::Object(request)),
-            line(number, &cases_answer(cases, name)),
+            line(number, member(entry, "request")),
+            line(number, member(entry, "answer")),
         );
         self.exchanges.push(answered);
     }
 
-    pub(super) fn models(&mut self, cases: &[Case], names: &[&str]) {
+    pub(super) fn models(&mut self, runner: &str, names: &[&str]) {
         for name in names {
             self.model(name);
-            self.cases(cases, &format!("{name}.tla"));
+            self.cases(runner, &format!("{name}.tla"));
         }
     }
 }
@@ -305,6 +263,10 @@ impl Tree {
         })
     }
 
+    pub(super) fn ended_at_input_end(&self) -> bool {
+        self.scratch.0.join("eof").exists()
+    }
+
     pub(super) fn started(&self) -> bool {
         self.scratch.0.join("pid").exists()
     }
@@ -333,4 +295,18 @@ impl Tree {
         assert!(!self.started(), "a registry breach starts no child");
         assert!(self.requests().is_empty());
     }
+}
+
+pub(super) fn passing_control(label: &str) {
+    let mut control = Tree::new(label);
+    control.models("runner", &ALL);
+    assert_eq!(control.check(), lines(&[]));
+    control.asked();
+}
+
+pub(super) fn text(pieces: &[&str], code: u32) -> Text {
+    let mut codes: Vec<u32> = pieces[0].chars().map(u32::from).collect();
+    codes.push(code);
+    codes.extend(pieces[1].chars().map(u32::from));
+    Text::from_code_points(codes).expect("each code point is at most U+10FFFF")
 }

@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::json::{Object, UniqueError, Value};
 use crate::text::{Text, text};
 
-pub(super) const REGISTRY: &str = "verification/models/links.json";
-const KINDS: [&str; 1] = ["action"];
+const REGISTRY: &str = "verification/models/links.json";
+const KINDS: [&str; 1] = [ACTION];
+pub(super) const ACTION: &str = "action";
 const REQUIRED: [&str; 1] = ["tla/Lifecycle.tla"];
 
 pub(super) struct Model {
@@ -40,9 +42,9 @@ pub(super) fn read(root: &Path) -> Result<Registry, Text> {
     };
     let models = enrolled(models)?;
     for required in REQUIRED {
-        let action = models.iter().any(|model| {
-            model.path == required && model.kinds.iter().any(|kind| *kind == "action")
-        });
+        let action = models
+            .iter()
+            .any(|model| model.path == required && model.kinds.iter().any(|kind| *kind == ACTION));
         if !action {
             return Err(text!(
                 REGISTRY,
@@ -70,20 +72,15 @@ fn parsed(root: &Path) -> Result<Value, String> {
         Ok(value) => Ok(value),
         Err(UniqueError::Syntax(error)) => Err(error.to_string()),
         Err(UniqueError::Repeated(_, keys)) => {
-            let spellings = |key: &Text| -> usize {
-                keys.iter()
-                    .filter(|(other, _)| other == key)
-                    .map(|(_, count)| count)
-                    .sum()
-            };
-            let mut repeated: Vec<&Text> = keys
-                .iter()
-                .map(|(key, _)| key)
-                .filter(|key| spellings(key) > 1)
-                .collect();
-            repeated.sort();
-            repeated.dedup();
-            let names = repeated.into_iter().cloned().map(Value::String).collect();
+            let mut occurrences: BTreeMap<&Text, usize> = BTreeMap::new();
+            for (key, count) in &keys {
+                *occurrences.entry(key).or_default() += count;
+            }
+            let repeated = occurrences
+                .into_iter()
+                .filter(|(_, count)| *count > 1)
+                .map(|(key, _)| key);
+            let names = repeated.cloned().map(Value::String).collect();
             let names = crate::python::repr(&Value::Array(names));
             Err(format!("an object repeats {names}"))
         }
@@ -114,7 +111,7 @@ fn enrolled(models: Vec<Value>) -> Result<Vec<Model>, Text> {
                 ": model ",
                 at,
                 " kinds are not a list of distinct ",
-                listed(&KINDS)
+                in_order(&KINDS)
             ));
         };
         let path = text_field(&model, "path", &label)?;
@@ -136,7 +133,7 @@ fn distinct(items: &[Text]) -> bool {
 fn row_of(at: usize, row: Value) -> Result<Row, Text> {
     let keys = ["model", "kind", "name", "anchors", "abstraction", "note"];
     let at_row = text!("row ", at);
-    let row = shaped(row, &keys, &["model", "kind", "name", "note"], &at_row)?;
+    let mut row = shaped(row, &keys, &["model", "kind", "name", "note"], &at_row)?;
     let model = text_field(&row, "model", &at_row)?;
     let kind = text_field(&row, "kind", &at_row)?;
     let name = text_field(&row, "name", &at_row)?;
@@ -146,7 +143,7 @@ fn row_of(at: usize, row: Value) -> Result<Row, Text> {
     if abstraction {
         text_field(&row, "abstraction", &label)?;
     }
-    let anchors = match row.get("anchors") {
+    let anchors = match row.remove("anchors") {
         None => None,
         Some(Value::Array(anchors)) if !anchors.is_empty() => Some(anchors_of(&label, anchors)?),
         Some(_) => {
@@ -167,12 +164,12 @@ fn row_of(at: usize, row: Value) -> Result<Row, Text> {
     })
 }
 
-fn anchors_of(label: &Text, anchors: &[Value]) -> Result<Vec<Object>, Text> {
+fn anchors_of(label: &Text, anchors: Vec<Value>) -> Result<Vec<Object>, Text> {
     let mut shaped_anchors = Vec::with_capacity(anchors.len());
-    for (number, anchor) in anchors.iter().enumerate() {
+    for (number, anchor) in anchors.into_iter().enumerate() {
         let label = text!(label, " anchor ", number);
         let anchor = shaped(
-            anchor.clone(),
+            anchor,
             &["path", "quote", "digest"],
             &["path", "quote"],
             &label,
@@ -240,9 +237,13 @@ fn text_field(object: &Object, key: &str, label: &Text) -> Result<Text, Text> {
 fn listed(names: &[&str]) -> String {
     let mut names = names.to_vec();
     names.sort_unstable();
+    in_order(&names)
+}
+
+fn in_order(names: &[&str]) -> String {
     let names = names
-        .into_iter()
-        .map(|name| Value::String(Text::from(name)))
+        .iter()
+        .map(|name| Value::String(Text::from(*name)))
         .collect();
     crate::python::repr(&Value::Array(names))
 }

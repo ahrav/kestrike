@@ -25,14 +25,15 @@ fn opens(points: &[u32], at: usize, needle: &str) -> bool {
     needle.chars().all(|c| codes.next() == Some(&u32::from(c)))
 }
 
+const QUOTE: u32 = '"' as u32;
+const BACKSLASH: u32 = '\\' as u32;
+
 pub(super) fn unquoted(body: &[u32]) -> Vec<u32> {
-    let quote = u32::from('"');
-    let backslash = u32::from('\\');
     let mut out = Vec::with_capacity(body.len());
     let mut at = 0;
     while at < body.len() {
-        if body[at] == quote
-            && let Some(close) = closing(body, at + 1, quote, backslash)
+        if body[at] == QUOTE
+            && let Some(close) = closing(body, at + 1)
         {
             out.push(u32::from(' '));
             at = close + 1;
@@ -45,13 +46,13 @@ pub(super) fn unquoted(body: &[u32]) -> Vec<u32> {
 }
 
 /// `closing` returns the offset of the closing `"`, with `at` just past the opening one.
-fn closing(body: &[u32], mut at: usize, quote: u32, backslash: u32) -> Option<usize> {
+fn closing(body: &[u32], mut at: usize) -> Option<usize> {
     loop {
         let code = *body.get(at)?;
-        if code == quote {
+        if code == QUOTE {
             return Some(at);
         }
-        if code == backslash {
+        if code == BACKSLASH {
             let escaped = *body.get(at + 1)?;
             if escaped == u32::from('\n') {
                 return None;

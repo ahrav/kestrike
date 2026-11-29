@@ -5,7 +5,7 @@ use crate::json::Object;
 use crate::text::Text;
 
 #[derive(Default)]
-pub(super) struct Across;
+pub(super) struct Across {}
 
 pub(super) fn anchor(
     _asker: &mut Asker<'_>,
