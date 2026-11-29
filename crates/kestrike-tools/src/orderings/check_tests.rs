@@ -5715,6 +5715,34 @@ fn a_module_file_that_is_no_rust_is_refused_once() {
 }
 
 #[test]
+fn a_module_file_only_the_classification_reads_is_refused_once() {
+    let line = committed(STORAGE).matches('\n').count() + 2;
+    let open = format!("{}\n/* open\n", committed(STORAGE));
+    let refusal = crate::rust_tokens::read(&open).expect_err("the comment stays open");
+    assert_eq!(refusal.line(), line);
+    let sentence = format!("{STORAGE}:{line}: {}", refusal.reason());
+    let mut plants = with_catalog(survived);
+    plants.push((STORAGE, text(open)));
+    let report = refused(plants, "scope file", &sentence);
+    assert_eq!(
+        messages_of(&report, "scope file")
+            .iter()
+            .filter(|message| **message == sentence)
+            .count(),
+        1,
+        "{report:?}"
+    );
+    let mut plants = with_catalog(survived);
+    plants.push((STORAGE, text(format!("{}\n// open\n", committed(STORAGE)))));
+    let (report, code) = checked(plants);
+    assert_eq!(
+        (code, member(&report, "refusals")),
+        (0, &Value::Array(Vec::new())),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn a_module_file_only_the_lookup_reads_is_refused_once() {
     let index = "crates/kestrike/src/index/mod.rs";
     let probe = "crates/kestrike/src/index/probe_path.rs";

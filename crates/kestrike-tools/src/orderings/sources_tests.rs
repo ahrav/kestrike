@@ -3810,6 +3810,25 @@ fn the_lookup_reads_declarations_as_the_compiler_reads_them() {
             "m::t",
             found(real),
         ),
+        (
+            "a doc comment between a path attribute and its declaration",
+            vec![
+                (TREE, "#[path = \"models/real.rs\"]\n/// note\nmod m;\n"),
+                (m, "// decoy\n"),
+                (real, "// real\n"),
+            ],
+            "m::t",
+            found(real),
+        ),
+        (
+            "a target outside the checkout inside an inline module",
+            vec![(
+                TREE,
+                "mod group { #[path = \"/nowhere/model.rs\"] mod model; }\n",
+            )],
+            "group::model::t",
+            absolute(1, "/nowhere/model.rs"),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
@@ -3823,6 +3842,7 @@ fn the_lookup_counts_each_place_of_a_module() {
     let safe = "crates/kestrike/src/safe.rs";
     let n = "crates/kestrike/src/m/n.rs";
     let b = "crates/kestrike/src/a/b.rs";
+    let a = "crates/kestrike/src/a.rs";
     let found = |path: &str| Ok(Some(path.to_owned()));
     type Row<'r> = (&'r str, Files, &'r str, Result<Option<String>, String>);
     let rows: Vec<Row<'_>> = vec![
@@ -4127,6 +4147,72 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a::b::c::t",
             found("crates/kestrike/src/a/b/c.rs"),
         ),
+        (
+            "a bare declaration beside an inline one among a macro's tokens",
+            vec![(TREE, "mod a;\nm! { mod a {} }\n"), (a, "")],
+            "a::t",
+            found(a),
+        ),
+        (
+            "an inline declaration among a macro's tokens alone",
+            vec![(TREE, "m! { mod a {} }\n"), (a, "")],
+            "a::t",
+            Ok(None),
+        ),
+        (
+            "a nested cfg_attr target outside the checkout",
+            vec![
+                (
+                    TREE,
+                    "#[cfg_attr(a, cfg_attr(b, path = \"/nowhere/model.rs\"))]\nmod m;\n",
+                ),
+                (m, ""),
+            ],
+            "m::t",
+            absolute(1, "/nowhere/model.rs"),
+        ),
+        (
+            "a cfg_attr target outside the checkout behind another item",
+            vec![
+                (
+                    TREE,
+                    "#[cfg_attr(loom, allow(dead_code), path = \"/nowhere/model.rs\")]\nmod m;\n",
+                ),
+                (m, ""),
+            ],
+            "m::t",
+            absolute(1, "/nowhere/model.rs"),
+        ),
+        (
+            "an inner path attribute of an inline module",
+            vec![
+                (TREE, "mod a { #![path = \"d\"] mod b; }\n"),
+                (b, ""),
+                ("crates/kestrike/src/d/b.rs", ""),
+            ],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "a cfg_attr path attribute of an inline module",
+            vec![
+                (TREE, "#[cfg_attr(loom, path = \"d\")]\nmod a { mod b; }\n"),
+                (b, ""),
+                ("crates/kestrike/src/d/b.rs", ""),
+            ],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "a moved inline module around another inline module",
+            vec![
+                (TREE, "#[path = \"d\"]\nmod a { mod c { mod b; } }\n"),
+                ("crates/kestrike/src/a/c/b.rs", ""),
+                ("crates/kestrike/src/d/c/b.rs", ""),
+            ],
+            "a::c::b::t",
+            Ok(None),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
@@ -4159,6 +4245,163 @@ fn a_macro_holding_a_raw_path_attribute_is_refused() {
     }
 }
 
+fn in_macro(line: usize) -> String {
+    format!(
+        "{STORAGE}:{line}: a module declaration inside a macro's tokens, which the scope rule cannot \
+         read"
+    )
+}
+
+#[test]
+fn the_macro_refusals_of_a_module_file_stand_in_source_order() {
+    let child = "crates/kestrike/src/storage";
+    for live in [false, true] {
+        let declared = loads(
+            &top(),
+            STORAGE,
+            child,
+            "mod a { m!(mod x;); }\nn!(mod y;);\n",
+            live,
+        );
+        assert_eq!(
+            messages(&declared.refusals),
+            [in_macro(1), in_macro(2)],
+            "live {live}"
+        );
+    }
+}
+
+#[test]
+fn the_classification_reads_each_declaration_the_lexer_yields() {
+    let child = "crates/kestrike/src/storage";
+    let steps = vec![
+        "crates/kestrike/src/storage/steps.rs",
+        "crates/kestrike/src/storage/steps/mod.rs",
+    ];
+    let attributed = "#[path = \"credit_steps.rs\"]\nmod steps;\n";
+    let labeled = |name: &str| {
+        format!(
+            "fn f() -> bool {{\n    'a: {{\n        break 'a {name}!{{\n            {attributed}            \
+             true\n        }}\n    }}\n}}\n"
+        )
+    };
+    type Row = (
+        &'static str,
+        String,
+        Vec<&'static str>,
+        Vec<&'static str>,
+        Vec<String>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "a macro on a dropped first line",
+            format!("#!m!(\n{attributed}"),
+            vec![],
+            vec![STEPS],
+            vec![],
+        ),
+        (
+            "a plain dropped first line",
+            format!("#!/usr/bin/env run\n{attributed}"),
+            vec![],
+            vec![STEPS],
+            vec![],
+        ),
+        (
+            "a label before `!`",
+            labeled(""),
+            vec![],
+            vec![STEPS],
+            vec![],
+        ),
+        (
+            "a macro's name before `!`",
+            labeled("m"),
+            vec![],
+            vec![],
+            vec![in_macro(3)],
+        ),
+        (
+            "a number before `!`, which is no Rust",
+            format!("0!{{\n{attributed}}}\n"),
+            vec![],
+            vec![STEPS],
+            vec![],
+        ),
+        (
+            "a doc comment between `!` and a group, which is no Rust",
+            format!("m! /** d */ {{\n{attributed}}}\n"),
+            vec![],
+            vec![STEPS],
+            vec![],
+        ),
+        (
+            "a doc comment between a name and `!`, which is no Rust",
+            format!("m /** d */ !{{\n{attributed}}}\n"),
+            vec![],
+            vec![STEPS],
+            vec![],
+        ),
+        (
+            "a group directly behind `!`",
+            format!("m! {{\n{attributed}}}\n"),
+            vec![],
+            vec![],
+            vec![in_macro(1)],
+        ),
+        (
+            "U+200E behind `mod`",
+            "mod\u{200e}steps;\n".to_owned(),
+            steps.clone(),
+            vec![],
+            vec![],
+        ),
+        (
+            "a space behind `mod`",
+            "mod steps;\n".to_owned(),
+            steps.clone(),
+            vec![],
+            vec![],
+        ),
+        (
+            "a dropped first line that opens a comment",
+            "#!/*\nmod steps;\n".to_owned(),
+            steps.clone(),
+            vec![],
+            vec![],
+        ),
+        (
+            "a dropped first line with a space inside `/*`",
+            "#!/ *\nmod steps;\n".to_owned(),
+            steps.clone(),
+            vec![],
+            vec![],
+        ),
+    ];
+    for (label, source, bare, attributed, refusals) in rows {
+        for live in [false, true] {
+            let declared = loads(&top(), STORAGE, child, &source, live);
+            assert_eq!(
+                (
+                    declared.bare.iter().map(String::as_str).collect::<Vec<_>>(),
+                    declared
+                        .attributed
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    messages(&declared.refusals)
+                ),
+                (
+                    bare.clone(),
+                    attributed.clone(),
+                    refusals.iter().map(String::as_str).collect::<Vec<_>>()
+                ),
+                "{label}, live {live}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_module_file_that_is_no_rust_ends_the_lookup() {
     let a = "crates/kestrike/src/a.rs";
@@ -4178,28 +4421,37 @@ fn a_module_file_that_is_no_rust_ends_the_lookup() {
         lookup(vec![(TREE, "mod a;\n// open\n"), (a, "")], "a::t"),
         Ok(Some(a.to_owned()))
     );
-    assert_eq!(
-        lookup(
-            vec![
-                (TREE, "mod a;\n"),
-                (a, open),
-                ("crates/kestrike/src/a/a.rs", "")
-            ],
-            "a::a::t"
-        ),
-        Err(format!("{a}:2: {}", refusal.reason()))
+    let aa = "crates/kestrike/src/a/a.rs";
+    let (found, asked) = recorded(vec![(TREE, "mod a;\n"), (a, open), (aa, "")], "a::a::t");
+    assert_eq!(found, Err(format!("{a}:2: {}", refusal.reason())));
+    assert!(!asked.iter().any(|path| path == aa), "{asked:?}");
+    let (found, asked) = recorded(
+        vec![(TREE, "mod a;\n"), (a, "mod a;\n"), (aa, "")],
+        "a::a::t",
     );
-    assert_eq!(
-        lookup(
-            vec![
-                (TREE, "mod a;\nmod b;\n"),
-                (a, ""),
-                ("crates/kestrike/src/b.rs", open)
-            ],
-            "a::t"
-        ),
-        Ok(Some(a.to_owned()))
-    );
+    assert_eq!(found, Ok(Some(aa.to_owned())));
+    assert!(asked.iter().any(|path| path == aa), "{asked:?}");
+    let b = "crates/kestrike/src/b.rs";
+    let beside = || vec![(TREE, "mod a;\nmod b;\n"), (a, ""), (b, open)];
+    let (found, asked) = recorded(beside(), "a::t");
+    assert_eq!(found, Ok(Some(a.to_owned())));
+    assert!(!asked.iter().any(|path| path == b), "{asked:?}");
+    let (found, asked) = recorded(beside(), "b::t");
+    assert_eq!(found, Ok(Some(b.to_owned())));
+    assert!(asked.iter().any(|path| path == b), "{asked:?}");
+}
+
+fn recorded(files: Files, test: &str) -> (Result<Option<String>, String>, Vec<String>) {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let planted = root_reader(files);
+    let read = |path: &str| {
+        asked.borrow_mut().push(path.to_owned());
+        planted(path)
+    };
+    let found = super::module_file(test, &top(), &read)
+        .map(|found| found.map(|(path, _)| path))
+        .map_err(|unread| unread.to_string());
+    (found, asked.take())
 }
 
 #[test]
@@ -4234,7 +4486,23 @@ fn the_classification_pairs_a_path_attribute_with_its_declaration() {
                 expected,
                 "{label}, live {live}"
             );
+            assert!(declared.bare.is_empty(), "{label}, live {live}");
         }
+    }
+    for live in [false, true] {
+        let unattributed = loads(&top(), STORAGE, child, "\n// note\nmod steps;\n", live);
+        assert_eq!(
+            unattributed
+                .bare
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "crates/kestrike/src/storage/steps.rs",
+                "crates/kestrike/src/storage/steps/mod.rs"
+            ],
+            "live {live}"
+        );
     }
     let tested = "#[path = \"credit_steps.rs\"]\n#[cfg(test)]\nmod steps;\n";
     let live = loads(&top(), STORAGE, child, tested, true);
