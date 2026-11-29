@@ -1661,7 +1661,10 @@ mod tests {
             .collect()
     }
 
-    /// Single-page queries stop at the first defect and report its page.
+    /// Single-page queries follow a refused range check in page order, stop at
+    /// the first defect and report its page: a failed query as
+    /// `PageStatusError` with its code, a page outside the mask as
+    /// `WrongNode`.
     #[test]
     fn placement_verification_defects_reject_and_roll_back() {
         let fixture = Fixture::new(HEAP_PAGE);
@@ -1670,6 +1673,17 @@ mod tests {
         // Fakes are indexed by page within the queried mapping; the root's
         // one page reads node 0, so the defect lands in the control mapping.
         // Each case records the first defective page; page queries stop there.
+        // The control mapping is one chunk that holds every scripted page.
+        let last = fixture.control_pages() - 1;
+        assert!((6..RESIDENCY_CHUNK_PAGES).contains(&last));
+        // One answer per control page: inside the mask but at the pages named.
+        let scripted = |defects: &[(usize, i32)]| {
+            let mut answers = vec![0; fixture.control_pages()];
+            for &(page, answer) in defects {
+                answers[page] = answer;
+            }
+            answers
+        };
         let cases: Vec<(Vec<i32>, usize, InitError)> = vec![
             (
                 vec![0, 0, 0, 0, 1, 0, 0],
@@ -1709,6 +1723,47 @@ mod tests {
                     code: OsCode(libc::EIO),
                 },
             ),
+            // The same two orders with another code for the failed query and
+            // every other control page inside the mask.
+            (
+                scripted(&[(2, 1), (3, -libc::EFAULT)]),
+                2,
+                InitError::WrongNode {
+                    region: pool_a,
+                    page: 2,
+                    node: 1,
+                },
+            ),
+            (
+                scripted(&[(2, -libc::EFAULT), (3, 1)]),
+                2,
+                InitError::PageStatusError {
+                    region: pool_a,
+                    page: 2,
+                    code: OsCode(libc::EFAULT),
+                },
+            ),
+            // A failed query among answers inside the mask, at an inner page
+            // and at the control mapping's last page, which every page
+            // before it precedes.
+            (
+                scripted(&[(3, -libc::ENOMEM)]),
+                3,
+                InitError::PageStatusError {
+                    region: pool_a,
+                    page: 3,
+                    code: OsCode(libc::ENOMEM),
+                },
+            ),
+            (
+                scripted(&[(last, -libc::EIO)]),
+                last,
+                InitError::PageStatusError {
+                    region: pool_a,
+                    page: last,
+                    code: OsCode(libc::EIO),
+                },
+            ),
         ];
         for (fake, defect, expected) in cases {
             let platform = TestPlatform::heap(HEAP_PAGE);
@@ -1720,12 +1775,33 @@ mod tests {
             assert_eq!(failure.error, expected);
             assert!(matches!(failure.cleanup, Cleanup::Complete));
             assert_eq!(log.ranges(Op::Map).len(), 2);
-            // The root passed the range check without a per-page query; the
-            // control mapping was refused and queried page by page up to the
-            // defect.
-            assert_eq!(log.calls(Op::CheckBound).len(), 2);
-            let control = log.ranges(Op::Map)[1];
-            assert_eq!(log.ranges(Op::PageNode), page_queries(control, defect));
+            // The root's one page passed its range check without a per-page
+            // query; the control mapping was then checked whole, refused, and
+            // queried page by page up to the defect.
+            let (root, control) = (log.ranges(Op::Map)[0], log.ranges(Op::Map)[1]);
+            assert_eq!(
+                (root.1, control.1),
+                (HEAP_PAGE, fixture.control_pages() * HEAP_PAGE)
+            );
+            let placed: Vec<(Op, usize, usize)> = log
+                .all()
+                .iter()
+                .filter(|call| matches!(call.op, Op::CheckBound | Op::PageNode))
+                .map(|call| (call.op, call.base, call.len))
+                .collect();
+            let mut steps = vec![
+                (Op::CheckBound, root.0, root.1),
+                (Op::CheckBound, control.0, control.1),
+            ];
+            steps.extend(
+                page_queries(control, defect)
+                    .into_iter()
+                    .map(|(base, len)| (Op::PageNode, base, len)),
+            );
+            assert_eq!(
+                placed, steps,
+                "both range checks, then one query per page in page order"
+            );
             assert_exact_release(&log);
         }
 
@@ -1769,6 +1845,29 @@ mod tests {
         );
         check_placement_reports(&storage, &fixture, NodeMask::from_nodes(&[0]).unwrap());
         drop(storage);
+
+        // The controls: with nothing scripted, and with scripted answers all
+        // inside the mask, both range checks pass, so no page is queried and
+        // nothing is unmapped before the storage returns.
+        for answers in [None, Some(scripted(&[]))] {
+            let platform = TestPlatform::heap(HEAP_PAGE);
+            let log = platform.log();
+            if let Some(answers) = answers {
+                platform.fake_page_nodes(answers);
+            }
+            let storage = Storage::initialize(&validated, &placement(), platform).unwrap();
+            assert_eq!(
+                log.ranges(Op::Map)
+                    .iter()
+                    .map(|&(_, len)| len / HEAP_PAGE)
+                    .collect::<Vec<_>>(),
+                [1, fixture.control_pages()]
+            );
+            assert_eq!(log.ranges(Op::CheckBound), log.ranges(Op::Map));
+            assert!(log.calls(Op::PageNode).is_empty());
+            assert!(log.calls(Op::Unmap).is_empty());
+            drop(storage);
+        }
     }
 
     /// The sequence arena is charged to `E` once, inside the control

@@ -47,6 +47,16 @@ pub(crate) fn foreign() -> Pair {
     }
 }
 
+/// The gate's three commands for the fixture authority's own pair: Register with no current key, Acquire under the own key, and the Report at ordinal 3.
+pub(crate) fn gate_log() -> [ReservationCommand; 3] {
+    let own = own();
+    [
+        ReservationCommand::Register { new: own.key },
+        ReservationCommand::Acquire { current: own.key },
+        ReservationCommand::Report { not_before: 3 },
+    ]
+}
+
 /// The limits `ServingAuthority::fixture` validates against.
 pub(crate) fn limits() -> ReservationLimits {
     ReservationLimits::new(8, 2, 100, 100).unwrap()

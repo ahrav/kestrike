@@ -20,10 +20,10 @@ use super::session::{
 };
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
-const CLIENT: u32 = 0x0000_0C11;
-const OTHER: u32 = 0x0000_0C22;
-const KEY: [u8; 32] = [0x11; 32];
-const OTHER_KEY: [u8; 32] = [0x22; 32];
+pub(super) const CLIENT: u32 = 0x0000_0C11;
+pub(super) const OTHER: u32 = 0x0000_0C22;
+pub(super) const KEY: [u8; 32] = [0x11; 32];
+pub(super) const OTHER_KEY: [u8; 32] = [0x22; 32];
 pub(super) const OWNER_NONCE: [u8; 16] = [0x0A; 16];
 pub(super) const CLIENT_NONCE: [u8; 16] = [0x0C; 16];
 
@@ -100,7 +100,7 @@ pub(super) fn sessions(role: Role, nonce: [u8; 16], peers: u16) -> Sessions {
 }
 
 /// The header of a bootstrap frame `step` from `principal` under key epoch 1.
-fn bootstrap_header(step: &Bootstrap, principal: u32) -> Header {
+pub(super) fn bootstrap_header(step: &Bootstrap, principal: u32) -> Header {
     Header {
         kind: step.kind,
         principal,
@@ -149,7 +149,7 @@ pub(super) fn sealed(
 
 /// Bootstrap step `step` from [`CLIENT`] carrying its [`bootstrap_body`](super::frame_tests::bootstrap_body), tagged
 /// as `direction` sends it under `ring`'s key for `peer`.
-fn bootstrap_datagram(
+pub(super) fn bootstrap_datagram(
     ring: &KeyRing,
     peer: PeerId,
     step: &Bootstrap,
@@ -1241,6 +1241,16 @@ pub(super) fn delivered<T>(
     handle: impl FnOnce(&Authenticated<'_, '_>) -> T,
 ) -> T {
     let (owner_ring, client_ring) = pair;
+    delivered_between(owner_ring, client_ring, step, handle)
+}
+
+/// [`delivered`] for an owner's ring and a client's ring that their ends hold apart.
+pub(super) fn delivered_between<T>(
+    owner_ring: &KeyRing,
+    client_ring: &KeyRing,
+    step: &Bootstrap,
+    handle: impl FnOnce(&Authenticated<'_, '_>) -> T,
+) -> T {
     let direction = step.kind.direction();
     let (sender, receiver) = match direction {
         Direction::ClientToOwner => (client_ring, owner_ring),
@@ -1421,30 +1431,59 @@ fn a_bootstrap_frame_at_sequence_zero_is_stale() {
     );
 }
 
+/// A client's CONFIRM repeats belong to its pending handshake, and a re-key ends the pending handshake, so it resets the repeat count with it. A challenged client sends no repeat, one repeat or `CONFIRM_REPEATS` repeats, each lost on the way, and re-keys while quiescent: its view then shows no pending handshake and no repeat, and `confirm` is refused `Mismatch` without moving the bootstrap sequence.
 #[test]
 fn a_rekey_ends_the_confirm_repeats_with_the_pending_handshake() {
-    let mut pair = rings();
-    let mut owner = sessions(Role::Owner, OWNER_NONCE, 2);
-    let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
-    let hello = client.hello(PeerId(0)).unwrap();
-    let challenge = delivered(&pair, &hello, |frame| owner.on_hello(frame)).unwrap();
-    delivered(&pair, &challenge, |frame| client.on_challenge(frame)).unwrap();
-    client.confirm(PeerId(0)).unwrap();
-    assert_eq!(client.view(PeerId(0)).confirm_repeats, 1);
-    client
-        .rekey(
-            &mut pair.1,
-            &[KeyEntry {
-                principal: CLIENT,
-                key: &[0x44; 32],
-            }],
-            2,
-            [0x0D; 16],
-            RequestCensus::default(),
-        )
-        .unwrap();
-    let view = client.view(PeerId(0));
-    assert_eq!((view.pending, view.confirm_repeats), (None, 0));
+    for repeats in [0, 1, CONFIRM_REPEATS] {
+        let mut pair = rings();
+        let mut owner = sessions(Role::Owner, OWNER_NONCE, 2);
+        let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+        let hello = client.hello(PeerId(0)).unwrap();
+        let challenge = delivered(&pair, &hello, |frame| owner.on_hello(frame)).unwrap();
+        let confirm = delivered(&pair, &challenge, |frame| client.on_challenge(frame)).unwrap();
+        for repeat in 1..=repeats {
+            let step = client.confirm(PeerId(0)).unwrap();
+            assert_eq!(
+                (step.kind, step.epoch),
+                (Kind::Confirm, confirm.epoch),
+                "repeat {repeat} of {repeats} is a CONFIRM of the pending epoch"
+            );
+        }
+        let before = client.view(PeerId(0));
+        assert_eq!(
+            (before.pending, before.confirm_repeats),
+            (Some((challenge.epoch, CLIENT_NONCE)), repeats),
+            "before the re-key the challenged handshake is pending with its repeats sent"
+        );
+        client
+            .rekey(
+                &mut pair.1,
+                &[KeyEntry {
+                    principal: CLIENT,
+                    key: &[0x44; 32],
+                }],
+                2,
+                [0x0D; 16],
+                RequestCensus::default(),
+            )
+            .unwrap();
+        let view = client.view(PeerId(0));
+        assert_eq!(
+            (view.pending, view.confirm_repeats),
+            (None, 0),
+            "{repeats} repeats"
+        );
+        assert_eq!(
+            client.confirm(PeerId(0)).err(),
+            Some(SessionReject::Mismatch),
+            "{repeats} repeats: no handshake is left to confirm"
+        );
+        assert_eq!(
+            client.view(PeerId(0)).bootstrap_sent,
+            view.bootstrap_sent,
+            "{repeats} repeats: the refused confirm sends nothing"
+        );
+    }
 }
 
 /// Stale HELLOs from two older boots, alternating with the client's restarts, each cost one bounded round of CONFIRM repeats. Every HELLO under a different nonce replaces the owner's other-nonce floor, so a second copy of the first stale HELLO passes again; the client still activates once the copies end, under its own nonces.
@@ -4442,6 +4481,171 @@ fn set_verdict(
     }
 }
 
+/// Appends `count` consecutive sequences above `top` to `history`, with
+/// duplicates, sequence 0 and aged-out sequences between them.
+fn dense_sequences(history: &mut Vec<u64>, top: &mut u64, size: u64, count: u64) {
+    for step in 1..=count {
+        *top += 1;
+        history.push(*top);
+        if step % 7 == 0 {
+            history.push(*top);
+        }
+        if step % 11 == 0 {
+            history.push(0);
+        }
+        if step % 13 == 0 {
+            history.push(top.saturating_sub(size));
+        }
+        if step % 17 == 0 {
+            history.push(*top - step / 2);
+        }
+    }
+}
+
+/// Appends `to`, a sequence above `top`, to `history`, then what follows a
+/// move of the window: fresh sequences of every 64-entry block lowest first,
+/// each again, sequence 0 and the sequences at and below the window's lower
+/// edge.
+fn advanced_window(history: &mut Vec<u64>, top: &mut u64, size: u64, to: u64) {
+    assert!(to > *top, "the history climbs");
+    *top = to;
+    history.push(to);
+    let mut fresh = Vec::new();
+    for block in (0..size / 64).rev() {
+        for offset in [63, 30, 1] {
+            let back = block * 64 + offset;
+            if back < to {
+                fresh.push(to - back);
+            }
+        }
+    }
+    history.extend(&fresh);
+    history.extend(&fresh);
+    history.push(0);
+    history.push(to.saturating_sub(size));
+    history.push(to.saturating_sub(size + 1));
+    history.push(to);
+}
+
+/// A history for a window of `size` sequences that climbs from 1 to
+/// `u64::MAX`: dense runs longer than the window, jumps of exactly the
+/// window size and of more, steps shorter than the window, and the stops
+/// `u64::MAX - size`, `u64::MAX - 64` and `u64::MAX - 1`.
+fn climbing_history(size: u64) -> Vec<u64> {
+    let mut history = Vec::new();
+    let mut top = 0;
+    dense_sequences(&mut history, &mut top, size, size + 70);
+    let to = top + size;
+    advanced_window(&mut history, &mut top, size, to);
+    for step in [5, 64, size - 1] {
+        let to = top + step;
+        advanced_window(&mut history, &mut top, size, to);
+    }
+    let to = top + size + 37;
+    advanced_window(&mut history, &mut top, size, to);
+    dense_sequences(&mut history, &mut top, size, 130);
+    advanced_window(&mut history, &mut top, size, 1 << 40);
+    let to = top + 100;
+    advanced_window(&mut history, &mut top, size, to);
+    dense_sequences(&mut history, &mut top, size, size + 70);
+    advanced_window(&mut history, &mut top, size, u64::MAX - size);
+    advanced_window(&mut history, &mut top, size, u64::MAX - 64);
+    advanced_window(&mut history, &mut top, size, u64::MAX - 1);
+    advanced_window(&mut history, &mut top, size, u64::MAX);
+    history
+}
+
+/// What one history offered to a replay window counted.
+#[derive(Debug)]
+struct Offered {
+    accepted: u64,
+    stale: u64,
+    duplicate: u64,
+    /// Jumps of at least the window size that reached a window holding entries.
+    jumps: u64,
+    /// The newest sequence the window ended at.
+    newest: u64,
+}
+
+/// Offers `history` to a replay window of `words` words beside the set
+/// model. Every verdict matches [`set_verdict`], and a refused call leaves
+/// the bitmap and the newest sequence unchanged. After every call the window
+/// holds exactly the model's accepted sequences: each in-window sequence
+/// probes as a duplicate when the model accepted it and as fresh otherwise,
+/// the three sequences just below the window probe as stale, and a refused
+/// probe changes no bit. With `fresh_at_jumps`, a jump of at least the
+/// window size goes to an empty window and an empty model, so no window
+/// carries entries across such a jump.
+fn offered(words: usize, history: &[u64], fresh_at_jumps: bool) -> Offered {
+    let size = words as u64 * 64;
+    let (mut bits, mut highest) = (vec![0u64; words], Newest::default());
+    let (mut seen, mut newest) = (std::collections::BTreeSet::new(), 0u64);
+    let mut counts = Offered {
+        accepted: 0,
+        stale: 0,
+        duplicate: 0,
+        jumps: 0,
+        newest: 0,
+    };
+    let mut scratch = bits.clone();
+    for &sequence in history {
+        if sequence > newest && sequence - newest >= size {
+            counts.jumps += u64::from(bits.iter().any(|word| *word != 0));
+            if fresh_at_jumps {
+                bits.fill(0);
+                highest = Newest::default();
+                seen.clear();
+                newest = 0;
+            }
+        }
+        let expected = set_verdict(&seen, newest, size, sequence);
+        let before = (bits.clone(), highest);
+        assert_eq!(
+            accept(&mut bits, &mut highest, sequence),
+            expected,
+            "{words} words: {sequence} after {}",
+            before.1.sequence
+        );
+        match expected {
+            Ok(()) => {
+                seen.insert(sequence);
+                newest = newest.max(sequence);
+                counts.accepted += 1;
+            }
+            Err(reject) => {
+                assert_eq!((bits.clone(), highest), before, "{reject:?} kept the state");
+                match reject {
+                    SessionReject::Duplicate => counts.duplicate += 1,
+                    _ => counts.stale += 1,
+                }
+            }
+        }
+        assert_eq!(highest.sequence, newest);
+        // The window holds exactly the model's accepted sequences after
+        // every call: each probe on a copy gets the model's verdict.
+        scratch.copy_from_slice(&bits);
+        for probe in newest.saturating_sub(size + 2)..=newest {
+            let mut at = highest;
+            let verdict = accept(&mut scratch, &mut at, probe);
+            assert_eq!(
+                verdict,
+                set_verdict(&seen, newest, size, probe),
+                "{words} words: probe {probe} after {sequence}"
+            );
+            if verdict.is_ok() {
+                scratch.copy_from_slice(&bits);
+            } else {
+                assert_eq!(
+                    scratch, bits,
+                    "{words} words: refused probe {probe} kept the bitmap"
+                );
+            }
+        }
+    }
+    counts.newest = highest.sequence;
+    counts
+}
+
 /// For windows of 2, 3 and 65 words, one history climbs from small
 /// sequences to `u64::MAX` through `u64::MAX - size`, `u64::MAX - 64` and
 /// `u64::MAX - 1`, with jumps past the window, reordered fresh sequences,
@@ -4450,10 +4654,19 @@ fn set_verdict(
 /// every call the window holds exactly the model's accepted sequences:
 /// each in-window sequence probes as a duplicate when the model accepted
 /// it and as fresh otherwise, and the three sequences just below the
-/// window probe as stale.
+/// window probe as stale. A second, generated history of each size has
+/// dense runs longer than the window and reordered offers in every
+/// 64-entry block; it is offered once to a window that carries its entries
+/// across each jump past the window and once with an empty window at each
+/// such jump.
 #[test]
 fn ib_replay_window_maximum_terminal_history_matches_the_set_model() {
     // `Sessions::words` gives every validated window 2 to 65 words.
+    assert_eq!(
+        [1, 128, 4096].map(Sessions::words),
+        [2, 3, 65],
+        "the ends and an interior point of the bitmap sizes"
+    );
     for words in [2usize, 3, 65] {
         let size = words as u64 * 64;
         let top = u64::MAX;
@@ -4483,48 +4696,30 @@ fn ib_replay_window_maximum_terminal_history_matches_the_set_model() {
             0,
             top - 63,
         ];
-        let (mut bits, mut highest) = (vec![0u64; words], Newest::default());
-        let (mut seen, mut newest) = (std::collections::BTreeSet::new(), 0u64);
-        let (mut accepted, mut stale, mut duplicate) = (0, 0, 0);
-        for sequence in history {
-            let expected = set_verdict(&seen, newest, size, sequence);
-            let before = (bits.clone(), highest);
-            assert_eq!(
-                accept(&mut bits, &mut highest, sequence),
-                expected,
-                "{words} words: {sequence} after {}",
-                highest.sequence
-            );
-            match expected {
-                Ok(()) => {
-                    seen.insert(sequence);
-                    newest = newest.max(sequence);
-                    accepted += 1;
-                }
-                Err(reject) => {
-                    assert_eq!((bits.clone(), highest), before, "{reject:?} kept the state");
-                    match reject {
-                        SessionReject::Duplicate => duplicate += 1,
-                        _ => stale += 1,
-                    }
-                }
-            }
-            assert_eq!(highest.sequence, newest);
-            // The window holds exactly the model's accepted sequences after
-            // every call: each probe on a copy gets the model's verdict.
-            for probe in newest.saturating_sub(size + 2)..=newest {
-                let mut copy = (bits.clone(), highest);
-                assert_eq!(
-                    accept(&mut copy.0, &mut copy.1, probe),
-                    set_verdict(&seen, newest, size, probe),
-                    "{words} words: probe {probe} after {sequence}"
-                );
-            }
-        }
-        assert_eq!(highest.sequence, top);
+        let counts = offered(words, &history, false);
+        assert_eq!(counts.newest, top);
         assert!(
-            accepted > 0 && stale > 0 && duplicate > 0,
-            "{words} words: {accepted} accepted, {stale} stale, {duplicate} duplicate"
+            counts.accepted > 0 && counts.stale > 0 && counts.duplicate > 0,
+            "{words} words: {counts:?}"
+        );
+        let generated = climbing_history(size);
+        let carried = offered(words, &generated, false);
+        assert!(
+            carried.jumps >= 4 && carried.duplicate > 0 && carried.stale > 0,
+            "{words} words: the generated history jumps past a window holding entries and has duplicates and stale sequences: {carried:?}"
+        );
+        assert_eq!(
+            carried.newest, top,
+            "{words} words: the generated history ends at the last sequence"
+        );
+        let fresh = offered(words, &generated, true);
+        assert_eq!(
+            fresh.jumps, carried.jumps,
+            "{words} words: each jump of the generated history reached a window holding entries, which the fresh offering emptied"
+        );
+        assert!(
+            fresh.duplicate > 0 && fresh.stale > 0 && fresh.newest == top,
+            "{words} words: {fresh:?}"
         );
     }
 }
