@@ -186,6 +186,10 @@ fn stopped_behind_the_first_request(tree: &Tree) {
         Some(started),
         "the closed child is reaped"
     );
+    assert!(
+        tree.ended_at_input_end(),
+        "the stopped check closed the child's input"
+    );
 }
 
 #[test]
@@ -215,6 +219,7 @@ fn a_probe_that_says_stop_before_the_start_starts_no_child() {
     control.models("runner", &ALL);
     assert_eq!(control.check_with(&mut || false), lines(&[]));
     control.asked();
+    assert!(control.ended_at_input_end());
 }
 
 #[test]

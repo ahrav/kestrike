@@ -26,7 +26,6 @@ fn registry_row(plant: impl FnOnce(&Tree) -> String) {
     let refusal = plant(&tree);
     assert_eq!(tree.check(), ended(&refusal));
     tree.unstarted();
-    super::support::passing_control("closed-control");
 }
 
 fn models_of(data: &mut Value) -> &mut Vec<Value> {
@@ -162,6 +161,7 @@ fn fails_closed() {
         tree.load("load-judge");
         ended("scripts/judge-verus.py cannot be loaded: invalid syntax (judge-verus.py, line 1)")
     });
+    super::support::passing_control("closed-control");
 }
 
 fn child_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
@@ -179,6 +179,11 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
             tree.index(name)
         )
     };
+    registry_row(|tree| {
+        let text = "{\"rows\": [], \"models\": [], \"rows\": [], \"models\": []}";
+        fs::write(tree.path(REGISTRY), text).expect("the registry is written");
+        format!("unreadable {REGISTRY}: an object repeats ['models', 'rows']")
+    });
     registry_row(|tree| {
         fs::write(tree.path(REGISTRY), "[]").expect("the registry is written");
         format!(
@@ -233,4 +238,5 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
             format!("{} anchor 0 has no {key} text", label(tree, "CBegin"))
         });
     }
+    super::support::passing_control("shape-control");
 }

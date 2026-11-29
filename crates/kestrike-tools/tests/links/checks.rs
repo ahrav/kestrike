@@ -317,7 +317,7 @@ fn runner_case(label: &str, runner: &str, expected: &[&str]) {
     let mut tree = Tree::new(label);
     tree.model("Lifecycle");
     tree.cases(runner, "Lifecycle.tla");
-    tree.models("runner", &ALL[1..]);
+    tree.models(runner, &ALL[1..]);
     assert_eq!(tree.check(), lines(expected));
     tree.asked();
 }
@@ -340,6 +340,18 @@ fn runner_coverage_that_names_no_action() {
         "runner-ghost",
         &["tla/Lifecycle.tla: coverage name Ghost in tla/check.py is no action of Next"],
     );
+}
+
+#[test]
+fn a_coverage_name_that_is_no_text_ends_the_check_at_the_cases_line() {
+    let mut tree = Tree::new("number");
+    tree.model("Lifecycle");
+    tree.cases("runner-number", "Lifecycle.tla");
+    assert_eq!(
+        tree.check(),
+        super::support::ended("tla/check.py cannot list its cases: a coverage name is a int")
+    );
+    tree.asked();
 }
 
 #[test]
@@ -466,7 +478,7 @@ fn refusals_of_several_models_and_names_come_sorted() {
     let mut data = tree.registry();
     match object(&mut data).get_mut("rows") {
         Some(Value::Array(rows)) => rows.retain(|row| match row {
-            Value::Object(row) => !matches!(row.get("name"), Some(name) if *name == string("CBegin") || *name == string("Admit")),
+            Value::Object(row) => !matches!(row.get("name"), Some(name) if ["CExpire", "CAbandon", "Admit"].iter().any(|gone| *name == string(gone))),
             _ => true,
         }),
         _ => panic!("the registry holds rows"),
@@ -477,7 +489,8 @@ fn refusals_of_several_models_and_names_come_sorted() {
         tree.check(),
         lines(&[
             "tla/Identity.tla action Admit: the action has no row",
-            "tla/Lifecycle.tla action CBegin: the action has no row",
+            "tla/Lifecycle.tla action CAbandon: the action has no row",
+            "tla/Lifecycle.tla action CExpire: the action has no row",
         ])
     );
     tree.asked();
@@ -486,7 +499,7 @@ fn refusals_of_several_models_and_names_come_sorted() {
         "runner-omits-two",
         &[
             "tla/Lifecycle.tla: action CAbandon of Next is in no completing case's coverage in tla/check.py",
-            "tla/Lifecycle.tla: action CSend of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: action CExpire of Next is in no completing case's coverage in tla/check.py",
         ],
     );
 }
