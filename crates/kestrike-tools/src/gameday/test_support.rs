@@ -51,17 +51,25 @@ fn patched_by(
     for &(path, new) in patches {
         let mut steps: Vec<&str> = path.split(separators).collect();
         let last = steps.pop().expect("a path has a step");
-        let at = steps.into_iter().fold(&mut value, step);
-        place(at, last, new.map(decode), true);
+        let at = walk(&mut value, &steps);
+        place(at, last, new.map(decode), Missing::Add);
     }
     value
 }
 
-/// `Edit::Set` requires an existing object member; `patched_by` can create one.
-fn place(parent: &mut Value, last: &str, new: Option<Value>, add: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Add,
+    Refuse,
+}
+
+fn place(parent: &mut Value, last: &str, new: Option<Value>, missing: Missing) {
     match (parent, new) {
         (Value::Object(object), Some(new)) => {
-            assert!(add || object.get(last).is_some(), "{last} names a member");
+            assert!(
+                missing == Missing::Add || object.get(last).is_some(),
+                "{last} names a member"
+            );
             object.insert(Text::from(last), new);
         }
         (Value::Object(object), None) => {
@@ -91,7 +99,7 @@ pub(crate) fn budgets(patches: &[(&str, Option<&str>)]) -> Object {
         .clone();
     for name in super::BUDGETS {
         let at = step(&mut budgets, name);
-        place(at, "value", Some(Value::Null), false);
+        place(at, "value", Some(Value::Null), Missing::Refuse);
     }
     object(&patched_by(&budgets, patches, &[':', '/'], unique)).clone()
 }
@@ -136,10 +144,16 @@ fn index(key: &str) -> usize {
     key.parse().expect("an index")
 }
 
-fn walk<'v>(value: &'v mut Value, path: &str) -> &'v mut Value {
-    path.split(':')
-        .filter(|key| !key.is_empty())
-        .fold(value, |value, key| step(value, key))
+fn walk<'v>(value: &'v mut Value, steps: &[&str]) -> &'v mut Value {
+    steps.iter().fold(value, |value, key| step(value, key))
+}
+
+fn steps(path: &str) -> Vec<&str> {
+    if path.is_empty() {
+        Vec::new()
+    } else {
+        path.split(':').collect()
+    }
 }
 
 fn encoded(rel: &str, file: &Value) -> Vec<u8> {
@@ -223,12 +237,14 @@ impl Fixture {
                     Edit::Set(_, _, new) => Some(value(new)),
                     _ => None,
                 };
-                let (parent, last) = path.rsplit_once(':').unwrap_or(("", path));
-                let parent = walk(self.files.get_mut(rel).expect("the file stands"), parent);
-                place(parent, last, new, false);
+                let mut steps = steps(path);
+                let last = steps.pop().expect("a path has a step");
+                let parent = walk(self.files.get_mut(rel).expect("the file stands"), &steps);
+                place(parent, last, new, Missing::Refuse);
             }
             Edit::Insert(rel, path, at, new) => {
-                match walk(self.files.get_mut(rel).expect("the file stands"), path) {
+                let file = self.files.get_mut(rel).expect("the file stands");
+                match walk(file, &steps(path)) {
                     Value::Array(items) => items.insert(at, value(new)),
                     other => panic!("{path} names no list: {other:?}"),
                 }
@@ -247,8 +263,7 @@ impl Fixture {
     /// `bytes` returns encoded files after refreshing, in order, each derived value that `self.keep`
     /// leaves out: the package digest in `injection/roles.json`; the line count of each span in
     /// `coverage.json`, with a span from 0 to the run window's end added for a collected file that lacks
-    /// one and the span of an absent file dropped; and the digests in `injection/collected.json`. A refresh
-    /// runs only where the files it reads and writes stand, so the loader reports a removed one.
+    /// one and the span of an absent file dropped; and the digests in `injection/collected.json`.
     pub(crate) fn bytes(&self) -> BTreeMap<Text, Vec<u8>> {
         let mut files = self.files.clone();
         let stands = |files: &BTreeMap<String, Value>, rels: &[&str]| {
@@ -264,34 +279,42 @@ impl Fixture {
         }
         if !self.keep.contains(&Stale::Coverage)
             && stands(&files, &["package.json", "coverage.json"])
+            && let Value::Object(coverage) = &files["coverage.json"]
         {
             let counts: BTreeMap<&str, usize> = files
                 .iter()
                 .filter(|(rel, _)| rel.starts_with("records/") || COLLECTED.contains(&rel.as_str()))
                 .map(|(rel, rows)| match rows {
                     Value::Array(rows) => (rel.as_str(), rows.len()),
-                    other => panic!("{rel} holds lines, not {other:?}"),
+                    _ => (rel.as_str(), 1),
                 })
                 .collect();
-            let end = object(
-                object(&files["package.json"])
-                    .get("run")
-                    .expect("a run window"),
-            )
-            .get("end")
-            .expect("a run window's end")
-            .clone();
+            let end = match &files["package.json"] {
+                Value::Object(package) => match package.get("run") {
+                    Some(Value::Object(run)) => run.get("end").cloned(),
+                    _ => None,
+                },
+                _ => None,
+            };
             let mut spans = Object::new();
-            for (rel, span) in object(&files["coverage.json"]).iter() {
+            for (rel, span) in coverage.iter() {
                 let Some(count) = rel.to_str().and_then(|rel| counts.get(rel)) else {
                     continue;
                 };
-                let mut span = object(span).clone();
-                span.insert("lines", Value::Integer((*count).into()));
-                spans.insert(rel.clone(), Value::Object(span));
+                let span = match span {
+                    Value::Object(span) => {
+                        let mut span = span.clone();
+                        span.insert("lines", Value::Integer((*count).into()));
+                        Value::Object(span)
+                    }
+                    other => other.clone(),
+                };
+                spans.insert(rel.clone(), span);
             }
             for (rel, count) in &counts {
-                if spans.get(rel).is_none() {
+                if let Some(end) = &end
+                    && spans.get(rel).is_none()
+                {
                     let mut span = Object::new();
                     span.insert("from", Value::Integer(0_u64.into()));
                     span.insert("to", end.clone());
@@ -306,7 +329,9 @@ impl Fixture {
             .map(|(rel, file)| (rel.clone(), self.encoded(rel, file)))
             .collect();
         let seal = "injection/collected.json";
-        if !self.keep.contains(&Stale::Seal) && files.contains_key(seal) {
+        if !self.keep.contains(&Stale::Seal)
+            && let Some(Value::Object(sealed)) = files.get(seal)
+        {
             let mut digests = Object::new();
             for (rel, data) in out
                 .iter()
@@ -314,7 +339,7 @@ impl Fixture {
             {
                 digests.insert(rel.as_str(), Value::String(Text::from(hexdigest(data))));
             }
-            let mut sealed = object(&files[seal]).clone();
+            let mut sealed = sealed.clone();
             sealed.insert("files", Value::Object(digests));
             out.insert(seal.to_owned(), self.encoded(seal, &Value::Object(sealed)));
         }
