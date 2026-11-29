@@ -131,39 +131,62 @@ fn the_volume_field_check_agrees_with_the_bytewise_grammar_at_every_length_and_b
 /// Compares `field` with [`volume_grammar`] at every length byte, for every value of every byte of a field that
 /// holds `vol-` and hexadecimal digits up to that length, and compares `is_volume` with the grammar on the first
 /// bytes of each field that are UTF-8.
+///
+/// The second pass sets the digit at position `at` to `b"0123456789abcdef"[(at + len) % 16]`, so a position holds
+/// one digit for each length. In the field comparison a position is a digit position at the valid lengths
+/// `at + 1..=21`: positions 4 and 5 hold all 16 digits there, and each later position holds `21 - at` of them.
+/// Every length byte from 21 to 255 spells a 21-byte name, so in the name comparison each digit position holds
+/// all 16 digits.
 fn agrees_with_the_bytewise_grammar(field: impl Fn(u8, &[u8; MAX_VOLUME_LEN]) -> bool) {
-    for len in 0..=u8::MAX {
-        let used = usize::from(len);
-        let mut name = [0; MAX_VOLUME_LEN];
-        name[..4].copy_from_slice(b"vol-");
-        for (at, byte) in name.iter_mut().enumerate().skip(4) {
-            if at < used {
-                *byte = b"0123456789abcdef"[at % 16];
+    for shifted in [false, true] {
+        let (mut fields, mut admitted, mut names) = (0_usize, 0_usize, 0_usize);
+        for len in 0..=u8::MAX {
+            let used = usize::from(len);
+            let shift = if shifted { used } else { 0 };
+            let mut name = [0; MAX_VOLUME_LEN];
+            name[..4].copy_from_slice(b"vol-");
+            for (at, byte) in name.iter_mut().enumerate().skip(4) {
+                if at < used {
+                    *byte = b"0123456789abcdef"[(at + shift) % 16];
+                }
             }
-        }
-        assert_eq!(
-            field(len, &name),
-            (5..=MAX_VOLUME_LEN).contains(&used),
-            "len {len}"
-        );
-        for at in 0..MAX_VOLUME_LEN {
-            for byte in 0..=u8::MAX {
-                let mut changed = name;
-                changed[at] = byte;
-                assert_eq!(
-                    field(len, &changed),
-                    volume_grammar(len, &changed),
-                    "len {len} byte {at} = {byte:#04x}"
-                );
-                let mut padded = [0; MAX_VOLUME_LEN];
-                let text = &changed[..used.min(MAX_VOLUME_LEN)];
-                padded[..text.len()].copy_from_slice(text);
-                if let Ok(text) = core::str::from_utf8(text) {
-                    let want = volume_grammar(text.len() as u8, &padded);
-                    assert_eq!(is_volume(text), want, "name {text:?}");
+            assert_eq!(
+                field(len, &name),
+                (5..=MAX_VOLUME_LEN).contains(&used),
+                "len {len}"
+            );
+            for at in 0..MAX_VOLUME_LEN {
+                for byte in 0..=u8::MAX {
+                    let mut changed = name;
+                    changed[at] = byte;
+                    let want = volume_grammar(len, &changed);
+                    assert_eq!(
+                        field(len, &changed),
+                        want,
+                        "len {len} byte {at} = {byte:#04x}"
+                    );
+                    fields += 1;
+                    admitted += usize::from(want);
+                    let mut padded = [0; MAX_VOLUME_LEN];
+                    let text = &changed[..used.min(MAX_VOLUME_LEN)];
+                    padded[..text.len()].copy_from_slice(text);
+                    if let Ok(text) = core::str::from_utf8(text) {
+                        let want = volume_grammar(text.len() as u8, &padded);
+                        assert_eq!(is_volume(text), want, "name {text:?}");
+                        names += 1;
+                    }
                 }
             }
         }
+        // 256 lengths, 21 positions and 256 values make the fields. For each length from 5 to 21 the grammar
+        // admits 16 values at each digit position and one value at each other position. `names` counts every
+        // field whose changed byte lies outside the first `min(len, 21)` bytes or is ASCII. In either case, the
+        // prefix is valid UTF-8.
+        assert_eq!(
+            (fields, admitted, names),
+            (1_376_256, 2_652, 717_696),
+            "shifted {shifted}"
+        );
     }
 }
 
@@ -199,4 +222,69 @@ fn negative_control_a_lane_check_that_keeps_a_high_bit_lane_admits_a_non_digit_b
             && w & !used == 0
             && last_ok
     });
+}
+
+/// The written grammar supplies each case's expected result independently of the three predicates.
+#[test]
+fn named_fields_and_names_get_the_answers_the_grammar_states() {
+    let cases: [(&str, bool); 14] = [
+        ("vol-0", true),
+        ("vol-f", true),
+        ("vol-0123456789abcdef", true),
+        ("vol-0123456789abcdef0", true),
+        ("vol-", false),
+        ("vol", false),
+        ("", false),
+        ("vol-g", false),
+        ("vol-0123456789abcdeg", false),
+        ("vol-0123456789abcdefg", false),
+        ("vol-A", false),
+        ("Vol-0", false),
+        ("vol_0", false),
+        ("vol-0123456789abcdef01", false),
+    ];
+    let mut wrong = Vec::new();
+    for (name, expected) in cases {
+        let mut field = [0; MAX_VOLUME_LEN];
+        let held = name.len().min(MAX_VOLUME_LEN);
+        field[..held].copy_from_slice(&name.as_bytes()[..held]);
+        let len = name.len() as u8;
+        let answers = (
+            is_volume(name),
+            is_volume_field(len, &field),
+            volume_grammar(len, &field),
+        );
+        if answers != (expected, expected, expected) {
+            wrong.push((name, expected, answers));
+        }
+    }
+    // A valid volume field requires zero padding after the declared name length.
+    let mut trailing = [0; MAX_VOLUME_LEN];
+    trailing[..5].copy_from_slice(b"vol-9");
+    trailing[7] = b'0';
+    let trailing = (is_volume_field(5, &trailing), volume_grammar(5, &trailing));
+    assert!(
+        wrong.is_empty(),
+        "(name, expected, (is_volume, is_volume_field, grammar)): {wrong:?}"
+    );
+    assert_eq!(trailing, (false, false));
+}
+
+/// `is_volume` must reject a 261-byte name even though its length truncates to 5 as a `u8`, a valid field length.
+#[test]
+fn a_name_longer_than_the_field_is_refused_at_every_length_up_to_300() {
+    let mut admitted = Vec::new();
+    for len in MAX_VOLUME_LEN + 1..=300 {
+        let mut name = String::from("vol-");
+        while name.len() < len {
+            name.push(char::from(b"0123456789abcdef"[name.len() % 16]));
+        }
+        if is_volume(&name) {
+            admitted.push(len);
+        }
+    }
+    assert!(
+        admitted.is_empty(),
+        "is_volume admitted names of {admitted:?} bytes"
+    );
 }

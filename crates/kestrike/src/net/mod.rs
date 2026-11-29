@@ -76,9 +76,13 @@ mod campaign_tests;
 mod challenge_epoch_tests;
 mod client;
 #[cfg(test)]
+mod client_bootstrap_resend_tests;
+#[cfg(test)]
 mod client_close_sources_tests;
 #[cfg(test)]
 mod client_due_put_data_tests;
+#[cfg(test)]
+mod client_high_water_tests;
 mod client_namespace;
 #[cfg(kani)]
 mod client_namespace_kani;
@@ -86,6 +90,10 @@ mod client_namespace_kani;
 mod client_namespace_tests;
 #[cfg(test)]
 mod client_repeated_ready_tests;
+#[cfg(test)]
+mod client_replacement_gets_tests;
+#[cfg(test)]
+mod client_response_high_water_tests;
 #[cfg(test)]
 mod client_route_full_table_tests;
 #[cfg(test)]
@@ -99,10 +107,16 @@ mod composed_down_link_tests;
 #[cfg(test)]
 mod composed_tests;
 #[cfg(test)]
+mod confirm_repeat_tests;
+#[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod covered_body_length_tests;
 mod data_hash;
 #[cfg(test)]
 mod data_hash_tests;
+#[cfg(test)]
+mod data_past_grant_tests;
 #[cfg(test)]
 mod data_tag_digest_tests;
 mod datagram;
@@ -112,7 +126,11 @@ mod ena_hardware_tests;
 pub(crate) mod entropy_tests;
 pub mod envelope;
 #[cfg(test)]
+mod envelope_allowance_tests;
+#[cfg(test)]
 mod envelope_tests;
+#[cfg(test)]
+mod failing_transport_tests;
 mod fetch;
 #[cfg(test)]
 mod fetch_tests;
@@ -123,6 +141,8 @@ mod frame_differential;
 mod frame_differential_tests;
 #[cfg(test)]
 mod frame_kind_set_tests;
+#[cfg(test)]
+mod frame_put_result_tests;
 #[cfg(any(test, fuzzing))]
 mod frame_reference;
 #[cfg(test)]
@@ -131,9 +151,13 @@ mod frame_seed_tests;
 mod frame_tests;
 #[cfg(test)]
 mod frame_vector_tests;
+#[cfg(test)]
+mod frame_version_two_tests;
 mod geometry;
 #[cfg(test)]
 mod geometry_tests;
+#[cfg(test)]
+mod held_get_retry_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod history_tests;
 #[cfg(test)]
@@ -151,6 +175,8 @@ pub(crate) mod link;
 mod link_tests;
 #[cfg(test)]
 mod lost_link_close_tests;
+#[cfg(test)]
+mod manifest_grant_tests;
 mod memory;
 #[cfg(test)]
 mod memory_tests;
@@ -200,6 +226,8 @@ mod parked_tests;
 mod permit;
 #[cfg(test)]
 mod permit_tests;
+#[cfg(test)]
+mod prepare_ttl_tests;
 mod put;
 #[cfg(test)]
 mod put_at_get_row_tests;
@@ -279,6 +307,8 @@ mod upload_full_receipt_tests;
 mod upload_outcome_tests;
 #[cfg(test)]
 mod upload_publication_tests;
+#[cfg(test)]
+mod upload_read_back_tests;
 #[cfg(test)]
 mod upload_source_slot_tests;
 #[cfg(test)]
