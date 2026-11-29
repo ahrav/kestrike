@@ -156,22 +156,20 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
 /// Opening `path` in the writer child keeps the writable descriptor out of the children of other test
 /// threads. `execve` fails with `ETXTBSY` while a child holds `path` open for writing.
 pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+    let written = Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
-        .stdin(Stdio::piped())
+        .arg(text)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .output()
         .expect("the program's writer starts");
-    let fed = writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes());
-    let status = writer.wait().expect("the program's writer is reaped");
-    fed.expect("the program's text reaches the writer");
-    assert!(status.success(), "the program is written: {status}");
+    assert!(
+        written.status.success(),
+        "the program is written: {}: {}",
+        written.status,
+        String::from_utf8_lossy(&written.stderr)
+    );
 }
 
 /// One run of the tool: its exit code and both streams.
