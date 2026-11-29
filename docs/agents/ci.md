@@ -1011,19 +1011,28 @@ check` waits for a login with the `workflow` scope, so a clone without the
 hook runs it by hand.
 
 `bash scripts/tool.sh gameday-judge --evidence DIR --record FILE` runs the
-same judgment as the Rust tool `gameday-judge` of `crates/kestrike-tools`. For
-the same evidence it gives the script's exit code, its line on standard error
-and its record bytes, and its exit 2 leaves at FILE what the script's exit 2
-leaves there. It publishes the record as the script does: a new file of a
-random name in FILE's directory, synced, then linked to FILE's name, which
-fails where an entry stands there, and the directory synced. Three arguments
-serve `scripts/readiness.py` and change nothing of the judgment:
-`--catalog CATALOG` and `--profiles PROFILES` name the game-day catalog and the
-fault-injection profiles in place of `verification/readiness/gamedays.json`
-and `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`,
-a space and the SHA-256 of the running binary as one line on standard output
-before it reads the catalog or the evidence, and exits 2 where that line
-cannot be written. A panic inside the run exits 2 with the one line
+same judgment as the Rust tool `gameday-judge` of `crates/kestrike-tools`.
+For the same evidence it gives the script's exit code, its line on standard
+error and its record bytes, outside the differences its pull request lists
+(the argument parser's text and the words of a failure the judge's own
+refusals do not name). It exits 0 on a `HELD` record, 1 on any other record
+and 2 when the run delivers no record. Its exit 2 leaves the entry at FILE as
+it stood before the run, or as another writer made it during the run, with
+one exception: where the line lacks `; no record written`, this run's record
+was linked at FILE, the directory sync failed and the record's removal is not
+known to be durable, so a record may stand at FILE and it is no judged
+record. It publishes the record as the script does: a new file of a random
+name in FILE's directory, synced, then linked to FILE's name, which fails
+where an entry stands there, and the directory synced. Three arguments serve
+`scripts/readiness.py` and change nothing of the judgment: `--catalog CATALOG`
+and `--profiles PROFILES` name the game-day catalog and the fault-injection
+profiles in place of `verification/readiness/gamedays.json` and
+`scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`, a
+space and the SHA-256 of the running binary as one line on standard output
+before it reads the catalog or the evidence, and exits 2 where the write of
+that line fails. A standard output that is closed when the tool starts takes
+the line without a failure, since the Rust runtime opens `/dev/null` in its
+place. A panic inside the run exits 2 with the one line
 `gameday-judge: panic: <message>; no record written`. The tool trusts the
 evidence directory and FILE's directory that its caller names: it checks the
 owner of neither. `cargo test -p kestrike-tools --lib -- gameday::` runs its

@@ -7,8 +7,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use super::constants::FILE_LIMIT;
 use super::evidence::read_evidence;
 use super::judge::{encode, judge, parse_input};
@@ -18,7 +16,7 @@ use super::refusal::{Refusal, said};
 use crate::host_stop::{Files, Links};
 use crate::json::Value;
 use crate::plants::files::strerror;
-use crate::python::hex;
+use crate::python::{hex, hexdigest};
 use crate::text::Text;
 
 /// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
@@ -118,26 +116,11 @@ pub fn check_target(
     files: &impl RecordFiles,
 ) -> Result<Target, Unrecorded> {
     let shown = Text::from_os(record);
-    let bytes = record.as_bytes();
-    let split = bytes
-        .iter()
-        .rposition(|byte| *byte == b'/')
-        .map_or(0, |at| at + 1);
-    let (head, name) = bytes.split_at(split);
-    if matches!(name, b"" | b"." | b"..") {
+    let (head, name) = crate::paths::split(record.as_bytes());
+    if matches!(name.as_slice(), b"" | b"." | b"..") {
         return Err(Refusal::new(said!(shown, " names no file")).into());
     }
-    let head: &[u8] = if head.is_empty() {
-        b"."
-    } else if head.iter().all(|byte| *byte == b'/') {
-        head
-    } else {
-        let end = head
-            .iter()
-            .rposition(|byte| *byte != b'/')
-            .map_or(0, |at| at + 1);
-        &head[..end]
-    };
+    let head: &[u8] = if head.is_empty() { b"." } else { &head };
     let directory = files
         .open_directory(Path::new(OsStr::from_bytes(head)), Links::Follow)
         .map_err(|error| {
@@ -148,7 +131,7 @@ pub fn check_target(
                 strerror(&error)
             ))
         })?;
-    let name = OsStr::from_bytes(name).to_owned();
+    let name = OsStr::from_bytes(&name).to_owned();
     match checked(&directory, evidence, &name, &shown, files) {
         Ok(()) => Ok(Target {
             directory,
@@ -257,9 +240,11 @@ pub fn write_record(
             strerror(&error)
         ))
     })?;
-    let published = publish(files, target, file, &temporary, data);
+    let published = catch_unwind(AssertUnwindSafe(|| {
+        publish(files, target, file, &temporary, data)
+    }));
     let _ = files.unlink(directory, &temporary);
-    published?;
+    published.unwrap_or_else(|payload| std::panic::resume_unwind(payload))?;
     let Err(first) = files.fsync_directory(directory) else {
         return Ok(());
     };
@@ -456,18 +441,11 @@ fn identity(out: &mut dyn Write) -> Result<(), Unrecorded> {
             strerror(&error)
         ))
     };
-    let mut image = File::open("/proc/self/exe").map_err(unread)?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 16];
-    loop {
-        match image.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(taken) => digest.update(&buffer[..taken]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(unread(error)),
-        }
-    }
-    let line = format!("sha256 {}\n", hex(&digest.finalize()));
+    let mut image = Vec::new();
+    File::open("/proc/self/exe")
+        .and_then(|mut file| file.read_to_end(&mut image))
+        .map_err(unread)?;
+    let line = format!("sha256 {}\n", hexdigest(&image));
     out.write_all(line.as_bytes())
         .and_then(|()| out.flush())
         .map_err(|error| Unrecorded::fault(said!("standard output: ", strerror(&error))))

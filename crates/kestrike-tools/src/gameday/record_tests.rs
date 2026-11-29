@@ -80,6 +80,8 @@ struct Fake {
     link: Option<i32>,
     swap: RefCell<Option<Box<dyn FnOnce()>>>,
     panicking: bool,
+    panicking_sync: bool,
+    failing_file_close: bool,
 }
 
 impl Fake {
@@ -102,6 +104,7 @@ impl Fake {
 
 impl Files for Fake {
     fn fsync(&self, file: &File) -> io::Result<()> {
+        assert!(!self.panicking_sync, "planted");
         self.sync("file sync", || RecordDisk.fsync(file))
     }
 
@@ -110,6 +113,7 @@ impl Files for Fake {
     }
 
     fn unlink(&self, directory: &File, name: &OsStr) -> io::Result<()> {
+        self.order.borrow_mut().push("unlink");
         if self.kept.as_deref() == Some(name) {
             return Err(eio());
         }
@@ -139,8 +143,16 @@ impl RecordFiles for Fake {
         if directory {
             self.closed.set(self.closed.get() + 1);
         }
+        if !directory {
+            self.order.borrow_mut().push("close");
+        }
         RecordDisk.close(file)?;
-        if directory && self.failing_close {
+        let failing = if directory {
+            self.failing_close
+        } else {
+            self.failing_file_close
+        };
+        if failing {
             return Err(eio());
         }
         Ok(())
@@ -149,10 +161,6 @@ impl RecordFiles for Fake {
 
 fn lexists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
-}
-
-fn names_of(directory: &Path) -> Vec<String> {
-    names_in(directory)
 }
 
 fn written(root: &Path, fixture: &Fixture) -> PathBuf {
@@ -216,6 +224,7 @@ fn the_committed_directory_ends_completed_held_and_two_runs_write_equal_bytes() 
             field(field(&judging.catalog, "budgets"), "origin-load"),
             "value",
         ) != Value::Null;
+        let mut budgets = crate::json::Object::new();
         for (budget, value_set) in SET_BUDGETS {
             let (value, source) = if set {
                 (int(value_set), "catalog")
@@ -225,12 +234,16 @@ fn the_committed_directory_ends_completed_held_and_two_runs_write_equal_bytes() 
                     "package",
                 )
             };
-            let entry = field(field(&record, "budgets"), budget);
-            assert_eq!(
-                (field(entry, "value"), field(entry, "source")),
-                (&value, &text(source))
-            );
+            let mut entry = crate::json::Object::new();
+            entry.insert("value", value);
+            entry.insert("source", text(source));
+            budgets.insert(budget, Value::Object(entry));
         }
+        let budgets = Value::Object(budgets);
+        assert_eq!(
+            crate::json::text_sorted(field(&record, "budgets")),
+            crate::json::text_sorted(&budgets)
+        );
         let note = crate::python::str_of(field(&package, "note")).to_string();
         assert!(note.contains("synthetic"), "{note}");
         let roles = held("injection/roles.json");
@@ -310,7 +323,7 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
     let outcome = judged_run(&judging, &root, &inside, &RecordDisk);
     refused(outcome, "inside the evidence directory");
     assert!(!lexists(&inside));
-    assert_eq!(names_of(&scratch.0), ["evidence", "record.json"]);
+    assert_eq!(names_in(&scratch.0), ["evidence", "record.json"]);
     let beside = Scratch::new("gameday-record");
     let outside = beside.0.join("record.json");
     assert_eq!(judged_run(&judging, &root, &outside, &RecordDisk), Ok(0));
@@ -318,12 +331,42 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
         lexists(&outside),
         "a record outside the evidence is written"
     );
+    let working = Scratch::new("gameday-record");
+    let role = Child::new(std::env::current_exe().expect("the test executable"))
+        .args([
+            "--exact",
+            "gameday::judge::record_tests::empty_evidence_role",
+        ])
+        .args(["--test-threads=1", "-q"])
+        .env(EMPTY_EVIDENCE_ROLE, &beside.0)
+        .current_dir(&working.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the role starts");
+    let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);
+    assert!(
+        role.status.success(),
+        "the role's two refusals hold: {said}"
+    );
+    assert!(names_in(&working.0).is_empty());
+    assert_eq!(names_in(&beside.0), ["record.json"]);
+}
+
+const EMPTY_EVIDENCE_ROLE: &str = "KESTRIKE_TOOLS_GAMEDAY_EMPTY_EVIDENCE_ROLE";
+
+#[test]
+fn empty_evidence_role() {
+    let Some(beside) = std::env::var_os(EMPTY_EVIDENCE_ROLE) else {
+        return;
+    };
+    let judging = Judging::blocked_alone();
     let relative = judged_run(&judging, Path::new(""), Path::new("r.json"), &RecordDisk);
     refused(relative, "r.json lies inside the evidence directory");
-    let elsewhere = beside.0.join("unnamed.json");
+    let elsewhere = PathBuf::from(beside).join("unnamed.json");
     let unnamed = judged_run(&judging, Path::new(""), &elsewhere, &RecordDisk);
     refused(unnamed, "no evidence directory is named");
-    assert!(!lexists(&elsewhere));
 }
 
 #[test]
@@ -364,7 +407,7 @@ fn a_failed_directory_sync_leaves_no_record_or_says_that_one_stands() {
         assert_eq!(fake.synced.get(), if removable { 3 } else { 2 });
         assert_eq!(lexists(&record), !removable);
         let left: &[&str] = if removable { &[] } else { &["record.json"] };
-        assert_eq!(names_of(&scratch.0), left);
+        assert_eq!(names_in(&scratch.0), left);
         let words = if stands {
             "may stand"
         } else {
@@ -372,6 +415,7 @@ fn a_failed_directory_sync_leaves_no_record_or_says_that_one_stands() {
         };
         let line = unrecorded.line().to_string();
         assert!(line.contains(words), "{line}");
+        assert_eq!(line.ends_with("; no record written"), !stands, "{line}");
     }
 }
 
@@ -402,20 +446,34 @@ fn the_reader_and_the_writer_refuse_paths_the_kernel_resolves_otherwise() {
         let mut spelling = link.clone().into_os_string();
         spelling.push(tail);
         let read = read_evidence(Path::new(&spelling), FILE_LIMIT, &bounds());
-        assert!(read.is_err(), "{spelling:?} is refused");
+        assert!(
+            matches!(read, Err(crate::gameday::ReadError::Refused(_))),
+            "{spelling:?} is refused"
+        );
     }
     for record in ["missing/../record.json", "file/../record.json"] {
         let outcome = judged_run(&judging, &root, &out.join(record), &RecordDisk);
         refused(outcome, "cannot be opened");
     }
-    assert_eq!(names_of(&out), ["file"]);
+    assert_eq!(names_in(&out), ["file"]);
     let plain = out.join("record.json");
     assert_eq!(judged_run(&judging, &root, &plain, &RecordDisk), Ok(0));
-    assert_eq!(names_of(&out), ["file", "record.json"]);
+    assert_eq!(names_in(&out), ["file", "record.json"]);
     let past_limit = |root: &Path| {
-        let file = File::create(root.join("activations.jsonl")).expect("made");
-        file.set_len(FILE_LIMIT + 1)
-            .expect("the file takes its length");
+        for directory in [
+            root.to_path_buf(),
+            root.join("injection"),
+            root.join("records"),
+        ] {
+            for entry in fs::read_dir(&directory).expect("the directory lists") {
+                let path = entry.expect("the directory lists").path();
+                if path.is_file() && path != root.join("package.json") {
+                    let file = File::options().write(true).open(&path).expect("opens");
+                    file.set_len(FILE_LIMIT + 1)
+                        .expect("the file takes its length");
+                }
+            }
+        }
     };
     let control = written(&scratch.0.join("control"), &Fixture::held());
     past_limit(&control);
@@ -635,7 +693,7 @@ fn marks_names_counts_and_budgets_off_the_layout_are_refused() {
             );
             let words = format!("no budget {budget} with a null or positive value");
             refused(outcome, &words);
-            assert!(names_of(&scratch.0).is_empty(), "{budget}: {set:?}");
+            assert!(names_in(&scratch.0).is_empty(), "{budget}: {set:?}");
         }
         let scratch = Scratch::new("gameday-record");
         let mut catalog = judging.catalog.clone();
@@ -653,7 +711,7 @@ fn marks_names_counts_and_budgets_off_the_layout_are_refused() {
             &RecordDisk,
         );
         assert!(outcome.is_ok(), "{budget} of 1 gives a record: {outcome:?}");
-        assert_eq!(names_of(&scratch.0), ["record.json"]);
+        assert_eq!(names_in(&scratch.0), ["record.json"]);
     }
     let mut catalog = judging.catalog.clone();
     let clauses = list_mut(field_mut(gd2(&mut catalog), "hypothesis"));
@@ -689,11 +747,11 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
     written(&root, &Fixture::held());
     fs::create_dir(&out).expect("made");
     symlink(root.join("injection"), out.join("link")).expect("linked");
-    let before = (names_of(&root), names_of(&out));
+    let before = (names_in(&root), names_in(&out));
     let through = out.join("link/../record.json");
     let outcome = judged_run(&judging, &root, &through, &RecordDisk);
     refused(outcome, "inside the evidence directory");
-    assert_eq!((names_of(&root), names_of(&out)), before);
+    assert_eq!((names_in(&root), names_in(&out)), before);
     let role = Child::new("/bin/sh")
         .args(["-c", "umask 077; exec \"$0\" \"$@\""])
         .arg(std::env::current_exe().expect("the test executable"))
@@ -701,11 +759,11 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
         .args(["--test-threads=1", "-q"])
         .env(UMASK_ROLE, &scratch.0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
         .expect("the role starts");
-    let said = String::from_utf8_lossy(&role.stderr);
+    let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);
     assert!(role.status.success(), "the role ends with a record: {said}");
     assert_eq!(mode(&out.join("private.json")), 0o600);
     let ordered = out.join("ordered.json");
@@ -713,7 +771,10 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
         .expect("the target is checked");
     let observed = Fake::default();
     write_record(&target, b"first\n", &observed).expect("the record is written");
-    assert_eq!(*observed.order.borrow(), ["file sync", "link", "dir sync"]);
+    assert_eq!(
+        *observed.order.borrow(),
+        ["file sync", "close", "link", "unlink", "dir sync"]
+    );
     let again = write_record(&target, b"second\n", &RecordDisk);
     refused(again.map(|()| 0), "appeared while the judge wrote it");
     assert_eq!(fs::read(&ordered).expect("reads"), b"first\n");
@@ -735,8 +796,21 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
         outcome.map(|()| 0),
         "the record cannot be written: Permission denied",
     );
+    let unclosed = out.join("unclosed.json");
+    let target = check_target(root.as_os_str(), unclosed.as_os_str(), &RecordDisk)
+        .expect("the target is checked");
+    let closing = Fake {
+        failing_file_close: true,
+        ..Fake::default()
+    };
+    let outcome = write_record(&target, b"x\n", &closing);
+    refused(
+        outcome.map(|()| 0),
+        "the record cannot be written: Input/output error",
+    );
+    assert_eq!(*closing.order.borrow(), ["file sync", "close", "unlink"]);
     drop(target);
-    assert_eq!(names_of(&out), ["link", "ordered.json", "private.json"]);
+    assert_eq!(names_in(&out), ["link", "ordered.json", "private.json"]);
     let (elsewhere, checked) = (scratch.0.join("elsewhere"), scratch.0.join("checked"));
     fs::create_dir(&elsewhere).expect("made");
     let (from, to, aside) = (out.clone(), elsewhere.clone(), checked.clone());
@@ -750,8 +824,8 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
     let swapped = out.join("swapped.json");
     assert_eq!(judged_run(&judging, &root, &swapped, &swapping), Ok(0));
     assert!(swapping.swap.borrow().is_none(), "the swap ran");
-    assert!(names_of(&elsewhere).is_empty());
-    assert!(names_of(&checked).contains(&"swapped.json".to_owned()));
+    assert!(names_in(&elsewhere).is_empty());
+    assert!(names_in(&checked).contains(&"swapped.json".to_owned()));
 }
 
 #[test]
@@ -773,12 +847,24 @@ fn an_unforeseen_failure_exits_2_and_writes_no_record() {
     let err = String::from_utf8(err).expect("UTF-8");
     assert_eq!(err, "gameday-judge: panic: planted; no record written\n");
     assert!(out.is_empty());
-    assert!(names_of(&scratch.0).is_empty());
+    assert!(names_in(&scratch.0).is_empty());
+    let syncing = Fake {
+        panicking_sync: true,
+        ..Fake::default()
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(command(&tree(), &request, &syncing, &mut out, &mut err), 2);
+    let err = String::from_utf8(err).expect("UTF-8");
+    assert_eq!(err, "gameday-judge: panic: planted; no record written\n");
+    assert!(
+        names_in(&scratch.0).is_empty(),
+        "the random name is removed"
+    );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
         command(&tree(), &request, &RecordDisk, &mut out, &mut err),
         0
     );
     assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
-    assert_eq!(names_of(&scratch.0), ["record.json"]);
+    assert_eq!(names_in(&scratch.0), ["record.json"]);
 }

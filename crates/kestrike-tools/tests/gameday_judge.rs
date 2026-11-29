@@ -217,6 +217,7 @@ fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() 
         .arg(held())
         .arg(&record)
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .expect("the judge starts with standard output closed");
@@ -232,6 +233,7 @@ fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() 
         .spawn()
         .expect("the judge starts");
     let first = first.wait_with_output().expect("the judge ends");
+    let refused = ended(refused, Duration::from_secs(30));
     let said = String::from_utf8_lossy(&first.stderr).into_owned();
     let in_process = scratch.0.join("in-process.json");
     let bounds = FleetBounds::new(&tree(), FILE_LIMIT).expect("the top holds no NUL");
@@ -247,7 +249,7 @@ fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() 
     )
     .expect("the in-process run writes a record");
     assert_eq!(first.status.code(), Some(i32::from(code)), "{said}");
-    assert_eq!(ended(refused, Duration::from_secs(30)).code(), Some(2));
+    assert_eq!(refused.code(), Some(2));
     let written = fs::read(&record).expect("the record reads");
     assert_eq!(fs::read(&in_process).expect("the record reads"), written);
     let again = judge(&held(), &record).output().expect("the judge runs");
@@ -284,4 +286,75 @@ fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() 
         verdict(&inconclusive),
         (text("COMPLETED"), text("INCONCLUSIVE"))
     );
+}
+
+#[test]
+fn the_identity_line_and_named_inputs_leave_the_judgment_as_the_tracked_inputs_give_it() {
+    let scratch = Scratch::new();
+    let plain = scratch.0.join("plain.json");
+    let output = judge(&held(), &plain).output().expect("the judge runs");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "no line without --identity");
+    let identified = scratch.0.join("identified.json");
+    let output = judge(&held(), &identified)
+        .arg("--identity")
+        .output()
+        .expect("the judge runs");
+    assert_eq!(output.status.code(), Some(0));
+    let image = hexdigest(&fs::read(BINARY).expect("the binary reads"));
+    assert_eq!(output.stdout, format!("sha256 {image}\n").into_bytes());
+    assert_eq!(
+        fs::read(&identified).expect("reads"),
+        fs::read(&plain).expect("reads")
+    );
+    let full = File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    let unwritten = scratch.0.join("unwritten.json");
+    let output = judge(&held(), &unwritten)
+        .arg("--identity")
+        .stdout(full)
+        .output()
+        .expect("the judge runs");
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.starts_with("gameday-judge: standard output: "),
+        "{said}"
+    );
+    assert!(said.ends_with("; no record written\n"), "{said}");
+    assert!(!unwritten.exists());
+    let (catalog, profiles) = (
+        scratch.0.join("catalog.json"),
+        scratch.0.join("profiles.json"),
+    );
+    fs::copy(tree().join(CATALOG), &catalog).expect("copied");
+    fs::copy(tree().join(PROFILES), &profiles).expect("copied");
+    let named = scratch.0.join("named.json");
+    let output = judge(&held(), &named)
+        .arg("--catalog")
+        .arg(&catalog)
+        .arg("--profiles")
+        .arg(&profiles)
+        .output()
+        .expect("the judge runs");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        fs::read(&named).expect("reads"),
+        fs::read(&plain).expect("reads")
+    );
+    fs::write(&catalog, b"{").expect("written");
+    let refused = scratch.0.join("refused.json");
+    let output = judge(&held(), &refused)
+        .arg("--catalog")
+        .arg(&catalog)
+        .output()
+        .expect("the judge runs");
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&output.stderr);
+    let head = "gameday-judge: Refusal: the game-day catalog is not JSON: ";
+    assert!(said.starts_with(head), "{said}");
+    assert!(said.ends_with("; no record written\n"), "{said}");
+    assert!(!refused.exists());
 }
