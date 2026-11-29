@@ -36,7 +36,7 @@ use super::window::{
 use crate::json::{
     Object, Surrogate, UniqueError, Value, indented_unescaped, parse_unique, text_sorted,
 };
-use crate::python::{hexdigest, iterated, repr, str_of, truthy};
+use crate::python::{hexdigest, iterated, less, repr, str_of, truthy};
 use crate::text::Text;
 
 /// The GD-2 text a rule judges: a hypothesis clause or a guardrail by its index, or the witness sentence.
@@ -131,7 +131,6 @@ const fn rule(
     }
 }
 
-/// `RULES` follows the order in which the GD-2 record names the rules.
 pub(crate) const RULES: [Rule; 11] = [
     rule(
         "takeover",
@@ -245,15 +244,15 @@ pub(crate) const RULES: [Rule; 11] = [
 ];
 
 /// A rule's result word, its detail, and whether its condition meets its guardrail.
-type Grade = (Mark, Vec<Text>, bool);
+type Grade = (Outcome, Vec<Text>, bool);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mark {
+enum Outcome {
     Rule(Word),
     Outside,
 }
 
-impl Mark {
+impl Outcome {
     fn as_str(self) -> &'static str {
         match self {
             Self::Rule(word) => word.as_str(),
@@ -262,8 +261,8 @@ impl Mark {
     }
 }
 
-const DISPROVEN: Mark = Mark::Rule(Word::Disproven);
-const UNOBSERVED: Mark = Mark::Rule(Word::Unobserved);
+const DISPROVEN: Outcome = Outcome::Rule(Word::Disproven);
+const UNOBSERVED: Outcome = Outcome::Rule(Word::Unobserved);
 
 /// `seen` and `facts` come from one reading.
 ///
@@ -290,7 +289,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
             " outside its world: ",
             str_of(reason)
         );
-        return (Mark::Outside, vec![detail], false);
+        return (Outcome::Outside, vec![detail], false);
     }
     if !reach.unmet().is_empty() && !rule.safety {
         let runs = match rule.unmet {
@@ -312,7 +311,11 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         return (UNOBSERVED, detail, met);
     }
     let span = rule.evaluator.span;
-    let window = if span == Span::Run { "run" } else { "baseline" };
+    let (window, own_from_read) = match span {
+        Span::Run => ("run", false),
+        Span::Baseline => ("baseline", false),
+        Span::Throughout => ("baseline", true),
+    };
     let start = checked_field(checked_member(p, window), "start");
     let read = checked_field(roles(seen.evidence()), "time");
     let since = if number(read) < number(start) {
@@ -320,27 +323,23 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     } else {
         start
     };
+    let own_low = if own_from_read { since } else { start };
     let mut rels: Vec<(Text, &Value)> = Vec::new();
     for name in rule.reads {
         if *name == "records" {
             rels.extend(shards(p).map(|shard| (said!("records/", shard, ".jsonl"), since)));
         } else {
-            let low = if span == Span::Throughout {
-                since
-            } else {
-                start
-            };
-            rels.push((Text::from(*name), low));
+            rels.push((Text::from(*name), own_low));
         }
     }
     let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
     let (end, short) = (seen.end(), seen.short());
     let mut gaps = Vec::new();
     for (rel, low) in &rels {
-        let span = coverage
+        let covered = coverage
             .get_text(rel)
             .expect("the layout covers each collected file");
-        let (from, to) = (checked_field(span, "from"), checked_field(span, "to"));
+        let (from, to) = (checked_field(covered, "from"), checked_field(covered, "to"));
         if number(from) > number(low) || short.get_text(rel).is_some() {
             gaps.push(said!(
                 "the collection of ",
@@ -366,11 +365,11 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         .map(number)
         .min();
     let (word, detail, met) = match earliest {
-        Some(end) => rule.grade(&seen.ending_at(end), facts),
+        Some(short_end) => rule.grade(&seen.ending_at(short_end), facts),
         None => rule.grade(seen, facts),
     };
     if word == Word::Disproven || gaps.is_empty() {
-        (Mark::Rule(word), detail, met)
+        (Outcome::Rule(word), detail, met)
     } else {
         (UNOBSERVED, gaps, false)
     }
@@ -378,7 +377,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
 
 struct Graded<'r> {
     rule: &'r Rule,
-    word: Mark,
+    word: Outcome,
     guardrail: Option<Text>,
     past: bool,
 }
@@ -395,7 +394,7 @@ fn verdict_of(rules: &[Graded<'_>], unmet: bool, aborted: bool) -> (&'static str
         };
     }
     let status = if aborted { "HALTED" } else { "COMPLETED" };
-    let reads = |word: Mark| rules.iter().any(|graded| graded.word == word);
+    let reads = |word: Outcome| rules.iter().any(|graded| graded.word == word);
     let verdict = if reads(DISPROVEN) {
         "DISPROVEN"
     } else if reads(UNOBSERVED) || aborted {
@@ -407,10 +406,10 @@ fn verdict_of(rules: &[Graded<'_>], unmet: bool, aborted: bool) -> (&'static str
 }
 
 fn summary(rules: &[Graded<'_>], simulation: bool) -> Text {
-    let count = |word: Mark| rules.iter().filter(|graded| graded.word == word).count();
-    let mut line = said!("held on ", count(Mark::Rule(Word::Held)), " rules");
+    let count = |word: Outcome| rules.iter().filter(|graded| graded.word == word).count();
+    let mut line = said!("held on ", count(Outcome::Rule(Word::Held)), " rules");
     if simulation {
-        line.push_text(&said!(", ", count(Mark::Outside), " outside its world"));
+        line.push_text(&said!(", ", count(Outcome::Outside), " outside its world"));
     }
     for word in [DISPROVEN, UNOBSERVED] {
         let named: Vec<Text> = rules
@@ -469,6 +468,9 @@ pub(crate) fn judged_by(
     let (seen, facts, reach) = (read.observed(), read.facts(), read.reach());
     let p = evidence.package();
     let abort = evidence.file("injection/abort.json");
+    let abort_guardrail = abort
+        .filter(|abort| is(checked_field(abort, "cause"), "guardrail"))
+        .map(|abort| checked_field(abort, "guardrail"));
     let guardrails = checked_list(checked_member(gd2, "guardrail"));
     let mut grades = Vec::new();
     let mut named = Object::new();
@@ -480,11 +482,8 @@ pub(crate) fn judged_by(
                 .expect("a rule that meets a guardrail names it");
             checked_text(&guardrails[at]).clone()
         });
-        let stopped_for = abort.is_some_and(|abort| {
-            is(checked_field(abort, "cause"), "guardrail")
-                && matches!((checked_field(abort, "guardrail"), &guardrail),
-                    (Value::String(named), Some(guardrail)) if named == guardrail)
-        });
+        let stopped_for = matches!((abort_guardrail, &guardrail),
+            (Some(Value::String(cause)), Some(guardrail)) if cause == guardrail);
         let past = guardrail.is_some() && !stopped_for;
         let mut entry = Object::new();
         entry.insert("result", Value::String(Text::from(word.as_str())));
@@ -675,11 +674,16 @@ pub fn package_digest(
     } else {
         row
     };
-    let mut kept = Object::new();
-    for (key, value) in entry.iter().filter(|(key, _)| *key != "judge") {
-        kept.insert(key.clone(), value.clone());
-    }
-    if let Some(number) = numbers.first() {
+    let mut kept = entry.clone();
+    kept.remove("judge");
+    let least = numbers.iter().copied().reduce(|least, number| {
+        if less(number, least) == Some(true) {
+            number
+        } else {
+            least
+        }
+    });
+    if let Some(number) = least {
         return Err(Unfound(said!(
             "the catalog's budgets hold no bound ",
             repr(number)

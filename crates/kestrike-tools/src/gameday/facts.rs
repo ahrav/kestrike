@@ -77,8 +77,9 @@ impl<'a> Observed<'a> {
         &self.short
     }
 
-    /// `ending_at` returns a restored copy whose observation ends at `end`. It keeps the rows, the
-    /// [`cut`](Self::cut) mark and the [`short`](Self::short) spans.
+    /// `ending_at` returns a restored copy whose observation ends at `end`. The copy retains every row in
+    /// `self`, including any stamped at or after `end`, and keeps the [`cut`](Self::cut) mark and the
+    /// [`short`](Self::short) spans of `self`.
     pub(super) fn ending_at(&self, end: Decimal) -> Self {
         Self {
             evidence: self.evidence,
