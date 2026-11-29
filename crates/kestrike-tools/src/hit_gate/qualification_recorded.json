@@ -516,6 +516,22 @@
    },
    "a ladder that ends at 0": {
     "refused": "malformed qualification: pacing ladder"
+   },
+   "a target at the bound": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
+   },
+   "a rate of a million": {
+    "open": [
+     "phase publish is blocked: no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval",
+     "phase takeover is blocked: no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval",
+     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
+     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
+    ]
    }
   },
   "a_serve_text_of_4300_nines_outlasts_every_finite_deadline": {
@@ -528,6 +544,20 @@
     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
    ]
+  },
+  "a_serve_text_of_4300_nines_outlasts_each_deadline_of_another_kind": {
+   "NaN": {
+    "refused": "malformed qualification: the owner's serving window and the close tail outlast the cell's deadline"
+   },
+   "1e308": {
+    "refused": "malformed qualification: the owner's serving window and the close tail outlast the cell's deadline"
+   },
+   "true": {
+    "refused": "malformed qualification: the owner's serving window and the close tail outlast the cell's deadline"
+   },
+   "a text": {
+    "raises": "TypeError"
+   }
   },
   "a_serving_window_past_u128_holds_every_request": {
    "open": [
@@ -561,6 +591,12 @@
     "phase scan is blocked: no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval",
     "recovery is blocked: no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path"
    ]
+  },
+  "a_manifest_without_platforms_is_a_fault_where_a_row_runs": {
+   "raises": "KeyError"
+  },
+  "platforms_that_are_no_object_are_a_fault_where_a_row_runs": {
+   "raises": "TypeError"
   },
   "a_profile_name_with_a_code_point_unicode_13_0_leaves_unassigned_is_written_as_it_is": {
    "refused": "malformed qualification: profile '\\u0378' is not declared"

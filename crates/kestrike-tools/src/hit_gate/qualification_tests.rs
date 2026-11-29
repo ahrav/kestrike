@@ -1115,10 +1115,17 @@ fn each_bound_holds_at_equality() {
             ("a ladder that ends at 0", |d| {
                 set(d, PACING, "ladder_permille", "[50, 0]");
             }),
+            ("a target at the bound", |d| {
+                set(d, RECOVERY, "target_s", "15.0")
+            }),
+            ("a rate of a million", |d| {
+                set(d, Q, "offered_rate", "1000000")
+            }),
         ],
     );
     assert!(found[..4].iter().all(Result::is_ok));
-    assert!(found[4..].iter().all(Result::is_err));
+    assert!(found[4..6].iter().all(Result::is_err));
+    assert!(found[6..].iter().all(Result::is_ok));
 }
 
 #[test]
@@ -1135,6 +1142,55 @@ fn a_serve_text_of_4300_nines_outlasts_every_finite_deadline() {
         set(d, ENV, "KESTRIKE_SERVE_SECONDS", &nines);
         put(d, CLIENT_CASE, "deadline", Value::Float(f64::INFINITY));
     });
+    let found = grouped(
+        "a_serve_text_of_4300_nines_outlasts_each_deadline_of_another_kind",
+        &[
+            ("NaN", |d| {
+                set(
+                    d,
+                    ENV,
+                    "KESTRIKE_SERVE_SECONDS",
+                    &format!("\"{}\"", "9".repeat(4300)),
+                );
+                put(d, CLIENT_CASE, "deadline", Value::Float(f64::NAN));
+            }),
+            ("1e308", |d| {
+                set(
+                    d,
+                    ENV,
+                    "KESTRIKE_SERVE_SECONDS",
+                    &format!("\"{}\"", "9".repeat(4300)),
+                );
+                set(d, CLIENT_CASE, "deadline", "1e308");
+            }),
+            ("true", |d| {
+                set(
+                    d,
+                    ENV,
+                    "KESTRIKE_SERVE_SECONDS",
+                    &format!("\"{}\"", "9".repeat(4300)),
+                );
+                set(d, CLIENT_CASE, "deadline", "true");
+            }),
+            ("a text", |d| {
+                set(
+                    d,
+                    ENV,
+                    "KESTRIKE_SERVE_SECONDS",
+                    &format!("\"{}\"", "9".repeat(4300)),
+                );
+                set(d, CLIENT_CASE, "deadline", r#""1800""#);
+            }),
+        ],
+    );
+    let kinds: Vec<Kind> = found
+        .iter()
+        .map(|result| result.as_ref().expect_err("no such deadline passes").kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [Kind::Refused, Kind::Refused, Kind::Refused, Kind::Fault]
+    );
 }
 
 #[test]
@@ -1185,11 +1241,30 @@ fn the_platforms_are_read_only_for_a_row_that_runs() {
         );
         remove(d, &[], "platforms");
     });
-    assert!(
-        !found
-            .iter()
-            .any(|open| open.starts_with(&Text::from("platform row")))
+    assert_eq!(found.len(), recorded_open_count());
+    let controls: [(&str, Edit, &str); 2] = [
+        (
+            "a_manifest_without_platforms_is_a_fault_where_a_row_runs",
+            |d| remove(d, &[], "platforms"),
+            "platforms is missing",
+        ),
+        (
+            "platforms_that_are_no_object_are_a_fault_where_a_row_runs",
+            |d| set(d, &[], "platforms", "[]"),
+            "platforms is no object: list",
+        ),
+    ];
+    for (name, edit, expected) in controls {
+        assert_eq!(faulted(name, edit), expected, "{name}");
+    }
+}
+
+fn recorded_open_count() -> usize {
+    let outcome = entry(
+        recorded("the_committed_manifest_validates_and_lists_what_blocks_a_pass"),
+        "filled",
     );
+    texts(entry(outcome, "open")).len()
 }
 
 #[test]
