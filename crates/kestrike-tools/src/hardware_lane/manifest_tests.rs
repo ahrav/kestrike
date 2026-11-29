@@ -544,3 +544,157 @@ fn the_reader_opens_the_path_as_a_pure_posix_path() {
     };
     assert_eq!(error.raw_os_error(), Some(21));
 }
+
+/// The bytes the calling thread has asked of the allocator since it started. The library's test
+/// executable allocates through [`heap::Counting`], which passes each call to the system allocator and
+/// adds the bytes of a request to the count of the thread that made it, so a case reads what its own
+/// calls asked for whatever the other cases do.
+mod heap {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        // A constant initializer of a type with no destructor: a read or an update of the count asks
+        // nothing of the allocator.
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) struct Counting;
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    fn ask(bytes: usize) {
+        // A thread that is ending has no count left to update, and its request goes uncounted.
+        let _ = ASKED.try_with(|asked| asked.set(asked.get().saturating_add(bytes)));
+    }
+
+    // SAFETY: each method passes its arguments to `System` and returns `System`'s result, so the contract
+    // a caller meets and the block it gets are `System`'s. The count is a thread-local `Cell`.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ask(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            ask(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            ask(size);
+            unsafe { System.realloc(block, layout, size) }
+        }
+
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(block, layout) }
+        }
+    }
+
+    /// The result of `work` and the bytes its calls on this thread asked of the allocator.
+    pub(super) fn asked<R>(work: impl FnOnce() -> R) -> (R, usize) {
+        let before = ASKED.get();
+        let result = work();
+        (result, ASKED.get() - before)
+    }
+}
+
+/// A passing document with `FIELD` in the place of one of its values, under the refusal's sentence where a
+/// string stands there.
+const PLACES: [(&str, &str); 5] = [
+    (
+        "platform h",
+        r#"{"version": 1, "platforms": {"h": FIELD}, "profiles": {}}"#,
+    ),
+    (
+        "profile p",
+        r#"{"version": 1, "platforms": {"h": {"machine": "x86_64", "supported": false, "owner": "o"}}, "profiles": {"p": FIELD}}"#,
+    ),
+    (
+        "role p/r",
+        r#"{"version": 1, "platforms": {"h": {"machine": "x86_64", "supported": false, "owner": "o"}}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": FIELD}}}}"#,
+    ),
+    (
+        "role p/r: a string stands where an object is read by key",
+        r#"{"version": 1, "platforms": {"h": {"machine": "x86_64", "supported": false, "owner": "o"}}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": FIELD}}}}}"#,
+    ),
+    (
+        "case a inputs",
+        r#"{"version": 1, "platforms": {"h": {"machine": "x86_64", "supported": false, "owner": "o"}}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": [{"id": "a", "expected": 1, "inputs": FIELD, "deadline": 60, "grace": 5, "witnesses": [], "restoration": "none", "closes_on_sigterm": false}]}}}}}"#,
+    ),
+];
+
+/// The passing document with `FIELD` in the place of its one case.
+const CASE: &str = r#"{"version": 1, "platforms": {"h": {"machine": "x86_64", "supported": false, "owner": "o"}}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": [FIELD]}}}}}"#;
+
+/// The JSON text of a field of `count` members, of a kind the check iterates: a string of one repeated
+/// character, an array of one repeated string, or an object of numbered keys.
+fn field(kind: &str, count: usize) -> String {
+    match kind {
+        "a string" => format!(r#""{}""#, "x".repeat(count)),
+        "an array" => format!("[{}]", vec![r#""x""#; count].join(", ")),
+        "an object" => {
+            let members: Vec<String> = (0..count).map(|at| format!(r#""k{at}": 0"#)).collect();
+            format!("{{{}}}", members.join(", "))
+        }
+        other => panic!("no field of the kind {other}"),
+    }
+}
+
+/// The most bytes one check may ask of the allocator in the rows below: above what a check asks for its
+/// sentence and for a pattern's first match on a thread, and under seven bytes for each member of the
+/// smallest field the rows hold.
+const BUILT: usize = 1 << 16;
+
+/// The refusal of the document with `field` in `place`, and the bytes the check asked of the allocator.
+fn refused(place: &str, field: &str) -> (Text, usize) {
+    let document = json::parse(&place.replace("FIELD", field)).expect("the row's document is JSON");
+    match heap::asked(|| check_manifest(&document).map(|_| ())) {
+        (Err(Error::Refused(sentence)), bytes) => (sentence, bytes),
+        (outcome, _) => panic!("{outcome:?} for a field that is no object"),
+    }
+}
+
+/// A string of a million repeated characters where a platform row, a profile, a role, a role's cases or a
+/// case's inputs stand is refused with the sentence a string of ten gives, and the check asks the
+/// allocator for at most [`BUILT`] bytes: it builds nothing for each member of the field. A platform row
+/// that is an array of a hundred thousand strings, or an object of ten thousand keys, is held to the same
+/// two rules. The count is of bytes requested on the test's thread, which the document and the check's
+/// statements fix and the machine's load does not move.
+///
+/// The count sees what a check builds for each member: a case that is an object of ten thousand keys is
+/// refused with a sentence that names every key, and that check asks for more than [`BUILT`] bytes.
+#[test]
+fn a_field_of_many_members_is_refused_as_one_of_ten_is_and_the_check_builds_nothing_for_a_member() {
+    let rows = PLACES
+        .iter()
+        .map(|(sentence, place)| (*sentence, *place, "a string", 1_000_000))
+        .chain([
+            (PLACES[0].0, PLACES[0].1, "an array", 100_000),
+            (PLACES[0].0, PLACES[0].1, "an object", 10_000),
+        ]);
+    for (sentence, place, kind, count) in rows {
+        let expected = format!("malformed hardware manifest: {sentence}");
+        let (few, _) = refused(place, &field(kind, 10));
+        let (many, bytes) = refused(place, &field(kind, count));
+        assert_eq!(few, expected.as_str(), "{kind} of 10 at {sentence}");
+        assert_eq!(many, expected.as_str(), "{kind} of {count} at {sentence}");
+        assert!(
+            bytes <= BUILT,
+            "{kind} of {count} at {sentence}: the check asked the allocator for {bytes} bytes"
+        );
+    }
+    let (named, bytes) = refused(CASE, &field("an object", 10_000));
+    let named = named.to_str().expect("the sentence holds no surrogate");
+    assert!(
+        named.starts_with(
+            "malformed hardware manifest: case None keys ['k0', 'k1', 'k10', 'k100', "
+        ) && named.ends_with(", 'k9998', 'k9999']"),
+        "an object of 10000 as a case"
+    );
+    assert!(
+        bytes > BUILT,
+        "an object of 10000 as a case: the check asked the allocator for {bytes} bytes"
+    );
+}
