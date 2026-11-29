@@ -257,7 +257,20 @@ impl Walk<'_> {
         rust_declarations(self.sources, &String::from_utf8_lossy(data))
             .map_err(|error| self.wrapped("its parent module ", path, error))
     }
+
     fn gates(&mut self, target: &Place, below: &[Place]) -> Result<bool, Refusal> {
+        // At a prior visit to `target`, `below[..at]` held the files seen so far; a visit whose files
+        // add none to that set repeats that visit.
+        let repeated = (0..below.len()).any(|at| {
+            below[at] == *target && below[at..].iter().all(|file| below[..at].contains(file))
+        });
+        if repeated {
+            return Err(Refusal::fault(text!(
+                "the walk meets ",
+                self.relative(target)?,
+                " again through the same files"
+            )));
+        }
         if self.rooted(target)? {
             return Ok(false);
         }
@@ -295,15 +308,6 @@ impl Walk<'_> {
                 if *row.build() == "gated" {
                     gates.push(true);
                     continue;
-                }
-                if below.contains(parent) {
-                    return Err(Refusal::fault(text!(
-                        "the walk above ",
-                        self.relative(target)?,
-                        " meets ",
-                        self.relative(parent)?,
-                        " again"
-                    )));
                 }
                 gates.push(self.gates(parent, &walked)?);
             }

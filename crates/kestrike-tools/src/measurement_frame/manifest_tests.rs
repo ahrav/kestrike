@@ -6,9 +6,7 @@ use super::{Roots, manifest_roots};
 use crate::json::Value;
 use crate::measurement_frame::replay::recorded;
 
-const DIFFERENCES: [&str; 18] = [
-    "integer_prefix_without_digits",
-    "integer_underscore_later_digit",
+const DIFFERENCES: [&str; 16] = [
     "lowercase_datetime",
     "array_of_tables_dotted",
     "toml11_inline_newline",
@@ -340,7 +338,7 @@ fn a_carriage_return_and_line_feed_inside_a_multi_line_string_stay() {
     differs("crlf", true, &found);
 }
 
-/// The text nests 1,000 arrays, so the case parses on a thread whose stack holds 8 MiB.
+/// The text nests 1,000 arrays, so the case parses on a thread with an 8 MiB stack.
 #[test]
 fn nesting_past_the_interpreter_s_recursion_limit_gives_no_root() {
     assert_eq!(row("nested_1000").1, None);
@@ -359,15 +357,21 @@ fn a_carriage_return_with_its_line_feed_and_a_later_table_header_parse() {
 }
 
 #[test]
-fn an_integer_prefix_without_digits_or_beside_a_later_digit_and_a_lowercase_datetime_parse() {
+fn an_integer_without_digits_or_with_a_digit_outside_ascii_gives_no_root() {
     for name in [
         "integer_prefix_without_digits",
         "integer_underscore_later_digit",
-        "lowercase_datetime",
     ] {
-        assert_eq!(row(name).1, Some(Roots::none()), "{name}");
-        differs(name, true, &only_autobins());
+        assert!(DeTable::parse(&row(name).0).is_ok(), "{name}");
+        assert_eq!(agreed(name), Roots::none(), "{name}");
     }
+    assert_eq!(agreed("digits_4300"), only_autobins());
+}
+
+#[test]
+fn a_lowercase_datetime_parses() {
+    assert_eq!(row("lowercase_datetime").1, Some(Roots::none()));
+    differs("lowercase_datetime", true, &only_autobins());
 }
 
 #[test]

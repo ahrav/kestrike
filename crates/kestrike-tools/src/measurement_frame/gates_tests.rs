@@ -283,10 +283,8 @@ fn refused(sentence: &str) -> Outcome {
     Outcome::Refused(Text::from(sentence))
 }
 
-const DIFFERENCES: [&str; 6] = [
+const DIFFERENCES: [&str; 4] = [
     "met_again",
-    "met_again_beside",
-    "met_again_beside_refused",
     "not_below_root",
     "beside_later_letter",
     "parent_unsearchable",
@@ -550,7 +548,9 @@ fn a_file_above_that_the_walk_meets_again_is_a_fault() {
     );
     assert_eq!(
         run("met_again", &recorded_files("met_again")),
-        Outcome::Raises(Text::from("the walk above d/main.rs meets d/lib.rs again"))
+        Outcome::Raises(Text::from(
+            "the walk meets d/lib.rs again through the same files"
+        ))
     );
     assert_eq!(
         agreed("met_again_broken"),
@@ -632,6 +632,10 @@ fn a_name_that_holds_a_nul_byte_names_no_file() {
 
 #[test]
 fn a_file_above_whose_status_cannot_be_read_is_a_fault() {
+    // SAFETY: `geteuid` takes no argument and returns the effective user id of the process.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     assert_eq!(
         expected("parent_unsearchable"),
         Outcome::Raises(Text::from("PermissionError"))
@@ -649,8 +653,6 @@ fn a_file_above_whose_status_cannot_be_read_is_a_fault() {
     assert_ne!(agreed("parent_searchable"), Outcome::Raises(sentence));
 }
 
-/// The lister's reply of two fields stands under the digest of the source it answers, in place of the
-/// recorded rows.
 #[test]
 fn a_fault_of_the_lister_passes_through_unwrapped() {
     let broken = "production\tmodule\n";
@@ -667,23 +669,23 @@ fn a_fault_of_the_lister_passes_through_unwrapped() {
     let files = recorded_files("beside_refused_then_placed");
     let source = b"// path = nothing\nfn (\n";
     let (found, _) = walked("beside_refused_then_placed", &files, &[(source, broken)]);
-    assert!(matches!(found, Outcome::Raises(_)), "{found:?}");
+    let Outcome::Raises(sentence) = found else {
+        panic!("a row of two fields faults, not {found:?}");
+    };
+    assert!(
+        sentence.contains(&Text::from("listed a row of 2 fields")),
+        "{sentence:?}"
+    );
     assert_eq!(agreed("beside_refused_then_placed"), Outcome::Value(false));
 }
 
 #[test]
-fn a_file_met_again_through_a_file_beside_is_a_fault_where_the_script_ends() {
-    assert_eq!(expected("met_again_beside"), Outcome::Value(true));
+fn a_file_met_again_through_a_file_beside_gives_the_script_s_answer() {
+    assert_eq!(agreed("met_again_beside"), Outcome::Value(true));
     assert_eq!(
-        expected("met_again_beside_refused"),
+        agreed("met_again_beside_refused"),
         refused("no `mod main;` line in x/a/lib.rs declares x/a/main.rs")
     );
-    let fault = Outcome::Raises(Text::from(
-        "the walk above x/a/lib.rs meets x/a/main.rs again",
-    ));
-    for name in ["met_again_beside", "met_again_beside_refused"] {
-        assert_eq!(run(name, &recorded_files(name)), fault, "{name}");
-    }
 }
 
 #[test]

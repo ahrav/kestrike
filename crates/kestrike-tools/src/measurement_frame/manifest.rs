@@ -54,6 +54,13 @@ pub fn manifest_roots(manifest: &str) -> Roots {
     let Ok(document) = DeTable::parse(manifest) else {
         return Roots::none();
     };
+    if !document
+        .get_ref()
+        .values()
+        .all(|value| integers(value.get_ref()))
+    {
+        return Roots::none();
+    }
     let document = document.get_ref();
     let member = |key: &str| document.get(key).map(|value| value.get_ref());
     let package = match member("package") {
@@ -133,6 +140,24 @@ pub fn manifest_roots(manifest: &str) -> Roots {
         autobins,
         named,
         inferred,
+    }
+}
+
+/// `DeTable::parse` keeps an integer's digits as text unchecked: `integers` holds where each integer
+/// of `value` has at least one digit and every digit is ASCII in its radix, as TOML's grammar asks.
+fn integers(value: &DeValue<'_>) -> bool {
+    match value {
+        DeValue::Integer(integer) => {
+            let text = integer.as_str();
+            let digits = match integer.radix() {
+                10 => text.strip_prefix(['+', '-']).unwrap_or(text),
+                _ => text,
+            };
+            !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(integer.radix()))
+        }
+        DeValue::Array(items) => items.iter().all(|item| integers(item.get_ref())),
+        DeValue::Table(table) => table.values().all(|item| integers(item.get_ref())),
+        _ => true,
     }
 }
 
