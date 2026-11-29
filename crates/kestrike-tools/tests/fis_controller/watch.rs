@@ -1151,3 +1151,30 @@ fn a_proven_stop_takes_its_action_from_the_fresh_reading() {
         }
     }
 }
+
+/// Under a contract that names no stop alarm, a refused stop is recorded `stopped` once the
+/// experiment ends `stopped`, whatever ended it: here FIS refuses the controller's stop and another
+/// party's stop ends the experiment a second later, and the episode still records the controller's
+/// own stop. The control arm's contract names a stop alarm, so the refused stop stays `refused`.
+#[test]
+fn a_refused_stop_takes_an_outside_stop_as_its_own_without_stop_alarms() {
+    for (alarms, abort) in [(false, "stopped"), (true, "refused")] {
+        let mut scene = Scene::new("stop-outside", "fis-read-latency");
+        if alarms {
+            scene.contract = alarmed(scene.contract.clone());
+        }
+        let plan = Plan {
+            stop_refused: true,
+            alarm_at_seconds: Some(1.0),
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let (ended, section) = scene.staged(&mut fis, STARTED, |episode, stage, record| {
+            let ended = episode.stop(stage, record).map(|ended| ended.is_some());
+            (ended, episode.section().clone())
+        });
+        assert_eq!(ended, Ok(true), "{alarms}: the wait saw the end");
+        assert_eq!(section.get("abort"), Some(&string(abort)), "{alarms}");
+    }
+}
