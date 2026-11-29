@@ -145,7 +145,9 @@ impl Handle {
 
     /// Ends the case `seconds` after a SIGKILL reaches it.
     pub(crate) fn die_after_sigkill(&self, seconds: f64) {
-        self.0.killed_after.set(nanoseconds(seconds));
+        if self.0.open() {
+            self.0.killed_after.set(nanoseconds(seconds));
+        }
     }
 
     /// Writes `bytes` to the log the case's start was given.

@@ -833,6 +833,7 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
 /// U+DCFF: the held lock's text writes it as `\udcff` once, and a malformed log's text, written as
 /// JSON, holds the one escape `\udcff` for it. Control: the UTF-8 name `e1`, whose texts name it as
 /// it is.
+/// Each suffix assertion starts at `/<label>/obs/` because the scratch path varies by run.
 #[test]
 fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
     use std::os::unix::ffi::OsStrExt;
@@ -865,11 +866,18 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
         let Err(Failure::System(error)) = marked else {
             panic!("{marked:?} is a system error");
         };
+        let named = format!("/{label}/obs/{shown}.jsonl");
+        let own = |text: &str| {
+            let at = text
+                .rfind(&format!("/{label}/obs/"))
+                .unwrap_or_else(|| panic!("{text} names the log"));
+            text[at..].to_owned()
+        };
+        let held = error.to_string();
+        assert!(held.starts_with("[Errno 11] the observer log /"), "{held}");
         assert_eq!(
-            scratch.norm(&error.to_string()),
-            format!(
-                "[Errno 11] the observer log <d>/{label}/obs/{shown}.jsonl stayed locked for 5.0 s"
-            ),
+            own(&held),
+            format!("{named} stayed locked for 5.0 s"),
             "{label}"
         );
         drop(holder);
@@ -901,19 +909,23 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
             panic!("{read:?} is unreadable");
         };
         let read = json::line(&Value::String(words));
-        let at = format!("<d>/{label}/obs/{shown}.jsonl");
-        assert_eq!(
-            scratch.norm(&written),
-            format!("\"a line of the observer log {at} is no JSON: expected a value at byte 0\""),
-            "{label}"
+        assert!(
+            written.starts_with("\"a line of the observer log /"),
+            "{written}"
         );
         assert_eq!(
-            scratch.norm(&read),
-            format!("\"the observer log {at} is malformed: expected a value at byte 0\""),
+            own(&written),
+            format!("{named} is no JSON: expected a value at byte 0\""),
+            "{label}"
+        );
+        assert!(read.starts_with("\"the observer log /"), "{read}");
+        assert_eq!(
+            own(&read),
+            format!("{named} is malformed: expected a value at byte 0\""),
             "{label}"
         );
         let escapes = usize::from(label == "byte");
-        for json in [&written, &read] {
+        for json in [own(&written), own(&read)] {
             assert_eq!(json.matches("\\udcff").count(), escapes, "{label}: {json}");
             assert_eq!(json.matches("\\u").count(), escapes, "{label}: {json}");
         }

@@ -710,9 +710,10 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
         let (got, synced) = removal(&directory, &marker, &files, &scratch);
         assert_eq!(got, want, "{name}");
         assert_eq!(synced, opened, "{name}: the directories synced");
-        assert!(
-            files.seen_at_sync.borrow().iter().all(Option::is_none),
-            "{name}: the unlink stood before the directory's sync"
+        assert_eq!(
+            *files.stood_at_sync.borrow(),
+            vec![false; opened],
+            "{name}: the name was empty at each sync of the directory"
         );
     }
 }

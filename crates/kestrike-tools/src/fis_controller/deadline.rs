@@ -149,13 +149,13 @@ const CALL_MILLISECONDS: u64 = 2_147_483_647;
 
 /// Makes one call of `words` through `seam` under [`Deadlines::limit`] at `deadline`: none without a
 /// call where the limit is zero or less, else the seam's reply, with a reply of JSON `null` read as
-/// none. The record is read first, so a stored signal under an armed record raises before the limit
-/// is taken, also where the limit makes no call, and starts no child.
+/// none. At entry and after [`Deadlines::limit`] returns, an armed `record` raises a stored signal,
+/// taking precedence over a limit error or `Ok(None)` and skipping the seam call.
 ///
 /// # Errors
 ///
-/// The signal the record raised before or during the call, a reading's system error, and the
-/// refusal of [`Deadlines::limit`].
+/// `call` propagates the signal raised by `record.read()` and errors from [`Deadlines::limit`] and
+/// [`Seam::call`].
 pub fn call(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -164,7 +164,9 @@ pub fn call(
     deadline: Option<f64>,
 ) -> Result<Option<Value>, Failure> {
     record.read()?;
-    let Some(limit) = deadlines.limit(seam.clocks(), deadline)? else {
+    let limit = deadlines.limit(seam.clocks(), deadline);
+    record.read()?;
+    let Some(limit) = limit? else {
         return Ok(None);
     };
     Ok(seam

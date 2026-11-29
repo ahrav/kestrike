@@ -388,6 +388,76 @@ fn an_interrupted_kill_leaves_a_slow_case_running_until_it_dies() {
     assert_eq!(clock.now(), nanoseconds(101.0));
 }
 
+/// A delay set after an interrupted kill leaves the end where the first SIGKILL put it: a second
+/// kill returns `Ok(-9)` at 105 s. If both delay settings precede the first SIGKILL, the case ends
+/// at 101 s.
+#[test]
+fn a_pending_kill_keeps_the_delay_it_was_sent_under() {
+    for killed in [true, false] {
+        let store = crate::fis_support::delivered();
+        let clock = Clock::at(100.0);
+        let (mut case, handle) = Case::new(clock.clone());
+        handle.die_after_sigkill(5.0);
+        if killed {
+            clock.signal_at(100.5, Signal::Terminate, store);
+            let mut record = Record::new(store);
+            record.arm();
+            assert_eq!(
+                case.kill(&mut record),
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+            );
+        }
+        handle.die_after_sigkill(1.0);
+        let mut unarmed = Record::new(store);
+        assert_eq!(case.kill(&mut unarmed), Ok(-9), "killed {killed}");
+        let end = if killed { 105.0 } else { 101.0 };
+        assert_eq!(clock.now(), nanoseconds(end), "killed {killed}");
+    }
+}
+
+/// For a cut call, an armed record reports `Interrupted(Signal::Terminate)` after teardown if
+/// `Signal::Terminate` arrives during teardown; an unarmed record keeps the signal stored and the
+/// call returns `Ok(None)`.
+#[test]
+fn a_signal_in_a_cut_call_s_teardown_ends_the_call_while_armed() {
+    for (armed, signalled) in [(true, true), (false, true), (true, false)] {
+        let store = delivered();
+        let clock = Clock::at(100.0);
+        if signalled {
+            clock.signal_at(101.5, Signal::Terminate, store);
+        }
+        let get = ["fis", "get-experiment", "--id", "EXP1"];
+        let reply = Reply::to(&get, None, Duration::from_secs(20));
+        let mut plane = Plane::new(
+            clock.clone(),
+            vec![reply.torn_down_in(Duration::from_secs(1))],
+        );
+        let mut record = Record::new(store);
+        if armed {
+            record.arm();
+        }
+        let words: Vec<OsString> = get
+            .iter()
+            .chain(&["--region", "r-1", "--output", "json"])
+            .map(OsString::from)
+            .collect();
+        let called = plane.call(&mut record, &words, Duration::from_secs(1));
+        let case = format!("armed {armed}, signalled {signalled}");
+        let raised = armed && signalled;
+        if raised {
+            assert_eq!(called, Err(Interrupted(Signal::Terminate)), "{case}");
+        } else {
+            assert_eq!(called, Ok(None), "{case}");
+        }
+        assert_eq!(clock.now(), nanoseconds(102.0), "{case}");
+        assert_eq!(
+            store.stored(),
+            (signalled && !raised).then_some(Signal::Terminate),
+            "{case}: an unraised signal stays stored"
+        );
+    }
+}
+
 /// A kill ends the case with `-9` at once under the fake's default of no delay after SIGKILL: a later
 /// end never replaces it, and a signal raised during the kill's wait leaves that end in place. A real
 /// child may still run after an interrupted kill, as the delayed row shows.
