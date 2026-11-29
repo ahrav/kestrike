@@ -2,7 +2,7 @@ use std::os::unix::process::CommandExt;
 use std::thread;
 use std::time::Duration;
 
-use super::{Tree, WAIT, finished, gone, process_id, start_time, stop, waited};
+use super::{Tree, WAIT, defaulted, finished, gone, process_id, start_time, stop, waited};
 
 fn reaped(pid: libc::pid_t, start: u64) -> bool {
     waited(|| {
@@ -21,18 +21,7 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
         let tree = Tree::new(WAIT);
         let mut command = tree.command();
-        // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal` to give each
-        // of the three signals its default disposition in the child.
-        unsafe {
-            command.pre_exec(|| {
-                for each in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-                    if libc::signal(each, libc::SIG_DFL) == libc::SIG_ERR {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
+        defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
         let child = command.spawn().expect("the tool starts");
         let pid = process_id(&tree.mark);
         let start = start_time(pid).expect("the judge runs");
@@ -70,6 +59,7 @@ fn a_sigterm_pending_at_the_start_exits_143_with_no_scratch_tree_and_no_judge() 
     for pending in [false, true] {
         let tree = Tree::new(super::COPY);
         let mut command = tree.command();
+        defaulted(&mut command, &[libc::SIGTERM]);
         if pending {
             // SAFETY: Between fork and `execve`, the closure uses the async-signal-safe functions
             // `sigemptyset`, `sigaddset`, `pthread_sigmask`, and `raise`. The signal set lives on the

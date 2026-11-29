@@ -1,9 +1,11 @@
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use super::{COPY, Tree, finished, waited};
+use super::{COPY, Run, Tree, defaulted, finished, waited};
 
 fn refused_runs(tree: &Tree, count: usize) {
     for at in 0..count {
@@ -14,27 +16,66 @@ fn refused_runs(tree: &Tree, count: usize) {
     }
 }
 
-fn one_page_pipe() -> (OwnedFd, OwnedFd) {
+fn refusals(count: usize) -> String {
+    (0..count)
+        .map(|at| {
+            format!(
+                "chaos-receipt-replay: chaos/runs/r{at:03}/run.json has system_build 'x', not 64 \
+                 lowercase hexadecimal digits\n"
+            )
+        })
+        .collect()
+}
+
+fn page() -> usize {
+    // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
+    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size")
+}
+
+fn pipe_of(wanted: usize) -> (OwnedFd, OwnedFd, usize) {
     let mut fds = [0; 2];
     // SAFETY: `pipe2` writes two new descriptors into the two slots of `fds`.
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
     // SAFETY: `pipe2` gives the caller exclusive ownership of both descriptors, which `from_raw_fd`
     // transfers to the two `OwnedFd` values.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer.
-    let size = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
-    assert_eq!(size, 4096, "the pipe holds one page");
-    (read, write)
+    let wanted = libc::c_int::try_from(wanted).expect("the size fits an int");
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer, and with
+    // `F_GETPIPE_SZ` the descriptor alone.
+    let capacity = unsafe {
+        libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, wanted);
+        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ)
+    };
+    let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
+    (read, write, capacity)
 }
 
-fn queued(read: &OwnedFd) -> i32 {
+fn fill(write: &OwnedFd, count: usize) {
+    File::from(write.try_clone().expect("the write end is duplicated"))
+        .write_all(&vec![b'.'; count])
+        .expect("the pipe takes the filler");
+}
+
+fn queued(read: &OwnedFd) -> usize {
     let mut count: libc::c_int = 0;
     // SAFETY: `FIONREAD` writes the count of queued bytes into `count`, a live integer.
     assert_eq!(
         unsafe { libc::ioctl(read.as_raw_fd(), libc::FIONREAD, &mut count) },
         0
     );
-    count
+    usize::try_from(count).expect("a count of bytes")
+}
+
+fn catches(pid: u32, signal: libc::c_int) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            let mask = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigCgt:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
 }
 
 #[test]
@@ -42,23 +83,39 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     for stream in ["stdout", "stderr"] {
         let tree = Tree::new(COPY);
         let mut command = tree.command();
-        let (read, write) = one_page_pipe();
+        defaulted(&mut command, &[libc::SIGTERM]);
+        let (read, write, capacity) = pipe_of(page());
+        fill(&write, capacity);
         if stream == "stdout" {
-            refused_runs(&tree, 100);
+            refused_runs(&tree, 1);
             command.stdout(Stdio::from(write));
         } else {
-            let mut long = tree.tmp.join("missing");
-            for _ in 0..17 {
-                long.push("d".repeat(250));
-            }
-            command.env("TMPDIR", &long).stderr(Stdio::from(write));
+            command
+                .env("TMPDIR", tree.tmp.join("missing"))
+                .stderr(Stdio::from(write));
         }
-        let child = command.spawn().expect("the tool starts");
+        let mut child = command.spawn().expect("the tool starts");
         drop(command);
-        assert!(waited(|| queued(&read) > 0), "{stream} reaches its pipe");
-        let held = queued(&read);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(queued(&read), held, "{stream} waits on its undrained pipe");
+        assert!(
+            waited(|| catches(child.id(), libc::SIGTERM)),
+            "{stream}: the tool installs its handlers"
+        );
+        if stream == "stdout" {
+            assert!(
+                waited(|| tree.marked(".where").exists() && tree.left().is_empty()),
+                "the replay ends ahead of the tool's lines"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            child.try_wait().expect("the tool is polled").is_none(),
+            "{stream}: the tool waits on its full pipe"
+        );
+        assert_eq!(
+            queued(&read),
+            capacity,
+            "{stream}: the full pipe takes no byte"
+        );
         let tool = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
         // SAFETY: `kill` takes two integers; `child` is held unreaped until `finished` waits for it, so
         // `tool` names the tool.
@@ -74,7 +131,46 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     }
 }
 
+fn read_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, String) {
+    let mut command = tree.command();
+    command.stdout(Stdio::from(write));
+    let child = command.spawn().expect("the tool starts");
+    drop(command);
+    let run = finished(child);
+    let mut bytes = String::new();
+    File::from(read)
+        .read_to_string(&mut bytes)
+        .expect("the pipe reads");
+    (run, bytes)
+}
+
+#[test]
+fn a_refusal_behind_queued_bytes_fits_a_pipe_of_one_page_whose_reader_waits_for_the_exit() {
+    let tree = Tree::new(COPY);
+    refused_runs(&tree, 1);
+    let (read, write, capacity) = pipe_of(page());
+    assert_eq!(capacity, page(), "the pipe holds one page");
+    fill(&write, 100);
+    let (run, bytes) = read_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(refusals(1).len(), 105);
+    assert_eq!(bytes, format!("{}{}", ".".repeat(100), refusals(1)));
+}
+
+#[test]
+fn refusals_of_63000_bytes_fit_a_pipe_of_65536_whose_reader_waits_for_the_exit() {
+    let tree = Tree::new(COPY);
+    refused_runs(&tree, 600);
+    let (read, write, capacity) = pipe_of(65_536);
+    assert_eq!(capacity, 65_536, "the pipe holds 65,536 bytes");
+    let (run, bytes) = read_after_the_exit(&tree, read, write);
+    assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
+    assert_eq!(refusals(600).len(), 63_000);
+    assert_eq!(bytes, refusals(600));
+}
+
 fn limited(command: &mut Command, bytes: libc::rlim_t) {
+    defaulted(command, &[libc::SIGXFSZ]);
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit` with a limit
     // on the closure's stack.
     unsafe {

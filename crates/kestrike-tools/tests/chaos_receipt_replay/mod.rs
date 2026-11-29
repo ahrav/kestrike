@@ -1,3 +1,6 @@
+//! `Tree` keeps the tree under replay and the scratch parent in separate directories of one top, so a
+//! case reads what the replay left under the scratch parent before the fixture's drop removes both.
+
 #![cfg(target_os = "linux")]
 
 mod runs;
@@ -7,6 +10,7 @@ mod streams;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -205,6 +209,23 @@ pub fn executable(path: &Path, text: &str) {
         .expect("the program's text reaches the writer");
     let status = writer.wait().expect("the program's writer is reaped");
     assert!(status.success(), "the program is written: {status}");
+}
+
+/// A test process can hold a signal ignored, and a child inherits that. `defaulted` gives each of
+/// `signals` its default disposition in `command`'s child.
+pub fn defaulted(command: &mut Command, signals: &'static [libc::c_int]) {
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal` to give each
+    // signal of `signals` its default disposition in the child.
+    unsafe {
+        command.pre_exec(move || {
+            for &signal in signals {
+                if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
 }
 
 pub fn waited(mut ready: impl FnMut() -> bool) -> bool {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top};
-use super::replay::replay_within;
+use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
 use crate::paths::tests::Scratch;
@@ -1471,11 +1471,9 @@ fn planted_apart(tree: &Tree) {
 fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped> {
     tree.stored(&held());
     tree.write(&format!("chaos/receipts/{RUN}-b/{ROW}.json"), &held());
-    let judge = tree.path("remover.sh");
-    fs::write(&judge, REMOVER).expect("the judge is written");
+    fs::write(tree.path("remover.sh"), REMOVER).expect("the judge is written");
     tree.ledger(&format!(
-        r#"{{"id": "{ROW}", "judge": "{} {ROW}"}}"#,
-        judge.display()
+        r#"{{"id": "{ROW}", "judge": "../../remover.sh {ROW}"}}"#
     ));
     let mut environ = tree.environ();
     environ.push((
@@ -1557,12 +1555,9 @@ fi\n\
 
 fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
     tree.stored(&held());
-    let judge = tree.path("replacer.sh");
-    fs::write(&judge, REPLACER).expect("the judge is written");
-    let rows = format!(
-        r#"{{"scenarios": [{{"id": "{ROW}", "judge": "{} {ROW}"}}]}}"#,
-        judge.display()
-    );
+    fs::write(tree.path("replacer.sh"), REPLACER).expect("the judge is written");
+    let rows =
+        format!(r#"{{"scenarios": [{{"id": "{ROW}", "judge": "../../replacer.sh {ROW}"}}]}}"#);
     let ledger = Ledger::new(&json::parse(&rows).expect("the ledger parses")).expect("the rows");
     let scratch = tree.under().join("top");
     fs::DirBuilder::new()
@@ -1593,9 +1588,7 @@ fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
             "lines {:?}",
             lines.iter().map(ToString::to_string).collect::<Vec<_>>()
         ),
-        Err(Failed::Scratch(sentence)) => format!("stopped: {sentence}"),
-        Err(Failed::Reason(reason)) => format!("refused: {reason}"),
-        Err(Failed::Interrupted(_)) => "interrupted".to_owned(),
+        Err(failed) => in_words(failed),
     };
     (scratch, result)
 }
@@ -1625,6 +1618,159 @@ fn a_receipt_under_a_scratch_name_that_holds_another_directory_is_not_read() {
         planted.join(path_of("")).is_file(),
         "the planted receipt stays"
     );
+}
+
+#[test]
+fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahead_of_its_sentence()
+{
+    for signal in [None, Some(libc::SIGHUP)] {
+        let tree = Tree::new("replay-top-unopened");
+        let scratch = tree.under().join("top");
+        fs::create_dir_all(scratch.join("chaos")).expect("the tree is made");
+        let interrupt = Interrupt::new();
+        if let Some(signal) = signal {
+            interrupt.record(signal);
+        }
+        let error = std::io::Error::from_raw_os_error(libc::EMFILE);
+        let stopped = unopened(&scratch, &error, &interrupt);
+        let expected = signal.map_or_else(
+            || {
+                Stopped::Scratch(format!(
+                    "the scratch tree {} cannot be read: {error}",
+                    scratch.display()
+                ))
+            },
+            |signal| Stopped::Interrupted(Interrupted(signal)),
+        );
+        assert_eq!(stopped, expected, "{signal:?}");
+        assert_eq!(
+            tree.scratch_trees(),
+            Vec::<PathBuf>::new(),
+            "{signal:?}: the tree is removed"
+        );
+    }
+}
+
+fn in_words(failed: Failed) -> String {
+    match failed {
+        Failed::Scratch(sentence) => format!("stopped: {sentence}"),
+        Failed::Reason(reason) => format!("refused: {reason}"),
+        Failed::Interrupted(_) => "interrupted".to_owned(),
+    }
+}
+
+fn held_top(tree: &Tree) -> (PathBuf, Top) {
+    let scratch = tree.under().join("top");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .expect("the top is made");
+    let top = Top::made(&scratch).expect("the top is opened");
+    (scratch, top)
+}
+
+/// `taken` moves the top to the name `away` beside it and puts another directory under the top's name.
+fn taken(tree: &Tree, scratch: &Path) -> PathBuf {
+    let away = tree.under().join("away");
+    fs::rename(scratch, &away).expect("the top moves away");
+    fs::DirBuilder::new()
+        .mode(0o755)
+        .create(scratch)
+        .expect("another directory takes the name");
+    away
+}
+
+#[test]
+fn a_receipt_s_directories_are_made_beneath_the_held_top_and_never_at_its_name() {
+    let tree = Tree::new("replay-top-below");
+    let (scratch, top) = held_top(&tree);
+    let below = Path::new("chaos/receipts/run");
+    for _ in 0..2 {
+        assert_eq!(top.below(below).map_err(in_words), Ok(()));
+        assert!(scratch.join(below).is_dir());
+    }
+    fs::write(scratch.join("chaos/file"), "").expect("a file is written");
+    assert_eq!(
+        top.below(Path::new("chaos/file/run")).map_err(in_words),
+        Err(format!(
+            "refused: {}: Not a directory (os error 20)",
+            scratch.join("chaos/file/run").display()
+        )),
+        "a file among the directories is the receipt's refusal"
+    );
+    let away = taken(&tree, &scratch);
+    assert_eq!(
+        top.below(Path::new("chaos/receipts/later"))
+            .map_err(in_words),
+        Ok(())
+    );
+    assert!(
+        away.join("chaos/receipts/later").is_dir(),
+        "the directories are made in the held top"
+    );
+    assert_eq!(
+        fs::read_dir(&scratch).expect("lists").count(),
+        0,
+        "the directory that took the top's name gains no entry"
+    );
+    fs::remove_dir(&scratch).expect("the other directory is removed");
+    fs::remove_dir_all(&away).expect("the top is removed");
+    assert_eq!(
+        top.below(below).map_err(in_words),
+        Err(format!(
+            "stopped: the scratch tree {} was removed while a receipt's directories were made",
+            scratch.display()
+        ))
+    );
+    assert_eq!(
+        tree.scratch_trees(),
+        Vec::<PathBuf>::new(),
+        "no entry is made at the top's name"
+    );
+}
+
+#[test]
+fn a_judge_starts_in_the_held_top_where_another_directory_took_its_name() {
+    for replaced in [false, true] {
+        let tree = Tree::new("replay-top-start");
+        let (scratch, top) = held_top(&tree);
+        fs::write(scratch.join("judge.sh"), "pwd -P > \"$REPLAY_LOG.where\"\n")
+            .expect("the judge is written");
+        let place = if replaced {
+            taken(&tree, &scratch)
+        } else {
+            scratch.clone()
+        };
+        let ledger = Ledger::new(&json::parse("{}").expect("the ledger parses")).expect("no rows");
+        let environ = tree.environ();
+        let interrupt = Interrupt::new();
+        let judging = Judging {
+            scratch: &scratch,
+            top: &top,
+            environ: &environ,
+            interrupt: &interrupt,
+            limit: JUDGE_WAIT,
+            ledger: &ledger,
+        };
+        let arguments = ["-I", "-B", "judge.sh"].map(OsString::from);
+        let output = receipt::started(&judging, &arguments)
+            .map_err(in_words)
+            .expect("the judge runs");
+        assert!(output.status.success(), "{replaced}: {output:?}");
+        let ran = fs::read_to_string(tree.path("log.where")).expect("the judge wrote its place");
+        assert_eq!(
+            Path::new(ran.trim_end()),
+            fs::canonicalize(&place).expect("the held top resolves"),
+            "{replaced}: the judge runs in the held top"
+        );
+        if replaced {
+            assert_eq!(
+                fs::read_dir(&scratch).expect("lists").count(),
+                0,
+                "the directory that took the top's name gains no entry"
+            );
+        }
+    }
 }
 
 #[test]

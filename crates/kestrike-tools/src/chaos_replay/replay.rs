@@ -80,13 +80,7 @@ pub(super) fn replay_within(
     })?;
     let top = match Top::made(&scratch) {
         Ok(top) => top,
-        Err(error) => {
-            let _ = removed(&scratch);
-            return Err(Stopped::Scratch(format!(
-                "the scratch tree {} cannot be read: {error}",
-                Text::from_os(scratch.as_os_str())
-            )));
-        }
+        Err(error) => return Err(unopened(&scratch, &error, interrupt)),
     };
     let judged = judged(root, &top, &scratch, environ, interrupt, limit);
     let shown = Text::from_os(scratch.as_os_str());
@@ -114,6 +108,19 @@ pub(super) fn replay_within(
     };
     interrupt.check().map_err(Stopped::Interrupted)?;
     Ok(lines)
+}
+
+pub(super) fn unopened(scratch: &Path, error: &io::Error, interrupt: &Interrupt) -> Stopped {
+    let _ = removed(scratch);
+    interrupt.check().err().map_or_else(
+        || {
+            Stopped::Scratch(format!(
+                "the scratch tree {} cannot be read: {error}",
+                Text::from_os(scratch.as_os_str())
+            ))
+        },
+        Stopped::Interrupted,
+    )
 }
 
 fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {

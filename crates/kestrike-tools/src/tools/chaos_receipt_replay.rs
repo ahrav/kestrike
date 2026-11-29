@@ -1,3 +1,7 @@
+//! On Linux, receipt replay succeeds silently for an accepted tree; receipt refusals go to stdout, while
+//! setup and scratch errors go to stderr. A recorded interrupt takes precedence over both the replay
+//! result and any output error: the exit status is 128 plus the signal number.
+
 pub const NAME: &str = "chaos-receipt-replay";
 
 #[cfg(target_os = "linux")]
@@ -6,8 +10,10 @@ pub use replayed::run;
 #[cfg(target_os = "linux")]
 mod replayed {
     use std::ffi::OsString;
-    use std::io;
-    use std::os::fd::{AsFd, BorrowedFd};
+    use std::fs::{self, File};
+    use std::io::{self, Write};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::path::Path;
 
     use super::NAME;
@@ -58,6 +64,9 @@ mod replayed {
     }
 
     fn written(stream: BorrowedFd<'_>, text: &str) -> bool {
+        if let Some(pipe) = reopened(stream) {
+            return piped(&pipe, text.as_bytes());
+        }
         let mut rest = text;
         while !rest.is_empty() {
             let mut end = rest.len().min(SLICE);
@@ -69,6 +78,46 @@ mod replayed {
                 return false;
             }
             rest = after;
+        }
+        true
+    }
+
+    /// The separate file description keeps `O_NONBLOCK` local to the reopened pipe.
+    fn reopened(stream: BorrowedFd<'_>) -> Option<File> {
+        // SAFETY: `fcntl` with `F_GETFL` takes a descriptor and touches no memory of the caller.
+        let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 || flags & libc::O_ACCMODE == libc::O_RDONLY {
+            return None;
+        }
+        let path = format!("/proc/self/fd/{}", stream.as_raw_fd());
+        if !fs::metadata(&path).ok()?.file_type().is_fifo() {
+            return None;
+        }
+        File::options()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .ok()
+    }
+
+    /// A pipe can accept a slice that fits in its mergeable tail buffer even when all pipe-buffer
+    /// slots are occupied.
+    fn piped(mut pipe: &File, mut rest: &[u8]) -> bool {
+        while !rest.is_empty() {
+            if INTERRUPT.check().is_err() {
+                return false;
+            }
+            match pipe.write(&rest[..rest.len().min(SLICE)]) {
+                Ok(0) => return false,
+                Ok(count) => rest = &rest[count..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if writable(pipe.as_fd(), || INTERRUPT.check()).is_err() {
+                        return false;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
         }
         true
     }

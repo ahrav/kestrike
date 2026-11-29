@@ -1,10 +1,13 @@
 use std::cell::RefCell;
-use std::ffi::OsString;
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::environ;
@@ -190,6 +193,79 @@ impl Top {
             .map(|made| drop(self.held.replace(made)))
             .map_err(|error| format!("the scratch tree {shown} cannot be made again: {error}"))
     }
+
+    pub(super) fn below(&self, below: &Path) -> Result<(), Failed> {
+        let whole = self.path.join(below);
+        let refused =
+            |error: io::Error| Failed::from(Text::from(PathError::new(&whole, error).to_string()));
+        let held = self.held.borrow();
+        let mut inner: Option<OwnedFd> = None;
+        for part in below.components() {
+            let Component::Normal(name) = part else {
+                return Err(refused(io::ErrorKind::InvalidInput.into()));
+            };
+            let parent = inner.as_ref().map_or(held.as_fd(), |inner| inner.as_fd());
+            match entered(parent, name) {
+                Ok(directory) => inner = Some(directory),
+                Err(error) if self.found().map_err(Failed::Scratch)? => return Err(refused(error)),
+                Err(_) => {
+                    return Err(Failed::Scratch(format!(
+                        "the scratch tree {} was removed while a receipt's directories were made",
+                        Text::from_os(self.path.as_os_str())
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `O_NOFOLLOW` refuses a link at `name`, so the walk stays in the directories below `parent`.
+fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
+    let name = CString::new(name.as_bytes())?;
+    // SAFETY: `name` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `name` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
+    // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
+    let opened = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+}
+
+/// `spawned_in` starts `command` with the directory open at `top` as the child's working directory,
+/// whatever entry the directory's name holds at the start.
+fn spawned_in(command: &mut Command, top: &File) -> io::Result<Child> {
+    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer and reads no memory of
+    // the caller.
+    let copy = unsafe { libc::fcntl(top.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+    let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+    let descriptor = copy.as_raw_fd();
+    // SAFETY: between fork and exec, the child calls `fchdir`, which is async-signal-safe and
+    // allocates nothing. `copy` is open in the parent for the whole of `spawn`, so the child's copy
+    // stands at the same number when the closure runs. `F_DUPFD_CLOEXEC` placed it at 3 or above, and
+    // the child's standard-stream redirections target descriptors 0 through 2 before the closure runs.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(descriptor) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
 }
 
 impl From<Text> for Failed {
@@ -220,12 +296,10 @@ pub(super) fn replay(
     let [file, word] = words.as_slice() else {
         return Err(text!("the judge ", judge.repr(), " is not two words").into());
     };
-    let directory = judging
-        .scratch
-        .join(receipt.parent().unwrap_or(Path::new("")));
     judging.top.stands().map_err(Failed::Scratch)?;
-    fs::create_dir_all(&directory)
-        .map_err(|error| Text::from(PathError::new(&directory, error).to_string()))?;
+    judging
+        .top
+        .below(receipt.parent().unwrap_or(Path::new("")))?;
     let words = [
         &Text::from("-I"),
         &Text::from("-B"),
@@ -313,7 +387,7 @@ pub(super) fn replay(
     Ok(lines)
 }
 
-fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
+pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
     #[cfg(test)]
     LIMITS.with_borrow_mut(|limits| limits.push(judging.limit));
     let null = File::options()
@@ -326,14 +400,12 @@ fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Fail
     let mut command = Command::new("python3");
     command
         .args(arguments)
-        .current_dir(judging.scratch)
         .env_clear()
         .stdin(null)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     environ::give(&mut command, judging.environ);
-    let child = command
-        .spawn()
+    let child = spawned_in(&mut command, &judging.top.held.borrow())
         .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
     match process::captured_within(child, judging.limit, judging.interrupt) {
         Err(stop) => Err(Failed::Interrupted(stop)),
