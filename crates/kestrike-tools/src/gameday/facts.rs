@@ -41,6 +41,10 @@ pub struct Observed<'a> {
 }
 
 impl<'a> Observed<'a> {
+    pub(super) fn evidence(&self) -> &'a Evidence {
+        self.evidence
+    }
+
     pub fn package(&self) -> &'a Object {
         self.evidence.package()
     }
@@ -106,11 +110,17 @@ pub fn observed(evidence: &Evidence) -> Observed<'_> {
         let rows = checked_list(rows).iter();
         let kept = if name == "activations.jsonl" {
             rows.map(|row| {
-                let mut row = checked_object(row).clone();
-                let made = checked_list(checked_member(&row, "activations"));
-                let made = made.iter().filter(|a| below(a)).cloned().collect();
-                row.insert("activations", Value::Array(made));
-                Value::Object(row)
+                let mut kept = Object::new();
+                for (key, member) in checked_object(row).iter() {
+                    let member = if *key == "activations" {
+                        let made = checked_list(member).iter().filter(|a| below(a));
+                        Value::Array(made.cloned().collect())
+                    } else {
+                        member.clone()
+                    };
+                    kept.insert(key.clone(), member);
+                }
+                Value::Object(kept)
             })
             .collect()
         } else {
@@ -206,8 +216,12 @@ impl Budget {
 /// enforces.
 ///
 /// [`load_evidence`]: super::load_evidence
-pub fn bounds(budgets: &Object, p: &Object) -> Result<Vec<(&'static str, Budget)>, Refusal> {
-    let working = checked_object(checked_member(p, "working_budgets"));
+pub fn bounds(
+    budgets: &Object,
+    evidence: &Evidence,
+) -> Result<Vec<(&'static str, Budget)>, Refusal> {
+    let working = checked_member(evidence.package(), "working_budgets");
+    let working = checked_object(working);
     let mut used = Vec::new();
     for budget in BUDGETS {
         let value = match budgets.get(budget) {
@@ -224,8 +238,10 @@ pub fn bounds(budgets: &Object, p: &Object) -> Result<Vec<(&'static str, Budget)
             ))
         })?;
         let (value, source) = match (value, working.get(budget)) {
-            (Value::Null, Some(working)) => (Some(working.clone()), Some("package")),
-            (Value::Null, None) => (None, None),
+            (Value::Null, Some(working)) if *working != Value::Null => {
+                (Some(working.clone()), Some("package"))
+            }
+            (Value::Null, _) => (None, None),
             (value, _) => (Some(value.clone()), Some("catalog")),
         };
         used.push((budget, Budget { value, source }));
@@ -249,7 +265,8 @@ impl History {
     }
 }
 
-/// `Facts` groups stop, shard, and witness-key data for the target.
+/// The stop time comes from `injection/stopped.json` where that report names the target's instance in
+/// state `stopped`.
 #[derive(Clone, Debug)]
 pub struct Facts {
     target: Text,
@@ -257,6 +274,7 @@ pub struct Facts {
     stood: Vec<Text>,
     stop: Option<Value>,
     read: Value,
+    mark: Option<Value>,
     error: Decimal,
     requested: BTreeSet<Text>,
     first_hit: Object,
@@ -343,7 +361,7 @@ impl Facts {
     ///
     /// `after_ref` panics where [`later`] panics on `t`.
     pub fn after_ref(&self, t: &Value) -> Option<bool> {
-        match reference_stop(&self.read, self.stop.as_ref()) {
+        match &self.mark {
             Some(stop) => later(t, stop, &self.error),
             None => later(t, &self.read, &self.error)
                 .map(|after| after && number(t) > number(&self.read)),
@@ -438,7 +456,7 @@ fn history(
 /// version whose stamp follows the roles read and whose owner differs from the target. If no version
 /// qualifies, `takeover_write` returns an empty list.
 pub fn takeover_write(observed: &Observed<'_>, shard: &Text) -> Vec<Value> {
-    let read = time(roles(observed.evidence));
+    let read = time(roles(observed.evidence()));
     let target = checked_field(checked_member(observed.package(), "target"), "host");
     let rows = records(observed, shard);
     let from = rows
@@ -498,9 +516,10 @@ impl Word {
     }
 }
 
-pub type Verdict = (Word, Vec<Text>, bool);
+/// A rule's result, its details, and whether its guardrail was met.
+pub type RuleResult = (Word, Vec<Text>, bool);
 
-pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> Verdict {
+pub fn found_or_held(found: Vec<Text>, held: Text, met: bool, unknown: Vec<Text>) -> RuleResult {
     if !found.is_empty() {
         (Word::Disproven, found, met)
     } else if !unknown.is_empty() {
@@ -609,8 +628,8 @@ fn report_problem(evidence: &Evidence, stop: Option<&Value>, error: &Decimal) ->
 }
 
 /// `between` reports coverage gaps before role mismatches. It checks each shard's coverage against the
-/// span from the roles read at `read` to the stop at `stop`, then each version inside that span, or
-/// within the clock error of either end, against the owner and standby of the roles mark.
+/// span from the roles read at `read` to the stop request at `stop`, then each version inside that span,
+/// or within the clock error of either end, against the owner and standby of the roles mark.
 fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> Vec<Text> {
     let p = evidence.package();
     let coverage = members(
@@ -619,10 +638,11 @@ fn between(evidence: &Evidence, read: &Value, stop: &Value, error: &Decimal) -> 
             .expect("the layout requires the coverage"),
     );
     let mut unmet = Vec::new();
+    let (read_at, stop_at) = (number(read), number(stop));
     for shard in shards(p) {
         let span = coverage[&said!("records/", shard, ".jsonl")];
         let (from, to) = (checked_field(span, "from"), checked_field(span, "to"));
-        if number(from) > number(read) || number(to) < number(stop) {
+        if number(from) > read_at || number(to) < stop_at {
             unmet.push(said!(
                 "the collection of records/",
                 shard,
@@ -733,25 +753,30 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
     let error = number(checked_member(p, "clock_error_seconds"));
     let seen = observed(evidence);
     let stop = stopped_report(evidence).map(|stopped| checked_field(stopped, "time").clone());
-    let budgets = bounds(budgets, p)?;
-    let (requested, first_hit, undecided, never) = witness_facts(&seen, stop.as_ref(), &error);
+    let budgets = bounds(budgets, evidence)?;
+    let WitnessFacts {
+        requested,
+        first_hit,
+        undecided,
+        never,
+    } = witness_facts(&seen, stop.as_ref(), &error);
     let write = owned
         .iter()
         .map(|s| (s.clone(), takeover_write(&seen, s)))
         .collect();
     let read = checked_field(roles, "time");
-    let mark = reference_stop(read, stop.as_ref());
-    let history: Vec<(Text, History)> = shards(p)
+    let mark = reference_stop(read, stop.as_ref()).cloned();
+    let histories: Vec<(Text, History)> = shards(p)
         .map(|shard| {
-            let found = history(&seen, pins[shard], mark, &error, shard);
+            let found = history(&seen, pins[shard], mark.as_ref(), &error, shard);
             (shard.clone(), found)
         })
         .collect();
-    let held: Vec<Value> = history
+    let held: Vec<Value> = histories
         .iter()
-        .filter(|(shard, history)| {
+        .filter(|(shard, found)| {
             let theirs = |v: &Value| checked_field(v, "owner") == host;
-            history.refs.iter().all(theirs) && !keyed.contains(shard)
+            found.refs.iter().all(theirs) && !keyed.contains(shard)
         })
         .map(|(shard, _)| Value::String(shard.clone()))
         .collect();
@@ -761,6 +786,7 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         owned,
         stop,
         read: read.clone(),
+        mark,
         error,
         requested,
         first_hit,
@@ -768,7 +794,7 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
         budgets,
         never,
         write,
-        history,
+        history: histories,
     };
     need(held.is_empty(), || {
         said!(
@@ -798,6 +824,13 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
     })
 }
 
+struct WitnessFacts {
+    requested: BTreeSet<Text>,
+    first_hit: Object,
+    undecided: BTreeSet<Text>,
+    never: Vec<Text>,
+}
+
 /// `witness_facts` reads the cut witness rows [`in_run`] keeps and returns, in order:
 ///
 /// - the keys a row surely after `stop` requests, less each undecided key;
@@ -807,11 +840,7 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
 ///   undecided key.
 ///
 /// With no stop, every row counts as surely after it.
-fn witness_facts(
-    seen: &Observed<'_>,
-    stop: Option<&Value>,
-    error: &Decimal,
-) -> (BTreeSet<Text>, Object, BTreeSet<Text>, Vec<Text>) {
+fn witness_facts(seen: &Observed<'_>, stop: Option<&Value>, error: &Decimal) -> WitnessFacts {
     let witness = checked_list(checked_member(seen.package(), "witness"));
     let rows = checked_list(seen.file("witness.jsonl").expect("the layout requires it"));
     let sides: Vec<(&Value, Option<bool>)> = in_run(seen, rows)
@@ -862,7 +891,12 @@ fn witness_facts(
             " has a hit, or its only GETs, within the clock error of the stop"
         )
     }));
-    (requested, first_hit, blurred, never)
+    WitnessFacts {
+        requested,
+        first_hit,
+        undecided: blurred,
+        never,
+    }
 }
 
 #[cfg(test)]

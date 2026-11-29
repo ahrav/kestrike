@@ -3,9 +3,6 @@
 //! stated in the section "The evidence layout, the rules and the record" of `docs/agents/ci.md`. A caller checks the package, reads the roles mark against the names the
 //! package gives, and then reads the reach's conditions from the two.
 //!
-//! The judge passes evidence from [`load_evidence`] to [`reading`], which returns the evidence cut at the
-//! end of observation, the budgets, the facts, and the reach. The reach reads the evidence as loaded.
-//!
 //! Each rule returns a value or a [`Refusal`] that holds the judge's sentence; where several refusals
 //! apply, the rule returns the one the judge raises first.
 
@@ -38,7 +35,7 @@ pub use evidence::{
 };
 pub use exact::{exact, shown};
 pub use facts::{
-    BUDGETS, Budget, Facts, History, Observed, Reach, Reading, Verdict, Word, bounds,
+    BUDGETS, Budget, Facts, History, Observed, Reach, Reading, RuleResult, Word, bounds,
     found_or_held, in_run, inside, observed, placed, reach, reading, takeover_write,
 };
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
