@@ -1089,3 +1089,49 @@ fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
     assert!(closed.marker.is_none());
     assert!(closed.out.is_empty() && closed.err.is_empty());
 }
+
+#[test]
+fn an_abandon_mark_refused_in_the_run_and_again_in_cleanup_ends_held_with_the_final_marker() {
+    for refused in [true, false] {
+        let mut scene = Scene::new("close-abandon-twice", LATENCY);
+        let mut writes = scene.writes(None);
+        if refused {
+            writes.refused_paths = vec![scene.mark("abandoned")];
+        }
+        let closed = scene.closed_over(
+            Run {
+                plan: impaired(),
+                ..Run::default()
+            },
+            Vec::new(),
+            &writes,
+        );
+        if !refused {
+            assert_eq!(closed.code(), 1, "{closed:?}");
+            assert!(closed.get("cleanup_failure").is_none(), "{closed:?}");
+            assert!(closed.get("custody_unknown").is_none(), "{closed:?}");
+            assert!(closed.get("template_unconfirmed").is_none(), "{closed:?}");
+            assert_eq!(first_failure(&closed), "the volume's I/O was not restored");
+            continue;
+        }
+        assert_eq!(first_failure(&closed), "the volume's I/O was not restored");
+        assert_eq!(
+            closed.text("cleanup_failure"),
+            "OSError: [Errno 28] No space left on device"
+        );
+        assert_eq!(
+            closed.text("template_unconfirmed"),
+            closed.text("template_token")
+        );
+        assert_eq!(
+            closed.text("custody_unknown"),
+            "cleanup failed before the case ended; it may still hold the devices"
+        );
+        assert_eq!(
+            closed.text("quarantine"),
+            closed.marker_path.display().to_string()
+        );
+        assert!(closed.marker_text().contains("after the episode"));
+        assert_eq!(closed.code(), 4, "{closed:?}");
+    }
+}
