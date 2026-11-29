@@ -13,6 +13,7 @@ mod number;
 mod parse;
 mod read;
 mod refusal;
+mod safety;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -30,6 +31,7 @@ pub use number::{integer, positive};
 pub use parse::parse;
 pub use read::{Form, read_file, read_open};
 pub use refusal::{Kind, Refusal};
+pub use safety::safety_gaps;
 pub use statistics::{
     Arm, Run, Sample, Stratum, arm_stats, hit_latencies, lag_us, latency_us, microseconds, ms,
     quantile, routed, wait_us,
