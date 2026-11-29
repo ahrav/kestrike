@@ -593,82 +593,146 @@ fn stacked(pool: &MockPool) -> Vec<u32> {
 }
 
 /// A payload descriptor's return gives back its token's reference only when the token names a read-response
-/// buffer. The control returns a descriptor whose token names its read-response buffer: the device reference comes
-/// back. The descriptor dequeued next carries a token that gives the index and incarnation of a read-response
-/// buffer the device holds, tagged as a header: its enqueue disarms the token and puts the descriptor back once,
-/// and the read-response buffer stays with the device, with no mismatch counted. After each return the stack
-/// holds the descriptors it held before the first dequeue, each once.
+/// buffer. Each run first returns a control descriptor whose token names its read-response buffer: the device
+/// reference comes back. The descriptor dequeued next carries a token that gives the index and incarnation of a
+/// read-response buffer the device holds, written under the run's tag. Tagged as a header or as a receive buffer,
+/// its enqueue disarms the token and puts the descriptor back once, and the read-response buffer stays with the
+/// device, with no mismatch counted and the header report as it was; the same holds when it returns in a burst of
+/// two beside a descriptor with no token. Tagged as the pool's own kind, the same steps give the reference back.
+/// After each return the stack holds the descriptors it held before the first dequeue, each once, and a second
+/// enqueue of the tagged descriptor counts as stray and changes nothing else.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference() {
-    let arena = mock::arena();
-    let pool = mock::payload_pool(arena, 4);
-    let full = stacked(&pool);
+    for (tag, burst) in [
+        (HEADER, false),
+        (RECEIVE, false),
+        (HEADER, true),
+        (RESPONSE, false),
+    ] {
+        let case = format!("tag {tag:?}, burst {burst}");
+        let arena = mock::arena();
+        let pool = mock::payload_pool(arena, 4);
+        let full = stacked(&pool);
 
-    let (rc, taken) = dequeue(&pool, 1);
-    assert_eq!(rc, 0);
-    let matching = taken[0];
-    let source = arena.acquire(RESPONSE).unwrap();
-    // SAFETY: the descriptor is owned here with no armed token.
-    unsafe {
-        Token::arm(
-            matching.cast(),
-            source.source(0..100).unwrap().hold().unwrap(),
-        )
-    };
-    drop(source);
-    assert_eq!(arena.report(RESPONSE).nic_held, 1);
-    enqueue(&pool, &[matching]);
-    let report = arena.report(RESPONSE);
-    assert_eq!((report.nic_held, report.free, count(&pool)), (0, COUNT, 4));
-    assert_eq!(
-        stacked(&pool),
-        full,
-        "the control's descriptor is the one back on the stack"
-    );
-
-    let (rc, taken) = dequeue(&pool, 1);
-    assert_eq!(rc, 0);
-    let tagged = taken[0];
-    assert_eq!(count(&pool), 3);
-    let source = arena.acquire(RESPONSE).unwrap();
-    let (index, incarnation) = source.identity();
-    // SAFETY: as above; the second write replaces the armed token in the private area this test owns.
-    unsafe {
-        Token::arm(
-            tagged.cast(),
-            source.source(0..100).unwrap().hold().unwrap(),
+        let (rc, taken) = dequeue(&pool, 1);
+        assert_eq!(rc, 0, "{case}");
+        let matching = taken[0];
+        let source = arena.acquire(RESPONSE).unwrap();
+        // SAFETY: the descriptor is owned here with no armed token.
+        unsafe {
+            Token::arm(
+                matching.cast(),
+                source.source(0..100).unwrap().hold().unwrap(),
+            )
+        };
+        drop(source);
+        assert_eq!(arena.report(RESPONSE).nic_held, 1, "{case}");
+        enqueue(&pool, &[matching]);
+        let report = arena.report(RESPONSE);
+        assert_eq!(
+            (report.nic_held, report.free, count(&pool)),
+            (0, COUNT, 4),
+            "{case}"
         );
         assert_eq!(
-            Token::read(tagged.cast()),
-            (RESPONSE.index() as u16, index, incarnation, true)
+            stacked(&pool),
+            full,
+            "{case}: the control's descriptor is the one back on the stack"
         );
-        Token::write(tagged.cast(), HEADER, index, incarnation);
+
+        let (rc, taken) = dequeue(&pool, if burst { 2 } else { 1 });
+        assert_eq!(rc, 0, "{case}");
+        let tagged = taken[0];
+        assert_eq!(count(&pool), 4 - taken.len() as u32, "{case}");
+        let source = arena.acquire(RESPONSE).unwrap();
+        let (index, incarnation) = source.identity();
+        // SAFETY: as above; the second write replaces the armed token in the private area this test owns.
+        unsafe {
+            Token::arm(
+                tagged.cast(),
+                source.source(0..100).unwrap().hold().unwrap(),
+            );
+            assert_eq!(
+                Token::read(tagged.cast()),
+                (RESPONSE.index() as u16, index, incarnation, true),
+                "{case}"
+            );
+            Token::write(tagged.cast(), tag, index, incarnation);
+            assert_eq!(
+                Token::read(tagged.cast()),
+                (tag.index() as u16, index, incarnation, true),
+                "{case}: the token is armed with the tag and the held buffer's identity"
+            );
+        }
+        drop(source);
+        let before = arena.report(RESPONSE);
+        assert_eq!((before.nic_held, before.free), (1, COUNT - 1), "{case}");
+        let header = arena.report(HEADER);
+        assert_eq!((header.nic_held, header.free), (0, COUNT), "{case}");
+        let returned = |returned, stray| super::OpsReport {
+            returned,
+            stray,
+            refused: 0,
+        };
+        assert_eq!(pool.state.report(), returned(1, 0), "{case}");
+
+        enqueue(&pool, &taken);
+        // SAFETY: the descriptor is back on the stack and nothing else writes it.
+        let (.., armed) = unsafe { Token::read(tagged.cast()) };
+        assert!(!armed, "{case}: the returned token is disarmed");
+        assert_eq!(
+            count(&pool),
+            4,
+            "{case}: each returned descriptor is back on the stack"
+        );
+        assert_eq!(
+            stacked(&pool),
+            full,
+            "{case}: the stack holds each descriptor once"
+        );
+        let after = arena.report(RESPONSE);
+        if tag == RESPONSE {
+            assert_eq!(
+                (after.nic_held, after.free, after.mismatched),
+                (0, COUNT, 0),
+                "{case}: a token of the pool's own kind gives its reference back"
+            );
+        } else {
+            assert_eq!(
+                after, before,
+                "{case}: the read-response buffer keeps its device reference"
+            );
+            assert_eq!(after.mismatched, 0, "{case}: no mismatch is counted");
+        }
+        assert_eq!(
+            arena.report(HEADER),
+            header,
+            "{case}: no header buffer is touched"
+        );
+        let put_back = 1 + taken.len() as u64;
+        assert_eq!(
+            pool.state.report(),
+            returned(put_back, 0),
+            "{case}: the return puts each descriptor back and counts no stray"
+        );
+
+        enqueue(&pool, &[tagged]);
+        assert_eq!(count(&pool), 4, "{case}: and it went back exactly once");
+        assert_eq!(
+            stacked(&pool),
+            full,
+            "{case}: a second return adds no descriptor"
+        );
+        assert_eq!(
+            pool.state.report(),
+            returned(put_back, 1),
+            "{case}: the second enqueue counts as stray"
+        );
+        assert_eq!(arena.report(RESPONSE), after, "{case}");
+        assert_eq!(arena.report(HEADER), header, "{case}");
     }
-    drop(source);
-    let before = arena.report(RESPONSE);
-    assert_eq!((before.nic_held, before.free), (1, COUNT - 1));
-    let header = arena.report(HEADER);
-
-    enqueue(&pool, &[tagged]);
-    // SAFETY: the descriptor is back on the stack and nothing else writes it.
-    let (.., armed) = unsafe { Token::read(tagged.cast()) };
-    assert!(!armed, "the token of another kind is disarmed");
-    assert_eq!(count(&pool), 4, "the descriptor is back on the stack");
-    assert_eq!(stacked(&pool), full, "the stack holds each descriptor once");
-    assert_eq!(
-        arena.report(RESPONSE),
-        before,
-        "the read-response buffer keeps its device reference"
-    );
-    assert_eq!(arena.report(HEADER), header);
-
-    enqueue(&pool, &[tagged]);
-    assert_eq!(count(&pool), 4, "and it went back exactly once");
-    assert_eq!(stacked(&pool), full, "a second return adds no descriptor");
-    assert_eq!(pool.state.report().stray, 1);
-    assert_eq!(arena.report(RESPONSE), before);
 }

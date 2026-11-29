@@ -497,22 +497,29 @@ mod tests {
             "a failure that recorded neither error reports zero, which the registration reports as no code"
         );
         assert_eq!(rte_errno(), 0);
+        // SAFETY: the range is empty, so the map names no memory that would have to stay
+        // registered or mapped.
+        let map = || unsafe { NativeDma.container_map(0, 0, 0) };
+        let unmap = || NativeDma.container_unmap(0, 0, 0);
         assert_eq!(
-            with_stale_errors(|| NativeDma.container_unmap(0, 0, 0)),
-            Err(libc::EINVAL),
-            "the production unmap clears the stale errno, so DPDK's refusal of an empty range reports rte_errno"
+            [with_stale_errors(unmap), with_stale_errors(map)],
+            [Err(libc::EINVAL); 2],
+            "the production calls clear the stale errno, so DPDK's refusal of an empty range reports rte_errno"
         );
         let saved = errno();
         clear_rte_errno();
         set_errno(0);
         assert_eq!((errno(), rte_errno()), (0, 0));
-        let clean = NativeDma.container_unmap(0, 0, 0);
+        let clean_unmap = unmap();
+        clear_rte_errno();
+        set_errno(0);
+        let clean_map = map();
         set_errno(saved);
         clear_rte_errno();
         assert_eq!(
-            clean,
-            Err(libc::EINVAL),
-            "with both errors clear at entry the same refusal reports the same rte_errno"
+            [clean_unmap, clean_map],
+            [Err(libc::EINVAL); 2],
+            "with both errors clear at entry the same refusals report the same rte_errno"
         );
     }
 

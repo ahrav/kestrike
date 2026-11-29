@@ -81,15 +81,20 @@ fn pinned() -> (Vec<u8>, u32, u32) {
 /// The owner's key ring: one principal per peer, the client's the pinned
 /// frame's, each under its own key, at the frame's key epoch.
 fn ring() -> KeyRing {
+    ring_of([0, 1, 2])
+}
+
+/// [`ring`] for an owner whose peer `at` is `PEERS[order[at]]`.
+fn ring_of(order: [usize; 3]) -> KeyRing {
     let (_, principal, epoch) = pinned();
     let principals = [principal + 1, principal, principal + 2];
     let keys = [[0x11; 32], KEY, [0x22; 32]];
-    let entries: Vec<KeyEntry<'_>> = principals
-        .iter()
-        .zip(&keys)
-        .map(|(&principal, key)| KeyEntry { principal, key })
-        .collect();
-    KeyRing::load(&principals, &entries, epoch, &mut EngineBudget::unlimited()).expect("a ring")
+    let configured = order.map(|at| principals[at]);
+    let entries = order.map(|at| KeyEntry {
+        principal: principals[at],
+        key: &keys[at],
+    });
+    KeyRing::load(&configured, &entries, epoch, &mut EngineBudget::unlimited()).expect("a ring")
 }
 
 /// The pinned GET frame, its tag set under [`KEY`] for the client.
@@ -434,6 +439,46 @@ mod tests {
             let (ours, theirs) = (wire.accept(&meta, &frame), literal(&meta, &frame));
             assert_eq!(ours.clone().map(|(peer, _)| peer.0), expected, "{ops:?}");
             assert_eq!(ours, theirs, "{ops:?}");
+        }
+    }
+
+    /// In the configured order and with the client configured before its
+    /// neighbour on the shared address, the valid datagram sent from each
+    /// port of each peer's range is accepted as that peer with exactly the
+    /// payload, which parses with a good body crc32c from every port and
+    /// authenticates as the peer `accept` names from the client's ports
+    /// alone.
+    #[test]
+    fn the_clients_frame_authenticates_as_its_own_peer_in_either_configured_order() {
+        let crc = Crc32c::detect();
+        for order in [[0, 1, 2], [1, 0, 2]] {
+            let peers = order.map(|at| PEERS[at]);
+            let wire = Wire::new(OWNER, &peers, &mut EngineBudget::unlimited()).expect("a wire");
+            let ring = ring_of(order);
+            for (at, station) in peers.iter().enumerate() {
+                for port in station.port..station.port + station.ports {
+                    let (meta, mut frame) = valid();
+                    frame[26..30].copy_from_slice(&station.ip);
+                    frame[34..36].copy_from_slice(&port.to_be_bytes());
+                    let case = format!("{:?}:{port} as peer {at} of order {order:?}", station.ip);
+                    let (peer, range) = wire.accept(&meta, &frame).expect(&case);
+                    assert_eq!(
+                        (peer, range.clone()),
+                        (PeerId(at as u16), FRAME_OVERHEAD..frame.len()),
+                        "{case}"
+                    );
+                    let exposed = &frame[range];
+                    assert_eq!(exposed, payload().as_slice(), "{case}");
+                    let parsed = parse(crc, exposed, false).expect(&case);
+                    assert!(parsed.check_body(crc).is_ok(), "{case}");
+                    assert_eq!(
+                        ring.authenticate(&parsed, peer, ENDPOINT, Direction::ClientToOwner)
+                            .is_ok(),
+                        *station == CLIENT,
+                        "{case}: only the client's own peer authenticates the client's frame"
+                    );
+                }
+            }
         }
     }
 

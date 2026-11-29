@@ -1338,6 +1338,115 @@ const I2_WITNESSES: &[&str] = &[
     "the replacement read the visible version exactly",
 ];
 
+/// Owner polls a displaced peer's census is watched for, counted from the
+/// turn that saw the displacement.
+const SETTLE_POLLS: u64 = 4;
+
+const WATCHED: &str = "the census watch ran its owner polls";
+const IDLE_AT_REPLACEMENT: &str = "the device held no command at the replacement";
+const FOUND_DRAINED: &str = "the replacement found the old work drained";
+
+/// The displacement is counted: starts the watch of the displaced peer's
+/// census.
+fn note_displaced(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.polls_at_close = world.owner_polls;
+    mark_displaced(world, now)
+}
+
+/// The displaced peer's census reads empty, or the owner polled
+/// `SETTLE_POLLS` times since the displacement was counted.
+fn freed_or_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    old_drained(world, now) || world.owner_polls >= world.history.polls_at_close + SETTLE_POLLS
+}
+
+/// `old_kept` at the end of the watch. A census that reads empty is judged
+/// at once. A census that still holds the slot is judged once the owner
+/// polled `SETTLE_POLLS` times since the displacement was counted; with
+/// fewer polls the run ends unsuccessful under `WATCHED`, so a kept slot
+/// is credited only after the polls in which the owner cancels the read.
+fn settled_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let watched = world.owner_polls >= world.history.polls_at_close + SETTLE_POLLS;
+    if !old_drained(world, now) && premised(world, watched, WATCHED) == 0 {
+        return 0;
+    }
+    old_kept(world, now)
+}
+
+/// The device holds no command and the first boot's peer holds no request.
+fn drained_and_idle(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    old_drained(world, now) && device_drained(world, now)
+}
+
+/// The check after a replacement that found the read released: the device
+/// holds no command and the displaced peer holds no request. Either one
+/// failing to form ends the run unsuccessful under its name.
+fn found_drained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let idle = device_drained(world, now);
+    if premised(world, idle, IDLE_AT_REPLACEMENT) == 0 {
+        return 0;
+    }
+    let drained = old_drained(world, now);
+    premised(world, drained, FOUND_DRAINED)
+}
+
+/// I2 for a GET whose read the device holds through the displacement and
+/// the owner's passes after it. The owner cancels a displaced request's
+/// read in a later pass than the one that counts the displacement, and the
+/// volume reports that cancel in a later poll still. `old-kept` therefore
+/// watches the displaced peer's census over the owner's next
+/// `SETTLE_POLLS` polls and judges it at the first turn it reads empty, or
+/// at the end of that wait: a slot freed in any of those polls is judged
+/// in the turn the census first reads empty, and a slot still held is
+/// credited only with `WATCHED` marked.
+const I2_GET_SETTLED: [Step; 9] = [
+    step("arm", always, arm),
+    step("old-get", active_put, fresh_get),
+    step("old-read-held", old_held, note_epoch),
+    step("displace", always, displace),
+    step("displaced", displaced, note_displaced),
+    step("old-kept", freed_or_settled, settled_kept),
+    step("release-old-read", always, release_reads),
+    step("old-drained", old_drained, mark_old_drained),
+    JUDGE,
+];
+
+/// The same GET and held read, released before the replacement boot exists
+/// for the owner. The history waits until the device holds no command and
+/// the peer's census reads empty, and only then lets the replacement open
+/// its session. After the same wait the device holds no command and the
+/// displaced peer holds no request.
+const I2_GET_DRAINED_FIRST: [Step; 9] = [
+    step("arm", always, arm),
+    step("old-get", active_put, fresh_get),
+    step("old-read-held", old_held, note_epoch),
+    step("release-old-read", always, release_everything),
+    step("old-drained", drained_and_idle, mark_old_drained),
+    step("displace", always, displace),
+    step("displaced", displaced, note_displaced),
+    step("old-idle", freed_or_settled, found_drained),
+    JUDGE,
+];
+
+const I2_SETTLED_WITNESSES: &[&str] = &[
+    "old read held",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    WATCHED,
+    "the displaced session's work drained only after its terminal",
+    "old read released",
+    "old work drained",
+];
+
+const I2_DRAINED_FIRST_WITNESSES: &[&str] = &[
+    "old read held",
+    "old read released",
+    "old work drained",
+    "a replacement client opened a session",
+    "a replacement boot displaced the old session",
+    IDLE_AT_REPLACEMENT,
+    FOUND_DRAINED,
+];
+
 fn note_put_epoch(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.history.old_epoch = world.scene.clients[0].session_epoch();
     world
@@ -3840,47 +3949,52 @@ enum I10Plant {
     LanesDiffer,
 }
 
+/// What the take turn left: the turn's result, the device's outstanding
+/// commands before it and the upload's wire identity.
+struct I10Taken {
+    turn: std::thread::Result<()>,
+    before: usize,
+    wire: u64,
+}
+
 /// Supplies the upload's one fragment, sends it, and runs the owner turn
-/// that takes it, with the turn's device submit unwinding when `unwinds`;
-/// then runs the owner's next turn through [`i10_next_turn`]. On the take
-/// turn, an armed history resumes an unwind other than the driver's own,
-/// so it ends the run as a panic, and the submitted history records any
-/// unwind as a Contain violation. The armed history's witness forms only
-/// when the volume counts one payload write submit whose driver call
-/// unwound, so a turn that unwound in another submit leaves it unformed.
-/// A control's `plant` arms the submit of an unarmed take turn or hands its
-/// defect to the next turn.
-fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Plant) -> u64 {
+/// that takes it, with the turn's device submit unwinding when `armed`.
+/// `None`, with no turn run, while the client takes no fragment.
+fn i10_take_turn(world: &mut Mixed<'_, '_, '_>, now: u64, armed: bool) -> Option<I10Taken> {
     let id = world.history.put.expect("a PUT");
     if world.scene.clients[0].supply(id, 0, &version_b()).is_err() {
-        return STAY;
+        return None;
     }
     let wire = world.scene.clients[0]
         .put_wire(id)
         .expect("a live upload names its wire");
-    world.history.published = world.scene.owner.put_report().published;
     let before = world.scene.control.outstanding();
     world.polled[0] = true;
     let _ = world.scene.clients[0].poll(now);
-    if unwinds || plant == I10Plant::UndeclaredUnwind {
+    if armed {
         world.scene.control.unwind_next(Some(Unwind::Submit));
     }
     let turn = i10_turn(world, now);
     world.scene.control.unwind_next(None);
-    let returned = match turn {
-        Ok(()) => true,
-        Err(payload) if unwinds && i10_driver_unwound(&*payload) => false,
-        Err(_) if !unwinds => {
-            return fail(
-                world,
-                Obligation::Contain,
-                "the owner's turn unwound submitting the upload's write",
-            );
-        }
-        Err(payload) => std::panic::resume_unwind(payload),
-    };
+    Some(I10Taken { turn, before, wire })
+}
+
+/// The take turn's witness and whether it formed. The witness of a turn
+/// that `unwinds` forms only when the turn unwound, the owner is poisoned,
+/// the device holds no more commands than `before` and the volume counts
+/// one payload write submit whose driver call unwound, so a turn that
+/// unwound in another submit leaves it unformed. The other witness forms
+/// when the turn `returned` with a command more at the device. In both,
+/// the upload is still the peer's one request, bound at `wire`.
+fn i10_take_witness(
+    world: &Mixed<'_, '_, '_>,
+    unwinds: bool,
+    returned: bool,
+    before: usize,
+    wire: u64,
+) -> (&'static str, bool) {
     let after = world.scene.control.outstanding();
-    let (witness, formed) = if unwinds {
+    if unwinds {
         (
             "the owner's turn unwound in the upload's write submit",
             !returned
@@ -3892,15 +4006,56 @@ fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Pl
     } else {
         (
             "the owner's turn submitted the upload's write",
-            !world.scene.owner.poisoned() && after > before && i10_live(world, wire),
+            returned && !world.scene.owner.poisoned() && after > before && i10_live(world, wire),
         )
+    }
+}
+
+/// Runs the take turn through [`i10_take_turn`], with its device submit
+/// unwinding when `unwinds`, and then the owner's next turn through
+/// [`i10_next_turn`]. On the take turn, an armed history resumes an unwind
+/// other than the driver's own, so it ends the run as a panic, and the
+/// submitted history records any unwind as a Contain violation. The take
+/// turn's witness is [`i10_take_witness`]'s. A control's `plant` arms the
+/// submit of an unarmed take turn or hands its defect to the next turn.
+fn i10_take(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool, plant: I10Plant) -> u64 {
+    world.history.published = world.scene.owner.put_report().published;
+    let armed = unwinds || plant == I10Plant::UndeclaredUnwind;
+    let Some(taken) = i10_take_turn(world, now, armed) else {
+        return STAY;
     };
+    let returned = match taken.turn {
+        Ok(()) => true,
+        Err(payload) if unwinds && i10_driver_unwound(&*payload) => false,
+        Err(_) if !unwinds => {
+            return fail(
+                world,
+                Obligation::Contain,
+                "the owner's turn unwound submitting the upload's write",
+            );
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    let (witness, formed) = i10_take_witness(world, unwinds, returned, taken.before, taken.wire);
     if !formed {
         world.first.record(Failure::Unsuccessful(witness));
         return 0;
     }
     mark(world, witness);
     i10_next_turn(world, now, plant)
+}
+
+/// The owner's ready uploads now, and whether one of them counts other
+/// than its lane ring holds. A control's `planted` read reports one upload
+/// holding one fragment over an empty ring in place of the owner's lanes.
+fn i10_lanes(world: &Mixed<'_, '_, '_>, planted: bool) -> (usize, bool) {
+    let lanes = if planted {
+        vec![(1, 0)]
+    } else {
+        world.scene.owner.put_ready_lanes()
+    };
+    let differs = lanes.iter().any(|&(held, ring)| held as usize != ring);
+    (lanes.len(), differs)
 }
 
 /// The owner's turn after the take turn returns, with every ready upload's
@@ -3921,11 +4076,8 @@ fn i10_next_turn(world: &mut Mixed<'_, '_, '_>, now: u64, plant: I10Plant) -> u6
             "an owner turn unwound after the upload's write submit",
         );
     }
-    let lanes = match plant {
-        I10Plant::LanesDiffer => vec![(1, 0)],
-        _ => world.scene.owner.put_ready_lanes(),
-    };
-    if lanes.iter().any(|&(held, ring)| held as usize != ring) {
+    let (_, differs) = i10_lanes(world, plant == I10Plant::LanesDiffer);
+    if differs {
         return fail(
             world,
             Obligation::Contain,
@@ -4598,6 +4750,235 @@ const I13_DAMAGED_PREMISE: &[&str] = &[RECORD_DAMAGED];
 const I13_JUDGED_PREMISE: &[&str] = &["upload prepared", "upload DATA supplied"];
 
 const I13: &[Obligation] = &[Obligation::History];
+
+/// The read of the ready uploads' lanes that a control replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum I10Read {
+    /// The read between the take turn and the owner's next turn.
+    Between,
+    /// The read after the owner's next turn.
+    After,
+}
+
+/// I10 with the lanes read between the two turns. Runs the take turn
+/// through [`i10_take_turn`], with its device submit unwinding when
+/// `unwinds`. The step then reads the ready uploads' lanes, runs the
+/// owner's next turn and reads them again; a held count that differs from
+/// its lane ring's entries at either read is the rule. The first read
+/// comes before any other owner turn, so a record that an unwound receive
+/// left ready with a fragment counted and no longer in the ring fails here
+/// and not through the next turn's unwind.
+///
+/// The held count is the one check this step judges, where [`i10_take`]
+/// also judges the two turns' unwinds. Here an unwind other than the
+/// driver's scripted one, or any unwind of an unarmed take turn, is
+/// resumed and ends the run as a panic, and the next turn's return is a
+/// premise. After the unarmed take turn's witness, the first read must
+/// find a ready upload, since the write the turn submitted has no terminal
+/// yet. A control's `plant` names the read that reports a held fragment
+/// its lane ring lacks.
+fn i10_take_reading(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    unwinds: bool,
+    plant: Option<I10Read>,
+) -> u64 {
+    let Some(taken) = i10_take_turn(world, now, unwinds) else {
+        return STAY;
+    };
+    let returned = match taken.turn {
+        Ok(()) => true,
+        Err(payload) if unwinds && i10_driver_unwound(&*payload) => false,
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    let (witness, formed) = i10_take_witness(world, unwinds, returned, taken.before, taken.wire);
+    if !formed {
+        world.first.record(Failure::Unsuccessful(witness));
+        return 0;
+    }
+    mark(world, witness);
+    let (ready, differs) = i10_lanes(world, plant == Some(I10Read::Between));
+    if differs {
+        return fail(
+            world,
+            Obligation::Contain,
+            "an upload's held count left its lane ring's entries",
+        );
+    }
+    if !unwinds {
+        if ready == 0 {
+            world.first.record(Failure::Unsuccessful(
+                "the read after the take turn found the upload ready",
+            ));
+            return 0;
+        }
+        mark(world, "the read after the take turn found the upload ready");
+    }
+    if i10_turn(world, now).is_err() {
+        world
+            .first
+            .record(Failure::Unsuccessful(I10_READING_RETURNED));
+        return 0;
+    }
+    mark(world, I10_READING_RETURNED);
+    let (_, differs) = i10_lanes(world, plant == Some(I10Read::After));
+    if differs {
+        return fail(
+            world,
+            Obligation::Contain,
+            "an upload's held count left its lane ring's entries",
+        );
+    }
+    mark(world, I10_HELD_COUNT_READ)
+}
+
+fn i10_take_reading_unwound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, true, None)
+}
+
+/// The same turns and reads with no unwind armed.
+fn i10_take_reading_submitted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, false, None)
+}
+
+/// A control: the read between the unwound take turn and the owner's next
+/// turn reports an upload holding one fragment its lane ring lacks.
+fn i10_take_reading_differs_between(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, true, Some(I10Read::Between))
+}
+
+/// A control: the read after the owner's next turn reports an upload
+/// holding one fragment its lane ring lacks.
+fn i10_take_reading_differs_after(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i10_take_reading(world, now, true, Some(I10Read::After))
+}
+
+/// Collects the upload once the client decided it. Its outcome is a
+/// premise here: the upload whose write submit unwound must not be
+/// `Published`, and the one whose write was submitted must be.
+fn i10_collect(world: &mut Mixed<'_, '_, '_>, publishes: bool) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let Some(outcome) = world.collect_put(id) else {
+        world
+            .first
+            .record(Failure::Unsuccessful("the client decided the upload"));
+        return 0;
+    };
+    if !publishes {
+        let _ = world.scene.clients[0].abandon(id);
+    }
+    let _ = world.scene.clients[0].retire(id);
+    mark(world, "the client decided the upload");
+    let (witness, formed) = if publishes {
+        ("upload published", outcome == UploadOutcome::Published)
+    } else {
+        (
+            "the upload whose write submit unwound ended unpublished",
+            outcome != UploadOutcome::Published,
+        )
+    };
+    if !formed {
+        world.first.record(Failure::Unsuccessful(witness));
+        return 0;
+    }
+    mark(world, witness)
+}
+
+fn i10_collect_unpublished(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i10_collect(world, false)
+}
+
+fn i10_collect_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i10_collect(world, true)
+}
+
+/// Closes the owner under `catch_unwind`; a close that unwinds leaves its
+/// witness unformed.
+fn i10_close_as_premise(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if i10_closed(world, now) {
+        world
+            .first
+            .record(Failure::Unsuccessful("the owner closed"));
+        return 0;
+    }
+    mark(world, "the owner closed")
+}
+
+const I10_READING_UNWOUND: [Step; 6] = [
+    step("put-begin", i9_refresh_ended, put_begin),
+    step("put-prepare", active_put, put_prepare),
+    step("take-unwound", i10_granted, i10_take_reading_unwound),
+    step("put-result", put_decided, i10_collect_unpublished),
+    step("close", always, i10_close_as_premise),
+    JUDGE,
+];
+
+const I10_READING_SUBMITTED: [Step; 6] = replaced(
+    replaced(
+        I10_READING_UNWOUND,
+        "take-unwound",
+        step("take-submitted", i10_granted, i10_take_reading_submitted),
+    ),
+    "put-result",
+    step("put-result", put_decided, i10_collect_published),
+);
+
+const I10_READING_DIFFERS_BETWEEN: [Step; 6] = replaced(
+    I10_READING_UNWOUND,
+    "take-unwound",
+    step(
+        "take-read-between-differs",
+        i10_granted,
+        i10_take_reading_differs_between,
+    ),
+);
+
+const I10_READING_DIFFERS_AFTER: [Step; 6] = replaced(
+    I10_READING_UNWOUND,
+    "take-unwound",
+    step(
+        "take-read-after-differs",
+        i10_granted,
+        i10_take_reading_differs_after,
+    ),
+);
+
+const I10_READING_UNWOUND_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn unwound in the upload's write submit",
+    I10_READING_RETURNED,
+    I10_HELD_COUNT_READ,
+    "the client decided the upload",
+    "the upload whose write submit unwound ended unpublished",
+    "the owner closed",
+];
+
+const I10_READING_SUBMITTED_WITNESSES: &[&str] = &[
+    "upload prepared",
+    "the owner's turn submitted the upload's write",
+    "the read after the take turn found the upload ready",
+    I10_READING_RETURNED,
+    I10_HELD_COUNT_READ,
+    "the client decided the upload",
+    "upload published",
+    "the owner closed",
+];
+
+/// The held count against the lane ring is the one check these two
+/// histories judge; an unwinding next turn or close, an undecided upload
+/// and a publication after an unwound submit leave a witness unformed.
+const I10_READING: &[Obligation] = &[Obligation::Contain];
+
+/// The premise of the reading step's second read: the owner's turn after
+/// the first read returned. [`i10_next_turn`] marks its own text for that
+/// turn after it judged it, and that text credits Contain.
+const I10_READING_RETURNED: &str = "the turn after the first read returned";
+
+const I10_READING_RETURNED_PREMISE: &[&str] = &[
+    "upload prepared",
+    "the owner's turn unwound in the upload's write submit",
+    I10_READING_RETURNED,
+];
 
 const BYTES_HISTORY: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const I2: &[Obligation] = &[
@@ -5415,7 +5796,7 @@ const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified 
 
 const I16: &[Obligation] = &[Obligation::History];
 
-pub(crate) const INCIDENTS: [History; 101] = [
+pub(crate) const INCIDENTS: [History; 107] = [
     history("i1-get", &I1_GET, I1_WITNESSES, BYTES_HISTORY, Expect::Pass),
     control(
         history(
@@ -5662,6 +6043,20 @@ pub(crate) const INCIDENTS: [History; 101] = [
             "a replacement boot displaced the old session",
             "old work drained",
         ],
+    ),
+    history(
+        "i2-get-settled",
+        &I2_GET_SETTLED,
+        I2_SETTLED_WITNESSES,
+        CUSTODY,
+        Expect::Pass,
+    ),
+    history(
+        "i2-get-drained-first",
+        &I2_GET_DRAINED_FIRST,
+        I2_DRAINED_FIRST_WITNESSES,
+        &[],
+        Expect::Pass,
     ),
     uploading(
         history(
@@ -6747,6 +7142,58 @@ pub(crate) const INCIDENTS: [History; 101] = [
         ),
         &[I16_WRITTEN],
     ),
+    uploading(
+        history(
+            "i10-held-count-read-after-unwound-take",
+            &I10_READING_UNWOUND,
+            I10_READING_UNWOUND_WITNESSES,
+            I10_READING,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i10-held-count-read-after-submitted-take",
+            &I10_READING_SUBMITTED,
+            I10_READING_SUBMITTED_WITNESSES,
+            I10_READING,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "i10-read-between-turns-differs",
+                &I10_READING_DIFFERS_BETWEEN,
+                I10_READING_UNWOUND_WITNESSES,
+                I10_READING,
+                Expect::Violation(
+                    Obligation::Contain,
+                    "an upload's held count left its lane ring's entries",
+                ),
+            ),
+            1,
+        ),
+        I10_TAKEN_PREMISE,
+    ),
+    control(
+        uploading(
+            history(
+                "i10-read-after-next-turn-differs",
+                &I10_READING_DIFFERS_AFTER,
+                I10_READING_UNWOUND_WITNESSES,
+                I10_READING,
+                Expect::Violation(
+                    Obligation::Contain,
+                    "an upload's held count left its lane ring's entries",
+                ),
+            ),
+            1,
+        ),
+        I10_READING_RETURNED_PREMISE,
+    ),
 ];
 
 #[cfg(test)]
@@ -6996,6 +7443,63 @@ mod tests {
         }
     }
 
+    /// Every ready upload's held count equals its lane ring's entries at
+    /// the read between the take turn and the owner's next turn and at the
+    /// read after it, under each sampled root: with the take turn's write
+    /// submit unwinding and with the write submitted. For those roots, each
+    /// control whose read reports a held fragment its ring lacks fails
+    /// through the rule.
+    #[test]
+    fn a_ready_upload_s_held_count_equals_its_lane_ring_at_each_read() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i10-held-count-read-after-submitted-take",
+            "i10-held-count-read-after-unwound-take",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(
+            Obligation::Contain,
+            "an upload's held count left its lane ring's entries",
+        );
+        for name in [
+            "i10-read-between-turns-differs",
+            "i10-read-after-next-turn-differs",
+        ] {
+            for root in roots {
+                violates_at(name, root, &rule);
+            }
+        }
+    }
+
+    /// Each reading history activates Contain through the mark of its two
+    /// agreeing reads alone: without that mark its witnesses, the premise
+    /// that the turn between the reads returned among them, activate no
+    /// Contain check.
+    #[test]
+    fn a_reading_history_activates_contain_through_its_judged_mark_alone() {
+        for name in [
+            "i10-held-count-read-after-submitted-take",
+            "i10-held-count-read-after-unwound-take",
+        ] {
+            let history = INCIDENTS.iter().find(|i| i.name == name).expect(name);
+            let premises: Vec<&'static str> = history
+                .witnesses
+                .iter()
+                .copied()
+                .filter(|&witness| witness != super::I10_HELD_COUNT_READ)
+                .collect();
+            assert_eq!(premises.len() + 1, history.witnesses.len(), "{name}");
+            assert!(premises.contains(&super::I10_READING_RETURNED), "{name}");
+            assert!(
+                !super::super::activated(&premises).contains(&Obligation::Contain),
+                "{name}"
+            );
+        }
+    }
+
     /// The record the owner publishes for an upload holds the metadata and
     /// payload lengths its PREPARE named, under each sampled root: with 32
     /// bytes of metadata prepared and with none.
@@ -7129,6 +7633,19 @@ mod tests {
                     "{}: {obligation:?} has no witnessed check",
                     incident.name
                 );
+            }
+        }
+    }
+
+    /// Under each sampled root a displaced session's GET keeps its slot
+    /// through the polls in which the owner cancels its held read, and a
+    /// replacement that finds the read released finds the device idle and
+    /// the old work drained.
+    #[test]
+    fn a_displaced_get_keeps_its_slot_through_the_polls_that_cancel_its_held_read() {
+        for name in ["i2-get-settled", "i2-get-drained-first"] {
+            for root in [1, 2, 3] {
+                passes_at(name, root);
             }
         }
     }
@@ -7309,6 +7826,16 @@ mod tests {
             ),
             (
                 "i10-held-count-differs",
+                Contain,
+                "an upload's held count left its lane ring's entries",
+            ),
+            (
+                "i10-read-between-turns-differs",
+                Contain,
+                "an upload's held count left its lane ring's entries",
+            ),
+            (
+                "i10-read-after-next-turn-differs",
                 Contain,
                 "an upload's held count left its lane ring's entries",
             ),

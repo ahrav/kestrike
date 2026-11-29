@@ -70,7 +70,7 @@ pub(super) fn last_read(control: &SimControl) -> CommandToken {
 }
 
 /// Grace certification and service, enough to release a retired anchor and return its extent.
-fn drain(storage: &Storage<TestPlatform>) {
+pub(super) fn drain(storage: &Storage<TestPlatform>) {
     for _ in 0..4 {
         let _ = storage.certify(&mut WorkBudget::new(1 << 12)).unwrap();
         storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
