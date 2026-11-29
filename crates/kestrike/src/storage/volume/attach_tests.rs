@@ -1083,17 +1083,65 @@ fn standby_spare_attach_issues_no_command() {
         &arena,
         crate::storage::ServingAuthority::fixture_standby(),
     );
-    ticks(&mut volume, &control, 64);
+    assert!(volume.serving_token().is_none(), "a standby holds no token");
     volume.service_disk();
+    assert_eq!(
+        registry.borrow().services,
+        0,
+        "no driver housekeeping before the first tick"
+    );
+    for _ in 0..64 {
+        ticks(&mut volume, &control, 1);
+        volume.service_disk();
+    }
     assert!(registry.borrow().log.is_empty());
     assert_eq!(registry.borrow().services, 0, "no driver housekeeping");
     assert_eq!(medium(&control), 0);
     assert!(registry.borrow().admissions.is_empty());
+    assert!(volume.metadata.fenced.is_none());
+    assert!(volume.serving_token().is_none(), "still no token");
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
     assert!(
         !volume.metadata_ready(),
         "an idle tokenless gate reports no metadata work"
     );
+}
+
+/// The token holder's counterpart on the same fixture: `service_disk` runs no driver housekeeping before the attach gate passes, and one housekeeping call on each `service_disk` call from then on, while the fresh medium reads `Unformatted`.
+#[test]
+fn a_token_holder_runs_driver_housekeeping_only_after_its_gate_passes() {
+    use super::super::gate_fixture::{arena as reserving_arena, attach_reserving};
+    let arena = reserving_arena();
+    let storage = plain(2);
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    assert!(volume.serving_token().is_some(), "the holder has its token");
+    assert!(volume.metadata.fenced.is_none(), "the gate has not passed");
+    volume.service_disk();
+    assert_eq!(
+        registry.borrow().services,
+        0,
+        "no driver housekeeping before the gate passed"
+    );
+    let mut serviced_fenced = 0;
+    for _ in 0..64 {
+        ticks(&mut volume, &control, 1);
+        serviced_fenced += usize::from(volume.metadata.fenced.is_some());
+        volume.service_disk();
+    }
+    assert!(
+        (1..64).contains(&serviced_fenced),
+        "the gate passed after the first tick and before the last: {serviced_fenced}"
+    );
+    assert_eq!(
+        registry.borrow().services,
+        serviced_fenced,
+        "one housekeeping call on each service_disk call once the gate passed, and on no other"
+    );
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Unformatted);
 }
 
 /// A medium holding a valid root at or above the session, in either slot, ends the bootstrap `StaleSession` after

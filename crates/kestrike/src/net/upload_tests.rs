@@ -548,7 +548,7 @@ fn a_reply_naming_another_key_is_ignored() {
     );
 }
 
-/// After AUTHORITY binds a serial, a serial-0 refusal may answer an earlier BEGIN, so the bound attempt keeps waiting for its own terminal.
+/// After AUTHORITY binds a serial, a serial-0 refusal may answer an earlier BEGIN, so the bound attempt keeps waiting for its own terminal. That holds for the refusal's status whatever it is, `UnknownOutcome` apart: a table-pressure refusal and the `ConflictingRequest` the owner answers a frame that conflicts with its record both decide nothing.
 #[test]
 fn a_serial_zero_refusal_after_authority_keeps_the_upload() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -575,12 +575,17 @@ fn a_serial_zero_refusal_after_authority_keeps_the_upload() {
     assert!(core.receive(&mut requests, SESSION, &authority, 10));
     core.prepare(&mut requests, id, 0, 0, TTL_MS).unwrap();
     assert_eq!(sent(&mut core, &mut requests, 20), [Kind::PutPrepare]);
-    let stale = reply(id, &requests, Kind::PutError, |reply| {
-        reply.allocation = 0;
-        reply.status = Status::RequestPressure as u16;
-    });
-    assert!(!core.receive(&mut requests, SESSION, &stale, 30));
-    assert_eq!(core.outcome(&requests, id), None, "the bound attempt stays");
+    let [stale, conflicting] =
+        [Status::RequestPressure, Status::ConflictingRequest].map(|status| {
+            reply(id, &requests, Kind::PutError, |reply| {
+                reply.allocation = 0;
+                reply.status = status as u16;
+            })
+        });
+    for refusal in [&stale, &conflicting] {
+        assert!(!core.receive(&mut requests, SESSION, refusal, 30));
+        assert_eq!(core.outcome(&requests, id), None, "the bound attempt stays");
+    }
     let forgotten = reply(id, &requests, Kind::PutError, |reply| {
         reply.allocation = 0;
         reply.status = Status::UnknownOutcome as u16;
@@ -3456,26 +3461,42 @@ fn resent_fragments_add_no_credit() {
     });
 }
 
+/// Uploads a three-fragment object under key 6, supplies every fragment and turns until the owner's volume has a
+/// write submitted and not done. The supplied fragments hold source slots once supplied and, under the fixture's
+/// listed order, still at that turn.
+fn upload_with_a_write_in_flight(scene: &mut Scene<'_, '_>) -> RequestId {
+    let object = payload(3 * FRAGMENT, 83);
+    let id = upload(scene, 6, &object, 30_000_000);
+    for index in 0..3u32 {
+        scene.clients[0]
+            .supply(id, index, fragment(&object, index))
+            .unwrap();
+    }
+    assert!(held(scene) > 0, "the supplied fragments hold source slots");
+    let mut writing = false;
+    for _ in 0..20 {
+        drive(scene, 1);
+        let volume = scene.owner.volume_report();
+        if volume.writes_submitted > volume.writes_done {
+            writing = true;
+            break;
+        }
+    }
+    assert!(writing, "the owner's volume has a write in flight");
+    // A generated order may deliver the receipts that free the slots before the first write is seen in flight.
+    if crate::sim::round::legacy() {
+        assert!(
+            held(scene) > 0,
+            "source slots are still held at the turn of the write in flight"
+        );
+    }
+    id
+}
+
 #[test]
 fn an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots() {
     scene(&PRINCIPALS, |mut scene| {
-        let object = payload(3 * FRAGMENT, 83);
-        let id = upload(&mut scene, 6, &object, 30_000_000);
-        for index in 0..3u32 {
-            scene.clients[0]
-                .supply(id, index, fragment(&object, index))
-                .unwrap();
-        }
-        let mut writing = false;
-        for _ in 0..20 {
-            drive(&mut scene, 1);
-            let volume = scene.owner.volume_report();
-            if volume.writes_submitted > volume.writes_done {
-                writing = true;
-                break;
-            }
-        }
-        assert!(writing, "the owner closes during writes");
+        let id = upload_with_a_write_in_flight(&mut scene);
         scene.owner.close(scene.turn * 100);
         for _ in 0..2_000 {
             drive(&mut scene, 1);
@@ -3499,6 +3520,32 @@ fn an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots() {
         drive(&mut scene, 4);
         assert_eq!(held(&scene), 0);
         assert!(scene.clients[0].retire(id));
+    });
+}
+
+/// The control for the close: the same upload with the owner left open publishes, and `retire` releases it with
+/// no abandon, so the `Unknown` outcome and the held retirement above are the close's.
+#[test]
+fn the_same_upload_with_the_owner_open_publishes_and_retires_with_no_abandon() {
+    scene(&PRINCIPALS, |mut scene| {
+        let id = upload_with_a_write_in_flight(&mut scene);
+        for _ in 0..2_000 {
+            drive(&mut scene, 1);
+            if scene.clients[0].put_outcome(id).is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            Some(UploadOutcome::Published),
+            "with the owner open the upload publishes"
+        );
+        assert!(
+            scene.clients[0].retire(id),
+            "a published upload retires with no abandon"
+        );
+        drive(&mut scene, 4);
+        assert_eq!(held(&scene), 0, "every source slot is free");
     });
 }
 
@@ -3695,6 +3742,45 @@ fn a_reordered_ack_below_the_base_resends_nothing() {
         ..newer
     };
     assert!(core.receive(&mut requests, SESSION, &older, 20));
+    assert_eq!(staged(&mut core, &mut requests, 8), []);
+}
+
+/// The same two ACKs in the order the owner sent them. The ACK at base 0 arrives at the upload's base, so its mask is applied: fragments 0 and 1, its holes, are resent and fragment 2, which it names, is not. The ACK at base 1 then names fragment 2, and fragment 1 was marked due within the last retry interval, so nothing is due.
+#[test]
+fn an_ack_at_the_base_applies_its_mask() {
+    let shared = arena(8);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = ClientRequests::new(
+        RequestTable::new(4, 1, 4),
+        &releases,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let mut core = sourced_core(&shared, &mut requests);
+    let id = ready(&mut core, &mut requests, 6, 3);
+    let object = payload(3 * 8192, 99);
+    for index in 0..3u32 {
+        let start = index as usize * 8192;
+        core.supply(&mut requests, id, index, &object[start..start + 8192])
+            .unwrap();
+    }
+    let wire = requests.upload(id).unwrap().wire();
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 3);
+    let older = Header {
+        allocation: 5,
+        index: 0,
+        offset: 0b10,
+        grant: 3,
+        ..manifest_reply(Kind::PutAck, wire, key(6), 3 * 8192)
+    };
+    assert!(core.receive(&mut requests, SESSION, &older, 10));
+    assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0), (wire, 1)]);
+    let newer = Header {
+        index: 1,
+        offset: 0b1,
+        ..older
+    };
+    assert!(core.receive(&mut requests, SESSION, &newer, 20));
     assert_eq!(staged(&mut core, &mut requests, 8), []);
 }
 

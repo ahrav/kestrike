@@ -101,6 +101,8 @@ struct State {
     /// The container map calls and the container unmap calls, each in call order.
     maps: Vec<Range>,
     unmaps: Vec<Range>,
+    /// The address and length each SPDK call and the external memory's unregister named, in call order.
+    ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
 }
 
@@ -128,6 +130,7 @@ impl Fake {
             registered: None,
             maps: Vec::new(),
             unmaps: Vec::new(),
+            ranges: Vec::new(),
             spdk: false,
         })))
     }
@@ -153,6 +156,11 @@ impl Fake {
 
     fn calls(&self) -> Vec<Call> {
         self.0.borrow().calls.clone()
+    }
+
+    /// Records the range `call` named.
+    fn named(&self, call: Call, va: usize, len: usize) {
+        self.0.borrow_mut().ranges.push((call, va, len));
     }
 
     /// Sets whether DPDK mistranslates the first page; while it does, a verify or a recheck of the registration fails.
@@ -225,11 +233,12 @@ impl DmaPort for Fake {
         }
         result
     }
-    fn extmem_unregister(&mut self, _: usize, _: usize) -> Result<(), i32> {
+    fn extmem_unregister(&mut self, va: usize, len: usize) -> Result<(), i32> {
         assert!(
             !self.0.borrow().spdk,
             "SPDK must unregister while the external memory exists"
         );
+        self.named(Call::ExtmemUnregister, va, len);
         let result = self.run(Call::ExtmemUnregister);
         if result.is_ok() {
             let mut s = self.0.borrow_mut();
@@ -238,22 +247,24 @@ impl DmaPort for Fake {
         }
         result
     }
-    unsafe fn spdk_register(&mut self, _: usize, _: usize) -> Result<(), i32> {
+    unsafe fn spdk_register(&mut self, va: usize, len: usize) -> Result<(), i32> {
         assert!(
             self.0.borrow().extmem.is_some(),
             "SPDK registers over existing external memory"
         );
+        self.named(Call::SpdkRegister, va, len);
         // SPDK records the region even when a later map callback fails, but
         // not when it refuses a busy or malformed range.
         let result = self.run(Call::SpdkRegister);
         self.0.borrow_mut().spdk = !matches!(result, Err(libc::EBUSY));
         result
     }
-    fn spdk_unregister(&mut self, _: usize, _: usize) -> Result<(), i32> {
+    fn spdk_unregister(&mut self, va: usize, len: usize) -> Result<(), i32> {
         assert!(
             self.0.borrow().extmem.is_some(),
             "SPDK unregisters while the external memory exists"
         );
+        self.named(Call::SpdkUnregister, va, len);
         let result = self.run(Call::SpdkUnregister);
         if result.is_ok() {
             self.0.borrow_mut().spdk = false;
@@ -1480,6 +1491,12 @@ fn packet_mempools_refuse_unverified_registrations_and_held_kinds() {
         arena.acquire(PoolKind::PacketHeader).is_ok(),
         "a refused construction ends its view"
     );
+    let view = crate::net::PacketPool::new(&arena, PoolKind::PacketHeader, 1);
+    assert_eq!(
+        view.map(|view| view.report().free),
+        Ok(4),
+        "a view of the kind is accepted after the refused construction, with every header buffer free"
+    );
     registration.device_stopped(lease.stopped()).unwrap();
     registration.unregister(&watchdog()).unwrap();
 }
@@ -1678,7 +1695,7 @@ struct Undo {
     mappings: u32,
     calls: Vec<Call>,
     counted: u32,
-    released: Result<(), u32>,
+    released: Result<Released, u32>,
 }
 
 fn expired_watchdog() -> Watchdog {
@@ -1692,7 +1709,9 @@ fn expired_watchdog() -> Watchdog {
 /// Registers, maps and verifies a fresh arena in `mode`, cuts its undo at
 /// `cut`, and reports what the undo left. A stalled call waits for the
 /// watchdog's containment request, which follows its expiry, so the
-/// expiry lands during that call.
+/// expiry lands during that call. Whatever the cut, each SPDK call and
+/// the external memory's unregister name the registered range, and an
+/// undo error names no page.
 fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
     let (env, arena) = (Environment::detached(), new_arena());
     let (fake, policy) = match mode {
@@ -1700,6 +1719,7 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         DmaMode::NoIommu => (Fake::no_iommu(), ALLOWLISTED),
     };
     let mut registration = register(&env, &arena, &fake, policy).unwrap();
+    let whole = fake.0.borrow().registered.unwrap();
     registration.map().unwrap();
     registration.verify().unwrap();
     let lease = match cut {
@@ -1730,10 +1750,16 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         Err(retained) => {
             assert!(retained.error.retained, "{cut:?}");
             let error = retained.error;
+            assert_eq!(error.page, None, "{cut:?}: an undo error names no page");
             (Some(error.step), error.code, retained.report().mappings)
         }
     };
     drop(watchdog);
+    let ranges = fake.0.borrow().ranges.clone();
+    assert!(
+        ranges.iter().all(|&(_, va, len)| (va, len) == whole),
+        "{mode:?} {cut:?}: each SPDK call and the external memory's unregister names the registered range {whole:x?}: {ranges:x?}"
+    );
     // The count and the arena's hold belong to the registration, so they outlast the lease value.
     drop(lease);
     // `finish` refuses on a live registration before it reads the watchdog,
@@ -1749,7 +1775,7 @@ fn undo_at(mode: DmaMode, cut: Cut) -> Undo {
         mappings,
         calls: fake.calls(),
         counted,
-        released: release(arena).map(drop),
+        released: release(arena),
     }
 }
 
@@ -1870,13 +1896,17 @@ fn only_a_complete_undo_releases_and_every_cut_retains_the_hold_and_count() {
             mappings,
             calls: [setup, undo].concat(),
             counted: u32::from(!complete),
-            released: if complete { Ok(()) } else { Err(1) },
+            released: if complete {
+                Ok(Released::Complete)
+            } else {
+                Err(1)
+            },
         };
         assert_eq!(undo_at(mode, cut), expected, "{mode:?} {cut:?}");
     }
 }
 
-/// Registers an arena of `pages` backing pages in IOMMU mode, maps it, and checks the one container mapping the fake recorded against the arena's own base and extent, then that a second map leaves the record unchanged and the undo removes the same range.
+/// Registers an arena of `pages` backing pages in IOMMU mode, maps it, and checks the one container mapping the fake recorded against the arena's own base and extent, then that a second map leaves the record unchanged and the undo removes the same range, with each SPDK call and the external memory's unregister naming the arena's base and extent.
 fn mapping_covers(pages: usize) {
     let (env, arena) = (Environment::detached(), wide_arena(pages));
     let hold = arena.hold_registration();
@@ -1921,6 +1951,15 @@ fn mapping_covers(pages: usize) {
         fake.0.borrow().unmaps,
         [(base, base as u64, extent)],
         "undo removes the same range"
+    );
+    assert_eq!(
+        fake.0.borrow().ranges,
+        [
+            (Call::SpdkRegister, base, extent),
+            (Call::SpdkUnregister, base, extent),
+            (Call::ExtmemUnregister, base, extent),
+        ],
+        "SPDK registers and unregisters the arena's range, and the external memory's unregister names it"
     );
 }
 
