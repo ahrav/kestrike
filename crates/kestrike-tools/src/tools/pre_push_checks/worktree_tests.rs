@@ -642,6 +642,12 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             Mapping::Whole,
         ),
         (
+            "no overflow id and a full map of two lines with the line for id 0 last",
+            "",
+            "1 1 4294967294\n0 0 1\n",
+            unread,
+        ),
+        (
             "an overflow id and no map of the form",
             OVERFLOW,
             "x\n",
