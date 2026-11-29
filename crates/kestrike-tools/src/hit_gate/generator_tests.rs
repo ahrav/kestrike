@@ -75,7 +75,7 @@ fn the_value_zero_gives_the_one_word_zero() {
 }
 
 #[test]
-fn a_value_below_a_bound_above_32_bits_takes_two_outputs_as_pythons_does() {
+fn a_value_below_a_bound_at_each_bit_length_edge_is_pythons() {
     let wide = member(&RECORDED, "wide");
     let mut generator = Generator::keyed(text(member(wide, "key")));
     let values: Vec<u64> = numbers(member(wide, "below"))
@@ -96,6 +96,9 @@ fn a_shuffle_of_no_item_or_one_draws_nothing_and_of_two_draws() {
     let mut zero = Generator::keyed("k");
     assert_eq!(zero.below(0), 0);
     assert_eq!(zero.next(), fresh, "a bound of 0 draws nothing");
+    let mut one = Generator::keyed("k");
+    assert_eq!(one.below(1), 0);
+    assert_ne!(one.next(), fresh, "control: a bound of 1 draws");
     assert_eq!(next_after(&mut []), fresh);
     assert_eq!(next_after(&mut [1]), fresh);
     assert_ne!(

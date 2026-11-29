@@ -242,6 +242,12 @@ fn each_recorded_order_equals_the_scripts_rows() {
         let protocol = recorded_counts(member(case, "counts"));
         let cell: [&str; 3] = texts(member(case, "cell")).try_into().expect("three parts");
         let seed = text(member(case, "seed"));
+        let key = text(member(case, "key"));
+        assert_eq!(
+            key.len() as u64,
+            number(member(case, "key_bytes")),
+            "{name}"
+        );
         assert_eq!(
             text(member(case, "key")),
             format!("{seed}/{}", cell.join("/"))
