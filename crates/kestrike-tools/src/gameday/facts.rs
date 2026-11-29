@@ -41,6 +41,10 @@ pub struct Observed<'a> {
 }
 
 impl<'a> Observed<'a> {
+    pub(super) fn evidence(&self) -> &'a Evidence {
+        self.evidence
+    }
+
     pub fn package(&self) -> &'a Object {
         self.evidence.package()
     }
@@ -438,7 +442,7 @@ fn history(
 /// version whose stamp follows the roles read and whose owner differs from the target. If no version
 /// qualifies, `takeover_write` returns an empty list.
 pub fn takeover_write(observed: &Observed<'_>, shard: &Text) -> Vec<Value> {
-    let read = time(roles(observed.evidence));
+    let read = time(roles(observed.evidence()));
     let target = checked_field(checked_member(observed.package(), "target"), "host");
     let rows = records(observed, shard);
     let from = rows
