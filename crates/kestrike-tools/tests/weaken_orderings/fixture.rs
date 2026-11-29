@@ -290,6 +290,56 @@ pub fn checked_parents(repo: &Path, name: &str) {
     }
 }
 
+pub fn link_entry(repo: &Path, name: &str, target: &Path) {
+    checked_parents(repo, name);
+    fs::remove_file(repo.join(name)).expect("removed");
+    symlink(target, repo.join(name)).expect("linked");
+}
+
+/// `writer_of` opens `fifo` for writing once a reader holds it open. It returns `None` if `running`
+/// ends first.
+///
+/// # Panics
+///
+/// `writer_of` panics if 120 s pass with no reader, or if an open fails for another reason.
+pub fn writer_of(fifo: &Path, running: &mut Running) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let start = Instant::now();
+    loop {
+        let probe = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        match probe {
+            Ok(writer) => {
+                use std::os::fd::AsRawFd;
+                // SAFETY: `fcntl` reads and sets the status flags of a descriptor this function holds.
+                let cleared = unsafe {
+                    let flags = libc::fcntl(writer.as_raw_fd(), libc::F_GETFL);
+                    libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK)
+                };
+                assert_eq!(cleared, 0, "{}", std::io::Error::last_os_error());
+                return Some(writer);
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(error) => panic!("{}: {error}", fifo.display()),
+        }
+        if running.ended().is_some() {
+            return None;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "no reader came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub fn fifo_at(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let named = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+}
+
 pub fn status(repo: &Path) -> String {
     git(
         repo,
@@ -446,6 +496,17 @@ impl Fixture {
         self.commit_with(|_| {})
     }
 
+    pub fn piped_catalog(&self) -> (PathBuf, Vec<u8>) {
+        self.commit();
+        let seeded = fs::read(self.repo.join(CATALOG)).expect("reads");
+        let fifo = self.base.join("catalog.fifo");
+        fifo_at(&fifo);
+        link_entry(&self.repo, CATALOG, &fifo);
+        git(&self.repo, &["add", "-A"]);
+        git(&self.repo, &["commit", "-qm", "a catalog behind a FIFO"]);
+        (fifo, seeded)
+    }
+
     pub fn work(&self, name: &str) -> PathBuf {
         self.given.join(name)
     }
@@ -551,11 +612,15 @@ impl Fixture {
 
     /// `start` starts the run with its standard error in `STUB_PLAN.stderr`.
     pub fn start(&self, rows: &[&str], work: &Path, plan: Value) -> Running {
+        self.start_into(rows, work, plan, Stdio::null())
+    }
+
+    pub fn start_into(&self, rows: &[&str], work: &Path, plan: Value, stdout: Stdio) -> Running {
         let mut command = self.command(rows, work, Some(&plan), &[]);
         let stderr = fs::File::create(suffixed(&self.plan, ".stderr")).expect("made");
         let child = command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .expect("the binary starts");
@@ -716,6 +781,10 @@ impl Running {
         let pid = libc::pid_t::try_from(self.0.id()).expect("a pid");
         // SAFETY: `kill` takes two integers; the child is unreaped, so its pid names it.
         assert_eq!(unsafe { libc::kill(pid, number) }, 0);
+    }
+
+    pub fn ended(&mut self) -> Option<ExitStatus> {
+        self.0.try_wait().expect("the wait succeeds")
     }
 
     /// `wait` reaps the run within `limit`, or kills it and fails the case.

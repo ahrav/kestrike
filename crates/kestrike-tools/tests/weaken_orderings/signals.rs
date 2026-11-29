@@ -191,3 +191,35 @@ fn a_second_signal_during_the_stop_of_a_planted_test_still_restores_the_plant() 
     assert!(!work.join("report.json").exists());
     fixture.assert_restored(&work);
 }
+
+/// The FIFO holds the copy's check at the catalog read so the test can deliver SIGHUP before the check
+/// evaluates the catalog.
+#[test]
+fn a_signal_during_the_copy_s_check_outranks_the_check_s_refusal() {
+    use std::io::Write;
+    let fixture = Fixture::new("settled");
+    let (fifo, _) = fixture.piped_catalog();
+    for signalled in [false, true] {
+        let name = format!("settled-{signalled}");
+        let mut running = fixture.start(&[RUN_FENCE], &fixture.work(&name), plan(&[]));
+        let mut writer = writer_of(&fifo, &mut running).expect("the check reads the catalog");
+        if signalled {
+            running.signal(libc::SIGHUP);
+        }
+        writer.write_all(b"{}").expect("written");
+        drop(writer);
+        let status = running.wait(Duration::from_secs(120));
+        let line = fixture.halt_line();
+        if signalled {
+            assert!(ended_by(status, libc::SIGINT), "{status:?}: {line}");
+            assert_eq!(line, "weaken-orderings: signal 1");
+        } else {
+            assert_eq!(status.code(), Some(2), "{line}");
+            assert!(
+                line.starts_with("weaken-orderings: check refuses the copy's catalog: "),
+                "{line}"
+            );
+        }
+        assert!(!fixture.resolved(&name).join("report.json").exists());
+    }
+}

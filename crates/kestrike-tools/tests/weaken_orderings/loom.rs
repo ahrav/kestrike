@@ -602,3 +602,69 @@ fn an_unknown_row_stops_the_run() {
     assert!(ran.report.is_none());
     assert_eq!(fixture.lines(".log"), Vec::<String>::new());
 }
+
+/// The copy's check establishes the assertion line used to judge the plant. A baseline test adds a line
+/// above the model's assertion, and the planted test reports failure at the checked line.
+#[test]
+fn a_model_changed_after_the_copy_s_check_is_judged_at_its_checked_line() {
+    let fixture = Fixture::new("model-shift");
+    fixture.commit();
+    let tests = run_tests();
+    let (model, _) = run_site();
+    let (shift, fail, at) = (
+        format!("shift:{model}"),
+        format!("fail:{RUN_FAILURE}"),
+        run_at(),
+    );
+    let modes: &[(&str, &str)] = &[("clean", &shift), ("planted", &fail), ("at", &at)];
+    let ran = fixture.run_with(
+        &[RUN_FENCE],
+        Opts {
+            plan: Some(plan(&[(&tests[0], modes)])),
+            ..Opts::default()
+        },
+    );
+    assert_eq!(ran.code(), Some(0), "{}", ran.stderr);
+    assert_eq!(results(ran.report(), RUN_FENCE), ["killed", "survived"]);
+    let shifted = fs::read_to_string(fixture.resolved("work/copy").join(&model)).expect("reads");
+    assert!(
+        shifted.starts_with("// a line above the model\n"),
+        "the baseline test changed the model"
+    );
+}
+
+#[test]
+fn a_stand_in_refuses_to_shift_a_model_outside_its_copy() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new("model-outside");
+    fixture.commit();
+    let tests = run_tests();
+    let sentinel = fixture.base.join("sentinel.rs");
+    fs::write(&sentinel, "fn outside() {}\n").expect("written");
+    let inode = fs::metadata(&sentinel).expect("stats").ino();
+    let shift = format!("shift:{}", sentinel.display());
+    let planned = plan(&[(&tests[1], &[("clean", &shift)])]);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.run_with(
+            &[RUN_FENCE],
+            Opts {
+                plan: Some(planned),
+                ..Opts::default()
+            },
+        )
+    }));
+    let refused = match refused {
+        Err(refused) => refused,
+        Ok(ran) => panic!("the stand-in shifted the model: {}", ran.stderr),
+    };
+    let message = refused.downcast_ref::<String>().expect("a message");
+    assert!(
+        message.contains(&format!("{} names no file of the copy", sentinel.display())),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_to_string(&sentinel).expect("reads"),
+        "fn outside() {}\n"
+    );
+    assert_eq!(fs::metadata(&sentinel).expect("stats").ino(), inode);
+}

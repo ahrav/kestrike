@@ -1,0 +1,29 @@
+//! The rules of the hit-latency gate and the inputs they read.
+//!
+//! A rule returns a value or a [`Refusal`], whose [`Kind`] says who words its sentence: the gate's rules
+//! ([`Kind::Refused`]), or the library where those rules word none ([`Kind::Fault`]). The module
+//! communicates outcomes through return values alone.
+
+mod campaign;
+mod constants;
+mod documents;
+mod generator;
+mod number;
+mod parse;
+mod read;
+mod refusal;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub use campaign::{Counts, Position, campaign_id, campaign_seed, draw, schedule};
+pub use constants::{
+    ADMITTED, ATTEMPTED, DIGEST, DigestPattern, END, ENVELOPE, GAMMA, GATED, HEADER_KEYS, INTENDED,
+    MANIFEST, MAX_CELL_SAMPLES, MAX_REQUESTS, MAX_RUNS, NOMINAL, OBLIGATIONS, OPT_LEVEL, PHASES,
+    PROTOCOL_COUNTS, PROTOCOL_KEYS, QUALIFICATION_KEYS, QUANTILES, READ_LIMIT, RECORD, RUN_FIELDS,
+    SAMPLES, SERVE_MARGIN_S, SOURCE, STRATA, STRATUM, SamplesPattern, U64,
+};
+pub use documents::{ObligationIds, obligation_ids, read_document};
+pub use number::{integer, positive};
+pub use parse::parse;
+pub use read::{Form, read_file, read_open};
+pub use refusal::{Kind, Refusal};

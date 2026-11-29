@@ -19,6 +19,8 @@ pub mod git;
 #[cfg(target_os = "linux")]
 pub mod hardware_host;
 pub mod hardware_lane;
+#[cfg(target_os = "linux")]
+pub mod hit_gate;
 pub mod hook;
 #[cfg(target_os = "linux")]
 pub mod host_stop;
