@@ -3991,6 +3991,16 @@ fn the_lookup_counts_each_place_of_a_module() {
             "m::t",
             absolute(2, "/nowhere/m.rs"),
         ),
+        (
+            "a path attribute under a comment that ends in another",
+            vec![
+                (TREE, "// #[path = \"x\"]\n#[path = \"model.rs\"]\nmod m;\n"),
+                (m, ""),
+                (model, ""),
+            ],
+            "m::t",
+            found(model),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
