@@ -1,0 +1,200 @@
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+
+use super::{COPY, Run, Tree, finished, receipt};
+
+fn place(tree: &Tree) -> PathBuf {
+    let written = fs::read_to_string(tree.marked(".where")).expect("the judge wrote its place");
+    fs::remove_file(tree.marked(".where")).expect("the place is removed");
+    PathBuf::from(written.trim_end())
+}
+
+#[test]
+fn an_accepted_tree_prints_no_line_exits_0_and_removes_the_scratch_tree_its_judge_ran_in() {
+    let tree = Tree::new(COPY);
+    let tmp = fs::canonicalize(&tree.tmp).expect("the scratch parent resolves");
+    for args in [&[][..], &["--help", "x"]] {
+        let run = tree.run(args);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(0), "", ""),
+            "{args:?}"
+        );
+        let place = place(&tree);
+        assert_eq!(place.parent(), Some(tmp.as_path()), "{args:?}");
+        let name = place
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a UTF-8 name");
+        assert!(name.starts_with("chaos-replay-"), "{name}");
+        assert!(!place.exists(), "{} is removed", place.display());
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
+#[test]
+fn refusals_are_lines_on_standard_output_behind_the_prefix_with_exit_1() {
+    let tree = Tree::new(COPY);
+    tree.write("chaos/stored.json", &receipt("e"));
+    tree.write("chaos/runs/run-a/run.json", "{\"system_build\": \"x\"}\n");
+    let expected = "chaos-receipt-replay: chaos/receipts/run-a/row-a.json differs in key.detail from the \
+                    receipt its judge writes on chaos/runs/run-a; the judge exits 0 with ''\n\
+                    chaos-receipt-replay: chaos/runs/run-a/run.json has system_build 'x', not 64 \
+                    lowercase hexadecimal digits\n";
+    for args in [&[][..], &["x", "-I"]] {
+        let run = tree.run(args);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(1), expected, ""),
+            "{args:?}"
+        );
+        assert!(!place(&tree).exists());
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}
+
+fn run_with(tree: &Tree, extra: &[(&str, &OsString)]) -> Run {
+    let mut command = tree.command();
+    for (name, value) in extra {
+        command.env(name, value);
+    }
+    finished(command.spawn().expect("the tool starts"))
+}
+
+#[test]
+fn the_judges_start_with_the_tools_own_environment() {
+    let tree = Tree::new(&format!("/usr/bin/env -0 > \"$MARK.env\"\n{COPY}"));
+    let odd = OsString::from("a b\nc=d");
+    let empty = OsString::new();
+    let extra = [("ODD", &odd), ("EMPTY", &empty)];
+    let run = run_with(&tree, &extra);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (Some(0), ""),
+        "{}",
+        run.stdout
+    );
+    let written = fs::read(tree.marked(".env")).expect("the judge wrote its environment");
+    let mut seen: Vec<(Vec<u8>, Vec<u8>)> = written
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let at = entry
+                .iter()
+                .position(|&byte| byte == b'=')
+                .expect("NAME=VALUE");
+            (entry[..at].to_vec(), entry[at + 1..].to_vec())
+        })
+        .filter(|(name, _)| !matches!(name.as_slice(), b"PWD" | b"SHLVL" | b"_" | b"OLDPWD"))
+        .collect();
+    seen.sort();
+    let mut command = tree.command();
+    for (name, value) in extra {
+        command.env(name, value);
+    }
+    let mut given: Vec<(Vec<u8>, Vec<u8>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            let value = value.expect("each variable is set");
+            (
+                name.as_encoded_bytes().to_vec(),
+                value.as_encoded_bytes().to_vec(),
+            )
+        })
+        .collect();
+    given.sort();
+    assert_eq!(seen, given);
+}
+
+#[test]
+fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
+    let tree = Tree::new(COPY);
+    for set in [false, true] {
+        let mut command = tree.command();
+        if set {
+            command.env("TMPDIR", "");
+        } else {
+            command.env_remove("TMPDIR");
+        }
+        let run = finished(command.spawn().expect("the tool starts"));
+        assert_eq!(
+            (run.code, run.stderr.as_str()),
+            (Some(0), ""),
+            "{}",
+            run.stdout
+        );
+        let place = place(&tree);
+        assert_eq!(place.parent(), Some(std::path::Path::new("/tmp")), "{set}");
+        assert!(!place.exists(), "{} is removed", place.display());
+    }
+}
+
+#[test]
+fn a_missing_scratch_parent_is_one_line_on_standard_error_with_exit_1_and_no_judge() {
+    let tree = Tree::new(COPY);
+    let missing = tree.tmp.join("missing");
+    let run = run_with(&tree, &[("TMPDIR", &missing.clone().into_os_string())]);
+    let start = format!(
+        "chaos-receipt-replay: the scratch tree cannot be made under {}: {}/chaos-replay-",
+        missing.display(),
+        missing.display()
+    );
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(1), ""),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.starts_with(&start), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .ends_with(": No such file or directory (os error 2)\n"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.stderr.lines().count(), 1, "{}", run.stderr);
+    assert!(!tree.marked(".where").exists());
+    let run = tree.run(&[]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(tree.marked(".where").exists());
+}
+
+#[test]
+fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
+    let tree = Tree::new(COPY);
+    for (disposition, code, stderr) in [
+        ("--default-signal=CHLD", 0, ""),
+        (
+            "--ignore-signal=CHLD",
+            1,
+            "chaos-receipt-replay: SIGCHLD is ignored, so the child's exit cannot be read\n",
+        ),
+    ] {
+        let shown = tree.command();
+        let mut command = std::process::Command::new("/usr/bin/env");
+        command
+            .arg(disposition)
+            .arg(shown.get_program())
+            .args(shown.get_args())
+            .current_dir(&tree.root)
+            .env_clear()
+            .envs(
+                shown
+                    .get_envs()
+                    .filter_map(|(name, value)| value.map(|value| (name, value))),
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let run = finished(command.spawn().expect("the tool starts"));
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(code), "", stderr),
+            "{disposition}"
+        );
+        assert_eq!(tree.marked(".where").exists(), code == 0, "{disposition}");
+        let _ = fs::remove_file(tree.marked(".where"));
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
+}

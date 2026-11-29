@@ -75,6 +75,9 @@ use super::lock::{self, Held, Unheld};
 use super::{Exit, NAME, fail, say, shown};
 
 const PREFIX: &str = "kestrike-pre-push-";
+/// The link that names the image this process runs, also after a build has replaced the file at the
+/// image's path.
+const SELF_IMAGE: &str = "/proc/self/exe";
 const LETTERS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 const NAME_LENGTH: usize = 8;
 const NAME_ATTEMPTS: usize = 10_000;
@@ -214,12 +217,19 @@ fn checks_in(
         let said = say(&format!("pre-push: {}: {command}", short(tip)));
         cancel::check().map_err(Ended::Cancelled)?;
         said.map_err(Ended::Stream)?;
-        let (program, args) = argv.split_first().expect("every check has a program");
+        let (program, args) = if row.image {
+            (&SELF_IMAGE, &argv[2..])
+        } else {
+            argv.split_first().expect("every check has a program")
+        };
         if let Some(line) = unrunnable(*check, cfg!(target_os = "linux")) {
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
         let mut started = git::command(environ, program);
+        if row.image {
+            started.arg(tree);
+        }
         if row.tools_target {
             match lock {
                 Some(Ok(_)) => {}
@@ -272,9 +282,16 @@ fn checks_in(
 /// On non-Linux hosts, the push skips the `HostStop` row and reports that the workspace job runs its
 /// cases, which run only on Linux.
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
-    (check == Check::HostStop && !linux).then_some(
-        "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
-    )
+    match check {
+        _ if linux => None,
+        Check::HostStop => Some(
+            "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
+        ),
+        Check::Replay => {
+            Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
+        }
+        _ => None,
+    }
 }
 
 /// `placed` identifies rows that run Cargo on this host.

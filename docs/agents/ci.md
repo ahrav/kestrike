@@ -1587,12 +1587,26 @@ require:
   the tree;
 - for `chaos` itself or a path under `chaos/`, the contract check
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
-  then, at a tip that holds it, `python3 -I scripts/chaos-receipt-replay.py`,
+  then, at a tip that holds `chaos/ledger.json`, the receipt replay
+  `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence and fails a receipt
   that differs from the one the judge writes, in the verdict or in any other
-  field but the time and the interpreter of the judging; its header lists its
-  other refusals. A change to the replay runs it at any tip, so a push that
-  removes it fails on the missing file. A change at or under `chaos/harness`,
+  field but the time and the interpreter of the judging. It also fails a
+  receipt whose judge's exit is not the one of the outcome it writes, a broken
+  receipt whose detail lacks the rule text its row expects of a control, a
+  receipt or a `chaos/runs/*/run.json` whose `system_build` is not 64
+  lowercase hexadecimal digits, and a `chaos/project.yaml` with no
+  `out_of_scope` item, one line on standard output for each refusal. The judges
+  run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
+  `/tmp` where it is unset or empty. The tool trusts the working directory and
+  the scratch parent its starter names: it reads both paths as given and acts
+  in both directories with the starter's authority. The hook starts the image
+  it runs itself, through `/proc/self/exe`, with the worktree as the binary's
+  top, so the pushing checkout's build judges the tip's tree, whose receipts,
+  runs, ledger and judge files stay the tip's. A person runs it again as that
+  checkout's `bash scripts/tool.sh chaos-receipt-replay` from the tip's root.
+  On a host that is not Linux the row prints that this host does not run the
+  replay and starts nothing. A change at or under `chaos/harness`,
   `chaos/judges`, `chaos/tests`, `chaos/tools` or `chaos/receipts`, or to
   `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
   also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
@@ -1738,9 +1752,11 @@ require:
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
   before the cases runs nothing for this row.
 
-The four checks above that start as `python3 -I` take their imports from the
+The three checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. Each check starts with the
+the `PYTHON*` variables have no effect on them. The receipt replay starts as
+the hook's own image, `/proc/self/exe <worktree> chaos-receipt-replay`, and
+its judges start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 

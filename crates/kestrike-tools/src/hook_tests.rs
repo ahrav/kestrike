@@ -34,7 +34,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "--check-claim",
             "chaos/READINESS.md",
         ],
-        &["python3", "-I", "scripts/chaos-receipt-replay.py"],
+        &["bash", "scripts/tool.sh", "chaos-receipt-replay"],
         &["python3", "-I", "chaos/tests/test_judges.py"],
         &["python3", "-I", "scripts/test-gameday-judge.py"],
         &[
@@ -54,6 +54,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     assert_eq!(argvs, expected);
     for (at, row) in ORDER.iter().enumerate() {
         assert_eq!(row.check as usize, at);
+        assert_eq!(row.image, row.check == Check::Replay, "{:?}", row.check);
     }
 }
 
@@ -284,7 +285,7 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (Check::Links, Some("scripts/model-links.py")),
             (Check::LinksSelfTest, None),
             (Check::Contract, Some("chaos/ledger.json")),
-            (Check::Replay, Some("scripts/chaos-receipt-replay.py")),
+            (Check::Replay, Some("chaos/ledger.json")),
             (Check::Judges, Some("chaos/tests/test_judges.py")),
             (Check::Gameday, Some("scripts/test-gameday-judge.py")),
             (
@@ -400,19 +401,23 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
 }
 
-/// A chaos change runs the replay at a tip that holds it, and a change to the replay runs it at any tip.
 #[test]
 fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
     let none = Members::default();
-    let replay = "scripts/chaos-receipt-replay.py";
-    assert_eq!(
-        selected(&[replay], Some(&none), Some(&none)),
-        [Check::Replay]
-    );
     let held = Held {
         replay: true,
         ..Held::default()
     };
+    assert_eq!(
+        checks_for(
+            &["scripts/chaos-receipt-replay.py"],
+            Some(&none),
+            Some(&none),
+            false,
+            held
+        ),
+        []
+    );
     let chaos = checks_for(
         &["chaos/READINESS.md"],
         Some(&none),

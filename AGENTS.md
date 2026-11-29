@@ -55,7 +55,7 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change under `chaos/`, run
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  It must print nothing. Then run `python3 -I scripts/chaos-receipt-replay.py`,
+  It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
   receipt it writes with the stored one and must exit 0.
   After a change to the ledger, the project file or a
