@@ -76,6 +76,19 @@ impl<'a> Observed<'a> {
     pub fn short(&self) -> &Object {
         &self.short
     }
+
+    /// `ending_at` returns a restored copy whose observation ends at `end`. It keeps the rows, the
+    /// [`cut`](Self::cut) mark and the [`short`](Self::short) spans.
+    pub fn ending_at(&self, end: Decimal) -> Self {
+        Self {
+            evidence: self.evidence,
+            files: self.files.clone(),
+            end,
+            restored: true,
+            cut: self.cut,
+            short: self.short.clone(),
+        }
+    }
 }
 
 /// `observed` cuts `evidence` at the end of observation: the run window's end, or, where the restoration

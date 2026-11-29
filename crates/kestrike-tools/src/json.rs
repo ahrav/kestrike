@@ -1,5 +1,6 @@
 //! A JSON reader that preserves document order, the writers [`text`], [`text_sorted`], [`dump`],
-//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`] and [`indented_by`], and the [`Integer`] of at most [`MAX_INTEGER_DIGITS`] digits,
+//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`], [`indented_by`] and
+//! [`indented_unescaped`], and the [`Integer`] of at most [`MAX_INTEGER_DIGITS`] digits,
 //! which adds, steps down by one and sums without passing that bound.
 //!
 //! Beyond strict JSON, [`parse`] takes `NaN`, `Infinity` and `-Infinity` as non-finite floats, reads a float
@@ -12,8 +13,8 @@
 //! The reader refuses nesting past [`MAX_DEPTH`] and an integer
 //! token of more than [`MAX_INTEGER_DIGITS`] digits. The compact writers write non-finite floats as `NaN`,
 //! `Infinity` and `-Infinity`, which strict JSON readers refuse.
-//! [`indented_in_order`] writes non-finite floats as `NaN`, `Infinity` and `-Infinity`. [`indented`]
-//! returns `Err(NonFinite)` for these values.
+//! [`indented_in_order`] and [`indented_unescaped`] write non-finite floats as `NaN`, `Infinity` and
+//! `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -876,6 +877,67 @@ pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
     Ok(out)
 }
 
+/// `indented_unescaped` uses the layout of Python's
+/// `json.dumps(value, indent=width, sort_keys=True, ensure_ascii=False)`: the layout of [`indented_by`]
+/// with every code point from U+0020 up written as itself, `"` and `\` aside, and non-finite floats as
+/// `NaN`, `Infinity` and `-Infinity`. A line break, a tab, a backspace and a form feed take their short
+/// escapes and every other code point below U+0020 takes a `\uXXXX` escape, as in every layout.
+///
+/// # Errors
+///
+/// `indented_unescaped` refuses a string or a key that holds a surrogate, which UTF-8 does not encode.
+pub fn indented_unescaped(value: &Value, width: u8) -> Result<String, Surrogate> {
+    if let Some(code) = surrogate(value) {
+        return Err(Surrogate(code));
+    }
+    let two = written(value, Layout::SORTED_UNESCAPED);
+    let mut out = String::with_capacity(two.len());
+    for (at, line) in two.split('\n').enumerate() {
+        if at > 0 {
+            out.push('\n');
+        }
+        let body = line.trim_start_matches(' ');
+        let depth = (line.len() - body.len()) / 2;
+        out.push_str(&" ".repeat(depth * usize::from(width)));
+        out.push_str(body);
+    }
+    Ok(out)
+}
+
+/// The first surrogate of a key or a string of `value`, in document order.
+fn surrogate(value: &Value) -> Option<u32> {
+    let of = |text: &Text| {
+        text.code_points()
+            .find(|code| (0xd800..=0xdfff).contains(code))
+    };
+    match value {
+        Value::String(text) => of(text),
+        Value::Array(items) => items.iter().find_map(surrogate),
+        Value::Object(object) => object
+            .iter()
+            .find_map(|(key, member)| of(key).or_else(|| surrogate(member))),
+        _ => None,
+    }
+}
+
+/// A surrogate code point that [`indented_unescaped`] refuses, since UTF-8 does not encode it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surrogate(u32);
+
+impl Surrogate {
+    pub fn code(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for Surrogate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the surrogate U+{:04X} has no UTF-8 form", self.0)
+    }
+}
+
+impl std::error::Error for Surrogate {}
+
 /// A float [`indented`] and [`indented_by`] refuse: `NaN`, `Infinity` or `-Infinity`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NonFinite(f64);
@@ -896,13 +958,15 @@ impl std::error::Error for NonFinite {}
 
 /// How a writer lays a value out: `depth` is `None` in the layouts of one line and the nesting depth of
 /// the value in an indented one, `spaced` puts a space after each `,` and `:` of a line, `sort_keys` sorts
-/// object keys, and `finite_only` refuses non-finite floats.
+/// object keys, `finite_only` refuses non-finite floats, and `ascii` escapes every code point above
+/// U+007E.
 #[derive(Clone, Copy)]
 struct Layout {
     depth: Option<usize>,
     spaced: bool,
     sort_keys: bool,
     finite_only: bool,
+    ascii: bool,
 }
 
 impl Layout {
@@ -911,12 +975,14 @@ impl Layout {
         spaced: false,
         sort_keys: false,
         finite_only: false,
+        ascii: true,
     };
     const LINE: Self = Self {
         depth: None,
         spaced: true,
         sort_keys: false,
         finite_only: false,
+        ascii: true,
     };
     const LINE_SORTED: Self = Self {
         sort_keys: true,
@@ -931,12 +997,19 @@ impl Layout {
         spaced: false,
         sort_keys: true,
         finite_only: true,
+        ascii: true,
+    };
+    const SORTED_UNESCAPED: Self = Self {
+        finite_only: false,
+        ascii: false,
+        ..Self::SORTED
     };
     const IN_ORDER: Self = Self {
         depth: Some(0),
         spaced: false,
         sort_keys: false,
         finite_only: false,
+        ascii: true,
     };
 
     fn inner(self) -> Self {
@@ -958,7 +1031,7 @@ fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), NonFinit
         }
         Value::Object(object) => write_items(&object.0, ('{', '}'), layout, out, write_member)?,
         Value::Array(items) => write_items(items, ('[', ']'), layout, out, write)?,
-        Value::String(text) => write_string(text, out),
+        Value::String(text) => write_string(text, out, layout.ascii),
         Value::Integer(integer) => out.push_str(&integer.to_string()),
         Value::Float(value) if value.is_finite() => out.push_str(&repr_float(*value)),
         Value::Float(value) if layout.finite_only => return Err(NonFinite(*value)),
@@ -977,7 +1050,7 @@ fn write_member(
     out: &mut String,
     inner: Layout,
 ) -> Result<(), NonFinite> {
-    write_string(key, out);
+    write_string(key, out, inner.ascii);
     out.push_str(if inner.depth.is_some() || inner.spaced {
         ": "
     } else {
@@ -1018,9 +1091,10 @@ fn write_items<T>(
     Ok(())
 }
 
-fn write_string(text: &Text, out: &mut String) {
+fn write_string(text: &Text, out: &mut String, ascii: bool) {
     out.push('"');
     for code in text.code_points() {
+        let plain = if ascii { 0x20..=0x7e } else { 0x20..=0x10_ffff };
         match code {
             0x22 => out.push_str("\\\""),
             0x5c => out.push_str("\\\\"),
@@ -1029,7 +1103,9 @@ fn write_string(text: &Text, out: &mut String) {
             0x9 => out.push_str("\\t"),
             0x8 => out.push_str("\\b"),
             0xc => out.push_str("\\f"),
-            0x20..=0x7e => out.extend(char::from_u32(code)),
+            _ if plain.contains(&code) && char::from_u32(code).is_some() => {
+                out.extend(char::from_u32(code));
+            }
             0x1_0000.. => {
                 let offset = code - 0x1_0000;
                 let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));

@@ -1,0 +1,957 @@
+use std::cell::Cell;
+
+use super::{RULES, Rule, Span, Unmet, judged_by, package_digest, parse_input};
+use crate::gameday::facts::{Facts, Observed, RuleResult, found_or_held};
+use crate::gameday::judge::Evaluator;
+use crate::gameday::test_support::{
+    Edit, Fixture, Judging, Plant, aborted, at, catalog, clock_error, control, controls, edits,
+    field, field_mut, flood, gd2, int, names, object, planted, profiles, receipt, restored,
+    results, simulation, text, unenrolled, update, value, witness_rows,
+};
+use crate::gameday::{FILE_LIMIT, FleetBounds, read_evidence};
+use crate::json::{Object, Value, text_sorted};
+use crate::paths::tests::Scratch;
+use crate::python::{hexdigest, str_of};
+use crate::text::Text;
+
+fn detail_of(record: &Value, rule: &str) -> Vec<String> {
+    let Value::Array(detail) = field(field(field(record, "rules"), rule), "detail") else {
+        panic!("a detail list")
+    };
+    detail.iter().map(|d| str_of(d).to_string()).collect()
+}
+
+fn named(record: &Value, rule: &str) -> (Value, Value, Value) {
+    let entry = field(field(record, "rules"), rule);
+    (
+        field(entry, "result").clone(),
+        field(entry, "guardrail").clone(),
+        field(entry, "past_stop_condition").clone(),
+    )
+}
+
+fn parsed(data: &[u8]) -> Result<Value, String> {
+    parse_input(data, "the catalog").map_err(|refusal| refusal.message().to_string())
+}
+
+#[test]
+fn the_reader_takes_unique_json_and_names_what_it_refuses() {
+    let read =
+        parsed(br#"{"a": [1, 2.5, null, NaN], "b": {"c": "\u00e9"}}"#).expect("the text reads");
+    assert_eq!(
+        text_sorted(&read),
+        r#"{"a":[1,2.5,null,NaN],"b":{"c":"\u00e9"}}"#
+    );
+    assert_eq!(
+        parsed(br#"{"a": 1, "a": 2}"#),
+        Err("the catalog repeats an object key".to_owned())
+    );
+    assert_eq!(
+        parsed(br#"[{"a": 1, "a": 2}, "#),
+        Err("the catalog repeats an object key".to_owned())
+    );
+    let refused = [
+        &br#"{"a": "#[..],
+        b"\xff",
+        b"\xef\xbb\xbf{}",
+        b"\xff\xfe{\x00}\x00",
+        b"\"\xed\xa0\x80\"",
+    ];
+    for data in refused {
+        let refusal = parsed(data).expect_err("the bytes are refused");
+        assert!(
+            refusal.starts_with("the catalog is not JSON: "),
+            "{data:?}: {refusal}"
+        );
+        assert!(
+            refusal.len() > "the catalog is not JSON: ".len(),
+            "{refusal}"
+        );
+    }
+}
+
+fn made_entry(changes: &[(&str, Value)]) -> Object {
+    let mut entry = value(
+        r#"{"id": "GD-X", "hypothesis": [{"clause": "a", "bound": "x"}, {"clause": "b", "bound": null}, {"clause": "c", "bound": "x"}], "injection": {"profile": "p"}, "judge": "someone", "z\u00e9": [1.5, 2]}"#,
+    );
+    update(&mut entry, changes);
+    object(&entry).clone()
+}
+
+fn made_budgets() -> Object {
+    object(&value(
+        r#"{"x": {"value": 3, "note": "n"}, "y": {"value": null}}"#,
+    ))
+    .clone()
+}
+
+fn made_profiles(changes: &[(&str, Value)]) -> Value {
+    let mut fis = value(
+        r#"{"profiles": {"p": {"action": "a", "n": 1}}, "eligible_types": {"a": ["gp3"]}, "production_timeout_io_us": 30, "bounds": {"k": 1}}"#,
+    );
+    update(&mut fis, changes);
+    fis
+}
+
+fn digest_of(entry: &Object, budgets: &Object, fis: &Value) -> Result<String, String> {
+    package_digest(entry, &text("rule"), budgets, fis).map_err(|gap| gap.to_string())
+}
+
+#[test]
+fn the_digest_of_a_made_catalog_is_the_scripts() {
+    let (entry, budgets, fis) = (made_entry(&[]), made_budgets(), made_profiles(&[]));
+    let made = "b78e2f76f820b76c0edd5ac104d7e2ae7bc1b1385d91f66a725a55e324cdf1af";
+    assert_eq!(digest_of(&entry, &budgets, &fis).as_deref(), Ok(made));
+    let falsy = [
+        (
+            "null",
+            "9bf4ad686ab202dbb698d0db09a138aa8f2062486d6547ff80b7366b53040df6",
+        ),
+        (
+            "{}",
+            "71660a0c1f8ceaf3c539e966ce35fc6d50ff2f41230afaf5369d01390b17adcf",
+        ),
+        (
+            "[]",
+            "03f4e6ea6977fafa26b12e34ce71732b17724b9c9904ac050a3c2bd753ef84ac",
+        ),
+        (
+            "0",
+            "bdf2569cd1fcabd2c6b256279ef5b8776cc2fdc5a117cda839963932708ec42d",
+        ),
+        (
+            r#""""#,
+            "3393b8bd1091c056229dcaa03e33a38bf4e42d5f380217e06e34413b007add39",
+        ),
+        (
+            "false",
+            "92e75b483ae7d7608234688cf8c9378a7761f6e6a88269b4850f8e4800e733c9",
+        ),
+        (
+            "0.0",
+            "a8b8016af59efc0dbe3614dcdd84e80214c9144521ed0ad7156c68a7ca058591",
+        ),
+    ];
+    for (row, digest) in falsy {
+        let fis = made_profiles(&[("profiles", value(&format!(r#"{{"p": {row}}}"#)))]);
+        assert_eq!(
+            digest_of(&entry, &budgets, &fis).as_deref(),
+            Ok(digest),
+            "{row}"
+        );
+    }
+    let rows = [
+        (
+            "absent",
+            made_profiles(&[("profiles", value("{}"))]),
+            "9bf4ad686ab202dbb698d0db09a138aa8f2062486d6547ff80b7366b53040df6",
+        ),
+        (
+            "no eligible type",
+            made_profiles(&[("eligible_types", value("{}"))]),
+            "c634e5c00b1d8a418d6487782c5f3a4f852316473b7b0e29abab78058a58baf2",
+        ),
+    ];
+    for (name, fis, digest) in rows {
+        assert_eq!(
+            digest_of(&entry, &budgets, &fis).as_deref(),
+            Ok(digest),
+            "{name}"
+        );
+    }
+    let mut bare = made_profiles(&[]);
+    let Value::Object(members) = &mut bare else {
+        panic!("an object")
+    };
+    members.remove("production_timeout_io_us");
+    members.remove("bounds");
+    let fields = "ee9dbdff70b384bbebe7d476d75aef4738f4d7de562c979f7ad8dc56f72bf555";
+    assert_eq!(digest_of(&entry, &budgets, &bare).as_deref(), Ok(fields));
+    let numbered = made_entry(&[("injection", value(r#"{"profile": 5}"#))]);
+    let number = "8945e4a358a69e5ad7ac17e9c4feea2d74df58048335a4f11155999cf40cd5ae";
+    assert_eq!(digest_of(&numbered, &budgets, &fis).as_deref(), Ok(number));
+    let judged_by_another = made_entry(&[("judge", text("another"))]);
+    assert_eq!(
+        digest_of(&judged_by_another, &budgets, &fis).as_deref(),
+        Ok(made)
+    );
+    let other_id = made_entry(&[("id", text("GD-Y"))]);
+    assert_ne!(digest_of(&other_id, &budgets, &fis).as_deref(), Ok(made));
+}
+
+#[test]
+fn the_digest_of_the_committed_catalog_reads_its_entry_rule_budgets_and_null_profile() {
+    let (mut catalog, fis) = (catalog(), profiles());
+    let budgets = object(field(&catalog, "budgets")).clone();
+    let run_rule = field(&catalog, "run_rule").clone();
+    let entry = object(gd2(&mut catalog)).clone();
+    assert_eq!(
+        *field(field(&Value::Object(entry.clone()), "injection"), "profile"),
+        Value::Null
+    );
+    let mut kept = Object::new();
+    for (key, member) in entry.iter().filter(|(key, _)| *key != "judge") {
+        kept.insert(key.clone(), member.clone());
+    }
+    let mut used = Object::new();
+    for bound in ["origin-load", "re-enrollment-drain"] {
+        used.insert(bound, budgets.get(bound).expect("a budget").clone());
+    }
+    let mut document = Object::new();
+    document.insert("entry", Value::Object(kept));
+    document.insert("run_rule", run_rule.clone());
+    document.insert("budgets", Value::Object(used));
+    document.insert("profile", Value::Null);
+    let expected = hexdigest(text_sorted(&Value::Object(document)).as_bytes());
+    let digest = package_digest(&entry, &run_rule, &budgets, &fis).expect("the digest reads");
+    assert_eq!(digest, expected);
+    let mut judged = entry.clone();
+    judged.insert("judge", text("another judge"));
+    assert_eq!(
+        package_digest(&judged, &run_rule, &budgets, &fis).as_deref(),
+        Ok(digest.as_str())
+    );
+    let mut moved = entry.clone();
+    moved.insert("runbooks", value(r#"["host-loss"]"#));
+    assert_ne!(
+        package_digest(&moved, &run_rule, &budgets, &fis).as_deref(),
+        Ok(digest.as_str())
+    );
+}
+
+#[test]
+fn each_lookup_the_digest_reads_refuses_a_missing_member_or_another_type() {
+    let (budgets, fis) = (made_budgets(), made_profiles(&[]));
+    let entry = made_entry(&[]);
+    let without = |key: &str| {
+        let mut entry = entry.clone();
+        entry.remove(key).expect("the member stands");
+        entry
+    };
+    let entries = [
+        ("no hypothesis", without("hypothesis")),
+        ("a number of clauses", made_entry(&[("hypothesis", int(3))])),
+        (
+            "a text of clauses",
+            made_entry(&[("hypothesis", text("ab"))]),
+        ),
+        (
+            "a list as a clause",
+            made_entry(&[("hypothesis", value("[[1]]"))]),
+        ),
+        (
+            "a clause with no bound",
+            made_entry(&[("hypothesis", value(r#"[{"clause": "a"}]"#))]),
+        ),
+        (
+            "a number as a bound",
+            made_entry(&[("hypothesis", value(r#"[{"bound": 1}]"#))]),
+        ),
+        (
+            "a list as a bound",
+            made_entry(&[("hypothesis", value(r#"[{"bound": [1]}]"#))]),
+        ),
+        ("no injection", without("injection")),
+        (
+            "a text as the injection",
+            made_entry(&[("injection", text("p"))]),
+        ),
+        ("no profile", made_entry(&[("injection", value("{}"))])),
+        (
+            "a list as the profile",
+            made_entry(&[("injection", value(r#"{"profile": []}"#))]),
+        ),
+    ];
+    for (name, entry) in &entries {
+        assert!(digest_of(entry, &budgets, &fis).is_err(), "{name}");
+    }
+    let mut no_eligible = fis.clone();
+    let Value::Object(members) = &mut no_eligible else {
+        panic!("an object")
+    };
+    members.remove("eligible_types");
+    let profile_sets = [
+        ("a list of profiles", value("[]")),
+        ("no profiles", value("{}")),
+        (
+            "a list as the table",
+            made_profiles(&[("profiles", value("[]"))]),
+        ),
+        (
+            "a list as the row",
+            made_profiles(&[("profiles", value(r#"{"p": [1]}"#))]),
+        ),
+        (
+            "a row with no action",
+            made_profiles(&[("profiles", value(r#"{"p": {"n": 1}}"#))]),
+        ),
+        ("no eligible types", no_eligible),
+        (
+            "a list of eligible types",
+            made_profiles(&[("eligible_types", value("[]"))]),
+        ),
+        (
+            "a list as the action",
+            made_profiles(&[("profiles", value(r#"{"p": {"action": []}}"#))]),
+        ),
+    ];
+    for (name, fis) in &profile_sets {
+        assert!(digest_of(&entry, &budgets, fis).is_err(), "{name}");
+    }
+    let short = object(&value(r#"{"y": 1}"#)).clone();
+    assert!(
+        digest_of(&entry, &short, &fis).is_err(),
+        "a bound with no budget"
+    );
+    for empty in [value("{}"), text("")] {
+        let entry = made_entry(&[("hypothesis", empty)]);
+        assert!(
+            digest_of(&entry, &Object::new(), &fis).is_ok(),
+            "an empty hypothesis names no bound"
+        );
+    }
+}
+
+thread_local! {
+    static CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn counted(_: &Observed<'_>, _: &Facts) -> RuleResult {
+    CALLS.with(|calls| calls.set(calls.get() + 1));
+    found_or_held(
+        vec![Text::from("a finding of the stand-in")],
+        Text::from("held"),
+        true,
+        Vec::new(),
+    )
+}
+
+fn calls_of(judging: &Judging, rules: &[Rule], fixture: &Fixture) -> (usize, Value) {
+    CALLS.with(|calls| calls.set(0));
+    let (_, record) = judging.record_by(rules, fixture);
+    (CALLS.with(Cell::get), record)
+}
+
+fn with_takeover(unmet: Unmet) -> Vec<Rule> {
+    let mut rules = RULES.to_vec();
+    rules[0] = Rule {
+        unmet,
+        guardrail: Some(3),
+        ..rules[0].graded_by(Evaluator::new(counted, Span::Run))
+    };
+    rules
+}
+
+fn stands_by_for_none(ev: &mut Fixture) {
+    ev.role("s4", &[("standby", text("h3"))]);
+}
+
+const UNMET: &str = "the reach oracle is unmet, so the phase grades none of its clauses";
+
+#[test]
+fn under_an_unmet_reach_an_evaluator_runs_only_as_its_row_says() {
+    let judging = &Judging::both()[0];
+    let unmet = planted(&[&stands_by_for_none]);
+    let (calls, record) = calls_of(judging, &with_takeover(Unmet::Never), &unmet);
+    assert_eq!(calls, 0);
+    assert_eq!(detail_of(&record, "takeover"), [UNMET]);
+    assert_eq!(
+        named(&record, "takeover"),
+        (text("unobserved"), Value::Null, Value::Bool(false))
+    );
+    let (calls, record) = calls_of(judging, &with_takeover(Unmet::Any), &unmet);
+    assert_eq!(calls, 1);
+    assert_eq!(
+        detail_of(&record, "takeover"),
+        [UNMET, "a finding of the stand-in"]
+    );
+    let roleless = "a takeover of a shard with no role on the stopped host";
+    assert_eq!(
+        named(&record, "takeover"),
+        (text("unobserved"), text(roleless), Value::Bool(true))
+    );
+    let (calls, _) = calls_of(judging, &with_takeover(Unmet::Shown), &unmet);
+    assert_eq!(
+        calls, 1,
+        "the stop is shown under a reach unmet before the stop"
+    );
+    let unshown = |ev: &mut Fixture| ev.drop_file("injection/stopped.json");
+    let (calls, record) = calls_of(judging, &with_takeover(Unmet::Shown), &planted(&[&unshown]));
+    assert_eq!(calls, 0);
+    assert_eq!(detail_of(&record, "takeover"), [UNMET]);
+    let (calls, _) = calls_of(judging, &with_takeover(Unmet::Any), &planted(&[&unshown]));
+    assert_eq!(calls, 1);
+    let (calls, record) = calls_of(judging, &with_takeover(Unmet::Never), &Fixture::held());
+    assert_eq!(calls, 1, "a met reach runs every evaluator");
+    assert_eq!(
+        detail_of(&record, "takeover"),
+        ["a finding of the stand-in"]
+    );
+    let origin = planted(&[&stands_by_for_none]);
+    let (_, record) = judging.record(&origin);
+    assert_eq!(detail_of(&record, "origin-load"), [UNMET]);
+    assert_eq!(
+        named(&record, "origin-load"),
+        (text("unobserved"), Value::Null, Value::Bool(false))
+    );
+}
+
+fn second_stopped(instance: &'static str) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| {
+        update(
+            ev.file("injection/stopped.json"),
+            &[("instance", text(instance))],
+        )
+    }
+}
+
+#[test]
+fn evidence_with_no_stopped_report_of_the_target_judges_to_a_record() {
+    let no_report = |ev: &mut Fixture| ev.drop_file("injection/stopped.json");
+    let another = second_stopped("i-h2");
+    let flooded = flood(190.0, 100, "flood");
+    let rows: [(&str, Plant<'_>); 2] = [
+        ("no stopped report", &no_report),
+        ("a report of another instance", &another),
+    ];
+    for judging in Judging::both() {
+        for (name, plant) in rows {
+            for extra in [&unenrolled as Plant<'_>, &flooded] {
+                let record = judging.assert_pair(
+                    &planted(&[plant, extra]),
+                    "FAILED_TO_INJECT",
+                    "INCONCLUSIVE",
+                );
+                let report = "injection/stopped.json shows no report of instance i-h1 stopped";
+                let Value::Array(unmet) = field(field(&record, "reach"), "detail") else {
+                    panic!("detail")
+                };
+                assert!(unmet.contains(&text(report)), "{name}");
+                for rule in ["standby-again", "no-origin-before-hit", "witness-first-hit"] {
+                    assert_eq!(detail_of(&record, rule), [UNMET], "{name} {rule}");
+                    assert_eq!(
+                        named(&record, rule),
+                        (text("unobserved"), Value::Null, Value::Bool(false))
+                    );
+                }
+            }
+            let record = judging.assert_pair(
+                &planted(&[plant, &flooded]),
+                "FAILED_TO_INJECT",
+                "INCONCLUSIVE",
+            );
+            let origin =
+                "the zone's origin request rate above its baseline past the origin-load budget";
+            assert_eq!(
+                named(&record, "origin-load"),
+                (text("unobserved"), text(origin), Value::Bool(true)),
+                "{name}"
+            );
+            assert!(
+                detail_of(&record, "origin-load")[1].starts_with("[190, 220) holds"),
+                "{name}"
+            );
+        }
+        let record = judging.assert_pair(
+            &planted(&[&stands_by_for_none, &unenrolled]),
+            "FAILED_TO_INJECT",
+            "INCONCLUSIVE",
+        );
+        let drain = "a shard without a standby or a named blocker past the re-enrollment drain";
+        assert_eq!(
+            named(&record, "standby-again"),
+            (text("unobserved"), text(drain), Value::Bool(true))
+        );
+    }
+}
+
+fn span(rel: &'static str, key: &'static str, at: i64) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| update(field_mut(ev.file("coverage.json"), rel), &[(key, int(at))])
+}
+
+fn holding(rule: &str) -> Vec<Rule> {
+    let stand_in = |_: &Observed<'_>, _: &Facts| {
+        found_or_held(
+            Vec::new(),
+            Text::from("stands in for the rule"),
+            false,
+            Vec::new(),
+        )
+    };
+    RULES
+        .iter()
+        .map(|row| {
+            if row.name == rule {
+                row.graded_by(Evaluator::new(stand_in, Span::Run))
+            } else {
+                *row
+            }
+        })
+        .collect()
+}
+
+const RECORDS_READERS: [&str; 7] = [
+    "takeover",
+    "others-keep-owner",
+    "no-generation-change",
+    "one-owner-per-tenure",
+    "standby-again",
+    "witness-first-hit",
+    "changes-hands-once",
+];
+
+#[test]
+fn a_collection_that_starts_late_leaves_each_rule_that_reads_it_unobserved() {
+    for judging in Judging::both() {
+        let record = judging.assert_pair(
+            &planted(&[&span("records/s1.jsonl", "from", 104)]),
+            "COMPLETED",
+            "INCONCLUSIVE",
+        );
+        assert_eq!(results(&record, "unobserved"), names(&RECORDS_READERS));
+        let late = "the collection of records/s1.jsonl spans [104, 400], short of [100, 400)";
+        assert_eq!(detail_of(&record, "takeover"), [late]);
+        let throughout = "the collection of records/s1.jsonl spans [104, 400], short of [0, 400)";
+        assert_eq!(detail_of(&record, "one-owner-per-tenure"), [throughout]);
+        let from_run = planted(&[&span("records/s1.jsonl", "from", 100)]);
+        let record = judging.assert_pair(&from_run, "COMPLETED", "INCONCLUSIVE");
+        assert_eq!(
+            results(&record, "unobserved"),
+            names(&["one-owner-per-tenure"])
+        );
+        let record = judging.assert_pair(
+            &planted(&[&span("records/s1.jsonl", "from", 0)]),
+            "COMPLETED",
+            "HELD",
+        );
+        assert_eq!(results(&record, "held").len(), 11);
+    }
+}
+
+#[test]
+fn the_span_a_collection_must_cover_travels_with_the_evaluator() {
+    let rows = [
+        (
+            "one-owner-per-tenure",
+            "activations.jsonl",
+            "[50, 400], short of [0, 400)",
+        ),
+        (
+            "origin-load",
+            "origin.jsonl",
+            "[50, 400], short of [0, 400)",
+        ),
+    ];
+    for judging in Judging::both() {
+        for (rule, rel, words) in rows {
+            let late = planted(&[&span(rel, "from", 50)]);
+            let record = judging.assert_pair(&late, "COMPLETED", "INCONCLUSIVE");
+            assert_eq!(results(&record, "unobserved"), names(&[rule]), "{rule}");
+            assert_eq!(
+                detail_of(&record, rule),
+                [format!("the collection of {rel} spans {words}")]
+            );
+            let (_, replaced) = judging.record_by(&holding(rule), &late);
+            assert_eq!(
+                *field(&replaced, "verdict"),
+                text("HELD"),
+                "{rule} under a stand-in graded from the run"
+            );
+            assert_eq!(detail_of(&replaced, rule), ["stands in for the rule"]);
+        }
+    }
+}
+
+#[test]
+fn a_restoration_that_ends_observation_is_a_gap_of_each_rule_whose_window_cannot_close() {
+    for judging in Judging::both() {
+        let record = judging.assert_pair(&planted(&[&restored(300)]), "COMPLETED", "INCONCLUSIVE");
+        let closes = ["standby-again", "witness-first-hit", "no-origin-before-hit"];
+        for rule in RULES.iter().map(|rule| rule.name) {
+            if closes.contains(&rule) {
+                assert_eq!(
+                    field(field(field(&record, "rules"), rule), "result"),
+                    &text("held"),
+                    "{rule}"
+                );
+            } else {
+                assert_eq!(
+                    detail_of(&record, rule),
+                    ["observation ends on the restoration at 300"],
+                    "{rule}"
+                );
+            }
+        }
+        judging.assert_pair(&planted(&[&restored(400)]), "COMPLETED", "HELD");
+        let volume = control("takeover");
+        let record = judging.assert_disproven(
+            &planted(&[&restored(300), &volume]),
+            &["takeover"],
+            "COMPLETED",
+        );
+        assert!(
+            detail_of(&record, "takeover")[0]
+                .starts_with("s1 names generation 7 and volume vol-s1-replaced")
+        );
+    }
+}
+
+fn kept(ev: &mut Fixture) {
+    ev.records("s1").truncate(1);
+    ev.activations("h2")
+        .retain(|a| *field(a, "shard") != text("s1"));
+}
+
+fn origin_row(at: i64, key: &'static str) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| {
+        let rows = ev.rows("origin.jsonl");
+        rows.push(value(&format!(r#"{{"time": {at}, "key": "{key}"}}"#)));
+        rows.sort_by_key(crate::gameday::order::time);
+    }
+}
+
+fn unowned_activation(at: i64) -> impl Fn(&mut Fixture) {
+    move |ev: &mut Fixture| {
+        let made = value(&format!(
+            r#"{{"shard": "s1", "generation": 7, "attempt": 6, "time": {at}}}"#
+        ));
+        ev.activations("h4").push(made);
+    }
+}
+
+struct Early {
+    name: &'static str,
+    fixture: Fixture,
+    verdict: &'static str,
+    disproven: &'static [&'static str],
+    unobserved: &'static [&'static str],
+}
+
+fn gap(rel: &str, to: i64) -> String {
+    format!("the collection of {rel} spans [0, {to}], short of [100, 400)")
+}
+
+fn early() -> Vec<Early> {
+    let never_k3 = witness_rows("img/k3", &[("h2", 142, "miss")]);
+    let late_k1 = witness_rows("img/k1", &[("h2", 300, "hit")]);
+    let case = |name, plants: &[Plant<'_>], verdict, disproven, unobserved| Early {
+        name,
+        fixture: planted(plants),
+        verdict,
+        disproven,
+        unobserved,
+    };
+    vec![
+        case(
+            "a drain that ends before a short blocker collection",
+            &[&unenrolled, &span("blockers.jsonl", "to", 300)],
+            "DISPROVEN",
+            &["standby-again"],
+            &[],
+        ),
+        case(
+            "a drain that reaches the end of a short blocker collection",
+            &[&unenrolled, &span("blockers.jsonl", "to", 200)],
+            "INCONCLUSIVE",
+            &[],
+            &["standby-again"],
+        ),
+        case(
+            "a first hit before the end of a short witness collection, with no takeover write",
+            &[&kept, &span("witness.jsonl", "to", 300)],
+            "DISPROVEN",
+            &["takeover", "witness-first-hit"],
+            &["standby-again", "no-origin-before-hit"],
+        ),
+        case(
+            "a first hit at the end of a short witness collection, with no takeover write",
+            &[&kept, &late_k1, &span("witness.jsonl", "to", 300)],
+            "DISPROVEN",
+            &["takeover", "no-origin-before-hit"],
+            &["standby-again", "witness-first-hit"],
+        ),
+        case(
+            "a first hit with no takeover write and a full witness collection",
+            &[&kept, &late_k1],
+            "DISPROVEN",
+            &["takeover", "witness-first-hit", "no-origin-before-hit"],
+            &["standby-again"],
+        ),
+        case(
+            "a key never hit within a short witness collection",
+            &[&never_k3, &span("witness.jsonl", "to", 300)],
+            "INCONCLUSIVE",
+            &[],
+            &["witness-first-hit", "no-origin-before-hit"],
+        ),
+        case(
+            "a key never hit within a full witness collection",
+            &[&never_k3],
+            "DISPROVEN",
+            &["witness-first-hit"],
+            &[],
+        ),
+        case(
+            "an origin request of a key never hit, before the end of a short origin collection",
+            &[
+                &never_k3,
+                &origin_row(200, "img/k3"),
+                &span("origin.jsonl", "to", 300),
+            ],
+            "DISPROVEN",
+            &["witness-first-hit", "no-origin-before-hit"],
+            &["origin-load"],
+        ),
+        case(
+            "an origin request of a key never hit, past the end of a short origin collection",
+            &[
+                &never_k3,
+                &origin_row(350, "img/k3"),
+                &span("origin.jsonl", "to", 300),
+            ],
+            "DISPROVEN",
+            &["witness-first-hit"],
+            &["origin-load", "no-origin-before-hit"],
+        ),
+        case(
+            "an unowned activation before the end of a short activation collection",
+            &[
+                &unowned_activation(200),
+                &span("activations.jsonl", "to", 300),
+            ],
+            "DISPROVEN",
+            &["one-owner-per-tenure"],
+            &[],
+        ),
+        case(
+            "an unowned activation past the end of a short activation collection",
+            &[
+                &unowned_activation(350),
+                &span("activations.jsonl", "to", 300),
+            ],
+            "INCONCLUSIVE",
+            &[],
+            &["one-owner-per-tenure"],
+        ),
+        case(
+            "an unowned activation and a full activation collection",
+            &[&unowned_activation(350)],
+            "DISPROVEN",
+            &["one-owner-per-tenure"],
+            &[],
+        ),
+        case(
+            "an owned shard never taken over beside a short records collection",
+            &[&kept, &span("records/s2.jsonl", "to", 300)],
+            "DISPROVEN",
+            &["witness-first-hit"],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "no-generation-change",
+                "one-owner-per-tenure",
+                "standby-again",
+                "changes-hands-once",
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn a_rule_that_reads_a_collection_ending_early_is_judged_to_that_end() {
+    for judging in Judging::both() {
+        for case in early() {
+            let record = judging.assert_pair(&case.fixture, "COMPLETED", case.verdict);
+            assert_eq!(
+                results(&record, "disproven"),
+                names(case.disproven),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                results(&record, "unobserved"),
+                names(case.unobserved),
+                "{}",
+                case.name
+            );
+        }
+    }
+    let judging = &Judging::both()[0];
+    let (_, record) = judging.record(&planted(&[&unenrolled, &span("blockers.jsonl", "to", 200)]));
+    assert_eq!(
+        detail_of(&record, "standby-again"),
+        [gap("blockers.jsonl", 200)]
+    );
+    let (_, record) = judging.record(&planted(&[
+        &unowned_activation(350),
+        &span("activations.jsonl", "to", 300),
+    ]));
+    assert_eq!(
+        detail_of(&record, "one-owner-per-tenure"),
+        [gap("activations.jsonl", 300).replace("[100,", "[0,")]
+    );
+    let (_, record) = judging.record(&planted(&[&unenrolled, &span("blockers.jsonl", "to", 300)]));
+    assert_eq!(
+        detail_of(&record, "standby-again"),
+        ["s1 names no enrolled standby and no blocker in [125, 245]"]
+    );
+}
+
+fn refusal(fixture: &Fixture, catalog: &Value, fis: &Value) -> String {
+    let evidence = fixture.load().expect("the fixture loads");
+    judged_by(&RULES, &evidence, catalog, fis)
+        .expect_err("the judge refuses")
+        .to_string()
+}
+
+#[test]
+fn the_judge_refuses_the_entry_first_then_the_reading_then_the_digest() {
+    let (catalog, fis) = (crate::gameday::test_support::blocked_catalog(), profiles());
+    let stale = |ev: &mut Fixture| {
+        ev.apply(Edit::Keep(crate::gameday::test_support::Stale::Digest));
+        update(ev.package(), &[("note", text("another synthetic fixture"))]);
+    };
+    let mut not_causal = catalog.clone();
+    update(gd2(&mut not_causal), &[("mode", text("simulation"))]);
+    let lacking = value("[]");
+    let digest =
+        "the catalog or the fault-injection profiles lack a field the package digest reads: ";
+    let roles = "package.json differs from the digest in injection/roles.json";
+    assert_eq!(
+        refusal(&planted(&[&stale]), &not_causal, &lacking),
+        "GD-2 is not a causal package"
+    );
+    assert_eq!(refusal(&planted(&[&stale]), &catalog, &lacking), roles);
+    let refused = refusal(&Fixture::held(), &catalog, &lacking);
+    assert!(
+        refused.starts_with(digest) && refused.len() > digest.len(),
+        "{refused}"
+    );
+    let disproven = planted(&[&control("takeover")]);
+    assert!(refusal(&disproven, &catalog, &lacking).starts_with(digest));
+    let evidence = Fixture::held().load().expect("the fixture loads");
+    assert!(judged_by(&RULES, &evidence, &catalog, &fis).is_ok());
+}
+
+#[test]
+fn the_support_helpers_change_what_their_names_say() {
+    let judging = &Judging::both()[0];
+    let mut ev = Fixture::held();
+    simulation(&mut ev);
+    assert_eq!(*field(ev.package(), "kind"), text("simulation"));
+    assert_eq!(object(field(ev.package(), "outside")).len(), 3);
+    for rel in ["origin.jsonl", "provider.jsonl", "blockers.jsonl"] {
+        assert!(!ev.bytes().contains_key(&Text::from(rel)), "{rel}");
+    }
+    let mut ev = Fixture::held();
+    let before = ev.rows("origin.jsonl").len();
+    flood(190.0, 8, "edge")(&mut ev);
+    let rows = ev.rows("origin.jsonl").clone();
+    assert_eq!(rows.len(), before + 8);
+    assert!(crate::gameday::ordered(&rows));
+    assert!(rows.contains(&value(r#"{"time": 191.75, "key": "img/edge-7"}"#)));
+    let mut ev = Fixture::held();
+    witness_rows("img/k3", &[("h3", 150, "hit"), ("h2", 145, "miss")])(&mut ev);
+    let k3: Vec<Value> = ev
+        .rows("witness.jsonl")
+        .iter()
+        .filter(|r| *field(r, "key") == text("img/k3"))
+        .cloned()
+        .collect();
+    let digest = "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4";
+    let expected = [
+        r#"{"key": "img/k3", "host": "h2", "time": 145, "outcome": "miss", "sha256": null}"#
+            .to_owned(),
+        format!(
+            r#"{{"key": "img/k3", "host": "h3", "time": 150, "outcome": "hit", "sha256": "{digest}"}}"#
+        ),
+    ];
+    assert_eq!(k3, expected.map(|row| value(&row)));
+    let mut ev = Fixture::held();
+    receipt(300, "operator", "s4")(&mut ev);
+    let last = ev.rows("records/receipts.jsonl").last().cloned();
+    assert_eq!(
+        last,
+        Some(value(
+            r#"{"time": 300, "shard": "s4", "principal": "operator"}"#
+        ))
+    );
+    let mut ev = Fixture::held();
+    aborted("guardrail", Some("any generation change"), 200)(&mut ev);
+    let mark = value(
+        r#"{"cause": "guardrail", "guardrail": "any generation change", "time": 200, "detail": null}"#,
+    );
+    assert_eq!(*ev.file("injection/abort.json"), mark);
+    let reviewed = hexdigest(b"the operator's record of the abort steps");
+    assert_eq!(
+        *field(ev.file("injection/restoration.json"), "reviewed_sha256"),
+        text(&reviewed)
+    );
+    let first = controls()
+        .into_iter()
+        .find(|c| c.rule == "origin-load")
+        .expect("a control");
+    assert_eq!(
+        planted(&[&control("origin-load")]).bytes(),
+        planted(&[&edits(first.edits)]).bytes()
+    );
+    let mut ev = Fixture::held();
+    at(
+        "s4",
+        &[
+            &[("time", int(120))],
+            &[("time", int(130)), ("standby", text("h3"))],
+        ],
+        Some(180),
+    )(&mut ev);
+    let times: Vec<String> = ev
+        .records("s4")
+        .iter()
+        .map(|v| str_of(field(v, "time")).to_string())
+        .collect();
+    assert_eq!(times, ["50", "120", "130", "180"]);
+    assert_eq!(*field(&ev.records("s4")[2], "standby"), text("h3"));
+    assert_eq!(*field(&ev.records("s4")[1], "standby"), text("h1"));
+    let mut ev = Fixture::held();
+    unenrolled(&mut ev);
+    assert_eq!(*field(&ev.records("s1")[2], "standby"), Value::Null);
+    let mut ev = Fixture::held();
+    restored(390)(&mut ev);
+    assert_eq!(
+        *field(ev.file("injection/restoration.json"), "time"),
+        int(390)
+    );
+    clock_error(int(15))(&mut ev);
+    assert_eq!(*field(ev.package(), "clock_error_seconds"), int(15));
+    let mut not_causal = judging.catalog.clone();
+    update(gd2(&mut not_causal), &[("mode", text("simulation"))]);
+    judging.assert_refused(
+        &Fixture::held(),
+        "is not a causal package",
+        Some(&not_causal),
+    );
+    let held_record = std::panic::catch_unwind(|| {
+        Judging::both()[0].assert_refused(&Fixture::held(), "is not a causal package", None);
+    });
+    assert!(
+        held_record.is_err(),
+        "a judged record fails the refusal's assertion"
+    );
+}
+
+#[test]
+fn a_fixture_written_as_a_directory_reads_back_to_the_same_record() {
+    let judging = &Judging::both()[1];
+    let bounds = FleetBounds::new(&crate::gameday::test_support::tree(), FILE_LIMIT)
+        .expect("the bounds read");
+    let volume = control("takeover");
+    for fixture in [Fixture::held(), planted(&[&volume])] {
+        let scratch = Scratch::new("gameday-judge");
+        fixture.write(&scratch.0);
+        let evidence = read_evidence(&scratch.0, FILE_LIMIT, &bounds).expect("the directory reads");
+        let record = judged_by(&RULES, &evidence, &judging.catalog, &profiles())
+            .expect("the judge writes a record");
+        let (_, in_memory) = judging.record(&fixture);
+        assert_eq!(text_sorted(&record), text_sorted(&in_memory));
+    }
+}
