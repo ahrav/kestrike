@@ -169,6 +169,11 @@ pub fn git_show(
     if !read.status.success() {
         return Err(at(" cannot be read"));
     }
+    let held = Integer::from(read.stdout.len());
+    if held != size {
+        let tail = format!(" holds {held} bytes where Git gave its size as {size}");
+        return Err(Refusal::fault(text!(path, " at ", revision, tail)));
+    }
     Ok(Some(read.stdout))
 }
 

@@ -45,7 +45,9 @@ const LAST_PAUSE: Duration = Duration::from_millis(50);
 ///
 /// Signaling the child by its process id requires the call to be the child's one waiter. When
 /// `environ::check` returns an error, the call returns [`Ended::Unstarted`] before the spawn, and when
-/// `refuse_ignored_sigchld` does, a [`Refusal::fault`]. A write to a closed input returns an error when the
+/// `refuse_ignored_sigchld` does, a [`Refusal::fault`]. That check reads SIGCHLD's disposition once,
+/// directly before the spawn: the caller keeps SIGCHLD at its default disposition, or at a handler
+/// without `SA_NOCLDWAIT`, until the child is reaped. A write to a closed input returns an error when the
 /// process ignores SIGPIPE (Rust's default before `main`).
 ///
 /// If adding `limit` to the first clock reading overflows [`Instant`], the call runs without a deadline.
@@ -86,14 +88,6 @@ fn within<S: AsRef<OsStr>>(
     if let Err(error) = environ::check(environ) {
         return Ok(Ended::Unstarted(error));
     }
-    if let Err(reason) = refuse_ignored_sigchld() {
-        return Err(Refusal::fault(text!(
-            "`",
-            program,
-            "` is not started: ",
-            reason
-        )));
-    }
     let mut command = Command::new(program);
     command.env_clear();
     environ::give(&mut command, environ);
@@ -107,6 +101,14 @@ fn within<S: AsRef<OsStr>>(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Err(reason) = refuse_ignored_sigchld() {
+        return Err(Refusal::fault(text!(
+            "`",
+            program,
+            "` is not started: ",
+            reason
+        )));
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Ok(Ended::Unstarted(error)),
@@ -115,11 +117,14 @@ fn within<S: AsRef<OsStr>>(
     let pipes = Pipes::of(&mut child, input.unwrap_or_default());
     let drained = match pipes.nonblocking() {
         Ok(()) => pipes.drain(program, deadline, &mut now),
-        Err(error) => Drained::Failed(fault(
-            program,
-            "its pipes cannot be set nonblocking",
-            &error,
-        )),
+        Err(error) => {
+            drop(pipes);
+            Drained::Failed(fault(
+                program,
+                "its pipes cannot be set nonblocking",
+                &error,
+            ))
+        }
     };
     let (stdout, stderr) = match drained {
         Drained::Ended(stdout, stderr) => (stdout, stderr),
@@ -133,15 +138,16 @@ fn within<S: AsRef<OsStr>>(
     };
     let mut pause = FIRST_PAUSE;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
+        match ended(&child) {
+            Ok(true) => {
+                let status = child.wait().map_err(|error| unwaited(program, &error))?;
                 return Ok(Ended::Exited(Output {
                     status,
                     stdout,
                     stderr,
                 }));
             }
-            Ok(None) => {}
+            Ok(false) => {}
             Err(error) => return Err(unwaited(program, &error)),
         }
         let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
@@ -153,17 +159,16 @@ fn within<S: AsRef<OsStr>>(
     }
 }
 
-/// `stopped` returns a status or an error from `try_wait` at once. `Ok(None)` leads to a SIGKILL request
-/// and a wait with no timeout, which runs whether or not the kill succeeded.
+/// `stopped` sends SIGKILL unless the child has already exited or died by a signal, then waits with no
+/// timeout, whether or not the kill succeeded.
 fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
-    match child.try_wait() {
-        Ok(Some(status)) => return Ok(status),
-        Ok(None) => {}
+    let killed = match ended(child) {
+        Ok(true) => Ok(()),
+        Ok(false) => child
+            .kill()
+            .map_err(|error| fault(program, "it cannot be killed", &error)),
         Err(error) => return Err(unwaited(program, &error)),
-    }
-    let killed = child
-        .kill()
-        .map_err(|error| fault(program, "it cannot be killed", &error));
+    };
     let waited = child.wait().map_err(|error| unwaited(program, &error));
     match (killed, waited) {
         (Ok(()), waited) => waited,
@@ -173,6 +178,28 @@ fn stopped(child: &mut Child, program: &OsStr) -> Result<ExitStatus, Refusal> {
             "; ",
             wait.sentence()
         ))),
+    }
+}
+
+/// `ended` reports whether the child has exited or died by a signal and leaves it unreaped, so `Child`
+/// reaps it only after its end. A child that a signal stopped reads as running.
+fn ended(child: &Child) -> io::Result<bool> {
+    loop {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, and `info` outlives the call.
+        let (found, info) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            let found = libc::waitid(libc::P_PID, child.id(), &mut info, options);
+            (found, info)
+        };
+        if found == 0 {
+            let ends = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+            return Ok(info.si_signo != 0 && ends.contains(&info.si_code));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 
@@ -230,7 +257,11 @@ impl<'a> Pipes<'a> {
         deadline: Option<Instant>,
         now: &mut impl FnMut() -> Instant,
     ) -> Drained {
-        let mut chunk = vec![0; CHUNK];
+        let mut chunk = Vec::new();
+        if let Err(error) = chunk.try_reserve_exact(CHUNK) {
+            return Drained::Failed(fault(program, "its output cannot be held", &error));
+        }
+        chunk.resize(CHUNK, 0);
         while self.stdin.is_some() || self.stdout.is_some() || self.stderr.is_some() {
             let left = deadline.map(|deadline| deadline.saturating_duration_since(now()));
             if left == Some(Duration::ZERO) {

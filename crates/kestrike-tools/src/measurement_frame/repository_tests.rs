@@ -443,6 +443,20 @@ fn each_answer_git_gives_a_read_of_a_blob_has_its_own_outcome() {
             (Kind::Refused, "file at HEAD cannot be read"),
         ),
         (
+            "*\"cat-file blob\"*) printf 'bytes and more\\n'; exit 0;;",
+            (
+                Kind::Fault,
+                "file at HEAD holds 15 bytes where Git gave its size as 6",
+            ),
+        ),
+        (
+            "*\"cat-file blob\"*) printf 'byte'; exit 0;;",
+            (
+                Kind::Fault,
+                "file at HEAD holds 4 bytes where Git gave its size as 6",
+            ),
+        ),
+        (
             "*\"--end-of-options HEAD:file\"*) printf '\\377\\n'; exit 0;;",
             (
                 Kind::Fault,
@@ -550,7 +564,14 @@ fn a_size_int_reads_is_compared_with_the_limit_and_one_it_refuses_is_a_fault() {
         ("+10", 10, Ok(Some(b"0123456789".to_vec()))),
         ("1_0", 10, Ok(Some(b"0123456789".to_vec()))),
         (" 10 ", 10, Ok(Some(b"0123456789".to_vec()))),
-        ("-5", 10, Ok(Some(b"0123456789".to_vec()))),
+        (
+            "-5",
+            10,
+            Err((
+                Kind::Fault,
+                "ten at HEAD holds 10 bytes where Git gave its size as -5".to_owned(),
+            )),
+        ),
         (
             "+11",
             10,
