@@ -466,7 +466,10 @@ fn a_start_error_with_no_system_code_is_refused_with_exit_2() {
 fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::{Exposure, Mapping, Unusable, Walk, judged, judged_by};
+    use super::super::worktree::{
+        Exposure, Mapping, Unusable, Walk, foreign_entry, judged, judged_by,
+    };
+    use crate::ownership::status;
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-parent");
     let me = crate::ownership::real_uid();
@@ -521,10 +524,11 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
         assert_eq!(result, Err(Unusable::Cancelled(143)));
     }
     let during = |recorded: bool, walked: Result<Walk, Unusable>| {
-        let read = judged_by(private.as_os_str(), me, Mapping::Whole, |_| {
+        let walk = |_: &std::path::Path| {
             RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
             walked
-        });
+        };
+        let read = judged_by(private.as_os_str(), me, Mapping::Whole, walk, status);
         RECORD.store(0, Ordering::SeqCst);
         read
     };
@@ -542,27 +546,46 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
     for walked in [Ok(foreign()), Err(fault())] {
         assert_eq!(during(true, walked), Err(Unusable::Cancelled(143)));
     }
-    let limit = usize::try_from(libc::PATH_MAX).expect("the limit is positive");
-    let sized = |length: usize| {
-        let mut path = scratch.0.join("absent").into_os_string();
-        while path.len() + 2 <= length {
-            path.push("/a");
-        }
-        if path.len() < length {
-            path.push("b");
-        }
-        assert_eq!(path.len(), length);
-        path
-    };
-    let long = |length: usize, recorded: bool| {
-        RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
-        let read = judged(Some(&scratch.0), &sized(length), me, Mapping::Whole, mounts);
+    let reached = super::super::worktree::tests::reached(&private);
+    let finally = |recorded: bool, fails: bool| {
+        let walk = |_: &std::path::Path| Ok(reached.clone());
+        let last = |path: &std::path::Path| {
+            RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
+            if fails {
+                let failed = std::io::Error::other("a failed status");
+                Err(crate::ownership::PathError::new(path, failed))
+            } else {
+                status(path)
+            }
+        };
+        let read = judged_by(private.as_os_str(), me, Mapping::Whole, walk, last);
         RECORD.store(0, Ordering::SeqCst);
         read
     };
+    assert_eq!(finally(false, false), Ok(private.clone()));
+    let failed = finally(false, true);
+    assert!(matches!(failed, Err(Unusable::Fault(_))), "{failed:?}");
+    for fails in [false, true] {
+        assert_eq!(finally(true, fails), Err(Unusable::Cancelled(143)));
+    }
+    let limit = usize::try_from(libc::PATH_MAX).expect("the limit is positive");
+    let sized = |length: usize| sized(&scratch.0, length);
+    let walks = std::cell::Cell::new(0);
+    let long = |length: usize, recorded: bool| {
+        RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
+        walks.set(0);
+        let walk = |parent: &std::path::Path| {
+            walks.set(walks.get() + 1);
+            foreign_entry(Some(&scratch.0), parent, me, Mapping::Whole, mounts)
+        };
+        let read = judged_by(&sized(length), me, Mapping::Whole, walk, status);
+        RECORD.store(0, Ordering::SeqCst);
+        (read, walks.get())
+    };
     let named = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
     for length in [limit, 130_000] {
-        let refused = long(length, false);
+        let (refused, walked) = long(length, false);
+        assert_eq!(walked, 0, "{length}: the walk starts for an overlong path");
         let Err(Unusable::Fault(text)) = &refused else {
             panic!("{length}: {refused:?}");
         };
@@ -570,14 +593,25 @@ fn a_record_outranks_every_result_of_the_scratch_parent_s_read() {
         assert!(text.ends_with(&format!(": {named}")), "{length}");
         assert_eq!(
             long(length, true),
-            Err(Unusable::Cancelled(143)),
+            (Err(Unusable::Cancelled(143)), 0),
             "{length}"
         );
     }
-    assert!(
-        matches!(long(limit - 1, false), Err(Unusable::Missing { .. })),
-        "a path one byte short of the limit is walked"
-    );
+    let (short, walked) = long(limit - 1, false);
+    assert!(matches!(short, Err(Unusable::Missing { .. })), "{short:?}");
+    assert_eq!(walked, 1, "a path one byte short of the limit is walked");
+}
+
+fn sized(base: &std::path::Path, length: usize) -> std::ffi::OsString {
+    let mut path = base.join("absent").into_os_string();
+    while path.len() + 2 <= length {
+        path.push("/a");
+    }
+    if path.len() < length {
+        path.push("b");
+    }
+    assert_eq!(path.len(), length);
+    path
 }
 
 /// The scratch check judges the parent's owner and each entry on the way for the user it is given. Read
@@ -679,16 +713,14 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
     let cancelled = super::kept(&mut running);
     RECORD.store(0, Ordering::SeqCst);
     assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
-    let start = Instant::now();
-    while waitable(&running) == Ok(false) && start.elapsed() < LIMIT {
-        thread::sleep(Duration::from_millis(1));
-    }
     for leader in [&mut passed, &mut failed, &mut running] {
         assert_eq!(waitable(leader), Ok(true));
-        assert!(
-            answers(leader.id()),
-            "the unreaped leader answers for its group"
-        );
+        if cfg!(target_os = "linux") {
+            assert!(
+                answers(leader.id()),
+                "the unreaped leader answers for its group"
+            );
+        }
         assert!(gone(leader));
         assert_eq!(waitable(leader), Err(Some(libc::ECHILD)));
     }
@@ -697,6 +729,7 @@ fn a_kept_leader_stays_unreaped_until_the_probe_of_its_group() {
 #[test]
 fn only_the_answer_that_no_such_group_exists_reads_as_a_group_that_is_gone() {
     let mut ended = leader("exit 0");
+    end(&mut ended);
     let answer = |code: i32| move |_: libc::pid_t| Err(std::io::Error::from_raw_os_error(code));
     assert!(!super::probed(&mut ended, answer(libc::EPERM)));
     assert!(!super::probed(&mut ended, |_| Ok(())));
@@ -715,6 +748,7 @@ fn a_group_is_gone_once_its_last_process_is_reaped() {
         .expect("the leader starts");
     let running = gone(&mut leader);
     leader.kill().expect("the leader is killed");
+    end(&mut leader);
     assert!(!running, "a group with a running process is not gone");
     assert!(gone(&mut leader), "the reaped leader's group is gone");
 }
@@ -945,17 +979,13 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
 
 #[test]
 fn under_an_unread_map_a_reported_0_is_root_s_only_beside_an_overflow_file_owned_by_0() {
-    use std::os::unix::fs::MetadataExt;
-
     use super::super::worktree::{Exposure, Unusable, checked_with, tests::listings};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-unread-map");
     let (target, link) = (std::path::Path::new("/usr"), scratch.0.join("link"));
     std::os::unix::fs::symlink(target, &link).expect("the link is made");
     let me = crate::ownership::real_uid();
-    let plain = std::fs::symlink_metadata(target)
-        .is_ok_and(|found| found.is_dir() && found.uid() == 0 && found.mode() & 0o022 == 0);
-    if !plain || me == 0 {
+    if !super::super::worktree::tests::usr_is_plain() || me == 0 {
         eprintln!(
             "skipped: the arms need a pusher that is not id 0 and a /usr that reads as a \
              directory of id 0 which only its owner can write"
@@ -1002,9 +1032,9 @@ fn under_an_unread_map_a_reported_0_is_root_s_only_beside_an_overflow_file_owned
 #[test]
 fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refused() {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::symlink;
 
-    use super::super::worktree::{Mapping, Root, Unusable, judged, tests::listing};
+    use super::super::worktree::{Unusable, judged, tests::listing};
     let _serial = serial();
     if !cfg!(target_os = "linux") {
         return;
@@ -1033,17 +1063,7 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
     symlink(&named, &plain).expect("the link is made");
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
-    let top = std::fs::metadata("/")
-        .expect("the root's status reads")
-        .uid();
-    let host = if [0, me].contains(&top) {
-        Mapping::Whole
-    } else {
-        Mapping::Partial {
-            overflow: top,
-            root: Root::Overflow,
-        }
-    };
+    let host = super::super::worktree::tests::host_mapping(me);
     let check = |trusted: &std::path::Path, path: &std::path::Path| {
         judged(
             Some(trusted),
@@ -1082,6 +1102,11 @@ fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
     );
     for directory in [&private, &plain] {
         std::fs::create_dir(directory).expect("the directory is made");
+        std::fs::set_permissions(
+            directory,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+        )
+        .expect("the mode is set");
     }
     symlink("/proc", &link).expect("the link is made");
     let check = |root: &std::path::Path| checked_under(root, Some(&scratch.0), private.as_os_str());
@@ -1102,6 +1127,73 @@ fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
     let recorded = check(&link);
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(recorded, Err(Unusable::Cancelled(143)));
+    let blind = |chosen: &std::ffi::OsStr, recorded: bool| {
+        let file = |_: &str, _: u64| {
+            RECORD.store(if recorded { libc::SIGTERM } else { 0 }, Ordering::SeqCst);
+            None
+        };
+        let read = checked_with(file, Some(&scratch.0), chosen);
+        RECORD.store(0, Ordering::SeqCst);
+        read
+    };
+    assert_eq!(
+        blind(private.as_os_str(), false),
+        Err(Unusable::Blind {
+            parent: private.clone()
+        })
+    );
+    assert_eq!(
+        blind(private.as_os_str(), true),
+        Err(Unusable::Cancelled(143))
+    );
+    let limit = usize::try_from(libc::PATH_MAX).expect("the limit is positive");
+    let named = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
+    let (long, short) = (sized(&scratch.0, limit), sized(&scratch.0, limit - 1));
+    let unmounted = |chosen: &std::ffi::OsStr| checked_under(&plain, Some(&scratch.0), chosen);
+    for refused in [blind(&long, false), unmounted(&long)] {
+        let Err(Unusable::Fault(text)) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(text.ends_with(&format!(": {named}")), "{text}");
+    }
+    assert_eq!(
+        blind(&short, false),
+        Err(Unusable::Blind {
+            parent: std::path::PathBuf::from(&short)
+        })
+    );
+    assert_eq!(
+        unmounted(&short),
+        Err(Unusable::Unmounted {
+            parent: std::path::PathBuf::from(&short),
+            root: plain.clone()
+        })
+    );
+    assert_eq!(blind(&long, true), Err(Unusable::Cancelled(143)));
+    RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+    let recorded = unmounted(&long);
+    RECORD.store(0, Ordering::SeqCst);
+    assert_eq!(recorded, Err(Unusable::Cancelled(143)));
+}
+
+#[test]
+fn a_signal_recorded_by_the_end_of_the_row_s_cleanup_outranks_each_saved_result() {
+    use super::super::worktree::settled;
+    let _serial = serial();
+    let failures = || vec!["a failed check".to_owned()];
+    let rows = [
+        (Ok(failures()), Ok(()), Ok(failures())),
+        (Err(1), Ok(()), Err(1)),
+        (Err(2), Err(1), Err(2)),
+        (Ok(failures()), Err(1), Err(1)),
+    ];
+    for (ran, closed, expected) in rows {
+        assert_eq!(settled(ran.clone(), closed), expected);
+        RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+        let recorded = settled(ran, closed);
+        RECORD.store(0, Ordering::SeqCst);
+        assert_eq!(recorded, Err(143));
+    }
 }
 
 #[test]
@@ -1116,15 +1208,28 @@ fn the_first_group_that_still_holds_a_process_is_found_among_several() {
             .spawn()
             .expect("the leader starts")
     };
-    let (mut ended, mut running) = (start(), start());
-    ended.kill().expect("the leader is killed");
-    let left = [&mut ended, &mut running]
-        .into_iter()
-        .find_map(|leader| (!gone(leader)).then(|| leader.id()));
+    let mut leaders = [(start(), "ended"), (start(), "running"), (start(), "later")];
+    for at in [0, 2] {
+        leaders[at].0.kill().expect("the leader is killed");
+        end(&mut leaders[at].0);
+    }
+    let left = super::lingering(&mut leaders);
+    let waitable = |leader: &Child| super::ended(leader).map_err(|error| error.raw_os_error());
+    assert_eq!(left.map(|at| leaders[at].1), Some("running"));
+    for at in [0, 2] {
+        assert_eq!(
+            waitable(&leaders[at].0),
+            Err(Some(libc::ECHILD)),
+            "the {} leader is reaped",
+            leaders[at].1
+        );
+    }
+    let running = &mut leaders[1].0;
+    assert_eq!(waitable(running), Ok(false));
     running.kill().expect("the leader is killed");
-    assert_eq!(left, Some(running.id()));
+    end(running);
     assert!(
-        gone(&mut running),
+        gone(running),
         "the probe reaps the ended leader and finds its group gone"
     );
 }

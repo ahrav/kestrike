@@ -30,6 +30,11 @@ fn reporting(fx: &Fixture) -> String {
 }
 
 fn in_worktree(where_: &str, parent: &Path) {
+    let tree = placed(where_, parent);
+    assert!(!Path::new(tree).exists(), "{tree} is removed");
+}
+
+fn placed<'a>(where_: &'a str, parent: &Path) -> &'a str {
     let parent = fs::canonicalize(parent).expect("the parent resolves");
     let mut lines = where_.lines();
     let tree = lines.next().expect("the directory is logged");
@@ -43,7 +48,7 @@ fn in_worktree(where_: &str, parent: &Path) {
         "{tree}"
     );
     assert_eq!(lines.next(), Some("drwx------"), "{where_}");
-    assert!(!Path::new(tree).exists(), "{tree} is removed");
+    tree
 }
 
 #[test]
@@ -98,19 +103,36 @@ fn unshared(fx: &Fixture, own_tmp: bool) -> Option<std::process::Command> {
         if own_tmp {
             command
                 .args(["-U", "-m", "--map-root-user", "sh", "-c"])
-                .arg("mount -t tmpfs -o mode=1777 tmpfs /tmp && exec unshare \"$@\"");
+                .arg(
+                    "mount -t tmpfs -o mode=1777 tmpfs /tmp || exit 1; unshare \"$@\"; code=$?; \
+                     ls -A /tmp > \"$LEFT_IN_TMP\" || exit 1; exit \"$code\"",
+                )
+                .env("LEFT_IN_TMP", left_in_tmp(fx));
             command.arg("sh");
         }
         command.args(&mapped).args(program);
         command
     };
-    let probe = prepare(&["true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output();
-    match probe {
+    let run = |program: &[&str]| {
+        prepare(program)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+    };
+    let seen = "test -x \"$1\" && test -d \"$2\" && test -d \"$3\"";
+    let top = fx.top.to_str().expect("the fixture's path is UTF-8");
+    let temp = fx.temp.to_str().expect("the fixture's path is UTF-8");
+    let visible = ["sh", "-c", seen, "sh", super::push::BINARY, top, temp];
+    match run(&["true"]) {
         Ok(ran) if ran.status.success() => {
+            if !run(&visible).is_ok_and(|ran| ran.status.success()) {
+                eprintln!(
+                    "skipped: the namespace's own /tmp covers the built tool or the fixture, \
+                     which stand below the host's /tmp"
+                );
+                return None;
+            }
             let mut command = prepare(&[super::push::BINARY]);
             command
                 .arg(&fx.top)
@@ -131,24 +153,47 @@ fn unshared(fx: &Fixture, own_tmp: bool) -> Option<std::process::Command> {
     }
 }
 
-fn host_tmp_is_plain() -> bool {
+fn left_in_tmp(fx: &Fixture) -> std::path::PathBuf {
+    fx.temp.join("left-in-tmp")
+}
+
+fn host_tmp_takes_a_worktree() -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
 
     // SAFETY: `getuid` takes no argument and touches no memory.
     let me = unsafe { libc::getuid() };
-    let own = |path: &str| {
-        fs::symlink_metadata(path)
-            .is_ok_and(|found| found.is_dir() && [0, me].contains(&found.uid()))
-    };
-    let mode = |path: &str| fs::symlink_metadata(path).map_or(0o777, |found| found.mode());
+    let trusted = |owner: u32| [0, me].contains(&owner);
     let initial = fs::read_to_string("/proc/self/uid_map")
         .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]));
-    let sticky = mode("/tmp") & 0o1000 != 0 || mode("/tmp") & 0o022 == 0;
-    own("/")
-        && own("/tmp")
-        && mode("/") & 0o022 == 0
-        && sticky
-        && (initial || !cfg!(target_os = "linux"))
+    if cfg!(target_os = "linux") && !initial {
+        return Err("the test runs under another id map than the initial one".to_owned());
+    }
+    let named = fs::symlink_metadata("/tmp").map_err(|error| format!("/tmp: {error}"))?;
+    if named.is_symlink() && !trusted(named.uid()) {
+        return Err("the link /tmp is another user's".to_owned());
+    }
+    let resolved = fs::canonicalize("/tmp").map_err(|error| format!("/tmp: {error}"))?;
+    let mut route: Vec<&Path> = resolved.ancestors().collect();
+    route.reverse();
+    for at in &route {
+        let found =
+            fs::symlink_metadata(at).map_err(|error| format!("{}: {error}", at.display()))?;
+        let last = *at == resolved;
+        let shared = found.mode() & 0o022 != 0 && !(last && found.mode() & 0o1000 != 0);
+        if !found.is_dir() || !trusted(found.uid()) || shared {
+            return Err(format!(
+                "{} is no directory of id 0 or of the test's user that only its owner can \
+                 write, a sticky last directory apart",
+                at.display()
+            ));
+        }
+    }
+    let probe = resolved.join(format!("kestrike-probe-{}", std::process::id()));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&probe)
+        .and_then(|()| fs::remove_dir(&probe))
+        .map_err(|error| format!("the test's user makes no directory in /tmp: {error}"))
 }
 
 #[test]
@@ -163,26 +208,33 @@ fn an_empty_or_unset_tmpdir_puts_the_worktree_under_tmp() {
         } else {
             fx.unset("TMPDIR");
         }
-        if host_tmp_is_plain() {
-            let run = fx.push(&[(&head, &fx.base)]);
-            assert_eq!(run.code, Some(0), "{set}: {}", run.stderr);
-            let where_ =
-                fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
-            in_worktree(&where_, Path::new("/tmp"));
-            assert_eq!(fx.worktrees(), 1, "{set}");
-        } else {
-            eprintln!(
-                "skipped: the host's /tmp or / is no sticky or private directory of id 0 or of \
-                 the test's user under the initial id map, so the tool may refuse it"
-            );
+        match host_tmp_takes_a_worktree() {
+            Ok(()) => {
+                let run = fx.push(&[(&head, &fx.base)]);
+                assert_eq!(run.code, Some(0), "{set}: {}", run.stderr);
+                let where_ =
+                    fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
+                in_worktree(&where_, Path::new("/tmp"));
+                assert_eq!(fx.worktrees(), 1, "{set}");
+            }
+            Err(reason) => eprintln!("skipped: the host's /tmp is not used: {reason}"),
         }
         fx.clear();
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
         if let Some(mut tool) = unshared(&fx, true) {
             let run = finished(spawn_with_input(&mut tool, &input));
             assert_eq!(run.code, Some(0), "{set}: {}", run.stderr);
             let where_ =
                 fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
-            in_worktree(&where_, Path::new("/tmp"));
+            placed(&where_, Path::new("/tmp"));
+            let left = fs::read_to_string(left_in_tmp(&fx)).expect("the namespace lists its /tmp");
+            assert_eq!(
+                left, "",
+                "{set}: the tool left entries in the namespace's /tmp"
+            );
+            fs::remove_file(left_in_tmp(&fx)).expect("the listing is removed");
             assert_eq!(fx.worktrees(), 1, "{set}");
         }
     }
@@ -824,8 +876,8 @@ fn a_scratch_path_through_a_link_on_procfs_is_refused_and_the_directory_s_own_pa
         run.stderr,
         format!(
             "pre-push: the scratch directory {link} is reached through the link {link}, which \
-             stands on procfs, where the kernel follows a link to a place its text does not name; \
-             set TMPDIR to the directory's own path\n"
+             stands on procfs, where the kernel can follow a link to a place its text does not \
+             name; set TMPDIR to the directory's own path\n"
         )
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
@@ -955,26 +1007,33 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
 
 #[test]
 fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_bound() {
-    use std::os::unix::ffi::OsStringExt;
-
     let mut fx = Fixture::new();
     let head = reporting(&fx);
-    let mut long = fx.temp.clone().into_os_string().into_vec();
-    for _ in 0..65_000 {
-        long.extend(b"/a");
+    let mut long = fx.temp.clone().into_os_string();
+    while long.len() + 2 <= 130_000 {
+        long.push("/a");
     }
-    let long = std::ffi::OsString::from_vec(long);
     fx.set("TMPDIR", long.clone());
+    let mut inherited = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `inherited` is writable for one `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut inherited) },
+        0
+    );
+    let limit = libc::rlimit {
+        rlim_cur: inherited.rlim_cur.min(1 << 30),
+        rlim_max: inherited.rlim_max.min(1 << 30),
+    };
     let bounded = |fx: &Fixture| {
         let mut tool = fx.tool();
-        // SAFETY: the closure runs in the child before `execve`; `setrlimit` is async-signal-safe
-        // and the error path reads `errno` into a value that needs no allocation.
+        // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
+        // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a
+        // value that needs no allocation.
         unsafe {
-            tool.pre_exec(|| {
-                let limit = libc::rlimit {
-                    rlim_cur: 1 << 30,
-                    rlim_max: 1 << 30,
-                };
+            tool.pre_exec(move || {
                 if libc::setrlimit(libc::RLIMIT_AS, &limit) == 0 {
                     Ok(())
                 } else {
@@ -982,12 +1041,17 @@ fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_
                 }
             });
         }
-        finished(spawn_with_input(
-            &mut tool,
-            Fixture::input(&[(&head, &fx.base)]),
-        ))
+        tool
     };
-    let run = bounded(&fx);
+    let mut held = bounded(&fx)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    let open = held.stdin.take();
+    let run = finished(held.into());
+    drop(open);
     assert_eq!(
         run.code,
         Some(1),
@@ -1001,7 +1065,10 @@ fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_
     );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     fx.set("TMPDIR", fx.tmp.clone());
-    let run = bounded(&fx);
+    let run = finished(spawn_with_input(
+        &mut bounded(&fx),
+        Fixture::input(&[(&head, &fx.base)]),
+    ));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
 }
 
@@ -1014,19 +1081,24 @@ fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_ru
         .create(fx.temp.join("p"))
         .expect("the directory is made");
     let steps = "p/../".repeat(100);
-    symlink(format!("{steps}second"), fx.temp.join("first")).expect("the link is made");
     let name = fx
         .tmp
         .file_name()
         .expect("the scratch directory has a name");
-    symlink(Path::new(&steps).join(name), fx.temp.join("second")).expect("the link is made");
-    assert_eq!(fx.tmp.parent(), Some(fx.temp.as_path()));
-    let chained = fx.temp.join(format!("{}first", "p/../".repeat(780)));
-    let room = usize::try_from(libc::PATH_MAX).expect("the limit is positive") - 64;
-    if chained.as_os_str().len() >= room || fs::metadata(&chained).is_err() {
-        eprintln!("skipped: the fixture's path leaves no room for 780 parent steps");
-        return;
+    for link in 0..10 {
+        let target = if link == 9 {
+            Path::new(&steps).join(name)
+        } else {
+            Path::new(&steps).join(format!("link-{}", link + 1))
+        };
+        symlink(target, fx.temp.join(format!("link-{link}"))).expect("the link is made");
     }
+    assert_eq!(fx.tmp.parent(), Some(fx.temp.as_path()));
+    let chained = fx.temp.join("link-0");
+    assert_eq!(
+        fs::canonicalize(&chained).expect("the kernel resolves the chain"),
+        fs::canonicalize(&fx.tmp).expect("the scratch directory resolves")
+    );
     fx.set("TMPDIR", chained);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);

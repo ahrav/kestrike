@@ -131,10 +131,13 @@ pub(super) fn wait(child: &mut Child, done: impl FnMut() -> bool) -> Result<Exit
 /// `kept` returns whether `child` exited with status 0 and leaves `child` unreaped, so its process
 /// id stays reserved until `child` is reaped.
 pub(super) fn kept(child: &mut Child) -> Result<bool, Unwaited> {
-    watched(child, ended, || true, false)?;
-    state(child)
-        .map(|state| state == Some(true))
-        .map_err(Unwaited::Failed)
+    watched(child, state, || true, Reap::AtGroupProbe)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reap {
+    Now,
+    AtGroupProbe,
 }
 
 /// `waited` is [`wait`] with `probe` in place of [`ended`].
@@ -143,16 +146,17 @@ fn waited(
     probe: impl Fn(&Child) -> io::Result<bool>,
     done: impl FnMut() -> bool,
 ) -> Result<ExitStatus, Unwaited> {
-    watched(child, probe, done, true)?;
+    let probe = |child: &Child| probe(child).map(|ended| ended.then_some(()));
+    watched(child, probe, done, Reap::Now)?;
     child.wait().map_err(Unwaited::Failed)
 }
 
-fn watched(
+fn watched<T>(
     child: &mut Child,
-    probe: impl Fn(&Child) -> io::Result<bool>,
+    probe: impl Fn(&Child) -> io::Result<Option<T>>,
     mut done: impl FnMut() -> bool,
-    reap: bool,
-) -> Result<(), Unwaited> {
+    reap: Reap,
+) -> Result<T, Unwaited> {
     let mut pause = FIRST_PAUSE;
     loop {
         let ended = match probe(child) {
@@ -163,13 +167,15 @@ fn watched(
             Err(error) => return Err(abandoned(child, error, reap)),
         };
         if let Err(code) = check() {
-            return Err(match halt(child, ended, reap) {
+            return Err(match halt(child, ended.is_some(), reap) {
                 Ok(()) => Unwaited::Cancelled(code),
                 Err(error) => Unwaited::Unstopped(code, error),
             });
         }
-        if ended && done() {
-            return Ok(());
+        if let Some(ended) = ended
+            && done()
+        {
+            return Ok(ended);
         }
         thread::sleep(pause);
         pause = (pause * 2).min(LONGEST_PAUSE);
@@ -178,7 +184,7 @@ fn watched(
 
 /// `abandoned` stops `child`, still the tool's unreaped child, after its probe failed with `error`. A
 /// signal recorded by then gives its exit code.
-fn abandoned(child: &mut Child, error: io::Error, reap: bool) -> Unwaited {
+fn abandoned(child: &mut Child, error: io::Error, reap: Reap) -> Unwaited {
     let stopped = halt(child, false, reap);
     match (check(), stopped) {
         (Err(code), Ok(())) => Unwaited::Cancelled(code),
@@ -201,6 +207,10 @@ fn ended(child: &Child) -> io::Result<bool> {
 }
 
 fn state(child: &Child) -> io::Result<Option<bool>> {
+    polled(child, libc::WNOHANG)
+}
+
+fn polled(child: &Child, block: libc::c_int) -> io::Result<Option<bool>> {
     let pid = libc::id_t::from(child.id());
     loop {
         // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call; `waitid` writes it only where a
@@ -211,7 +221,7 @@ fn state(child: &Child) -> io::Result<Option<bool>> {
                 libc::P_PID,
                 pid,
                 &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                libc::WEXITED | libc::WNOWAIT | block,
             );
             (status, info)
         };
@@ -248,10 +258,10 @@ fn terminal(code: libc::c_int) -> bool {
 ///
 /// `killpg` fails otherwise, or the kill or the reap of the leader fails; the first error is returned.
 pub(super) fn stop(child: &mut Child, exited: bool) -> io::Result<()> {
-    halt(child, exited, true)
+    halt(child, exited, Reap::Now)
 }
 
-fn halt(child: &mut Child, exited: bool, reap: bool) -> io::Result<()> {
+fn halt(child: &mut Child, exited: bool, reap: Reap) -> io::Result<()> {
     let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
     // SAFETY: `killpg` takes two integers and touches no memory of the caller.
     let grouped = if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
@@ -269,12 +279,23 @@ fn halt(child: &mut Child, exited: bool, reap: bool) -> io::Result<()> {
         }
     };
     let killed = child.kill();
-    let reaped = if reap {
-        killed.and_then(|()| child.wait().map(drop))
-    } else {
-        killed
+    let ended = match reap {
+        Reap::Now => killed.and_then(|()| child.wait().map(drop)),
+        Reap::AtGroupProbe => killed.and_then(|()| polled(child, 0).map(drop)),
     };
-    grouped.and(reaped)
+    grouped.and(ended)
+}
+
+pub(super) fn lingering<T>(leaders: &mut [(Child, T)]) -> Option<usize> {
+    let mut left = None;
+    for (at, (leader, _)) in leaders.iter_mut().enumerate() {
+        if left.is_some() {
+            let _ = leader.try_wait();
+        } else if !gone(leader) {
+            left = Some(at);
+        }
+    }
+    left
 }
 
 /// `gone` starts probing the group when `leader.try_wait()` returns `Ok(Some(_))` or `Err(_)`, and

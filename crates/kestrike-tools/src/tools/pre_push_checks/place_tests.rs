@@ -410,7 +410,6 @@ fn a_group_id_that_reads_as_the_overflow_group_id_passes_no_group_write_bit() {
     assert_ne!(own, OVERFLOW_GROUP);
     let refused: Vec<(String, Fault)> = ["top/target", "top/.cargo", "top/.cargo/config.toml"]
         .iter()
-        .filter(|_| cfg!(target_os = "linux"))
         .map(|name| ((*name).to_owned(), Fault::Unmapped))
         .collect();
     for group in [Some(own), None] {
@@ -434,8 +433,8 @@ fn a_group_id_that_reads_as_the_overflow_group_id_passes_no_group_write_bit() {
         "its group can write /work/target, and the group id of the checkout's top /work is the \
          kernel's overflow group id or that id cannot be read from \
          /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the host; \
-         clear the group write bit of each named path, or give the checkout a group that this \
-         user namespace maps"
+         clear the group write bit of each named path. Where that file can be read, a checkout \
+         whose group id differs from the id in it passes too"
     );
 }
 

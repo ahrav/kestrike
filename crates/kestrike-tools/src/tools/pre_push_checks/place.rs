@@ -458,8 +458,8 @@ fn clause(kind: Fault, paths: &Text, top: &Text) -> String {
             "its group can write {paths}, and the group id of the checkout's top {top} is the \
              kernel's overflow group id or that id cannot be read from \
              /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the \
-             host; clear the group write bit of each named path, or give the checkout a group \
-             that this user namespace maps"
+             host; clear the group write bit of each named path. Where that file can be read, \
+             a checkout whose group id differs from the id in it passes too"
         ),
     }
 }

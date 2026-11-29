@@ -204,14 +204,14 @@ pub(super) fn run_checks(
     let ran = make_tree(Some(&parent))
         .map_err(refused)
         .and_then(|tree| checks_at(environ, top, &tree, tip, checks, Some(&mut unit)));
-    let Unit { target, groups, .. } = unit;
+    let Unit {
+        target, mut groups, ..
+    } = unit;
     let path = target.join(LOCK);
-    let mut left = None;
-    for (mut leader, locked) in groups {
-        if !cancel::gone(&mut leader) && left.is_none() {
-            left = Some((leader.id(), locked));
-        }
-    }
+    let left = cancel::lingering(&mut groups).map(|at| {
+        let (leader, locked) = groups.swap_remove(at);
+        (leader.id(), locked)
+    });
     let closed = match (lock, left) {
         (Ok(held), None) => held
             .release()
@@ -231,8 +231,15 @@ pub(super) fn run_checks(
         }
         (Err(_), _) => Ok(()),
     };
-    let failures = ran?;
+    settled(ran, closed)
+}
+
+pub(super) fn settled(
+    ran: Result<Vec<String>, Exit>,
+    closed: Result<(), Exit>,
+) -> Result<Vec<String>, Exit> {
     cancel::check()?;
+    let failures = ran?;
     closed.map(|()| failures)
 }
 
@@ -760,6 +767,9 @@ pub(super) enum Exposure {
         mount: u64,
         maker: Option<u32>,
     },
+    Unplaced {
+        mount: u64,
+    },
 }
 
 /// [`OVERFLOW`] and [`MAP`] identify how unmapped owners appear in the process's user namespace.
@@ -886,10 +896,7 @@ pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bo
 /// `mapping` reads the overflow id from `overflow` and the mapped ranges from `map`. `owner` is the
 /// owner of [`OVERFLOW`] and `user` the real user's id.
 pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) -> Mapping {
-    let overflow = overflow
-        .strip_suffix('\n')
-        .and_then(number)
-        .filter(|id| *id <= LARGEST);
+    let overflow = overflow_id(overflow);
     if overflow.is_some_and(|id| id == 0 || id == user) {
         return Mapping::Indistinct { overflow };
     }
@@ -916,6 +923,12 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
         },
         _ => Mapping::Indistinct { overflow },
     }
+}
+
+fn overflow_id(text: &str) -> Option<u32> {
+    text.strip_suffix('\n')
+        .and_then(number)
+        .filter(|id| *id <= LARGEST)
 }
 
 fn number(text: &str) -> Option<u32> {
@@ -961,14 +974,16 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
 }
 
 pub(super) fn host_reading() -> Reading {
-    let file = kernel(under(pinned(Path::new(PROC))));
+    row_reading(kernel(under(pinned(Path::new(PROC)))), real_uid())
+}
+
+fn row_reading(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Reading {
     let group = file(OVERFLOW_GROUP, OVERFLOW_LIMIT)
         .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
-        .and_then(|text| text.strip_suffix('\n').and_then(number))
-        .filter(|id| *id <= LARGEST);
+        .and_then(|text| overflow_id(&text));
     Reading {
         group,
-        ..reading(file, real_uid())
+        ..reading(file, user)
     }
 }
 
@@ -978,7 +993,10 @@ fn reading(file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>, user: u32) -> Rea
         Some((String::from_utf8(bytes).ok()?, owner))
     };
     let overflow = text(OVERFLOW, OVERFLOW_LIMIT);
-    let root = overflow.as_ref().map(|(_, owner)| *owner);
+    let root = overflow
+        .as_ref()
+        .filter(|(text, _)| overflow_id(text).is_some())
+        .map(|(_, owner)| *owner);
     let (overflow, owner) = overflow.unwrap_or_default();
     let map = text(MAP, MAP_LIMIT).map(|(map, _)| map);
     Reading {
@@ -1227,7 +1245,12 @@ fn mount_id(_: &Path, _: u64) -> io::Result<Option<u64>> {
 }
 
 /// `remapped` expects `mounts` in [`MOUNTS`] format, including the final newline.
-pub(super) fn remapped(mounts: Option<&[u8]>, id: u64, user: u32) -> Option<Exposure> {
+pub(super) fn remapped(
+    mounts: Option<&[u8]>,
+    id: u64,
+    user: u32,
+    mapping: Mapping,
+) -> Option<Exposure> {
     let mut listed = mounts
         .and_then(|text| text.strip_suffix(b"\n"))
         .into_iter()
@@ -1236,7 +1259,7 @@ pub(super) fn remapped(mounts: Option<&[u8]>, id: u64, user: u32) -> Option<Expo
             let mut fields = line.split(|byte| *byte == b' ');
             let first = std::str::from_utf8(fields.next()?).ok().and_then(number);
             (first.map(u64::from) == Some(id)).then(|| {
-                let options = fields.nth(4)?;
+                let options = fields.nth(4).filter(|options| !options.is_empty())?;
                 let mut behind = fields.skip_while(|field| *field != b"-").skip(1);
                 let kind = behind.next().filter(|kind| !kind.is_empty())?;
                 Some((options, kind, behind.nth(1)))
@@ -1254,10 +1277,19 @@ pub(super) fn remapped(mounts: Option<&[u8]>, id: u64, user: u32) -> Option<Expo
         let id = ids.next().filter(|_| ids.next().is_none())?;
         std::str::from_utf8(id).ok().and_then(number)
     };
+    let served = |kind: &[u8]| {
+        [&b"fuse"[..], b"fuseblk"].iter().any(|name| {
+            kind.strip_prefix(*name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"."))
+        })
+    };
     match listed.next().flatten().filter(|_| listed.next().is_none()) {
         None => Some(Exposure::Unlisted),
         Some((options, ..)) if named(options, b"idmapped") => Some(Exposure::Mapped),
-        Some((_, kind, own)) if kind.starts_with(b"fuse") => {
+        Some((_, kind, _)) if served(kind) && mapping != Mapping::Whole => {
+            Some(Exposure::Unplaced { mount: id })
+        }
+        Some((_, kind, own)) if served(kind) => {
             let maker = maker(own);
             (!maker.is_some_and(|maker| maker == user || maker == 0))
                 .then_some(Exposure::Served { mount: id, maker })
@@ -1346,7 +1378,9 @@ pub(super) fn walked(
         let mut names = path.components();
         loop {
             let Some(name) = names.next() else {
-                return Ok(reached.unwrap_or_else(|| Walk::Missing(path.clone(), Gap::Absent)));
+                return reached.ok_or_else(|| {
+                    Unusable::Fault(format!("{}: the walk judged no directory", shown(&path)))
+                });
             };
             if matches!(name, Component::Normal(_)) && writable(mode) {
                 return Ok(Walk::Foreign(at, Exposure::Writable));
@@ -1371,22 +1405,23 @@ pub(super) fn walked(
                     _ => return Err(fault(&at, error)),
                 },
             };
-            let exposure = if let Some(exposure) = id.and_then(|id| remapped(mounts, id, user)) {
-                Some(exposure)
-            } else if found.is_symlink() {
-                linked(&links(at.parent().unwrap_or(top), &at)).or_else(|| {
-                    planted(found.uid(), mode, user, mapping).then_some(Exposure::Linked)
-                })
-            } else if found.is_dir() && !above && barred(found.uid(), mode, user, mapping) {
-                let last = names.as_path().as_os_str().is_empty() && at != top;
-                Some(if last {
-                    Exposure::Owned(found.uid())
+            let exposure =
+                if let Some(exposure) = id.and_then(|id| remapped(mounts, id, user, mapping)) {
+                    Some(exposure)
+                } else if found.is_symlink() {
+                    linked(&links(at.parent().unwrap_or(top), &at)).or_else(|| {
+                        planted(found.uid(), mode, user, mapping).then_some(Exposure::Linked)
+                    })
+                } else if found.is_dir() && !above && barred(found.uid(), mode, user, mapping) {
+                    let last = names.as_path().as_os_str().is_empty() && at != top;
+                    Some(if last {
+                        Exposure::Owned(found.uid())
+                    } else {
+                        Exposure::Planted
+                    })
                 } else {
-                    Exposure::Planted
-                })
-            } else {
-                None
-            };
+                    None
+                };
             if let Some(exposure) = exposure
                 && !trusted.is_some_and(|trusted| trusted.starts_with(&at))
             {
@@ -1542,8 +1577,8 @@ impl Unusable {
                     ),
                     Exposure::Procfs => format!(
                         "the scratch directory {parent} is reached through the link {entry}, which \
-                         stands on procfs, where the kernel follows a link to a place its text \
-                         does not name"
+                         stands on procfs, where the kernel can follow a link to a place its \
+                         text does not name"
                     ),
                     Exposure::Unprobed => format!(
                         "the scratch directory {parent} is reached through the link {entry}, whose \
@@ -1560,28 +1595,30 @@ impl Unusable {
                          so the tool cannot tell whether that mount maps user ids",
                         io::Error::from_raw_os_error(*code)
                     ),
-                    Exposure::Served { mount, maker } => {
-                        let made = maker.map_or_else(
-                            || "whose line there names no user id that made it".to_owned(),
-                            |maker| format!("which the user id {maker} made"),
-                        );
-                        let place = if parent == entry {
-                            "stands".to_owned()
-                        } else {
-                            format!("is reached through {entry}, which stands")
-                        };
-                        format!(
-                            "the scratch directory {parent} {place} on the FUSE mount {mount} of \
-                             /proc/self/mountinfo, {made}; the server of a FUSE mount chooses \
-                             the owners it reports, so the tool takes one only where you or \
-                             root made it"
-                        )
-                    }
                     Exposure::Owned(_)
                     | Exposure::Writable
                     | Exposure::Mapped
-                    | Exposure::Unlisted => {
+                    | Exposure::Unlisted
+                    | Exposure::Served { .. }
+                    | Exposure::Unplaced { .. } => {
                         let cause = match exposure {
+                            Exposure::Served { mount, maker } => {
+                                let made = maker.map_or_else(
+                                    || "whose line there names no user id that made it".to_owned(),
+                                    |maker| format!("which the user id {maker} made"),
+                                );
+                                format!(
+                                    "stands on the FUSE mount {mount} of /proc/self/mountinfo, \
+                                     {made}; the server of a FUSE mount chooses the owners it \
+                                     reports, so the tool takes one only where you or root made it"
+                                )
+                            }
+                            Exposure::Unplaced { mount } => format!(
+                                "stands on the FUSE mount {mount} of /proc/self/mountinfo; the \
+                                 listing gives the id of the mount's maker in the user \
+                                 namespace of the mount, and outside the initial user namespace \
+                                 the tool cannot tell which account that id names"
+                            ),
                             Exposure::Owned(id) => format!(
                                 "reads as owned by the user id {id}, which is neither your id \
                                  nor one the tool takes for root's"
@@ -1642,8 +1679,18 @@ impl Unusable {
                         "push with a view of /proc whose mountinfo lists that mount".to_owned()
                     }
                     Exposure::Denied(_) => "push from a sandbox that allows statx".to_owned(),
+                    Exposure::Served { .. } | Exposure::Unplaced { .. } if at == Path::new("/") => {
+                        "every path passes through /, so push outside this container, or from a \
+                         host whose root directory stands on another file system"
+                            .to_owned()
+                    }
                     Exposure::Served { .. } => {
                         "set TMPDIR to a directory on another file system".to_owned()
+                    }
+                    Exposure::Unplaced { .. } => {
+                        "set TMPDIR to a directory on another file system, or push from the \
+                         host's initial user namespace"
+                            .to_owned()
                     }
                     Exposure::Owned(_) => "set TMPDIR to a private directory, one that you own \
                                            and only you can write"
@@ -1655,7 +1702,9 @@ impl Unusable {
                     Exposure::Linked => "set TMPDIR to a directory that you own and only you can \
                                          write, by a path that passes through no such link"
                         .to_owned(),
-                    _ => "set TMPDIR to a directory that you own and only you can write".to_owned(),
+                    Exposure::Writable => {
+                        "set TMPDIR to a directory that you own and only you can write".to_owned()
+                    }
                 };
                 Ok((format!("pre-push: {named}; {advice}"), 2))
             }
@@ -1776,12 +1825,21 @@ pub(super) fn checked_under(
 }
 
 fn unread(chosen: &OsStr, refusal: impl FnOnce(PathBuf) -> Unusable) -> Unusable {
-    let parent = std::path::absolute(chosen);
+    let parent = bounded(chosen);
     match (cancel::check(), parent) {
         (Err(code), _) => Unusable::Cancelled(code),
         (Ok(()), Ok(parent)) => refusal(parent),
-        (Ok(()), Err(error)) => Unusable::Fault(error.to_string()),
+        (Ok(()), Err(fault)) => fault,
     }
+}
+
+fn bounded(chosen: &OsStr) -> Result<PathBuf, Unusable> {
+    let parent = std::path::absolute(chosen).map_err(|error| Unusable::Fault(error.to_string()))?;
+    if parent.as_os_str().len() >= PATH_LIMIT {
+        let long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+        return Err(Unusable::Fault(format!("{}: {long}", shown(&parent))));
+    }
+    Ok(parent)
 }
 
 /// `checked_with` reads [`MOUNTS`], [`OVERFLOW`] and [`MAP`] through `file` and judges `chosen` by
@@ -1820,9 +1878,8 @@ pub(super) fn judged(
     mapping: Mapping,
     mounts: Option<&[u8]>,
 ) -> Result<PathBuf, Unusable> {
-    judged_by(chosen, user, mapping, |parent| {
-        foreign_entry(trusted, parent, user, mapping, mounts)
-    })
+    let walk = |parent: &Path| foreign_entry(trusted, parent, user, mapping, mounts);
+    judged_by(chosen, user, mapping, walk, status)
 }
 
 pub(super) fn judged_by(
@@ -1830,15 +1887,11 @@ pub(super) fn judged_by(
     user: u32,
     mapping: Mapping,
     walk: impl FnOnce(&Path) -> Result<Walk, Unusable>,
+    status: impl FnOnce(&Path) -> Result<Option<fs::Metadata>, crate::ownership::PathError>,
 ) -> Result<PathBuf, Unusable> {
     let fault = |error: crate::ownership::PathError| Unusable::Fault(error.to_string());
     let read = || {
-        let parent =
-            std::path::absolute(chosen).map_err(|error| Unusable::Fault(error.to_string()))?;
-        if parent.as_os_str().len() >= PATH_LIMIT {
-            let long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
-            return Err(Unusable::Fault(format!("{}: {long}", shown(&parent))));
-        }
+        let parent = bounded(chosen)?;
         if let Mapping::Indistinct { overflow } = mapping {
             return Err(Unusable::Indistinct { parent, overflow });
         }
