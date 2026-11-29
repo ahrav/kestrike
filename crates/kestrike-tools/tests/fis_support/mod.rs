@@ -19,6 +19,7 @@
 pub(crate) mod calls;
 pub(crate) mod case;
 pub(crate) mod clock;
+pub(crate) mod close_out;
 pub(crate) mod deletion;
 pub(crate) mod ending;
 pub(crate) mod episode;
@@ -28,6 +29,7 @@ pub(crate) mod owner;
 pub(crate) mod plane;
 pub(crate) mod rejections;
 pub(crate) mod rows;
+pub(crate) mod service;
 pub(crate) mod stand_in;
 pub(crate) mod starts;
 pub(crate) mod steps;

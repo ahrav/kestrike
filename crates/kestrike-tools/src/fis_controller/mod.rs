@@ -83,6 +83,8 @@
 mod arguments;
 mod aws;
 mod bounds;
+mod cleanup;
+mod close_out;
 mod constants;
 mod deadline;
 mod deletion;
@@ -114,6 +116,7 @@ pub use aws::{Aws, words};
 pub use bounds::{
     check_grace, check_profiles, cleanup_bound, episode_bound, phase_bound, run_bound,
 };
+pub use close_out::episode;
 pub use constants::{
     ATTACHMENT_MODES, CLEANUP_CALLS, CLEANUP_PATH_WINDOWS, CLEANUP_WINDOWS, CLOSE_OUT_SECONDS,
     DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, NAME_MAX, OBSERVER_OPERATIONS, OPERATOR_KEYS,
