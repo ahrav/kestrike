@@ -728,8 +728,7 @@ A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `python3 scripts/test-readiness.py`
 and `check`. `check` runs the
 acceptance check, which calls `cargo`, so it needs the pinned Rust toolchain.
-Only `scripts/readiness.py`, its tests and the game-day judge's self-test
-read the record, and the header of `scripts/readiness.py` states the rules.
+Only `scripts/readiness.py` and its tests read the record, and the header of `scripts/readiness.py` states the rules.
 
 The record's `items` grade one criterion each in 14 evidence domains, from a
 named source or as an open gap with its owner; `floors` names the floors, the
@@ -866,11 +865,13 @@ a timeout after the controller's fault-start mark, then restored bytes after
 its fault-end mark or the named stop under the fault. The episode's status and
 verdict are the controller's attestation of what the provider reported. `judge`
 checks a game-day run record against its committed package's digest. For
-GD-2, the package `scripts/gameday-judge.py` judges, the inputs entry also
+GD-2, the package the tool `gameday-judge` judges, the inputs entry also
 pins `seal_sha256`, the SHA-256 of the evidence directory's seal as the stop
 controller printed it, and names that directory under `evidence`. `judge`
-refuses a record whose seal differs from the pin, reruns the game-day judge's
-loader and rules in its own process over the directory, refuses evidence whose
+refuses a record whose seal differs from the pin, reruns the judgment by
+starting `bash scripts/tool.sh gameday-judge` over the directory with the
+catalog and the profiles it read, which it writes beside the tool's record
+into a directory it makes and removes, refuses evidence whose
 seal differs from the pin, and refuses a record that differs from the rerun's,
 naming both verdicts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
@@ -878,14 +879,19 @@ otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
 the record's verdict as its producer attests it, and a package with no owning
 judge is never VERIFIED. Each entry of `verification/readiness/gamedays.json`
-names its owning judge under `judge`: the script whose rules re-derive the
-package's result from its run records, `scripts/gameday-judge.py` for GD-2 and
-null for every other package today. `check` refuses a catalog whose `judge`
-differs from the script `GAMEDAY_JUDGES` in `scripts/readiness.py` fixes, and
-the script refuses to load unless `GAMEDAY_JUDGES` names a package exactly
-where `GAMEDAY_CONFIRMS` holds the function that confirms its run record by
-the judge's rerun. A run record reads VERIFIED only through that function, so
-a package gains a judge in the field and in the grader's rerun together. A run
+names its owning judge under `judge`, by its key among the receipt's owning
+judges: the judge whose rules re-derive the package's result from its run
+records, `gameday-judge` for GD-2 and null for every other package today.
+`check` refuses a catalog whose `judge` differs from the key `GAMEDAY_JUDGES`
+in `scripts/readiness.py` fixes, and the script refuses to load unless each
+value of `GAMEDAY_JUDGES` is a key of the receipt's owning judges and
+`GAMEDAY_JUDGES` names a package exactly where `GAMEDAY_CONFIRMS` holds the
+function that confirms its run record by the judge's rerun. A run record reads
+VERIFIED only through that function, so a package gains a judge in the field
+and in the grader's rerun together. The receipt's `owning_judges_sha256`
+holds the SHA-256 of each script of `OWNING` and, under `gameday-judge`, the
+SHA-256 of its running image that the tool printed under `--identity` when the
+rerun started it, or null where no tool printed one. A run
 record of a package whose `judge` is null that would read VERIFIED after aging
 reads UNVERIFIED instead, marked `unjudged` in the receipt and in the class
 cells that cite it, with a reason naming the producer's verdict ("GD-14 reads
@@ -922,7 +928,8 @@ The header of `scripts/readiness.py` states the inputs and the grade rules.
 
 ### The game-day judge
 
-`python3 scripts/gameday-judge.py --evidence DIR --record FILE` derives the
+`bash scripts/tool.sh gameday-judge --evidence DIR --record FILE`, the Rust
+tool `gameday-judge` of `crates/kestrike-tools`, derives the
 verdict of one run of GD-2 from an evidence directory and writes the run
 record that `scripts/readiness.py judge` reads under `gamedays`. It reads GD-2
 from `verification/readiness/gamedays.json` and the fleet bounds below from
@@ -995,36 +1002,27 @@ difference. The record holds `id`, `mode` (`causal` for `staging`,
 of `injection/collected.json` and its `time`) and `result`. While
 GD-2 is blocked, `readiness.py judge` reads a `HELD` staging record as
 UNVERIFIED, and it refuses a `simulation` record under a staging item.
-`python3 -I scripts/test-gameday-judge.py` runs the judge over the committed
-fixture `scripts/gameday-fixtures/held/` and the copies it plants. The
-pre-push hook runs it for a push that changes the judge, its self-test, its
-fixtures, `scripts/readiness.py` or a script it loads or hashes at import,
-`scripts/fis-profiles.json`,
-`verification/readiness/gamedays.json`, a file that declares one of its
-`FLEET_BOUNDS` or
-`verification/readiness/failover.json`. For a file other than the judge and
-its self-test it runs it only at a tip that holds the self-test; a change to
-the judge or its self-test runs it at any tip, so a push that removes the
-self-test fails on the missing file. No CI job runs it yet: the line that
-adds it to the "Script self-checks" step after `python3 scripts/readiness.py
-check` waits for a login with the `workflow` scope, so a clone without the
-hook runs it by hand.
+`cargo test -p kestrike-tools --lib -- gameday::` runs the library's cases
+over the committed fixture `scripts/gameday-fixtures/held/` and the copies
+they plant, and `cargo test -p kestrike-tools --test tools -- gameday_judge::`
+starts the binary Cargo built; the `workspace` job runs both with every case of
+the crate. The pre-push hook runs both, built into `target/tools`, at a tip
+that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
+changes a file at or under `crates/kestrike-tools/src/gameday/`,
+`crates/kestrike-tools/src/tools/gameday_judge.rs`, that file of cases, a path
+under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
+`verification/readiness/gamedays.json` or a file that declares one of its
+`FLEET_BOUNDS`. `python3 scripts/test-readiness.py` starts the tool through
+the launcher for the cases of the readiness rerun.
 
-`bash scripts/tool.sh gameday-judge --evidence DIR --record FILE` runs the
-same judgment as the Rust tool `gameday-judge` of `crates/kestrike-tools`.
-For the same evidence it gives the script's exit code, its line on standard
-error and its record bytes, outside the differences its pull request lists
-(the argument parser's text and the words of a failure the judge's own
-refusals do not name). It exits 0 on a `HELD` record, 1 on any other record
-and 2 when the run delivers no record. Its exit 2 leaves the entry at FILE as
-it stood before the run, or as another writer made it during the run, with
-one exception: where the line lacks `; no record written`, this run's record
-was linked at FILE, the directory sync failed and the record's removal is not
-known to be durable, so a record may stand at FILE and it is no judged
-record. It publishes the record as the script does: a new file of a random
-name in FILE's directory, synced, then linked to FILE's name, which fails
-where an entry stands there, and the directory synced. Three arguments serve
-`scripts/readiness.py` and change nothing of the judgment: `--catalog CATALOG`
+Exit 2 writes its reason as one line `gameday-judge: <reason>`, which ends in
+`; no record written` except where this run's record was linked at FILE, the
+directory sync failed and the record's removal is not known to be durable.
+The tool publishes the record as a new file of a random name in FILE's
+directory, synced, then linked to FILE's name, which fails where an entry
+stands there, and the directory synced. Three arguments serve
+`scripts/readiness.py`, which starts the tool for its rerun, and change
+nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
 profiles in place of `verification/readiness/gamedays.json` and
 `scripts/fis-profiles.json` of its tree, and `--identity` prints `sha256`, a
@@ -1035,14 +1033,12 @@ the line without a failure, since the Rust runtime opens `/dev/null` in its
 place. A panic inside the run exits 2 with the one line
 `gameday-judge: panic: <message>; no record written`. The tool trusts the
 evidence directory and FILE's directory that its caller names: it checks the
-owner of neither. `cargo test -p kestrike-tools --lib -- gameday::` runs its
-library's cases, and `cargo test -p kestrike-tools --test tools --
-gameday_judge::` starts the binary Cargo built.
+owner of neither.
 
 #### The evidence layout, the rules and the record
 
 The judge follows this statement; its names in capitals are constants of
-`scripts/gameday-judge.py`.
+the tools library's `crates/kestrike-tools/src/gameday/`.
 
 ```text
 The evidence directory. Every file is UTF-8 JSON (`.json`) or JSON lines (`.jsonl`, one object per line, each line
@@ -1487,10 +1483,9 @@ The controller's Rust cases, under `crates/kestrike-tools/tests/host_stop/`,
 `host_stop_checks/` and `host_stop_controller/`, with their helpers under
 `host_stop_support/`, run it over an in-process stand-in control plane and
 judge what it wrote on a copy of the held fixture through the tools library's
-copy of the game-day judge's loader; the started cases run the built binary
-against a stand-in `aws` that the test executable plays. No standing test runs
-`scripts/gameday-judge.py` on a seal the controller writes, and no test calls
-a real control plane. The
+game-day loader, the loader the tool `gameday-judge` runs; the started cases
+run the built binary against a stand-in `aws` that the test executable plays,
+and no test calls a real control plane. The
 `workspace` job runs the cases with every case of the crate, and the pre-push
 hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
@@ -1708,17 +1703,19 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-On Linux, a tip whose checks include the host stop controller's cases gets
+A tip whose checks include the game-day judge's cases, or on Linux the host
+stop controller's cases, gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
-below states that directory's rules. On another host that row is skipped and
-the tip keeps its worktree under the scratch directory. CI
+below states that directory's rules. On another host the host stop row is
+skipped, and a tip without the game-day judge's cases keeps its worktree under
+the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 and its self-test run in the hook. The chaos contract check, the receipt
-replay, the judges' test and the game-day judge's self-test run in the hook
-and by hand; no CI job runs them. The hook also runs the host stop
-controller's Rust cases, which the `workspace` job runs with every case of
-the crate.
+replay and the judges' test run in the hook and by hand; no CI job runs
+them. The hook also runs the host stop controller's Rust cases and the game-day
+judge's Rust cases, which the `workspace` job runs with every case of the
+crate.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads
@@ -1767,17 +1764,17 @@ require:
   `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
   of those files only where a test under `chaos/tests/` reads it; where none
   does, a pass says nothing about it;
-- `python3 -I scripts/test-gameday-judge.py`, at a tip that holds it, for a
-  change to `scripts/gameday-judge.py`, its self-test, a path under
-  `scripts/gameday-fixtures/`, `scripts/readiness.py`, a script of its
-  `OWNING` tuple (which it loads or hashes at import),
-  `scripts/fis-profiles.json`, `verification/readiness/gamedays.json`, a file
-  that declares one of the judge's `FLEET_BOUNDS`
-  (`crates/kestrike/src/failover/zone_loop/directory.rs`,
-  `crates/kestrike/src/failover/standbys.rs`) or
-  `verification/readiness/failover.json`. A change to the judge or its
-  self-test runs it at any tip, so a push that removes the self-test fails on
-  the missing file;
+- the game-day judge's Rust cases,
+  `cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
+  built into `target/tools` as the host stop controller's row below is, at a
+  tip that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a change
+  at or under `crates/kestrike-tools/src/gameday/`, to
+  `crates/kestrike-tools/src/tools/gameday_judge.rs`, that file of cases, a
+  path under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
+  `verification/readiness/gamedays.json` or a file that declares one of the
+  tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
+  `crates/kestrike/src/failover/standbys.rs`). A push that removes the cases
+  runs no row for them, and the weakened-test scan blocks the removal;
 - the host stop controller's Rust cases,
   `cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
   built with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` set to
@@ -1984,8 +1981,8 @@ worktree checks still run after it. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links checks only
 at a tip that holds the registry or the links check, the contract check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
-judges' test, the game-day self-test and the host stop controller's cases each
-only at a tip that holds it; it also
+judges' test, the game-day judge's cases and the host stop controller's cases
+each only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 

@@ -36,7 +36,18 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         ],
         &["python3", "-I", "scripts/chaos-receipt-replay.py"],
         &["python3", "-I", "chaos/tests/test_judges.py"],
-        &["python3", "-I", "scripts/test-gameday-judge.py"],
+        &[
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "gameday::",
+            "gameday_judge::",
+        ],
         &[
             "cargo",
             "test",
@@ -286,7 +297,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (Check::Contract, Some("chaos/ledger.json")),
             (Check::Replay, Some("scripts/chaos-receipt-replay.py")),
             (Check::Judges, Some("chaos/tests/test_judges.py")),
-            (Check::Gameday, Some("scripts/test-gameday-judge.py")),
+            (
+                Check::Gameday,
+                Some("crates/kestrike-tools/tests/gameday_judge.rs")
+            ),
             (
                 Check::HostStop,
                 Some("crates/kestrike-tools/tests/host_stop_controller/mod.rs")

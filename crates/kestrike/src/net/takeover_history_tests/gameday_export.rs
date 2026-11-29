@@ -1,6 +1,3 @@
-//! Tests that `scripts/gameday-judge.py` judges the evidence directory [`export`] writes from the simulated fleet's
-//! host loss: held on two roots and disproven on controls planted before the export.
-//!
 //! [`export`] maps one [`Report`] of `Config::host_loss` to the directory's files and reads only the report, so
 //! repeated exports of one report are byte-equal. Before it writes a file it asserts that file's premises in the
 //! report: the scenario is `Scenario::HostLoss`; exactly one host loss and one crash; an empty exempt set and a zero
@@ -476,16 +473,17 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
         std::fs::write(&path, bytes).expect("an evidence file is written");
     }
     let record_path = scratch.0.join("record.json");
-    let judge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gameday-judge.py");
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let output = output_quiet(
-        Command::new("python3")
-            .arg(&judge)
+        Command::new("bash")
+            .arg(&launcher)
+            .arg("gameday-judge")
             .arg("--evidence")
             .arg(&evidence)
             .arg("--record")
             .arg(&record_path),
     )
-    .expect("python3 starts the judge");
+    .expect("bash starts the launcher");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let Some(code) = output.status.code() else {
         panic!("the judge ended by {}: {stderr}", output.status);
@@ -1211,26 +1209,44 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
     serde_json::from_slice(&output.stdout).expect("the admission prints JSON")
 }
 
-/// The admission `admission` runs: `scripts/readiness.py` loaded by its path, the catalog and the fault-injection
-/// profiles parsed as the game-day judge parses them, then `rerun` and `confirmation`. Its arguments are the script,
-/// the evidence directory, the stated record and the pinned seal.
 const ADMIT: &str = r#"
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("readiness", sys.argv[1])
 rd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rd)
-catalog, fis = (rd.parse(rd.gj.read_bytes(path, what), what) for path, what in (
-    (rd.gj.CATALOG, "the game-day catalog"), (rd.gj.PROFILES, "the fault-injection profiles")))
+catalog, fis = (rd.parse(rd.gate.read_file(rd.ROOT / rd.PINS[pin][0], what), what) for pin, what in (
+    ("gamedays_sha256", "the game-day catalog"), ("fis_profiles_sha256", "the fault-injection profiles")))
 stated = rd.parse(open(sys.argv[3], "rb").read(), "the stated record")
 again = rd.rerun(sys.argv[2], catalog, fis)
 refused, doubt = rd.confirmation({"record": stated, "input": {"seal_sha256": sys.argv[4]}, "rerun": again}, None)
-print(json.dumps({"refused": refused, "doubt": doubt}))
+print(json.dumps({"refused": refused, "doubt": doubt, "image": again.get("image_sha256")}))
 "#;
 
 /// The SHA-256 of the export's seal, computed here apart from both judges: the digest the stop controller's `seal`
 /// prints and an inputs entry pins.
 fn pinned_seal(files: &Files) -> String {
     hex(&Sha256::digest(&files["injection/collected.json"]))
+}
+
+fn tool_image() -> String {
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tools");
+    let images: Vec<String> = std::fs::read_dir(&tools)
+        .expect("the launcher's target directory is listed")
+        .map(|entry| {
+            entry
+                .expect("an entry is read")
+                .path()
+                .join("debug/kestrike-tools")
+        })
+        .filter(|binary| binary.is_file())
+        .map(|binary| {
+            hex(&Sha256::digest(
+                std::fs::read(&binary).expect("the binary is read"),
+            ))
+        })
+        .collect();
+    assert_eq!(images.len(), 1, "one binary under {}", tools.display());
+    images.into_iter().next().expect("one binary")
 }
 
 /// The readiness judge admits a GD-2 run record on the seal its inputs entry pins and on the game-day judge's own
@@ -1241,9 +1257,13 @@ fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_th
     let files = export(&root_one());
     let pinned = pinned_seal(&files);
     let admitted = admission(files.clone(), |_| {}, &pinned, false);
-    assert_eq!(admitted, json!({"refused": null, "doubt": null}));
+    assert_eq!(
+        admitted,
+        json!({"refused": null, "doubt": null, "image": tool_image()})
+    );
     let admitted = admission(files, |_| {}, &pinned, true);
     assert_eq!(admitted["refused"], Value::Null, "{admitted:#}");
+    assert_eq!(admitted["image"], Value::Null, "{admitted:#}");
     let doubt = admitted["doubt"]
         .as_str()
         .expect("a reason no rerun confirms the record");

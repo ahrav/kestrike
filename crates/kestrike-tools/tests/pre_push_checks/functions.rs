@@ -191,35 +191,48 @@ fn the_table_read_fails_on_a_member_it_does_not_read() {
     }
 }
 
-/// Each game-day judge input runs the judge's self-test at a tip that holds it, and the judge and its
-/// self-test run it at any tip; each file of the judge's fleet bounds and each script of the readiness
-/// module's `OWNING` tuple, read from those files, selects it, so the hook's copy of those tables cannot
-/// fall behind them.
 #[test]
 fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert_eq!(
         argv(Check::Gameday),
-        ["python3", "-I", "scripts/test-gameday-judge.py"]
+        [
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "gameday::",
+            "gameday_judge::",
+        ]
+    );
+    let row = &kestrike_tools::hook::ORDER[Check::Gameday as usize];
+    assert!(row.tools_target);
+    assert_eq!(
+        row.held,
+        Some("crates/kestrike-tools/tests/gameday_judge.rs")
     );
     let no_host_stop = Held {
         host_stop: false,
         ..Held::default()
     };
     let inputs = [
-        "scripts/readiness.py",
+        "crates/kestrike-tools/src/gameday",
+        "crates/kestrike-tools/src/gameday/read.rs",
+        "crates/kestrike-tools/src/gameday/record_tests.rs",
+        "crates/kestrike-tools/src/tools/gameday_judge.rs",
+        "crates/kestrike-tools/tests/gameday_judge.rs",
         "scripts/fis-profiles.json",
         "verification/readiness/gamedays.json",
-        "verification/readiness/failover.json",
         "scripts/gameday-fixtures/held/package.json",
-        "scripts/measurement-frame.py",
-        "scripts/acceptance.py",
-        "scripts/hit-gate.py",
     ];
-    for path in ["scripts/gameday-judge.py", "scripts/test-gameday-judge.py"]
-        .into_iter()
-        .chain(inputs)
-    {
-        assert_eq!(selected(path, no_host_stop), [Check::Gameday], "{path}");
+    for path in inputs {
+        assert!(
+            selected(path, no_host_stop).contains(&Check::Gameday),
+            "{path}"
+        );
     }
     let neither = Held {
         gameday: false,
@@ -227,58 +240,75 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         ..Held::default()
     };
     for path in inputs {
-        assert_eq!(selected(path, neither), [], "{path}");
+        assert!(!selected(path, neither).contains(&Check::Gameday), "{path}");
     }
     let no_gameday = Held {
         gameday: false,
         ..Held::default()
     };
-    assert_eq!(
-        selected("scripts/test-gameday-judge.py", no_gameday),
-        [Check::Gameday]
-    );
-    let bounds = literal_strings("scripts/gameday-judge.py", "FLEET_BOUNDS");
-    assert!(
-        !bounds.is_empty() && bounds.len().is_multiple_of(3),
-        "each bound is a key, a path and a constant: {bounds:?}"
-    );
-    let mut paths: Vec<&String> = bounds.iter().skip(1).step_by(3).collect();
-    paths.sort_unstable();
-    paths.dedup();
-    for path in paths {
+    for path in fleet_bound_paths() {
         for (test, unheld) in [
             (Check::Gameday, no_gameday),
             (Check::HostStop, no_host_stop),
         ] {
-            assert!(selected(path, Held::default()).contains(&test), "{path}");
-            assert!(!selected(path, unheld).contains(&test), "{path}");
+            assert!(selected(&path, Held::default()).contains(&test), "{path}");
+            assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
     let owning = literal_strings("scripts/readiness.py", "OWNING");
     assert!(owning.len() >= 9, "{owning:?}");
-    let own = ["scripts/gameday-judge.py", "scripts/test-gameday-judge.py"];
-    let shared: Vec<String> = owning
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .filter(|path| own.contains(&path.as_str()))
-        .collect();
-    assert_eq!(shared, ["scripts/gameday-judge.py"]);
-    for name in &owning {
+    for name in
+        owning
+            .iter()
+            .map(String::as_str)
+            .chain(["readiness.py", "test-readiness.py", "tool.sh"])
+    {
         let path = format!("scripts/{name}");
         assert!(
-            selected(&path, Held::default()).contains(&Check::Gameday),
+            !selected(&path, Held::default()).contains(&Check::Gameday),
             "{path}"
         );
-        assert_eq!(
-            selected(&path, no_gameday).contains(&Check::Gameday),
-            own.contains(&path.as_str()),
+    }
+    for path in [
+        "verification/readiness/failover.json",
+        "crates/kestrike-tools/src/gameday_other.rs",
+        "crates/kestrike-tools/tests/gameday_judge.rs.orig",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::Gameday),
             "{path}"
         );
     }
 }
 
-/// The host stop controller's row runs its Rust cases by a `cargo test` filter, built into the launcher's
-/// target directory. A change at or under a directory of its Rust modules, its tool root or its cases
+fn fleet_bound_paths() -> Vec<String> {
+    let path = "crates/kestrike-tools/src/gameday/constants.rs";
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gameday/constants.rs"))
+            .expect("the constants read");
+    let starts: Vec<usize> = text
+        .match_indices("const FLEET_BOUNDS:")
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(starts.len(), 1, "{path} declares FLEET_BOUNDS once");
+    let declaration = &text[starts[0]..];
+    let body = &declaration[declaration.find("= [").expect("an array")
+        ..declaration.find("];").expect("the array closes")];
+    let strings: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    assert!(
+        !strings.is_empty() && strings.len().is_multiple_of(3),
+        "each bound is a key, a path and a constant: {strings:?}"
+    );
+    let mut paths: Vec<String> = strings
+        .iter()
+        .skip(1)
+        .step_by(3)
+        .map(|path| (*path).to_owned())
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
 /// runs them at any tip; each file the cases read from the tree runs them at a tip that holds them; the
 /// Python files the cases do not read, the game-day judge among them, and unrelated paths never do.
 #[test]
@@ -308,7 +338,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert!(
         kestrike_tools::hook::ORDER
             .iter()
-            .all(|other| other.tools_target == (other.check == Check::HostStop))
+            .all(|other| other.tools_target
+                == matches!(other.check, Check::HostStop | Check::Gameday))
     );
     let own = [
         "crates/kestrike-tools/src/host_stop/launch.rs",
@@ -332,6 +363,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     ];
     let unheld = Held {
         host_stop: false,
+        gameday: false,
         ..Held::default()
     };
     for path in own.iter().chain(&inputs) {
@@ -349,7 +381,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in [
         "scripts/host-stop-controller.py",
         "scripts/test-host-stop-controller.py",
-        "scripts/gameday-judge.py",
+        "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "scripts/readiness.py",
         "scripts/acceptance.py",
         "scripts/fis-controller.py",

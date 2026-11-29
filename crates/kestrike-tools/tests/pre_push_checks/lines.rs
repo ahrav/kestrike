@@ -576,7 +576,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
             "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
             "",
         ),
-        ("scripts/test-gameday-judge.py", STUB),
+        ("crates/kestrike-tools/tests/gameday_judge.rs", ""),
     ]);
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     let trace = repository.top.join("../trace");
@@ -606,7 +606,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
         !lookups
             .iter()
             .any(|line| line.contains("tests/host_stop_controller/mod.rs")
-                || line.contains("test-gameday-judge.py")),
+                || line.contains("tests/gameday_judge.rs")),
         "{traced}"
     );
 }

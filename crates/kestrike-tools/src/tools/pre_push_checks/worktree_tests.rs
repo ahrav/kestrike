@@ -2215,12 +2215,13 @@ fn the_tool_s_directory_is_used_only_as_the_user_s_own_directory_that_no_one_els
 #[test]
 fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host() {
     for row in ORDER {
+        let cargo = matches!(row.check, Check::HostStop | Check::Gameday);
+        assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
         assert_eq!(
-            placed(row.check, true),
-            row.check == Check::HostStop,
+            placed(row.check, false),
+            row.check == Check::Gameday,
             "{:?}",
             row.check
         );
-        assert!(!placed(row.check, false), "{:?}", row.check);
     }
 }

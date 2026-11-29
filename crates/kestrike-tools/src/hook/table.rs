@@ -43,7 +43,7 @@ pub const TOOLS_TARGET: &str = "target/tools";
 const CONTRACT: &str = "chaos/ledger.json";
 const REPLAY: &str = "scripts/chaos-receipt-replay.py";
 const JUDGES: &str = "chaos/tests/test_judges.py";
-const GAMEDAY: &str = "scripts/test-gameday-judge.py";
+const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 
@@ -112,9 +112,20 @@ pub const ORDER: [Row; 10] = [
     },
     Row {
         check: Check::Gameday,
-        argv: &["python3", "-I", GAMEDAY],
+        argv: &[
+            "cargo",
+            "test",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--test",
+            "tools",
+            "--",
+            "gameday::",
+            "gameday_judge::",
+        ],
         held: Some(GAMEDAY),
-        tools_target: false,
+        tools_target: true,
     },
     Row {
         check: Check::HostStop,
@@ -216,27 +227,14 @@ pub(super) const JUDGES_SOURCES: [&str; 4] = [
     "crates/campaign-supervisor/src/protocol/summary.rs",
 ];
 
-/// The game-day judge and its self-test, whose change runs the self-test at any tip.
-pub(super) const GAMEDAY_OWN: [&str; 2] = ["scripts/gameday-judge.py", GAMEDAY];
-
-/// The files the game-day judge reads: the scripts `scripts/readiness.py` loads or hashes at import
-/// (its `OWNING` tuple), its profiles and records, and the files that declare its fleet bounds.
-pub(super) const JUDGE_READS: [&str; 15] = [
-    "scripts/gameday-judge.py",
-    "scripts/readiness.py",
+pub(super) const JUDGE_READS: [&str; 7] = [
+    "crates/kestrike-tools/src/gameday/",
+    "crates/kestrike-tools/src/tools/gameday_judge.rs",
+    GAMEDAY,
     "scripts/fis-profiles.json",
     "verification/readiness/gamedays.json",
     "crates/kestrike/src/failover/zone_loop/directory.rs",
     "crates/kestrike/src/failover/standbys.rs",
-    "scripts/acceptance.py",
-    "scripts/verify-receipts.py",
-    "scripts/hit-gate.py",
-    "scripts/hardware-lane.py",
-    "scripts/recovery-packages.py",
-    "scripts/measurement-frame.py",
-    "scripts/sizing-worksheet.py",
-    "scripts/reproduce-test.py",
-    "scripts/select-tests.py",
 ];
 
 const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
@@ -263,12 +261,14 @@ const HOST_STOP_READS: [&str; 3] = [
     "crates/kestrike/src/failover/standbys.rs",
 ];
 
-/// `gameday_input` holds for a path whose change runs the game-day judge's self-test at a tip that holds it.
 pub(super) fn gameday_input(path: &str) -> bool {
-    path == GAMEDAY
-        || JUDGE_READS.contains(&path)
-        || path == "verification/readiness/failover.json"
-        || path.starts_with(GAMEDAY_FIXTURES)
+    JUDGE_READS.iter().any(|read| {
+        if read.ends_with('/') {
+            at_or_under(&[read], path)
+        } else {
+            path == *read
+        }
+    }) || path.starts_with(GAMEDAY_FIXTURES)
 }
 
 /// `host_stop_own` holds for a path at or under a directory of [`HOST_STOP_OWN`], a change to which runs
@@ -329,7 +329,8 @@ impl Default for Held {
 /// check; `None` stands for a file whose bytes Git printed but the selector cannot decode or iterate, and
 /// then any change runs that check, which reports the defect. `ignore_changed` says an ignore attribute of a Rust test, or the name of the fn it
 /// marks, changed. A change to the replay itself runs it at any tip, so a push that removes it fails on the
-/// missing file; the game-day judge and its self-test run their self-test at any tip for the same reason. A
+/// missing file.
+/// A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 pub fn checks_for<S: AsRef<str>>(
@@ -374,7 +375,7 @@ pub fn checks_for<S: AsRef<str>>(
     {
         checks.push(Check::Judges);
     }
-    if any(&|path| GAMEDAY_OWN.contains(&path)) || held.gameday && any(&gameday_input) {
+    if held.gameday && any(&gameday_input) {
         checks.push(Check::Gameday);
     }
     if any(&host_stop_own) || held.host_stop && any(&host_stop_input) {

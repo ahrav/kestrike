@@ -14,9 +14,7 @@ use super::reads::{
     Probe, Reads, changes_ignore, comparison_base, destination_refs, git, holds_check, links,
     null_id, sources,
 };
-use super::table::{
-    GAMEDAY_OWN, JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own,
-};
+use super::table::{JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own};
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
 /// The note of a ref line with no comparison base; `Display` writes
@@ -340,9 +338,7 @@ fn based_checks(
     let held = Held {
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
         replay: holds_check(reads, local, Check::Replay)?,
-        gameday: !changed(&GAMEDAY_OWN)
-            && any(gameday_input)
-            && holds_check(reads, local, Check::Gameday)?,
+        gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,
