@@ -1,7 +1,8 @@
 use std::fs;
+use std::io::{BufReader, Cursor};
 
-use super::{read_receipt, receipt_line};
-use crate::json::{self, Value};
+use super::{last_receipt, read_receipt, receipt_line};
+use crate::json::{self, MAX_DEPTH, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -16,10 +17,9 @@ fn kind(receipt: &[u8]) -> (&'static str, bool, Option<String>) {
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
     match reading {
         None => ("unreadable", false, None),
-        Some(reading) if reading.credited == Value::Null => ("unreadable", false, None),
         Some(reading) => {
             assert_eq!(reading.data, receipt);
-            let kind = if crate::python::truthy(&reading.credited) {
+            let kind = if reading.credited {
                 "credited"
             } else {
                 "uncredited"
@@ -50,9 +50,9 @@ fn each_fixed_receipt_reads_as_its_row_records() {
             Some(Value::Integer(died)) => Some(died.to_string()),
             _ => None,
         };
-        let (kind, found_failed, found_died) = kind(receipt.as_bytes());
+        let (found, found_failed, found_died) = kind(receipt.as_bytes());
         assert_eq!(
-            (kind, found_failed, found_died),
+            (found, found_failed, found_died),
             (expected.as_str(), failed, died),
             "{receipt}"
         );
@@ -72,10 +72,50 @@ fn a_receipt_in_another_encoding_or_past_the_reader_s_depth_is_unreadable() {
     for receipt in [marked.as_slice(), &wide, b"\xff", nested.as_bytes()] {
         assert_eq!(kind(receipt).0, "unreadable");
     }
+    let surrogate = |text: &[u8]| {
+        let head = br#"{"hardware": {"credited": true, "x": ""#;
+        [head.as_slice(), text, br#""}}"#].concat()
+    };
+    assert_eq!(kind(&surrogate(b"\xed\xa0\x80")).0, "unreadable");
+    assert_eq!(kind(&surrogate(br"\ud800")).0, "credited");
 }
 
 #[test]
-fn no_name_and_an_empty_name_read_as_an_empty_object_and_a_missing_file_as_unreadable() {
+fn a_receipt_reads_at_the_reader_s_depth_and_is_unreadable_one_level_past_it() {
+    let nested = |arrays: usize| {
+        let (open, close) = ("[".repeat(arrays), "]".repeat(arrays));
+        format!(r#"{{"hardware": {{"credited": true, "x": {open}{close}}}}}"#)
+    };
+    assert_eq!(kind(nested(MAX_DEPTH - 2).as_bytes()).0, "credited");
+    assert_eq!(kind(nested(MAX_DEPTH - 1).as_bytes()).0, "unreadable");
+}
+
+#[test]
+fn a_receipt_named_with_a_trailing_slash_or_dot_reads_as_its_plain_name() {
+    let scratch = Scratch::new("fis-receipt-pure");
+    let path = scratch.0.join("receipt.json");
+    let receipt = br#"{"hardware": {"credited": false, "cases": [{"exit": -6}]}}"#;
+    fs::write(&path, receipt).expect("the receipt is written");
+    for suffix in ["", "/", "/.", "/./"] {
+        let name = Text::from(format!("{}{suffix}", path.display()));
+        let reading = read_receipt(Some(&name)).unwrap_or_else(|| panic!("{suffix:?} reads"));
+        assert_eq!(reading.data, receipt, "{suffix:?}");
+        assert!(!reading.credited && !reading.failed, "{suffix:?}");
+        assert_eq!(
+            reading.died.map(|died| died.to_string()).as_deref(),
+            Some("-6")
+        );
+    }
+    let beside = Text::from(format!("{}/..", path.display()));
+    assert!(
+        read_receipt(Some(&beside)).is_none(),
+        "`..` stays in the name"
+    );
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+}
+
+#[test]
+fn no_name_an_empty_name_and_a_missing_file_each_read_as_no_receipt() {
     assert!(read_receipt(None).is_none());
     assert!(read_receipt(Some(&Text::new())).is_none());
     let scratch = Scratch::new("fis-receipt-missing");
@@ -114,4 +154,26 @@ fn the_receipt_is_the_text_behind_the_last_receipt_line_of_the_log() {
     }
     assert_eq!(receipt_line(&scratch.0), None, "a directory cannot be read");
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+}
+
+#[test]
+fn the_log_s_scan_holds_one_line_at_a_time_whatever_ends_its_lines() {
+    for (end, lines) in [
+        ("\r", 20_000),
+        ("\r\n", 20_000),
+        ("\n", 20_000),
+        ("\r", 200),
+    ] {
+        let mut log = format!("receipt: /first{end}");
+        log.push_str(&format!("chatter of a case{end}").repeat(lines));
+        log.push_str(&format!(
+            "receipt: /a/long/path/to/the/last/receipt.json{end}tail"
+        ));
+        let mut line = Vec::new();
+        let reader = BufReader::with_capacity(7, Cursor::new(log.into_bytes()));
+        let found = last_receipt(reader, &mut line).expect("the log reads");
+        let expected = Text::from("/a/long/path/to/the/last/receipt.json");
+        assert_eq!(found, Some(expected), "{end:?}");
+        assert!(line.capacity() <= 128, "{end:?}: {}", line.capacity());
+    }
 }
