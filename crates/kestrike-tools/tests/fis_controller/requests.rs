@@ -35,6 +35,7 @@ fn the_template_document_and_the_requests_for_a_fixed_tag_and_token_are_the_scri
     let path = tree().join("crates/kestrike-tools/tests/fis_controller/requests.jsonl");
     let lines = fs::read_to_string(&path).expect("the requests read");
     assert_eq!(lines.lines().count(), 3, "one line per profile");
+    let mut awaited = vec!["fis-read-latency", "fis-write-latency", "fis-family-stop"];
     for line in lines.lines() {
         let Value::Object(row) = value(line) else {
             panic!("a row is an object");
@@ -47,6 +48,11 @@ fn the_template_document_and_the_requests_for_a_fixed_tag_and_token_are_the_scri
             panic!("the row names its profile");
         };
         let profile = profile.to_str().expect("UTF-8").to_owned();
+        let at = awaited
+            .iter()
+            .position(|name| *name == profile)
+            .unwrap_or_else(|| panic!("{profile} is a profile of the comparison, named once"));
+        awaited.remove(at);
         let (created, started) = (strings(field("create")), strings(field("start")));
         let Value::String(document) = field("document") else {
             panic!("the row holds the document");
@@ -88,4 +94,5 @@ fn the_template_document_and_the_requests_for_a_fixed_tag_and_token_are_the_scri
         assert_eq!(sent[3], document.to_str().expect("UTF-8"), "{profile}");
         assert_eq!(fixed("start-experiment"), started, "{profile}");
     }
+    assert!(awaited.is_empty(), "no row for {awaited:?}");
 }

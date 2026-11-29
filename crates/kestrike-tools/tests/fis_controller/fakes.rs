@@ -614,7 +614,7 @@ fn the_fake_clock_keeps_the_contract_the_system_s_clock_keeps() {
 /// kill, and a wait and a kill read the record first even for a case that ended, the raise
 /// disarming the record. Each `C` comes with its arrangement: `closing` exits 7 on SIGTERM, and `end`
 /// makes `ended` end with 3.
-fn case_contract<C: fis_controller::Case>(
+pub(crate) fn case_contract<C: fis_controller::Case>(
     mut case: C,
     mut closing: C,
     mut ended: C,
@@ -790,4 +790,60 @@ fn a_nul_byte_in_an_environment_value_starts_nothing() {
         }
         assert_eq!(plane.starts.left(), usize::from(nul));
     }
+}
+
+/// Posts take effect in the order of their times, whatever order they were set in, and two posts of
+/// one time in the order they were set: one advance across all three leaves the bytes of the last.
+#[test]
+fn the_clock_makes_its_posts_in_the_order_of_their_times() {
+    use crate::fis_support::clock::Post;
+    let scratch = crate::fis_support::Scratch::new("clock-posts");
+    let file = scratch.path().join("file");
+    let clock = Clock::at(100.0);
+    clock.post_at(102.0, file.clone(), Post::Replace(b"later".to_vec()));
+    clock.post_at(101.0, file.clone(), Post::Replace(b"earlier".to_vec()));
+    clock.post_at(
+        102.0,
+        file.clone(),
+        Post::Append(b", then its tie".to_vec()),
+    );
+    assert!(!file.exists(), "no post is due yet");
+    let store = Delivered::new();
+    clock
+        .pass(&mut Record::new(&store), Duration::from_secs(5))
+        .expect("no signal stands");
+    assert_eq!(
+        std::fs::read(&file).expect("the file reads"),
+        b"later, then its tie"
+    );
+}
+
+/// A pass that a signal interrupts has made the posts due up to the signal's time when it returns,
+/// and leaves the later ones pending until the clock reaches them.
+#[test]
+fn an_interrupted_pass_makes_the_posts_due_by_the_signal_s_time() {
+    use crate::fis_support::clock::Post;
+    let scratch = crate::fis_support::Scratch::new("clock-interrupt");
+    let (before, after) = (scratch.path().join("before"), scratch.path().join("after"));
+    let clock = Clock::at(100.0);
+    let delivered = crate::fis_support::delivered();
+    clock.post_at(101.0, before.clone(), Post::Replace(b"1".to_vec()));
+    clock.post_at(103.0, after.clone(), Post::Replace(b"3".to_vec()));
+    clock.signal_at(102.0, Signal::Terminate, delivered);
+    let mut record = Record::new(delivered);
+    record.arm();
+    assert_eq!(
+        clock.pass(&mut record, Duration::from_secs(5)),
+        Err(Interrupted(Signal::Terminate))
+    );
+    assert!(before.exists(), "the post ahead of the signal is made");
+    assert!(!after.exists(), "the post behind the signal stays pending");
+    let store = Delivered::new();
+    clock
+        .pass(&mut Record::new(&store), Duration::from_secs(5))
+        .expect("no signal stands");
+    assert!(
+        after.exists(),
+        "the pending post is made once its time comes"
+    );
 }

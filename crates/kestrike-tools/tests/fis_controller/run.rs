@@ -6,13 +6,14 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use kestrike_tools::fis_controller::{Failure, Stopped};
-use kestrike_tools::host_stop::{Interrupted, Signal};
+use kestrike_tools::host_stop::{Disk, Interrupted, Signal};
 use kestrike_tools::json::Value;
 
 use crate::fis_support::clock::Post;
 use crate::fis_support::episode::{
     CREATED, STARTED, Scene, T0, create, describe, describes, start, volume,
 };
+use crate::fis_support::steps::Steps;
 
 const DESCRIBE: &str = "ec2 describe-volumes";
 const CREATE: &str = "fis create-experiment-template";
@@ -972,6 +973,404 @@ fn a_signal_that_stands_at_a_refusal_returns_the_interruption_and_records_no_fai
             let (verdict, reason) = ran.verdict();
             assert_eq!(verdict, "INVALID");
             assert!(reason.contains("unexpected targets"), "{reason}");
+        }
+    }
+}
+
+/// A case's start that fails is the run's error: the episode holds no case and no run deadline, one
+/// start was asked for, and nothing follows the first check.
+#[test]
+fn a_case_start_that_fails_is_the_run_s_error_with_no_case_and_no_deadline() {
+    let mut scene = Scene::new("start-fails", "fis-read-latency");
+    scene.replies(vec![describes(&volume(&[]))]);
+    let ran = scene.run_over(&Disk);
+    let Some(Stopped::Failed(Failure::System(error))) = &ran.stopped else {
+        panic!("the start's error is the run's: {:?}", ran.stopped);
+    };
+    assert_eq!(error.errno(), Some(libc::ENOENT));
+    assert!(!ran.started, "the episode holds no case");
+    assert_eq!(ran.run_deadline, None, "no run deadline is set");
+    assert_eq!(scene.plane.starts.log.len(), 1, "one start was asked for");
+    assert_eq!(scene.calls(), [DESCRIBE], "nothing follows the first check");
+    assert_eq!(
+        ran.verdict(),
+        held(),
+        "the run records no failure of its own"
+    );
+}
+
+/// A launch that fails ahead of the start asks for no start and makes no case log: a `--lane` the
+/// shell cannot split, an observer log whose line is no event, and a profile whose bound cannot be
+/// read, each a step's failure. The control is the same scene as it stands, which starts its case.
+#[test]
+fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fault {
+        None,
+        Quotation,
+        Backslash,
+        Frontier,
+        ReadyText,
+        NoDuration,
+    }
+    for fault in [
+        Fault::None,
+        Fault::Quotation,
+        Fault::Backslash,
+        Fault::Frontier,
+        Fault::ReadyText,
+        Fault::NoDuration,
+    ] {
+        let mut scene = Scene::new("launch-fails", "fis-read-latency");
+        scene.replies(vec![describes(&volume(&[]))]);
+        scene.case();
+        match fault {
+            Fault::None => {}
+            Fault::Quotation => scene.lane = "/usr/bin/env 'lane".to_owned(),
+            Fault::Backslash => scene.lane = "/usr/bin/env lane\\".to_owned(),
+            Fault::Frontier => {
+                fs::create_dir(scene.path("observer")).expect("the observer directory is made");
+                fs::write(scene.log(), "[1]\n").expect("the line is written");
+            }
+            Fault::ReadyText => scene.profile_set("ready_seconds", r#""soon""#),
+            Fault::NoDuration => crate::fis_support::place(
+                &mut scene.profiles,
+                &["profiles", "fis-read-latency", "duration_seconds"],
+                None,
+            ),
+        }
+        let ran = scene.run_over(&Disk);
+        let log = scene.path("artifacts").join("fis-e1.case.log");
+        assert_eq!(scene.calls(), [DESCRIBE], "{fault:?}");
+        if fault == Fault::None {
+            assert_eq!(
+                scene.plane.starts.log.len(),
+                1,
+                "the control starts its case"
+            );
+            assert!(log.exists(), "the control makes its case log");
+            continue;
+        }
+        let Some(Stopped::Failed(failure)) = &ran.stopped else {
+            panic!("{fault:?} is a step's failure: {:?}", ran.stopped);
+        };
+        let shown = failure.to_string();
+        match fault {
+            Fault::Quotation => {
+                assert_eq!(failure, &Failure::Refused("No closing quotation".into()))
+            }
+            Fault::Backslash => {
+                assert_eq!(failure, &Failure::Refused("No escaped character".into()))
+            }
+            Fault::Frontier => assert!(matches!(failure, Failure::Unreadable(_)), "{shown}"),
+            Fault::ReadyText => assert_eq!(
+                failure,
+                &Failure::Unreadable(
+                    "a FIS profile's ready_seconds 'soon' is not a number of seconds".into()
+                )
+            ),
+            Fault::NoDuration => assert_eq!(
+                failure,
+                &Failure::Unreadable("a FIS profile holds no duration_seconds".into())
+            ),
+            Fault::None => unreachable!("the control ended above"),
+        }
+        assert!(scene.plane.starts.log.is_empty(), "{fault:?}: no start");
+        assert!(!ran.started, "{fault:?}");
+        assert!(!log.exists(), "{fault:?}: no case log is made");
+        assert_eq!(ran.verdict(), held(), "{fault:?}");
+    }
+}
+
+/// A link at the case log's name is refused by the open: the run ends with the open's error, the
+/// file the link names keeps its bytes, and no start is asked for. The control is the case of the
+/// launch, whose regular file at the name is truncated and whose case starts.
+#[test]
+fn a_link_at_the_case_log_s_name_is_refused_and_starts_no_case() {
+    let mut scene = Scene::new("case-log-link", "fis-read-latency");
+    let target = scene.scratch.file("elsewhere", b"kept\n");
+    fs::create_dir(scene.path("artifacts")).expect("the artifacts directory is made");
+    let log = scene.path("artifacts").join("fis-e1.case.log");
+    symlink(&target, &log).expect("the link is planted");
+    scene.replies(vec![describes(&volume(&[]))]);
+    let ran = scene.run();
+    let Some(Stopped::Failed(Failure::System(error))) = &ran.stopped else {
+        panic!("the open's error is the run's: {:?}", ran.stopped);
+    };
+    assert_eq!(error.errno(), Some(libc::ELOOP));
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
+    assert!(scene.plane.starts.log.is_empty(), "no start was asked for");
+    assert!(!ran.started);
+    assert_eq!(ran.case_log.as_deref(), Some(log.as_path()));
+    assert_eq!(scene.calls(), [DESCRIBE]);
+}
+
+/// The section an episode opens with names the profile, the episode, the profile's action and
+/// attachment, the contract's volumes, the profile's own I/O timeout as the test's and the file's
+/// as production's, two different values.
+#[test]
+fn the_section_opens_with_the_profile_s_and_the_contract_s_members() {
+    let mut scene = Scene::new("section-opens", "fis-read-latency");
+    let section = scene.with_episode(|episode, _, _| {
+        let episode = episode.expect("the episode is built");
+        let Value::Object(receipt) = episode.section().receipt() else {
+            unreachable!("a receipt is an object");
+        };
+        receipt.get("fis").expect("the section").clone()
+    });
+    let member = |path: &[&str]| crate::fis_support::member(&section, path).clone();
+    let value = crate::fis_support::value;
+    assert_eq!(member(&["profile"]), value(r#""fis-read-latency""#));
+    assert_eq!(member(&["episode"]), value(r#""e1""#));
+    assert_eq!(member(&["action"]), value(r#""aws:ebs:volume-io-latency""#));
+    assert_eq!(member(&["attachment"]), value(r#""single""#));
+    assert_eq!(member(&["targets"]), value(r#"["vol-0123456789abcdef0"]"#));
+    assert_eq!(
+        member(&["timeouts", "test_timeout_io_us"]),
+        value("1000000")
+    );
+    assert_eq!(
+        member(&["timeouts", "production_timeout_io_us"]),
+        value("30000000")
+    );
+    assert_eq!(member(&["status"]), value(r#""NOT_STARTED""#));
+    assert_eq!(member(&["verdict"]), value(r#""HELD""#));
+}
+
+/// A creation that no reply acknowledges within its window ends the run as INCONCLUSIVE with the
+/// whole sentence naming the tag and the status FAILED_TO_INJECT; the section's template is null,
+/// the episode holds the tag as a creation that may be lost, and no start was requested.
+#[test]
+fn a_creation_with_no_reply_ends_the_run_holding_its_tag() {
+    let mut scene = Scene::new("no-creation", "fis-read-latency");
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(None, 5.0),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    let tag = ran.text("template_token");
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INCONCLUSIVE".to_owned(),
+            format!("the experiment template was not created; one tagged {tag} may remain")
+        )
+    );
+    assert_eq!(ran.status(), "FAILED_TO_INJECT");
+    assert_eq!(ran.get("template_id"), &Value::Null);
+    assert_eq!(ran.template_id, None);
+    assert_eq!(
+        ran.lost_creation.as_ref().map(ToString::to_string),
+        Some(tag.clone()),
+        "the tag is held for the template's discovery"
+    );
+    assert_eq!(ran.requested_ns, None, "no start was requested");
+    assert_eq!(
+        scene.sent("create-experiment-template", "--client-token"),
+        [tag]
+    );
+    assert_eq!(scene.calls(), [DESCRIBE, DESCRIBE, CREATE]);
+    assert_eq!(scene.plane.calls.left(), 0);
+}
+
+/// A signal that an armed record raises while the creation's request is in flight ends the run with
+/// the interruption and the tag held, with no template and no start's reading; one raised while the
+/// start's request is in flight leaves the template, the token the start carried and the reading
+/// taken before it, with no experiment.
+#[test]
+fn a_signal_during_the_creation_or_the_start_leaves_what_cleanup_reads() {
+    for at_start in [false, true] {
+        let mut scene = Scene::new("signal-in-flight", "fis-read-latency");
+        let eligible = volume(&[]);
+        let mut replies = vec![describes(&eligible), describes(&eligible)];
+        if at_start {
+            replies.extend([
+                create(Some(CREATED), 0.0),
+                describes(&eligible),
+                start(None, 5.0),
+            ]);
+        } else {
+            replies.push(create(None, 5.0));
+        }
+        scene.replies(replies);
+        scene.ready_at(T0 + 0.01, 1);
+        let delivered = crate::fis_support::delivered();
+        scene.signals = Some(delivered);
+        scene
+            .plane
+            .clock
+            .signal_at(T0 + 1.0, Signal::Terminate, delivered);
+        let ran = scene.run();
+        assert_eq!(
+            ran.stopped,
+            Some(Stopped::Failed(Failure::Interrupted(Interrupted(
+                Signal::Terminate
+            )))),
+            "at the start: {at_start}"
+        );
+        assert_eq!(ran.verdict(), held(), "nothing is recorded beside it");
+        let last = scene.plane.calls.log.last().expect("a call was made");
+        assert!(
+            last.at < crate::fis_support::clock::nanoseconds(T0 + 1.0),
+            "the request was in flight when the signal came"
+        );
+        assert_eq!(
+            ran.lost_creation.as_ref().map(ToString::to_string),
+            Some(ran.text("template_token"))
+        );
+        assert_eq!(ran.experiment_id, None);
+        if at_start {
+            assert_eq!(scene.calls().last().map(String::as_str), Some(START));
+            assert_eq!(
+                ran.template_id.as_ref().map(ToString::to_string),
+                Some("EXT1".to_owned())
+            );
+            assert_eq!(
+                scene.sent("start-experiment", "--client-token"),
+                [ran.text("start_token")]
+            );
+            let reading = ran.requested_ns.expect("the start keeps its reading");
+            assert!(
+                reading < last.at,
+                "the reading precedes the start's request"
+            );
+        } else {
+            assert_eq!(scene.calls().last().map(String::as_str), Some(CREATE));
+            assert_eq!(
+                scene.sent("create-experiment-template", "--client-token"),
+                [ran.text("template_token")]
+            );
+            assert_eq!(ran.template_id, None);
+            assert_eq!(ran.requested_ns, None);
+        }
+    }
+}
+
+/// A custody marker whose directory's sync fails once the marker stands at its name ends the run
+/// with the sync's error before the creation: the marker's bytes stand, no tag is held as a
+/// creation that may be lost, and no creation or start is sent though the plane holds replies for
+/// them. With the sync passing, the same run holds the tag and sends both.
+#[test]
+fn a_marker_whose_directory_sync_fails_sends_no_creation() {
+    for failing in [true, false] {
+        let mut scene = Scene::new("marker-sync", "fis-read-latency");
+        fs::create_dir(scene.path("custody")).expect("the custody directory is made");
+        let eligible = volume(&[]);
+        scene.replies(vec![
+            describes(&eligible),
+            describes(&eligible),
+            create(Some(CREATED), 0.0),
+            describes(&eligible),
+            start(Some(STARTED), 0.0),
+        ]);
+        scene.ready_at(T0 + 0.01, 1);
+        scene.case();
+        let files = Steps {
+            directory_sync: failing.then(|| scene.path("custody")),
+            ..Steps::default()
+        };
+        let ran = scene.run_over(&files);
+        let marker = fs::read_to_string(scene.marker()).expect("the marker stands at its name");
+        assert!(
+            marker.contains(&ran.text("template_token")),
+            "the marker names the tag: {marker}"
+        );
+        if failing {
+            let Some(Stopped::Failed(Failure::System(error))) = &ran.stopped else {
+                panic!("the sync's error is the run's: {:?}", ran.stopped);
+            };
+            assert_eq!(error.errno(), Some(libc::EIO));
+            assert_eq!(ran.lost_creation, None, "no creation is held as lost");
+            assert_eq!(scene.calls(), [DESCRIBE, DESCRIBE], "nothing was created");
+        } else {
+            assert_eq!(ran.stopped, None);
+            assert_eq!(
+                ran.lost_creation.as_ref().map(ToString::to_string),
+                Some(ran.text("template_token"))
+            );
+            assert_eq!(scene.calls(), [DESCRIBE, DESCRIBE, CREATE, DESCRIBE, START]);
+        }
+    }
+}
+
+/// An observer log whose one event holds a null ordinal gives a null frontier: the case starts, and
+/// the first readiness read, which compares the new case's ordinal with null, fails the step with
+/// the case running and nothing created.
+#[test]
+fn a_log_whose_one_ordinal_is_null_starts_the_case_and_fails_the_readiness_read() {
+    let mut scene = Scene::new("null-ordinal", "fis-read-latency");
+    fs::create_dir(scene.path("observer")).expect("the observer directory is made");
+    let line = String::from_utf8(scene.event("observed", 1)).expect("UTF-8");
+    fs::write(
+        scene.log(),
+        line.replace(r#""ordinal": 1"#, r#""ordinal": null"#),
+    )
+    .expect("the earlier event is written");
+    scene.plane.starts.appends = Some((scene.log(), scene.event("ready", 2)));
+    scene.replies(vec![describes(&volume(&[]))]);
+    let ran = scene.run();
+    assert_eq!(scene.plane.starts.log.len(), 1, "the case started");
+    assert!(ran.started);
+    assert!(
+        matches!(ran.stopped, Some(Stopped::Failed(_))),
+        "the readiness read fails the step: {:?}",
+        ran.stopped
+    );
+    assert_eq!(scene.calls(), [DESCRIBE], "nothing was created or started");
+}
+
+/// A `ready` event the lane posts half a millisecond behind the readiness window's deadline, ahead
+/// of the wait's next read of the log, is this run's readiness: each turn of the wait reads the log
+/// before it reads the clock. One posted a tenth of a second behind the deadline, behind that read,
+/// is none, and the run records the stall.
+#[test]
+fn a_ready_event_posted_behind_the_window_and_ahead_of_the_wait_s_next_read_is_credited() {
+    for (behind, credited) in [(0.0005, true), (0.1, false)] {
+        let mut scene = Scene::new("late-ready", "fis-read-latency");
+        scene.profile_set("ready_seconds", "1");
+        let eligible = volume(&[]);
+        let mut replies = vec![describes(&eligible)];
+        if credited {
+            replies.extend([
+                describes(&eligible),
+                create(Some(CREATED), 0.0),
+                describes(&eligible),
+                start(Some(STARTED), 0.0),
+            ]);
+        }
+        scene.replies(replies);
+        let posted = T0 + 0.001 + 1.0 + behind;
+        scene.ready_at(posted, 1);
+        let ran = scene.run();
+        assert_eq!(ran.stopped, None);
+        let contract =
+            kestrike_tools::fis_controller::check_operator(&scene.contract).expect("admitted");
+        let profile =
+            crate::fis_support::member(&scene.profiles, &["profiles", "fis-read-latency"]);
+        let bound =
+            kestrike_tools::fis_controller::run_bound(profile, &contract, scene.aws_seconds)
+                .expect("the bound sums");
+        let deadline = ran.run_deadline.expect("the run's deadline is set") - bound + 0.001 + 1.0;
+        assert!(
+            posted > deadline,
+            "the event is posted behind the window's deadline: {posted} against {deadline}"
+        );
+        if credited {
+            assert_eq!(ran.verdict(), held());
+            assert_eq!(ran.text("experiment_id"), "EXP1");
+        } else {
+            assert_eq!(
+                ran.verdict(),
+                (
+                    "INCONCLUSIVE".to_owned(),
+                    "the case ended or stalled before its readiness".to_owned()
+                )
+            );
+            assert_eq!(scene.calls(), [DESCRIBE]);
         }
     }
 }
