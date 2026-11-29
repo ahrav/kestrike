@@ -873,6 +873,7 @@ class ReplayedRuns(unittest.TestCase):
             for name, row in checks.RUNS.items():
                 # The one checked run that no replay trace records.
                 if name == "settle-run-rowless-settle":
+                    self.assertFalse((storage / fixtures / "rowless_settle.itf.json").exists())
                     continue
                 with self.subTest(run=name):
                     prefix = f"{model}-run-"

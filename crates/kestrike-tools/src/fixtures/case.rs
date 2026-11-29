@@ -27,15 +27,18 @@ pub fn bounded(model: &str, bound: usize, recipe: Option<&[&str]>) -> String {
 }
 
 pub fn marklog(bound: usize, recipe: Option<&[&str]>) -> String {
-    format!(
-        "module marklogCase {{\n  import marklog(BOUND = {bound}).* from \"./marklog\"\n{}}}\n",
-        turned(recipe)
-    )
+    by_turn("marklog", bound, recipe)
 }
 
 pub fn settle(bound: usize, recipe: Option<&[&str]>) -> String {
+    by_turn("settle", bound, recipe)
+}
+
+/// `by_turn` writes the module `<model>Case` as [`bounded`] does, with one recipe branch for each turn in
+/// recipe order, `all { turn == <turn>, <action> }`.
+fn by_turn(model: &str, bound: usize, recipe: Option<&[&str]>) -> String {
     format!(
-        "module settleCase {{\n  import settle(BOUND = {bound}).* from \"./settle\"\n{}}}\n",
+        "module {model}Case {{\n  import {model}(BOUND = {bound}).* from \"./{model}\"\n{}}}\n",
         turned(recipe)
     )
 }

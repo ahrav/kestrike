@@ -26,7 +26,9 @@ struct Writer {
     seeded: (&'static str, &'static str),
     count: usize,
     /// The directed traces in the order the writer runs them, then each seeded trace whose place the
-    /// writer sets apart from its seed. The byte test orders the other seeded traces by seed.
+    /// writer sets apart from its seed. The byte test orders the other seeded traces by seed. Every writer
+    /// runs at least two directed traces first, and the cases that read `recipes[0]` and `recipes[1]` name
+    /// those two.
     recipes: &'static [&'static str],
 }
 
@@ -461,10 +463,10 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
         .collect::<Vec<_>>();
     call.push(format!("{}Case", writer.model));
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
-    if directed {
-        call.extend(["--step".to_owned(), "recipe".to_owned()]);
-    } else if writer.style == Style::Record {
-        call.extend(["--step".to_owned(), "step".to_owned()]);
+    match (directed, writer.style) {
+        (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
+        (false, Style::Record) => call.extend(["--step".to_owned(), "step".to_owned()]),
+        (false, Style::Format | Style::FormatRecord) => {}
     }
     for arg in [
         "--backend",
@@ -702,10 +704,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
 
 #[test]
 fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
-    for writer in WRITERS
-        .iter()
-        .filter(|writer| matches!(writer.style, Style::Record | Style::FormatRecord))
-    {
+    for writer in &WRITERS {
         let scratch = Scratch::new();
         let quint = stand_in(&scratch.0, writer, &scratch.0.join("traces"), reply);
         let result = Command::new(BINARY)
@@ -745,7 +744,8 @@ fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
 }
 
 #[test]
-fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_format_writers() {
+fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_that_keep_the_format()
+{
     for writer in &WRITERS {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
@@ -876,16 +876,39 @@ fn an_existing_trace_directory_exits_1_at_that_trace_and_keeps_the_earlier_ones(
     );
 }
 
+/// The stand-in exits 1 where the file `fail` stands beside it and answers as [`stand_in`] does where it
+/// does not: the control arm without `fail` writes the first trace and starts the second.
 #[test]
 fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
     for writer in &WRITERS {
         let scratch = Scratch::new();
-        let quint = scratch.0.join("quint");
+        let output = scratch.0.join("out");
+        let answering = stand_in(&scratch.0, writer, &output, reply);
+        let quint = scratch.0.join("failing");
         write_script(
             &quint,
-            "#!/bin/sh\necho 'quint: on standard output'\necho 'quint: on standard error' >&2\nexit 1\n",
+            &format!(
+                "#!/bin/sh\n[ -e \"$(dirname \"$0\")/fail\" ] || exec {} \"$@\"\necho 'quint: on standard \
+                 output'\necho 'quint: on standard error' >&2\nexit 1\n",
+                answering.display()
+            ),
         );
-        let output = scratch.0.join("out");
+        let control = write_traces(writer, &quint, &output);
+        assert_eq!(
+            control.status.code(),
+            Some(0),
+            "{}: {}",
+            writer.tool,
+            stderr(&control)
+        );
+        assert!(
+            output
+                .join(format!("{}.itf.json", writer.recipes[0]))
+                .exists()
+        );
+        assert!(output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+        let output = scratch.0.join("failed");
+        fs::write(scratch.0.join("fail"), "").expect("the marker is written");
         let result = write_traces(writer, &quint, &output);
         assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
         let first = writer.recipes[0];
