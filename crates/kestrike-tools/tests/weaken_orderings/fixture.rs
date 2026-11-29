@@ -456,9 +456,9 @@ impl Fixture {
         let bin = base.join("bin");
         fs::create_dir(&bin).expect("made");
         let stands = [
-            ("cargo", wrapper("cargo")),
+            ("cargo", wrapper("cargo", &bin)),
             ("rustc", "#!/bin/sh\necho \"rustc $1-stub\"\n".to_owned()),
-            ("lane", wrapper("lane")),
+            ("lane", wrapper("lane", &bin)),
         ];
         for (name, script) in stands {
             executable(&bin.join(name), &script);

@@ -19,7 +19,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::json::{Text, Value};
@@ -31,6 +31,10 @@ use crate::case_id;
 use crate::host_stop_support::{
     BLOCKS, Scratch, TARGET, gd2_mut, json, met, object, operator, package, rewrite, set, tree,
     value,
+};
+pub(crate) use crate::restart::bounded;
+use crate::restart::{
+    Start, shell_token, started_again, started_by_shell, with_shell_token, without_token,
 };
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -157,15 +161,17 @@ impl Started {
 
     /// Writes the stand-in `aws`: a `sh` file that exports the call's words, keeps an inherited
     /// descriptor 3 or 4 as 5 or 6, and starts this test executable, which [`EXE`] names, for
-    /// [`stand_in_aws`] alone.
+    /// [`stand_in_aws`] alone. The file creates its start token in the state directory before the
+    /// exec.
     fn stand_in(&self) {
         let text = format!(
             "#!/bin/sh\ni=0\nfor arg; do\n  i=$((i + 1))\n  export \"HOST_STOP_AWS_ARG_$i=$arg\"\ndone\n\
              export HOST_STOP_AWS_ARGC=$i\n\
              if [ -e /proc/self/fd/3 ]; then exec 5<&3; fi\n\
              if [ -e /proc/self/fd/4 ]; then exec 6<&4; fi\n\
-             exec \"${EXE}\" --exact {} --nocapture --quiet \
+             {}exec \"${EXE}\" --exact {} --nocapture --quiet \
              --test-threads=1 3>&1 4>&2 >/dev/null 2>/dev/null\n",
+            shell_token(ROLE),
             case_id(module_path!(), "stand_in_aws")
         );
         let path = self.bin.join("aws");
@@ -258,105 +264,35 @@ impl Started {
     }
 }
 
-/// The output of `command`, started as the leader of a process group of its own, which must end
-/// and close both its streams within `limit`. Two threads read its streams while this one holds the
-/// child, which stays unreaped until both readers end; past the limit the child's group is killed
-/// while the child stands unreaped, and then the child is reaped. The child gets `SIGKILL` when the
-/// thread that started it ends, so a case's processes end with the test executable.
-pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
-    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
-    // SAFETY: the closure runs in the child between fork and exec and calls only `prctl` and
-    // `getppid`, which are async-signal-safe and touch no memory of the parent.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(std::io::Error::other("the starter ended before the exec"));
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary starts");
-    let drain = |stream: Option<Box<dyn std::io::Read + Send>>| {
-        let mut stream = stream.expect("the stream is piped");
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    };
-    let stdout = drain(
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    );
-    let stderr = drain(
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    );
-    let begun = std::time::Instant::now();
-    let status = loop {
-        if stdout.is_finished()
-            && stderr.is_finished()
-            && let Some(status) = child.try_wait().expect("the child is waited for")
-        {
-            break status;
-        }
-        if begun.elapsed() > limit {
-            let group = -libc::pid_t::try_from(child.id()).expect("a process id fits");
-            // SAFETY: `kill` takes a process group and a signal number and touches no memory of
-            // this process; the group's leader stands unreaped, so the group is this case's.
-            let killed = unsafe { libc::kill(group, libc::SIGKILL) };
-            let reaped = child.wait();
-            panic!("the binary ran past {limit:?}; kill {killed}, wait {reaped:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    Output {
-        status,
-        stdout: stdout.join().expect("the reader of standard output ends"),
-        stderr: stderr.join().expect("the reader of standard error ends"),
-    }
-}
-
-/// The variable that puts a case in its child process, where its body runs.
+/// [`APART`] names the environment variable that points the child to its start-token directory.
 const APART: &str = "HOST_STOP_STARTED_APART";
+const RAN_APART: &str = "the case ran in a child of its own: ";
 
 /// Runs `body` in a child process of the test executable that runs the case `name` of this module
 /// alone, and passes where the child passes. The cases that start processes start them from that
 /// child, so the shared test process forks one child per case in place of one per process the body
 /// starts. The window between that fork and its exec, in which the child holds a copy of each
 /// descriptor another case of this process holds, such as the lock of an evidence directory, opens
-/// once per case; the lock cases' bounded retries absorb it.
+/// once per case; the lock cases' bounded retries absorb it. The child claims its start token
+/// before running `body`.
 pub(crate) fn apart(module: &str, name: &str, body: impl FnOnce()) {
-    if std::env::var_os(APART).is_some() {
+    if started_again(APART).is_some() {
         body();
         return;
     }
     let id = case_id(module, name);
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
-    command
-        .args(["--exact", &id, "--nocapture", "--test-threads", "1"])
-        .env(APART, "1");
+    command.args(["--exact", &id, "--nocapture", "--test-threads", "1"]);
+    let start = Start::of(&mut command, APART);
     let ran = bounded(command, 2 * LIMIT);
     assert!(
-        ran.status.success() && text(&ran.stdout).contains("1 passed"),
+        start.taken() && ran.status.success() && text(&ran.stdout).contains("1 passed"),
         "{id}: {}\n{}{}",
         ran.status,
         text(&ran.stdout),
         text(&ran.stderr)
     );
+    println!("{RAN_APART}{id}");
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -460,13 +396,14 @@ fn reply(state: &Path, words: &[String]) -> Option<String> {
     })
 }
 
-/// The stand-in `aws` in its role, which the variable [`ROLE`] gives it; with the variable unset
-/// the test does nothing. It logs the call, records in state `inherited` each descriptor it holds
+/// The stand-in `aws` claims the start token its `sh` file created in the state directory and
+/// returns immediately if the token is absent. It logs the call, records in state `inherited` each
+/// descriptor it holds
 /// that names a path under the evidence directory, writes its reply to descriptor 3, or refuses a
 /// call it has no reply for on descriptor 4 with exit 254, and exits.
 #[test]
 fn stand_in_aws() {
-    let Some(state) = std::env::var_os(ROLE).map(PathBuf::from) else {
+    let Some(state) = started_by_shell(ROLE) else {
         return;
     };
     let words = words();
@@ -859,4 +796,32 @@ fn a_started_seal_writes_the_mark_and_prints_its_digest() {
             assert_eq!(started.calls(), Vec::<String>::new());
         },
     );
+}
+
+#[test]
+fn the_apart_variable_over_an_empty_directory_still_starts_the_child() {
+    let id = case_id(
+        module_path!(),
+        "the_tool_without_aws_refuses_run_at_step_one_and_restore_at_the_caller_check",
+    );
+    let ran = without_token(&id, &[APART]);
+    let stdout = ran.passed();
+    assert!(
+        stdout.contains(&format!("{RAN_APART}{id}\n")),
+        "{}",
+        ran.shown
+    );
+}
+
+#[test]
+fn the_role_variable_starts_a_stand_in_only_with_the_token_of_its_start() {
+    without_token(&case_id(module_path!(), "stand_in_aws"), &[ROLE]).passed();
+    let started = with_shell_token(&case_id(module_path!(), "stand_in_aws"), &[ROLE], ROLE);
+    assert_eq!(started.output.status.code(), Some(101), "{}", started.shown);
+    assert!(
+        started.shown.contains("the stand-in counts the words"),
+        "{}",
+        started.shown
+    );
+    assert_eq!(started.left, Vec::<String>::new(), "{}", started.shown);
 }

@@ -9,9 +9,13 @@ use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+
+use crate::restart::{expect_child, started_again, unclaimed};
 
 /// The variable that tells the child it runs a row's reads.
 const ROLE: &str = "KESTRIKE_PRE_PUSH_ROW";
+const PASSED: &str = "the row's child passed: ";
 
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
@@ -20,7 +24,10 @@ pub const STUB: &str = "import sys\nsys.exit(0)\n";
 
 /// `child` returns the row's values when this process is the child of a row.
 pub fn child() -> Option<Values> {
-    std::env::var_os(ROLE).map(|_| Values)
+    static CLAIM: OnceLock<bool> = OnceLock::new();
+    CLAIM
+        .get_or_init(|| started_again(ROLE).is_some())
+        .then_some(Values)
 }
 
 /// The values a row passed to its child.
@@ -172,20 +179,21 @@ impl Repository {
         values: &[(&str, &str)],
         extra: &[(&str, &OsStr)],
     ) -> Output {
-        let output = self
-            .command(std::env::current_exe().expect("the test executable is known"))
+        expect_child(&self.temp);
+        let mut command =
+            self.command(std::env::current_exe().expect("the test executable is known"));
+        command
             .envs(extra.iter().copied())
             .current_dir(dir)
             .args(["--exact", id, "--nocapture", "--test-threads", "1"])
-            .env(ROLE, "1")
+            .env(ROLE, &self.temp)
             .envs(
                 values
                     .iter()
                     .map(|(name, value)| (format!("ROW_{name}"), *value)),
             )
-            .stdin(Stdio::null())
-            .output()
-            .expect("the test executable starts");
+            .stdin(Stdio::null());
+        let output = command.output().expect("the test executable starts");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let shown = format!(
             "{id}: {}\n{stdout}{}",
@@ -194,8 +202,27 @@ impl Repository {
         );
         assert!(output.status.success(), "{shown}");
         assert!(stdout.contains("1 passed"), "{shown}");
+        assert!(!unclaimed(&self.temp), "the child left its token: {shown}");
+        println!("{PASSED}{id}");
         output
     }
 }
 
 pub use crate::case_id as id;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_row_variable_over_an_empty_directory_still_starts_the_row_s_child() {
+    for case in [
+        "pre_push_checks::guard::a_link_under_chaos_fails_the_push",
+        "pre_push_checks::guard::an_unchanged_chaos_tree_over_a_known_remote_commit_reads_no_record",
+    ] {
+        let ran = crate::restart::without_token(case, &[ROLE]);
+        let stdout = ran.passed();
+        assert!(
+            stdout.contains(&format!("{PASSED}{case}\n")),
+            "{}",
+            ran.shown
+        );
+    }
+}

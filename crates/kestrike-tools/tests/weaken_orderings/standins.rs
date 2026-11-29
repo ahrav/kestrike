@@ -34,15 +34,20 @@ use kestrike_tools::plants::{Creation, Staging, publish_staged};
 use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
+use crate::restart::{shell_token, started_by_shell, with_shell_token, without_token};
+
 pub const ROLE: &str = "WEAKEN_STANDIN";
+const STARTS: &str = "WEAKEN_STANDIN_STARTS";
 const ROLE_TEST: &str = "weaken_orderings::standins::role";
 pub const GENMC_BINARY: &str = "/genmc/build/bin/genmc";
 
-pub fn wrapper(role: &str) -> String {
+pub fn wrapper(role: &str, starts: &Path) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
-        "#!/bin/sh\n{ROLE}={role}\nexport {ROLE}\nexec '{}' --exact {ROLE_TEST} --nocapture \
-         --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
+        "#!/bin/sh\n{ROLE}={role}\n{STARTS}='{}'\nexport {ROLE} {STARTS}\n{}exec '{}' --exact \
+         {ROLE_TEST} --nocapture --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
+        starts.display(),
+        shell_token(STARTS),
         exe.display()
     )
 }
@@ -55,9 +60,10 @@ pub fn suffixed(plan: &Path, suffix: &str) -> PathBuf {
 
 #[test]
 fn role() {
-    let Some(role) = std::env::var_os(ROLE) else {
+    if started_by_shell(STARTS).is_none() {
         return;
-    };
+    }
+    let role = std::env::var_os(ROLE).expect("the wrapper names its role");
     let args: Vec<String> = std::env::args()
         .skip_while(|arg| arg != "--")
         .skip(1)
@@ -728,4 +734,17 @@ fn the_lane_stand_in_acts_on_the_one_directory_it_holds_under_the_base() {
     assert!(left.is_err(), "a directory outside the base is refused");
     assert_eq!(names(&outside.join("kept")), ["held"]);
     assert_eq!(names(&beside), ["held"]);
+}
+
+#[test]
+fn the_role_variables_start_a_stand_in_only_with_the_token_of_its_start() {
+    without_token(ROLE_TEST, &[ROLE, STARTS]).passed();
+    let started = with_shell_token(ROLE_TEST, &[ROLE, STARTS], STARTS);
+    assert_eq!(started.output.status.code(), Some(101), "{}", started.shown);
+    assert!(
+        started.shown.contains("the stand-in has a plan"),
+        "{}",
+        started.shown
+    );
+    assert_eq!(started.left, Vec::<String>::new(), "{}", started.shown);
 }

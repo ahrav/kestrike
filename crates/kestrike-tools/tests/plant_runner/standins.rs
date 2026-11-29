@@ -25,18 +25,22 @@ use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 
+use crate::restart::{shell_token, started_by_shell, with_shell_token, without_token};
+
 pub const ROLE: &str = "PLANT_STANDIN";
+pub const STARTS: &str = "PLANT_STANDIN_STARTS";
 /// The file beside the call log where a stand-in that panics writes its role, its arguments and the
 /// panic, so a broken stand-in fails its case and reads as no child's outcome.
 pub const FAILED: &str = "standin-failed";
 const ROLE_TEST: &str = "plant_runner::standins::role";
 
 /// `wrapper` is the `sh` text that starts this test executable in `role`.
-pub fn wrapper(role: &str) -> String {
+pub fn wrapper(role: &str, starts: &str) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
-        "#!/bin/sh\n{ROLE}={role}\nexport {ROLE}\nexec '{}' --exact {ROLE_TEST} --nocapture \
-         --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
+        "#!/bin/sh\n{ROLE}={role}\n{STARTS}={starts}\nexport {ROLE} {STARTS}\n{}exec '{}' --exact \
+         {ROLE_TEST} --nocapture --test-threads 1 -- \"$@\" 3>&1 1>/dev/null\n",
+        shell_token(STARTS),
         exe.display()
     )
 }
@@ -44,9 +48,10 @@ pub fn wrapper(role: &str) -> String {
 /// The role runs only in a stand-in's process, which it ends with the stand-in's exit.
 #[test]
 fn role() {
-    let Some(role) = std::env::var_os(ROLE) else {
+    if started_by_shell(STARTS).is_none() {
         return;
-    };
+    }
+    let role = std::env::var_os(ROLE).expect("the wrapper names its role");
     let args: Vec<String> = std::env::args()
         .skip_while(|arg| arg != "--")
         .skip(1)
@@ -1249,4 +1254,17 @@ fn helper(args: &[String], out: &mut File) -> i32 {
         mode == "silentpass" || mode == "silentfail",
         line,
     )
+}
+
+#[test]
+fn the_role_variables_start_a_stand_in_only_with_the_token_of_its_start() {
+    without_token(ROLE_TEST, &[ROLE, STARTS]).passed();
+    let started = with_shell_token(ROLE_TEST, &[ROLE, STARTS], STARTS);
+    assert_eq!(started.output.status.code(), Some(101), "{}", started.shown);
+    assert!(
+        started.shown.contains("no stand-in plays"),
+        "{}",
+        started.shown
+    );
+    assert_eq!(started.left, Vec::<String>::new(), "{}", started.shown);
 }

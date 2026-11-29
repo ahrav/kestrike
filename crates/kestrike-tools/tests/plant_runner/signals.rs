@@ -29,9 +29,15 @@ use kestrike_tools::process::{INTERRUPT, Interrupt, install_handlers};
 use super::fixture::{Fixture, Held, defaults, hand_over, signal_guard};
 use super::repository::Repository;
 use super::standins::FAILED;
+use crate::restart::{Start, started_again, without_token};
 
 const WINDOW: &str = "PLANT_RUNNER_WINDOW";
 const ARGS: &str = "PLANT_RUNNER_ARGS";
+const STARTED: &str = "PLANT_RUNNER_STARTED";
+const PASSED: &str = "the role passed\n";
+const SPAWN_CASE: &str =
+    "plant_runner::signals::a_signal_in_the_spawn_window_terminates_and_reaps_the_child";
+const SCORE_CASE: &str = "plant_runner::signals::a_signal_that_lands_once_the_score_is_written_leaves_the_run_its_own_exit";
 
 fn raise(signal: i32) {
     // SAFETY: `raise` takes an integer; the handlers record the signal and return.
@@ -60,6 +66,7 @@ fn passed(status: ExitStatus, stdout: &str, stderr: &str) {
     let shown = format!("{status}\n{stdout}{stderr}");
     assert!(status.success(), "{shown}");
     assert!(stdout.contains("1 passed"), "{shown}");
+    print!("{PASSED}");
 }
 
 /// `start_window` starts this test executable again for the test `name` with its role set, in `cwd`
@@ -75,13 +82,12 @@ fn start_role(name: &str, cwd: &Path, env: &[(OsString, OsString)], group: bool)
     if group {
         command.process_group(0);
     }
+    let token = Start::of(&mut command, STARTED);
     let output = command.output().expect("the test executable starts");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    passed(
-        output.status,
-        &stdout,
-        &String::from_utf8_lossy(&output.stderr),
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(token.taken(), "the role left its token\n{stdout}{stderr}");
+    passed(output.status, &stdout, &stderr);
     stdout
 }
 
@@ -101,6 +107,7 @@ fn start_signalled(name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Stri
         .stdin(Stdio::null())
         .stdout(File::create_new(&out).expect("the role's output file is new"))
         .stderr(File::create_new(&err).expect("the role's error file is new"));
+    let token = Start::of(&mut command, STARTED);
     let mut run = Held::leader(&mut command);
     let (sent, refused) = (cwd.join(SENT), cwd.join(FAILED));
     let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
@@ -127,6 +134,7 @@ fn start_signalled(name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Stri
         "the stand-in sent no signal: {}\n{stdout}{stderr}",
         read(&refused)
     );
+    assert!(token.taken(), "the role left its token\n{stdout}{stderr}");
     passed(status, &stdout, &stderr);
     stdout
 }
@@ -218,16 +226,12 @@ fn spawn_window() {
 /// child with SIGTERM, waits for it, and ends the run.
 #[test]
 fn a_signal_in_the_spawn_window_terminates_and_reaps_the_child() {
-    if std::env::var_os(WINDOW).is_some() {
+    if plays(SPAWN_CASE) {
         spawn_window();
         return;
     }
     let fx = Fixture::new();
-    start_signalled(
-        "plant_runner::signals::a_signal_in_the_spawn_window_terminates_and_reaps_the_child",
-        &fx.scratch,
-        &fx.env,
-    );
+    start_signalled(SPAWN_CASE, &fx.scratch, &fx.env);
 }
 
 /// `score_window` runs the store of the arguments in [`ARGS`] and takes the run's last two steps with a
@@ -239,7 +243,11 @@ fn score_window() {
         .map(OsString::from)
         .collect();
     let env: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| name != OsStr::new(WINDOW) && name != OsStr::new(ARGS))
+        .filter(|(name, _)| {
+            [WINDOW, ARGS, STARTED]
+                .iter()
+                .all(|own| name != OsStr::new(own))
+        })
         .collect();
     let Outcome::Run(inputs) = prepare(&args, env, std::env::current_dir()) else {
         panic!("the arguments pass the checks");
@@ -273,7 +281,7 @@ fn score_window() {
 /// keeps its own exit.
 #[test]
 fn a_signal_that_lands_once_the_score_is_written_leaves_the_run_its_own_exit() {
-    if std::env::var_os(WINDOW).is_some() {
+    if plays(SCORE_CASE) {
         score_window();
         return;
     }
@@ -286,11 +294,7 @@ fn a_signal_that_lands_once_the_score_is_written_leaves_the_run_its_own_exit() {
     let mut env = fx.environment(&[]);
     env.push((ARGS.into(), joined.join("\n").into()));
     let repo = fx.repo.clone();
-    let stdout = start_window(
-        "plant_runner::signals::a_signal_that_lands_once_the_score_is_written_leaves_the_run_its_own_exit",
-        &repo,
-        &env,
-    );
+    let stdout = start_window(SCORE_CASE, &repo, &env);
     fx.no_stand_in_failed();
     let sentence = fx.sentence();
     assert!(stdout.contains(&sentence), "{stdout}");
@@ -516,10 +520,16 @@ fn orphaned_stand_ins() {
 /// Whether this process is the one a case started for `name` alone: [`WINDOW`] holds the name, and the
 /// arguments run that test and no other.
 fn plays(name: &str) -> bool {
+    if started_again(STARTED).is_none() {
+        return false;
+    }
     let args: Vec<String> = std::env::args().collect();
-    std::env::var(WINDOW).is_ok_and(|role| role == name)
-        && args.iter().any(|arg| arg == "--exact")
-        && args.iter().any(|arg| arg == name)
+    assert_eq!(std::env::var(WINDOW).as_deref(), Ok(name), "{args:?}");
+    assert!(
+        args.iter().any(|arg| arg == "--exact") && args.iter().any(|arg| arg == name),
+        "{args:?}"
+    );
+    true
 }
 
 /// A stand-in signals the process its case names only while that process is its parent and leads its
@@ -626,5 +636,14 @@ fn no_stand_in_of_the_directory_signals_the_parent_it_read_at_its_start() {
             read.iter().any(|file| file == name),
             "the scan read no {name}"
         );
+    }
+}
+
+#[test]
+fn the_window_variables_over_an_empty_directory_still_start_each_role() {
+    for case in [SPAWN_CASE, SCORE_CASE, GUARD_CASE] {
+        let ran = without_token(case, &[WINDOW, STARTED]);
+        let stdout = ran.passed();
+        assert_eq!(stdout.matches(PASSED).count(), 1, "{}", ran.shown);
     }
 }

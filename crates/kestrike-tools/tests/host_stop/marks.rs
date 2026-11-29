@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use kestrike_tools::host_stop::{Disk, Step, Unwritten, publish, sync_directory};
 use kestrike_tools::text::Text;
 
-use super::{Fault, MARKER_LIMIT, Observed, PLACE, ROLE, Scratch, listing, passed, start_window};
+use super::{
+    Fault, MARKER_LIMIT, Observed, PASSED, Scratch, listing, passed, start_window, window,
+};
 
 const MARKS: [&str; 6] = [
     "roles",
@@ -618,8 +620,8 @@ fn paused(writer: &mut Child, ready: &Path, log: &Path) {
 /// leaves the directory empty.
 #[test]
 fn a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands() {
-    if let (Some(window), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
-        paused_write(&window.to_string_lossy(), Path::new(&place));
+    if let Some((window, place)) = window() {
+        paused_write(&window, Path::new(&place));
         return;
     }
     let scratch = Scratch::new("marks-kill");
@@ -653,6 +655,7 @@ fn a_kill_before_the_link_leaves_no_entry_and_after_it_the_mark_stands() {
             } else {
                 assert_eq!(listing(&marks), Vec::<String>::new(), "{mark} {cut}");
             }
+            println!("{PASSED}{mark}:{cut}");
         }
     }
 }
@@ -663,7 +666,7 @@ const MODE_CASE: &str = "host_stop::marks::a_mark_has_mode_0644_under_an_umask_o
 /// bit.
 #[test]
 fn a_mark_has_mode_0644_under_an_umask_of_0() {
-    if let (Some(window), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+    if let Some((window, place)) = window() {
         let (mask, expected) = if window == "077" {
             (0o77, 0o600)
         } else {

@@ -1,62 +1,12 @@
-//! How a case that starts the test executable again tells that process from any other: the parent
-//! creates a token file in a directory of its own and names the directory in a variable, and the
-//! started process removes the token. A variable that stands without the token, as one the
-//! environment of the whole test run holds, names no child, so a case run under it does its own
-//! work.
+//! The host stop controller's cases reach the [`crate::restart`] helpers `expect_child`,
+//! `started_again` and `unclaimed` through this module.
 
-use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::fs;
 
 use super::listing_top;
 use crate::host_stop_support::Scratch;
-
-const TOKEN: &str = "started-again";
-
-/// Creates the token in `place`, where no entry of its name stands, before a parent case starts
-/// the test executable again with a variable that names `place`.
-pub(crate) fn expect_child(place: &Path) {
-    let token = place.join(TOKEN);
-    File::create_new(&token).unwrap_or_else(|error| panic!("{}: {error}", token.display()));
-}
-
-/// Whether the token still stands in `place`: a started process that took itself for a child has
-/// removed it.
-pub(crate) fn unclaimed(place: &Path) -> bool {
-    fs::symlink_metadata(place.join(TOKEN)).is_ok()
-}
-
-/// The directory `variable` names, when this process is the test executable a parent case started
-/// again: the parent created the token there, and this call removes it, so one start is
-/// recognized once. A variable that stands without the token names no child.
-///
-/// # Panics
-///
-/// Where an entry stands at the token's name and cannot be removed, so a process that cannot tell
-/// what it is fails in place of doing a parent's work.
-pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
-    claimed(std::env::var_os(variable)?)
-}
-
-/// `place`, when it holds the token and this call removes it; `None` when no entry stands at the
-/// token's name, a missing `place` included.
-fn claimed(place: OsString) -> Option<PathBuf> {
-    let place = PathBuf::from(place);
-    let token = place.join(TOKEN);
-    match fs::remove_file(&token) {
-        Ok(()) => Some(place),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            None
-        }
-        Err(error) => panic!("{} stands and cannot be removed: {error}", token.display()),
-    }
-}
+use crate::restart::{TOKEN, claimed};
+pub(crate) use crate::restart::{expect_child, started_again, unclaimed};
 
 /// A directory with no token names no child, and neither does a missing one; a directory with the
 /// token names a child once, and the token is gone after it. An entry at the token's name that

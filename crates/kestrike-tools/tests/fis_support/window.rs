@@ -2,13 +2,31 @@
 //! of the case to run.
 
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+
+use crate::restart::{Start, started_again, without_token};
 
 pub(crate) const ROLE: &str = "KESTRIKE_FIS_WINDOW";
 
 pub(crate) const PATH: &str = "/usr/bin:/bin";
 
+const CLAIMED: &str = "the window claimed its start: ";
+
+const PASSED: &str = "the window passed: ";
+
 pub(crate) fn role() -> Option<String> {
-    std::env::var(ROLE).ok()
+    static CLAIM: OnceLock<Option<String>> = OnceLock::new();
+    CLAIM
+        .get_or_init(|| {
+            let place = started_again(ROLE)?;
+            let role = place
+                .file_name()
+                .expect("the directory is named by the role");
+            let role = role.to_str().expect("a role is UTF-8").to_owned();
+            println!("{CLAIMED}{role}");
+            Some(role)
+        })
+        .clone()
 }
 
 /// `window` starts the case `name` under `/usr/bin/env` with `options`. Its environment holds
@@ -26,18 +44,18 @@ pub(crate) fn window_with_input(
     env: &[(&str, &str)],
     stdin: Stdio,
 ) -> Output {
-    Command::new("/usr/bin/env")
+    let mut command = Command::new("/usr/bin/env");
+    command
         .args(options)
         .arg(std::env::current_exe().expect("the test executable is known"))
         .args(["--exact", name, "--nocapture", "--test-threads", "1"])
         .env_clear()
-        .env(ROLE, role)
         .env("PATH", PATH)
         .env("TMPDIR", std::env::temp_dir())
         .envs(env.iter().copied())
-        .stdin(stdin)
-        .output()
-        .expect("the window starts")
+        .stdin(stdin);
+    let _start = Start::named(&mut command, ROLE, role);
+    command.output().expect("the window starts")
 }
 
 /// `passed` fails the case unless the window's run passed its one test.
@@ -50,6 +68,7 @@ pub(crate) fn passed(role: &str, output: &Output) {
     );
     assert!(output.status.success(), "{shown}");
     assert!(stdout.contains("1 passed"), "{shown}");
+    println!("{PASSED}{role}");
 }
 
 /// Whether this process ignores `signal`, read from `/proc/self/status`.
@@ -84,4 +103,74 @@ pub(crate) fn nocldwait() {
         std::io::Error::last_os_error()
     );
     assert!(!ignores(libc::SIGCHLD), "SIGCHLD keeps its default action");
+}
+
+const PARENTS: [(&str, usize); 12] = [
+    (
+        "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
+        1,
+    ),
+    (
+        "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
+        2,
+    ),
+    (
+        "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
+        2,
+    ),
+    (
+        "fis_controller::aws::the_aws_child_reads_the_caller_s_standard_input",
+        1,
+    ),
+    (
+        "fis_controller::aws::the_aws_child_starts_with_the_caller_s_disposition_of_sigxfsz",
+        2,
+    ),
+    (
+        "fis_controller::aws::the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_any_name",
+        3,
+    ),
+    (
+        "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case",
+        3,
+    ),
+    (
+        "fis_controller::lane_case::a_case_the_kernel_reaped_is_lost_and_gets_no_signal",
+        1,
+    ),
+    (
+        "fis_controller::lane_case::the_real_case_inherits_the_controller_s_standard_input",
+        1,
+    ),
+    (
+        "fis_controller::run::a_run_under_an_auto_reaping_sigchld_is_refused_at_its_entry",
+        3,
+    ),
+    ("fis_controller::run::a_new_case_log_takes_mode_0644", 1),
+    (OWN, 1),
+];
+
+const OWN: &str = "fis_support::window::a_window_reads_its_role_from_the_directory_of_its_token";
+
+#[test]
+fn a_window_reads_its_role_from_the_directory_of_its_token() {
+    if let Some(own) = role() {
+        assert_eq!(own, "own");
+        assert_eq!(role().as_deref(), Some("own"), "a second read");
+        return;
+    }
+    let output = window(OWN, "own", &[], &[]);
+    passed("own", &output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!("{CLAIMED}own\n")), "{stdout}");
+}
+
+#[test]
+fn the_window_variables_over_an_empty_directory_still_start_each_window() {
+    for (case, windows) in PARENTS {
+        let ran = without_token(case, &[ROLE]);
+        let stdout = ran.passed();
+        assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
+        assert!(!stdout.contains(CLAIMED), "{}", ran.shown);
+    }
 }

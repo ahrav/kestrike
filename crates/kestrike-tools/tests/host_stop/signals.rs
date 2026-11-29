@@ -12,7 +12,7 @@ use kestrike_tools::host_stop::{
 };
 
 use super::launch::Standin;
-use super::{MARKER_LIMIT, PLACE, ROLE, passed, start_window, start_window_with};
+use super::{MARKER_LIMIT, PLACE, passed, start_window, start_window_with, window};
 
 const CASE: &str =
     "host_stop::signals::a_real_sigterm_reaches_the_record_and_an_ignored_hangup_stays_ignored";
@@ -139,7 +139,7 @@ fn installed(place: &Path) {
 /// with SIGHUP ignored and SIGINT and SIGTERM not ignored.
 #[test]
 fn a_real_sigterm_reaches_the_record_and_an_ignored_hangup_stays_ignored() {
-    if let (Some(_), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+    if let Some((_, place)) = window() {
         installed(Path::new(&place));
         return;
     }
@@ -209,7 +209,7 @@ fn each(place: &Path) {
 
 #[test]
 fn each_handled_signal_reaches_the_record_and_a_blocked_one_waits_for_it() {
-    if let (Some(_), Some(place)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+    if let Some((_, place)) = window() {
         each(Path::new(&place));
         return;
     }
@@ -228,7 +228,7 @@ const CHILD_CASE: &str =
 /// status is lost, a call fails before any child starts and names the reason.
 #[test]
 fn an_ignored_sigchld_refuses_the_call_before_any_child_starts() {
-    if let (Some(_), Some(_)) = (std::env::var_os(ROLE), std::env::var_os(PLACE)) {
+    if window().is_some() {
         let status = fs::read_to_string("/proc/self/status").expect("the status reads");
         assert_ne!(
             mask(&status, "SigIgn:") & (1 << (libc::SIGCHLD - 1)),

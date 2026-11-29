@@ -523,7 +523,10 @@ impl Fixture {
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let name = name.to_string_lossy();
-                !name.starts_with("GIT_") && name != "PATH" && name != super::standins::ROLE
+                !name.starts_with("GIT_")
+                    && name != "PATH"
+                    && name != super::standins::ROLE
+                    && name != super::standins::STARTS
             })
             .collect();
         for (name, value) in [
@@ -541,9 +544,10 @@ impl Fixture {
         ] {
             env.push((OsString::from(name), value));
         }
-        executable(&standins.join("python3"), &wrapper("python3"));
+        let starts = quoted(&standins);
+        executable(&standins.join("python3"), &wrapper("python3", &starts));
         let stand_in = scratch.join("campaign");
-        executable(&stand_in, &wrapper("campaign"));
+        executable(&stand_in, &wrapper("campaign", &starts));
         let store = repo.join("verification").join("plants");
         let mut fixture = Self {
             score: store.join("score.json"),
