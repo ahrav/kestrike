@@ -14,19 +14,31 @@ use crate::ownership::PathError;
 /// `copy` returns a `PathError` that names the path on an I/O failure, or when it meets a FIFO, a socket
 /// or a device among the entries to copy.
 pub(super) fn copy(from: &Path, to: &Path) -> Result<(), PathError> {
-    copy_directory(from, to, true)
+    copy_directory(from, to, 0)
 }
 
-fn copy_directory(from: &Path, to: &Path, top: bool) -> Result<(), PathError> {
+const DEPTH: usize = 497;
+
+fn copy_directory(from: &Path, to: &Path, depth: usize) -> Result<(), PathError> {
+    if depth >= DEPTH {
+        return Err(PathError::new(
+            from,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "lies 497 directory levels below chaos/ or deeper, which the copy refuses",
+            ),
+        ));
+    }
     DirBuilder::new()
         .mode(0o700)
         .create(to)
         .map_err(|error| PathError::new(to, error))?;
-    let entries = fs::read_dir(from).map_err(|error| PathError::new(from, error))?;
+    let entries = fs::read_dir(from)
+        .and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
+        .map_err(|error| PathError::new(from, error))?;
     for entry in entries {
-        let entry = entry.map_err(|error| PathError::new(from, error))?;
         let name = entry.file_name();
-        if top && name == "receipts" {
+        if depth == 0 && name == "receipts" {
             continue;
         }
         let (source, target) = (entry.path(), to.join(&name));
@@ -37,7 +49,7 @@ fn copy_directory(from: &Path, to: &Path, top: bool) -> Result<(), PathError> {
             let link = fs::read_link(&source).map_err(|error| PathError::new(&source, error))?;
             symlink(&link, &target).map_err(|error| PathError::new(&target, error))?;
         } else if kind.is_dir() {
-            copy_directory(&source, &target, false)?;
+            copy_directory(&source, &target, depth + 1)?;
         } else if kind.is_file() {
             copy_file(&source, &target)?;
         } else {

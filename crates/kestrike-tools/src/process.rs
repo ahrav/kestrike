@@ -22,7 +22,8 @@ use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -903,10 +904,16 @@ pub(crate) fn captured_within(
     interrupt: &Interrupt,
 ) -> Result<io::Result<Option<Output>>, Interrupted> {
     let cutoff = Instant::now().checked_add(limit);
-    let readers = drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)));
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let abandon = || abandoned.store(true, Ordering::SeqCst);
+    let readers = abandonable(child.stdout.take(), &abandoned)
+        .and_then(|out| Ok((out, abandonable(child.stderr.take(), &abandoned)?)));
     let (out, err) = match readers {
         Ok(readers) => readers,
-        Err(error) => return Ok(killed(&mut child).and(Err(error))),
+        Err(error) => {
+            abandon();
+            return Ok(killed(&mut child).and(Err(error)));
+        }
     };
     let mut status = None;
     let mut pause = FIRST_PAUSE;
@@ -914,14 +921,31 @@ pub(crate) fn captured_within(
         if status.is_none() {
             match child.try_wait() {
                 Ok(exited) => status = exited,
-                Err(error) => return Ok(Err(error)),
+                Err(error) => {
+                    abandon();
+                    return Ok(Err(error));
+                }
             }
         }
-        if let Some(status) = status
-            && out.is_finished()
-            && err.is_finished()
-        {
-            let output = joined(out).and_then(|stdout| Ok((stdout, joined(err)?)));
+        let finished = status.is_some() && out.is_finished() && err.is_finished();
+        let stop = interrupt.check();
+        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
+        if stop.is_err() || left == Some(Duration::ZERO) {
+            abandon();
+            if status.is_none()
+                && let Err(error) = killed(&mut child)
+            {
+                return Ok(Err(error));
+            }
+            return stop.map(|()| Ok(None));
+        }
+        if let Some(status) = status.filter(|_| finished) {
+            let join = |reader: JoinHandle<io::Result<Vec<u8>>>| {
+                reader
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("a reader thread panicked")))
+            };
+            let output = join(out).and_then(|stdout| Ok((stdout, join(err)?)));
             return Ok(output.map(|(stdout, stderr)| {
                 Some(Output {
                     status,
@@ -930,19 +954,37 @@ pub(crate) fn captured_within(
                 })
             }));
         }
-        let stop = interrupt.check();
-        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
-        if stop.is_err() || left == Some(Duration::ZERO) {
-            if status.is_none()
-                && let Err(error) = killed(&mut child)
-            {
-                return Ok(Err(error));
-            }
-            return stop.map(|()| Ok(None));
-        }
         thread::sleep(left.map_or(pause, |left| pause.min(left)));
         pause = (pause * 2).min(POLL);
     }
+}
+
+fn abandonable(
+    stream: Option<impl Read + Send + 'static>,
+    abandoned: &Arc<AtomicBool>,
+) -> io::Result<JoinHandle<io::Result<Vec<u8>>>> {
+    let abandoned = Arc::clone(abandoned);
+    thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let Some(mut stream) = stream else {
+            return Ok(bytes);
+        };
+        let mut chunk = [0; 8192];
+        loop {
+            let count = match stream.read(&mut chunk) {
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if abandoned.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
+            if count == 0 {
+                return Ok(bytes);
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+    })
 }
 
 /// `killed` sends SIGKILL to the unreaped `child` and waits for it with no bound; until that wait reaps
