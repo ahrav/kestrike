@@ -153,6 +153,7 @@ pub(crate) struct Scene {
     pub(crate) signals: Option<&'static Delivered>,
     /// Whether [`Scene::case`] has held a case for the run's start.
     pub(crate) held: bool,
+    pub(crate) hardware: Option<PathBuf>,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -251,6 +252,7 @@ impl Scene {
             reservation: None,
             signals: None,
             held: false,
+            hardware: None,
         }
     }
 
@@ -267,6 +269,10 @@ impl Scene {
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.scratch.path().join(name)
+    }
+
+    fn hardware(&self) -> PathBuf {
+        self.hardware.clone().unwrap_or_else(hardware_manifest)
     }
 
     /// The observer log the lane and the controller append to.
@@ -314,7 +320,7 @@ impl Scene {
             shown(self.path("artifacts")),
             shown(self.path("custody")),
         );
-        let manifest = shown(hardware_manifest());
+        let manifest = shown(self.hardware());
         let words = [
             "/usr/bin/env",
             "lane stand-in",
@@ -413,7 +419,7 @@ impl Scene {
             self.path("artifacts").into_os_string(),
             self.path("custody").into_os_string(),
         );
-        let manifest = hardware_manifest();
+        let manifest = self.hardware();
         let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {

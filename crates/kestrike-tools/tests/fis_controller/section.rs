@@ -232,13 +232,20 @@ fn opening_receipt(timeout: &str) -> String {
     )
 }
 
-/// The rules own `verdict`, `first_failure`, `diagnostic` and `status`: a caller's insert or removal
-/// of one is refused and leaves the section as it was, while a key of the caller's is set.
+/// The rules own `verdict`, `first_failure`, `diagnostic` and `status`, and the binding owns
+/// `unbound_targets`: a caller's insert or removal of one is refused and leaves the section as it
+/// was, while a key of the caller's is set.
 #[test]
 fn a_caller_cannot_set_what_the_rules_own() {
     let mut section = Section::new(opening(None));
     let before = section.clone();
-    for key in ["verdict", "first_failure", "diagnostic", "status"] {
+    for key in [
+        "verdict",
+        "first_failure",
+        "diagnostic",
+        "status",
+        "unbound_targets",
+    ] {
         assert_eq!(
             section
                 .insert(key, Value::Null)
@@ -249,6 +256,18 @@ fn a_caller_cannot_set_what_the_rules_own() {
         assert!(section.get_mut(key).is_none(), "{key}");
     }
     assert_eq!(section, before, "a refused change changes nothing");
+    super::marker::unbind(&mut section, &Value::Array(Vec::new()));
+    let planted = section.clone();
+    assert!(section.get("unbound_targets").is_some());
+    assert!(section.get_mut("unbound_targets").is_none());
+    assert_eq!(section, planted, "a standing owned key stays as it was");
+    let mut diagnosed = Section::new(opening(None));
+    diagnosed.fail(Verdict::Disproven, text("the case failed"), None);
+    diagnosed.contaminate(text("another principal's experiment"));
+    let standing = diagnosed.clone();
+    assert!(diagnosed.get("diagnostic").is_some(), "{standing:?}");
+    assert!(diagnosed.get_mut("diagnostic").is_none());
+    assert_eq!(diagnosed, standing, "a standing diagnostic stays as it was");
     section
         .insert("experiment_id", Value::String(text("EXP1")))
         .expect("a caller's key is set");

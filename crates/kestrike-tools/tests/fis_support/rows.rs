@@ -137,15 +137,7 @@ pub(crate) fn changed(base: &Value, row: &Object, key: &str) -> Value {
 /// On an empty path, a missing or non-object parent, and the removal of a member that is absent.
 pub(crate) fn patch(document: &mut Value, path: &[&str], new: Option<Value>) {
     let (last, parents) = path.split_last().expect("a path names a member");
-    let mut at = document;
-    for key in parents {
-        at = match at {
-            Value::Object(members) => members
-                .get_mut(key)
-                .unwrap_or_else(|| panic!("no member {key}")),
-            other => panic!("{other:?} holds no member {key}"),
-        };
-    }
+    let at = super::member_mut(document, parents);
     let Value::Object(members) = at else {
         panic!("{at:?} holds no member {last}");
     };
