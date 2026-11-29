@@ -942,8 +942,8 @@ fn result_record(lane: &str, test: &Text, members: &Object, verdict: &str, reaso
 /// # Errors
 ///
 /// Python's `KeyError` where `declared` holds no `profiles` member or its `profiles` no `pr` member; a
-/// failure where `profiles` is no object, where `pr` is a number, a boolean or null, or where it holds
-/// an array or an object.
+/// failure where `profiles` is no object, where `pr` is a number, a boolean or null, or where an array
+/// `pr` holds an array or an object among its members.
 fn profile(declared: &Value, fresh: &[&Text]) -> Result<&'static str, Halt> {
     let pr = match json_path(declared, &["profiles"]) {
         None => return Err(Halt::failed("KeyError: 'profiles'")),
