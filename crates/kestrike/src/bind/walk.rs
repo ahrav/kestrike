@@ -443,7 +443,7 @@ const ROUNDS: usize = 16;
 const RECORD_LENGTH: usize = std::mem::offset_of!(libc::dirent64, d_reclen);
 const RECORD_NAME: usize = std::mem::offset_of!(libc::dirent64, d_name);
 /// Links of a procfs `task` directory beyond one per thread.
-const TASK_LINKS: libc::nlink_t = 2;
+pub(super) const TASK_LINKS: libc::nlink_t = 2;
 /// Listings of one `task` directory a walk makes before it fails for want
 /// of one that agrees with the directory's link count.
 const LISTINGS: usize = 64;
