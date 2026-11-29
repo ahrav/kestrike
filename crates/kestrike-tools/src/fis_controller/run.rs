@@ -237,16 +237,10 @@ impl<C: Case> Episode<'_, C> {
         };
         let started = start(seam, record, &launch);
         let closed = close(log).map_err(|error| Failure::System(SystemError::of(&error, &[])));
-        // The started case is recorded before a failed close returns, so the phases after the run
-        // reach a case that runs; where the start and the close both fail, the close's error
-        // returns.
-        match (started, closed) {
-            (Ok(case), closed) => {
-                self.case = Some(case);
-                closed?;
-            }
-            (Err(failure), Ok(())) | (Err(_), Err(failure)) => return Err(failure.into()),
-        }
+        // The case is recorded only behind a close that succeeded: a failed close returns its error
+        // with the started case unrecorded, whichever way the start ended.
+        closed?;
+        self.case = Some(started?);
         let reading = now(seam.clocks())?;
         let bound = run_bound(profile, self.operator, invocation.aws_seconds)?;
         self.deadlines.set_run(Some(reading + bound));
