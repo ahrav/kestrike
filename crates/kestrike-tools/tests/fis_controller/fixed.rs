@@ -226,8 +226,8 @@ fn the_watch_records_the_script_s_marks_and_section_for_fixed_readings() {
         let readings = expected
             .remove("readings")
             .expect("the line holds the harness's readings");
-        let (got, (entry, requested, run)) = unheld(|| watched(scenario))
-            .expect("one run within a minute meets no held lock");
+        let (got, (entry, requested, run)) =
+            unheld(|| watched(scenario)).expect("one run within a minute meets no held lock");
         let harness = value(&format!(
             r#"{{"monotonic_ns": {entry}, "requested_ns": {requested}, "run_deadline": {}}}"#,
             kestrike_tools::python::repr_float(run)

@@ -760,7 +760,11 @@ fn a_failed_look_at_the_case_ends_the_watch_with_its_error_and_no_stop() {
             assert!(fis.log_times(STOP).is_empty(), "{:?}", fis.calls());
             assert_ne!(status, "HALTED", "{:?}", watched.section);
             assert_eq!(reason, "", "no failure is recorded");
-            assert!(watched.get("abort") == Some(&Value::Null), "{:?}", watched.section);
+            assert!(
+                watched.get("abort") == Some(&Value::Null),
+                "{:?}",
+                watched.section
+            );
         } else {
             assert!(watched.watched.is_ok(), "{:?}", watched.watched);
             assert_eq!(fis.log_times(STOP).len(), 1, "{:?}", fis.calls());
@@ -861,6 +865,91 @@ fn a_second_watch_of_one_episode_is_refused() {
     assert!(matches!(second, Err(Failure::Refused(_))), "{second:?}");
     assert_eq!(before, after, "the refused watch records nothing");
     assert_eq!(calls.0, calls.1, "the refused watch makes no call");
+}
+
+#[test]
+fn a_watch_behind_a_stop_or_an_observed_end_is_refused() {
+    let refused = Plan {
+        stop_refused: true,
+        run_seconds: Some(100.0),
+        ..Plan::default()
+    };
+    let ended = Plan {
+        gets: vec![("completed", "completed")],
+        ..Plan::default()
+    };
+    let arms = [
+        ("nothing before", Plan::default(), None),
+        ("an interrupted stop", Plan::default(), Some("stop")),
+        ("a refused stop", refused, Some("stop")),
+        ("an observed end", ended, Some("await")),
+    ];
+    for (name, plan, before) in arms {
+        let mut scene = Scene::new("watch-behind-stop", "fis-read-latency");
+        let mut fis = scene.fis(plan, LanePlan::default());
+        let store = delivered();
+        if name == "an interrupted stop" {
+            fis.signal = Some(("stop-experiment", 1, store));
+        }
+        let (first, watched, unchanged, late) =
+            scene.staged(&mut fis, STARTED, |episode, stage, record| {
+                let mut armed = Record::new(store);
+                armed.arm();
+                let first = match before {
+                    Some("stop") => Some(episode.stop(stage, &mut armed).map(|end| end.is_some())),
+                    Some(_) => Some(
+                        episode
+                            .await_end(stage, &mut armed)
+                            .map(|end| end.is_some()),
+                    ),
+                    None => None,
+                };
+                let section = episode.section().clone();
+                let calls = stage.fis.log.len();
+                let watched = episode.watch(stage, &Disk, record);
+                let unchanged = *episode.section() == section && stage.fis.log.len() == calls;
+                let restored = episode.restored(stage, record);
+                let unconfirmed = episode.section().get("fault_end_unconfirmed").cloned();
+                (
+                    first,
+                    watched,
+                    unchanged,
+                    (restored, unconfirmed, stage.fis.log.len() == calls),
+                )
+            });
+        match name {
+            "nothing before" => {
+                assert_eq!(watched, Ok(()), "{name}");
+                assert!(!unchanged, "{name}: the watch reads and records");
+                continue;
+            }
+            "an interrupted stop" => assert_eq!(
+                first,
+                Some(Err(Failure::Interrupted(Interrupted(Signal::Terminate)))),
+                "{name}"
+            ),
+            "a refused stop" => {
+                assert_eq!(first, Some(Ok(false)), "{name}");
+                let (restored, unconfirmed, quiet) = &late;
+                assert!(matches!(restored, Err(Failure::Refused(_))), "{restored:?}");
+                assert_eq!(
+                    *unconfirmed,
+                    Some(Value::Bool(true)),
+                    "the end stays unconfirmed"
+                );
+                assert!(*quiet, "the refused restoration makes no call");
+            }
+            _ => assert_eq!(first, Some(Ok(true)), "{name}"),
+        }
+        assert!(
+            matches!(watched, Err(Failure::Refused(_))),
+            "{name}: {watched:?}"
+        );
+        assert!(
+            unchanged,
+            "{name}: the refused watch makes no call and no edit"
+        );
+    }
 }
 
 /// A signal stored during a reading or a call that answered raises at the phase's read of the

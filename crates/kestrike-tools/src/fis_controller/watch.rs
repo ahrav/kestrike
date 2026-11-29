@@ -24,10 +24,8 @@
 //! A turn that finds no timeout ends the watch as `HALTED` with a stop where the window has passed or
 //! the case has ended, and else waits one poll interval.
 //!
-//! An episode is watched once: a watch refuses an episode that an earlier watch entered, whatever
-//! that watch's outcome, and one whose binding has run, that observed its end, that holds a
-//! restoration result, or whose section holds an `abort`, an `effect_window` or a first timeout, so
-//! a second call opens no second window and writes no second mark.
+//! Only the first watch to enter an episode may open its window or write its mark, regardless of
+//! that watch's outcome.
 //!
 //! A step's failure ends the watch at that step and stops nothing behind it: the acknowledged
 //! experiment may still run, and `fault_end_unconfirmed` stands only where a stop or the
@@ -60,7 +58,7 @@
 //! [`experiment`]: super::experiment
 
 use super::deadline::now;
-use super::episode::{Episode, field, lane};
+use super::episode::{Episode, field};
 use super::failure::Failure;
 use super::marks::event;
 use super::replies::{experiment, faulting, object, partial, terminal};
@@ -98,11 +96,7 @@ impl<C: Case> Episode<'_, C> {
                 "the episode's run took no reading before the start it acknowledged",
             )));
         };
-        let reached = ["effect_window", "first_timeout"]
-            .iter()
-            .any(|key| self.section.contains(key));
-        let ended = self.terminal || self.restoration.is_some();
-        if self.watched || self.binding.checked() || ended || !self.abort_is_null() || reached {
+        if self.watched || self.stop_requested || self.terminal {
             return Err(Failure::Refused(Text::from(
                 "the episode's experiment has already been watched",
             )));
@@ -304,15 +298,15 @@ impl<C: Case> Episode<'_, C> {
         after: &Value,
     ) -> Result<(), Failure> {
         let state = status(experiment)?;
-        let fields = object(experiment)
-            .ok_or_else(|| Failure::Unreadable(Text::from("the experiment is no object")))?;
+        let fields = object(experiment);
         let Some(Value::Object(window)) = self.section.get_mut("effect_window") else {
             return Err(Failure::Unreadable(Text::from(
                 "the section records no effect window to end",
             )));
         };
         for (key, member) in [("start_time", "startTime"), ("end_time", "endTime")] {
-            window.insert(key, fields.get(member).cloned().unwrap_or(Value::Null));
+            let held = fields.and_then(|fields| fields.get(member)).cloned();
+            window.insert(key, held.unwrap_or(Value::Null));
         }
         window.insert("end_after_ordinal", after.clone());
         if failed_action(experiment)? {
@@ -358,6 +352,7 @@ impl<C: Case> Episode<'_, C> {
             &mut self.section,
             id,
         )?;
+        record.read()?;
         Ok(())
     }
 
@@ -418,15 +413,15 @@ impl<C: Case> Episode<'_, C> {
         name: &str,
         after: &Value,
     ) -> Result<Option<Object>, Failure> {
-        let (profile, role) = (lane(self.profile, "profile")?, lane(self.profile, "role")?);
+        let (profile, role) = (&self.lane_profile, &self.lane_role);
         let found = event(
             &self.observer,
             seam.clocks(),
             record,
             name,
             after,
-            &profile,
-            &role,
+            profile,
+            role,
         )?;
         record.read()?;
         Ok(found)

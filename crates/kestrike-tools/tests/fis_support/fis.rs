@@ -24,10 +24,10 @@ use kestrike_tools::hardware_host::Observer;
 use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Object, Text, Value};
 
-use super::calls::Called;
+use super::calls::{Called, Reply};
 use super::case::Case;
 use super::clock::{Clock, nanoseconds};
-use super::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
+use super::episode::{CREATED, STARTED, Scene, T0, create, described, request, start, volume};
 use super::plane::Plane;
 use super::value;
 
@@ -768,11 +768,31 @@ impl Scene {
         // exec, so each sleep also passes on the system's clock and a lock wait gets real time.
         let _ = self.plane.clock.clone().patient();
         let eligible = volume(&[]);
+        let named: Vec<String> = match super::member(&self.contract, &["volumes"]) {
+            Value::Array(volumes) => volumes
+                .iter()
+                .map(|volume| match volume {
+                    Value::String(id) => id.to_str().expect("UTF-8").to_owned(),
+                    other => panic!("a volume is a string, not {other:?}"),
+                })
+                .collect(),
+            other => panic!("the contract lists its volumes, not {other:?}"),
+        };
+        let targets = || {
+            let mut words = vec!["ec2", "describe-volumes", "--volume-ids"];
+            words.extend(named.iter().map(String::as_str));
+            Reply {
+                request: request(&words),
+                value: Some(described(&vec![eligible.clone(); named.len()])),
+                takes: Duration::ZERO,
+                teardown: Duration::ZERO,
+            }
+        };
         self.replies(vec![
-            describes(&eligible),
-            describes(&eligible),
+            targets(),
+            targets(),
             create(Some(CREATED), 0.0),
-            describes(&eligible),
+            targets(),
             start(Some(acknowledged), 0.0),
         ]);
         let early = fis.lane.plan.pre_observe.len() as u64;
