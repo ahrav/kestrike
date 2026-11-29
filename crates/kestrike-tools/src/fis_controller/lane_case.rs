@@ -13,6 +13,10 @@
 //!
 //! A started case is held until a look or a wait reaps it; the exit code it then reads is kept, so
 //! a signal goes to the case's process id only while the case is held unreaped and the id names it.
+//! That holds while this value is the case's one waiter and SIGCHLD is neither ignored nor set with
+//! `SA_NOCLDWAIT`: under either the kernel reaps the case as it ends, a look fails with `ECHILD`,
+//! and the id can name another process. A caller starts a case only with SIGCHLD at another
+//! disposition than ignore.
 
 use std::io;
 use std::process::{Child, Command, Stdio};
@@ -124,8 +128,9 @@ impl Case for LaneCase {
 fn sigterm(pid: u32) -> io::Result<()> {
     let pid = libc::pid_t::try_from(pid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the case's id passes pid_t"))?;
-    // SAFETY: `kill` takes two integers and touches no memory of the caller. The caller holds the
-    // case unreaped, so `pid` still names that case and no other process.
+    // SAFETY: `kill` takes two integers and touches no memory of the caller. `pid` is above zero, so
+    // it names one process and no group. The caller holds the case unreaped and is its one waiter,
+    // with SIGCHLD not ignored, so `pid` still names that case and no other process.
     if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
         return Err(io::Error::last_os_error());
     }

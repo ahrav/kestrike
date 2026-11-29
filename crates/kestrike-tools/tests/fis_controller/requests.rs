@@ -1,16 +1,15 @@
-//! The template's document and the words of the creation and the start for a fixed tag and token,
-//! against `requests.jsonl`: one line per profile, each the document and the two requests' words as
-//! `scripts/fis-controller.py` composes them under the checked-in profiles with a duration of 1 s and
-//! the base contract.
+//! The template's document and the words of the creation and the start, against `requests.jsonl`:
+//! one line per profile, each the document and the two requests' words that
+//! `scripts/fis-controller.py` composes for the tag [`TAG`] and the token [`TOKEN`] under the
+//! checked-in profiles with a duration of 1 s and the base contract. A run draws its tag and its
+//! token at random, so the case writes the fixture's tag and token in place of the run's own, which
+//! the section names, and compares every byte.
 
-use std::ffi::OsString;
 use std::fs;
-use std::time::Duration;
 
-use kestrike_tools::json::{Text, Value};
+use kestrike_tools::json::Value;
 
-use crate::fis_support::calls::Reply;
-use crate::fis_support::episode::{CREATED, STARTED, Scene};
+use crate::fis_support::episode::{CREATED, STARTED, Scene, T0, create, describes, start, volume};
 use crate::fis_support::{tree, value};
 
 const TAG: &str = "template-0123456789abcdef0123456789abcdef";
@@ -29,17 +28,8 @@ fn strings(value: &Value) -> Vec<String> {
     }
 }
 
-fn reply(words: &[String], answer: &str) -> Reply {
-    Reply {
-        request: words.iter().map(OsString::from).collect(),
-        value: Some(value(answer)),
-        takes: Duration::ZERO,
-        teardown: Duration::ZERO,
-    }
-}
-
-/// For a fixed tag and token, the creation carries the script's document and the creation and the
-/// start carry the script's words, byte for byte.
+/// With the run's tag and token written as the fixture's, the creation carries the script's document
+/// and the creation and the start carry the script's words, byte for byte, for each profile.
 #[test]
 fn the_template_document_and_the_requests_for_a_fixed_tag_and_token_are_the_scripts() {
     let path = tree().join("crates/kestrike-tools/tests/fis_controller/requests.jsonl");
@@ -62,31 +52,40 @@ fn the_template_document_and_the_requests_for_a_fixed_tag_and_token_are_the_scri
             panic!("the row holds the document");
         };
         let mut scene = Scene::new("requests", &profile);
-        scene.replies(vec![reply(&created, CREATED), reply(&started, STARTED)]);
-        let (template, experiment) = scene.with_episode(|episode, plane, record| {
-            let template = episode
-                .create(plane, record, &Text::from(TAG))
-                .expect("the creation runs");
-            let experiment = episode
-                .start_experiment(plane, record, &Text::from("EXT1"), &Text::from(TOKEN))
-                .expect("the start runs");
-            (template, experiment)
-        });
-        assert_eq!(template, Some(Text::from("EXT1")), "{profile}");
-        assert_eq!(experiment, Some(Text::from("EXP1")), "{profile}");
-        let sent: Vec<Vec<String>> = scene
-            .plane
-            .calls
-            .log
-            .iter()
-            .map(|call| {
-                call.words
-                    .iter()
-                    .map(|word| word.to_string_lossy().into_owned())
-                    .collect()
-            })
-            .collect();
-        assert_eq!(sent, [created.clone(), started], "{profile}");
-        assert_eq!(created[3], document.to_str().expect("UTF-8"), "{profile}");
+        let eligible = volume(&[]);
+        scene.replies(vec![
+            describes(&eligible),
+            describes(&eligible),
+            create(Some(CREATED), 0.0),
+            describes(&eligible),
+            start(Some(STARTED), 0.0),
+        ]);
+        scene.ready_at(T0 + 0.01, 1);
+        let ran = scene.run();
+        assert_eq!(ran.stopped, None, "{profile}");
+        let (tag, token) = (ran.text("template_token"), ran.text("start_token"));
+        assert_ne!(tag, TAG);
+        assert_ne!(token, TOKEN);
+        let fixed = |verb: &str| -> Vec<String> {
+            let call = scene
+                .plane
+                .calls
+                .log
+                .iter()
+                .find(|call| call.words[1] == verb)
+                .unwrap_or_else(|| panic!("{profile} sends {verb}"));
+            call.words
+                .iter()
+                .map(|word| {
+                    word.to_string_lossy()
+                        .replace(&tag, TAG)
+                        .replace(&token, TOKEN)
+                })
+                .collect()
+        };
+        let sent = fixed("create-experiment-template");
+        assert_eq!(sent, created, "{profile}");
+        assert_eq!(sent[3], document.to_str().expect("UTF-8"), "{profile}");
+        assert_eq!(fixed("start-experiment"), started, "{profile}");
     }
 }

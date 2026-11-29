@@ -70,6 +70,8 @@ pub(crate) struct Called {
     pub(crate) words: Vec<OsString>,
     pub(crate) limit: Duration,
     pub(crate) seen: Option<Vec<u8>>,
+    /// The clock's time when the call came, in nanoseconds.
+    pub(crate) at: u64,
 }
 
 /// The replies still to give and the calls received.
@@ -119,6 +121,7 @@ impl Calls {
             words: words.to_vec(),
             limit,
             seen,
+            at: clock.now(),
         });
         if words.iter().any(|word| word.as_bytes().contains(&0)) {
             return Ok(None);

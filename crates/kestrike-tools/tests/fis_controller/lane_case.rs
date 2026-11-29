@@ -1,6 +1,8 @@
-//! The real start of the lane's case over a stand-in named by its whole path: a `sh` script the case
-//! writes, which records its words, the five variables and the paths of its open descriptors, writes
-//! to both streams, which go to the start's log, and waits for a signal.
+//! The real start of the lane's case over a stand-in named by its whole path: `/bin/sh` with a script
+//! the case writes, which records its words, the five variables, its `PATH` and the paths of its open
+//! descriptors, writes to both streams, which go to the start's log, and waits for a signal for at
+//! most a minute, so a case that fails leaves no stand-in behind for long. The shell reads the
+//! script, so no start waits on another thread's child that still holds the script open for writing.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -30,6 +32,7 @@ printf '%s\n' "$@" > "$state/words"
 for name in KESTRIKE_FIS_TIMEOUT_US KESTRIKE_FIS_STARTED KESTRIKE_FIS_ENDED KESTRIKE_FIS_ABANDONED KESTRIKE_FIS_DEADLINE_SECONDS; do
     eval "printf '%s=%s\n' \"\$name\" \"\${$name}\""
 done > "$state/variables"
+printf '%s\n' "$PATH" > "$state/path"
 for fd in /proc/$$/fd/*; do /usr/bin/readlink "$fd"; done > "$state/descriptors"
 if [ "$2" = ends ]; then
     trap '/usr/bin/touch "$state/terminated"; exit 4' TERM
@@ -39,7 +42,8 @@ fi
 echo "to standard output"
 echo "to standard error" >&2
 /usr/bin/touch "$state/standing"
-while :; do /bin/sleep 0.02; done
+turns=0
+while [ "$turns" -lt 3000 ]; do /bin/sleep 0.02; turns=$((turns + 1)); done
 "#;
 
 fn stand_in(scratch: &Scratch) -> PathBuf {
@@ -83,6 +87,7 @@ fn started(
         .open(&log)
         .expect("the log opens");
     let words: Vec<OsString> = [
+        "/bin/sh".as_ref(),
         program.as_os_str(),
         state.as_os_str(),
         mode.as_ref(),
@@ -135,6 +140,12 @@ fn the_real_case_starts_with_its_words_variables_and_log_and_ends_at_sigterm() {
         .map(|(at, name)| format!("{name}=value {at}\n"))
         .collect();
     assert_eq!(variables, expected);
+    let path = fs::read_to_string(run.state.join("path")).expect("the path reads");
+    assert_eq!(
+        path.trim_end_matches('\n'),
+        std::env::var("PATH").expect("the test process holds a PATH"),
+        "the case takes the caller's environment beside the five variables"
+    );
     run.case.terminate().expect("SIGTERM is sent");
     let code = run
         .case

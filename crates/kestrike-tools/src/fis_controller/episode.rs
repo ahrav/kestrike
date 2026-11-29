@@ -49,8 +49,10 @@ pub struct Invocation<'a> {
     /// The checkout's top: `git rev-parse HEAD` in its `scripts` directory is the launch identity's
     /// revision.
     pub top: &'a Path,
-    /// The controller's environment: `KESTRIKE_MAPPINGS` names the mappings file of the target
-    /// check and of the launch identity, and the revision's `git` starts with these variables alone.
+    /// The controller's own environment, as the process holds it: `KESTRIKE_MAPPINGS` names the
+    /// mappings file of the target check and of the launch identity, the revision's `git` starts
+    /// with these variables alone, and the case inherits the process's environment, so a caller
+    /// that passes other variables records an identity the case does not run under.
     pub environ: &'a Environ,
     /// The host reservation, where the controller holds one; the case starts holding it.
     pub reservation: Option<&'a Reservation>,
@@ -352,7 +354,8 @@ pub(super) fn lane(profile: &Value) -> Result<(Text, Text), Failure> {
     Ok((named("profile")?, named("role")?))
 }
 
-fn linked(what: &str, path: &Path) -> Stopped {
+/// The controller's rejection of a link at `path`, which `what` names.
+pub(super) fn linked(what: &str, path: &Path) -> Stopped {
     Stopped::Rejected(Rejected::new(text!(
         what,
         Text::from_os(path.as_os_str()),

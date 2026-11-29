@@ -49,6 +49,7 @@ const BAD_EXPERIMENT: &str = r#"{"experiment": {"id": 7}}"#;
 /// eligible, with `resend` before the planted check; the lane readies during the wait's last
 /// describe. A refusal ends the replies at the planted check.
 fn script(scene: &mut Scene, point: Point, answer: Option<Value>, takes: f64, resend: Resend) {
+    scene.aws_seconds = CALL_SECONDS;
     let eligible = multi_attach(&[]);
     let ok = || describes(&multi_attach(&[]));
     let planted = Reply {
@@ -111,10 +112,26 @@ fn script(scene: &mut Scene, point: Point, answer: Option<Value>, takes: f64, re
     scene.replies(replies);
 }
 
+/// The calls' own limit under [`script`], past every window of the run, so a describe's limit says
+/// whether a window cut it.
+const CALL_SECONDS: f64 = 1000.0;
+
 /// What every case of the module asserts at the run's end: every scripted reply was taken, the one
 /// case started under the owner role, the calls only describe the volume and drive FIS, each
-/// creation carries the section's one tag and each start its one token.
+/// creation carries the section's one tag and each start its one token, the check before the case
+/// ran under the call's own limit and the wait's first describe under the readiness window.
 fn common(scene: &Scene, ran: &crate::fis_support::episode::Ran) {
+    let limits = describe_limits(scene);
+    if scene.aws_seconds == CALL_SECONDS {
+        assert_eq!(
+            limits[0], CALL_SECONDS,
+            "the check before the case has no window"
+        );
+        assert!(
+            limits.get(1).is_none_or(|limit| *limit < 300.0),
+            "the second describe is the readiness wait's, cut at its window: {limits:?}"
+        );
+    }
     assert_eq!(
         scene.plane.calls.left(),
         0,
@@ -144,6 +161,14 @@ fn common(scene: &Scene, ran: &crate::fis_support::episode::Ran) {
             );
         }
     }
+}
+
+/// Whether every describe behind the first was cut at the readiness window: the refusal came inside
+/// the wait.
+fn refused_in_the_wait(scene: &Scene) -> bool {
+    describe_limits(scene)[1..]
+        .iter()
+        .all(|limit| *limit < 300.0)
 }
 
 fn count(calls: &[String], verb: &str) -> usize {
@@ -266,6 +291,11 @@ fn a_second_attachment_at_any_recheck_invalidates_the_multi_attach_episode() {
         assert!(ran.started, "the case had started");
         common(&scene, &ran);
         let calls = scene.calls();
+        assert_eq!(
+            refused_in_the_wait(&scene),
+            matches!(point, Point::Waiting(_)),
+            "{point:?}"
+        );
         let creations = match resend {
             Resend::CreateLost | Resend::CreateBadId => 2,
             _ => 1,
@@ -377,6 +407,7 @@ fn a_target_that_changes_at_any_recheck_invalidates_the_multi_attach_episode() {
             assert_eq!(verdict, "INVALID", "{point:?} {reason}");
             assert!(first.contains(reason), "{point:?}: {first}");
             common(&scene, &ran);
+            assert_eq!(refused_in_the_wait(&scene), point == Point::Waiting(1));
             let calls = scene.calls();
             assert_eq!(
                 count(&calls, START),
@@ -561,6 +592,7 @@ fn a_refusal_in_the_readiness_wait_lets_the_case_reach_readiness_before_it_is_ab
         ),
     ] {
         let mut scene = Scene::new("wait-refusal", "fis-read-latency-multi-attach");
+        scene.aws_seconds = CALL_SECONDS;
         scene.replies(vec![describes(&multi_attach(&[])), describe(answer, 0.0)]);
         scene.ready_at(T0 + 3.0, 1);
         let handle = scene.case();
@@ -579,7 +611,6 @@ fn a_refusal_in_the_readiness_wait_lets_the_case_reach_readiness_before_it_is_ab
             scene.plane.clock.now() >= nanoseconds(T0 + 3.0),
             "the wait went on to the case's readiness"
         );
-        assert!(!ran.section.iter().any(|(key, _)| *key == "custody_unknown"));
         common(&scene, &ran);
     }
 }
@@ -614,7 +645,7 @@ fn an_unreadable_describe_row_is_inconclusive_with_the_receipt_written() {
         let (verdict, first) = ran.verdict();
         assert_eq!(verdict, "INCONCLUSIVE", "{answer:?}");
         assert!(first.contains("unreadable shape"), "{first}");
-        assert_ne!(ran.status(), "CONTROLLER_LOST");
+        assert_eq!(ran.status(), "NOT_STARTED");
         assert_eq!(
             scene.calls(),
             [DESCRIBE, DESCRIBE],

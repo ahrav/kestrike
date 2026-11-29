@@ -56,12 +56,12 @@ use std::path::Path;
 use super::aws::words;
 use super::bounds::{phase_bound, run_bound};
 use super::deadline::{call, now, start};
-use super::episode::{Episode, Stopped, field, lane};
+use super::episode::{Episode, Invocation, Stopped, field, lane, linked};
 use super::failure::{Failure, SystemError, observer_failure};
 use super::marker::Moment;
 use super::replies::acknowledged;
 use super::seam::{Case, Launch, Seam};
-use super::seconds::Seconds;
+use super::seconds::{Seconds, whole_float};
 use super::section::{Status, Verdict};
 use super::targets::{Target, Targets, check_targets};
 use super::template::Template;
@@ -99,21 +99,25 @@ impl<C: Case> Episode<'_, C> {
         files: &impl Files,
         record: &mut Record<'_>,
     ) -> Result<(), Stopped> {
-        self.validate(seam, record, None)?;
-        if self.failed() {
+        if !self.checked(seam, record)? {
             return Ok(());
         }
-        let (deadline, frontier) = self.launch(seam, files, record)?;
+        let frontier = self.launch(seam, files, record)?;
+        let ready_seconds = Seconds::of(field(self.profile, "ready_seconds")?)
+            .ok_or_else(|| {
+                Failure::Unreadable(Text::from("the profile's ready_seconds is no number"))
+            })?
+            .float()?;
+        let deadline = self.deadlines.window(seam.clocks(), ready_seconds)?;
         if !self.ready(seam, record, deadline, &frontier)? {
             return Ok(());
         }
-        self.validate(seam, record, None)?;
-        if self.failed() {
+        if !self.checked(seam, record)? {
             return Ok(());
         }
         let tag = text!("template-", uuid4()?);
         let token = text!("start-", uuid4()?);
-        self.insert("start_token", Value::String(token.clone()));
+        self.insert("start_token", Value::String(token));
         self.insert("template_token", Value::String(tag.clone()));
         let progress = self.progress();
         self.marker.write(
@@ -142,11 +146,7 @@ impl<C: Case> Episode<'_, C> {
             );
             return Ok(());
         };
-        if self.failed() {
-            return Ok(());
-        }
-        self.validate(seam, record, None)?;
-        if self.failed() {
+        if self.failed() || !self.checked(seam, record)? {
             return Ok(());
         }
         self.requested_ns = Some(
@@ -154,7 +154,7 @@ impl<C: Case> Episode<'_, C> {
                 .monotonic_ns()
                 .map_err(|error| Failure::System(SystemError::of(&error, &[])))?,
         );
-        let Some(experiment) = self.start_experiment(seam, record, &template, &token)? else {
+        let Some(experiment) = self.start_experiment(seam, record, &template)? else {
             if self.failed() {
                 return Ok(());
             }
@@ -175,15 +175,14 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
-    /// Steps 2 to 9's window: the case's variables, the marks, the words, the launch identity, the
-    /// frontier, the case's start and the run's deadline; returns the readiness window's end and the
-    /// frontier.
+    /// Steps 2 to 8: the case's variables, the marks, the words, the launch identity, the frontier,
+    /// the case's start and the run's deadline; returns the frontier.
     fn launch<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) -> Result<(f64, Value), Stopped> {
+    ) -> Result<Value, Stopped> {
         let invocation = self.invocation;
         let profile = self.profile;
         let (lane_profile, lane_role) = lane(profile)?;
@@ -204,33 +203,15 @@ impl<C: Case> Episode<'_, C> {
             self.marks.abandoned(),
         ] {
             if is_symlink(files, mark)? {
-                return Err(Stopped::Rejected(super::error::Rejected::new(text!(
-                    "the mark ",
-                    Text::from_os(mark.as_os_str()),
-                    " is a symlink"
-                ))));
+                return Err(linked("the mark ", mark));
             }
-            match fs::remove_file(mark) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(SystemError::of(&error, &[mark]).into());
-                }
-                _ => {}
+            if let Err(error) = fs::remove_file(mark)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(SystemError::of(&error, &[mark]).into());
             }
         }
-        let mut argv = lane_words(invocation.lane)?;
-        argv.push("run".into());
-        for (flag, value) in [
-            ("--profile", os(&lane_profile)?.as_os_str()),
-            ("--role", os(&lane_role)?.as_os_str()),
-            ("--episode", invocation.episode),
-            ("--observer", invocation.observer),
-            ("--artifacts", invocation.artifacts),
-            ("--custody", invocation.custody),
-            ("--manifest", invocation.hardware_manifest.as_os_str()),
-        ] {
-            argv.push(flag.into());
-            argv.push(value.to_os_string());
-        }
+        let argv = case_words(&invocation, &lane_profile, &lane_role)?;
         let mappings = environ::get(invocation.environ, "KESTRIKE_MAPPINGS")
             .cloned()
             .unwrap_or_default();
@@ -247,22 +228,7 @@ impl<C: Case> Episode<'_, C> {
         );
         self.launch_identity = Some(Value::Object(identity));
         let frontier = self.frontier(seam, record)?;
-        let resolved = paths::resolve(Path::new(invocation.artifacts))
-            .map_err(|error| SystemError::of(&error, &[]))?;
-        let mut name = OsString::from("fis-");
-        name.push(invocation.episode);
-        name.push(".case.log");
-        let log_path = resolved.join(name);
-        self.case_log = Some(log_path.clone());
-        make_directory(files, &resolved)?;
-        let log = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o644)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&log_path)
-            .map_err(|error| SystemError::of(&error, &[&log_path]))?;
+        let log = self.open_case_log(files)?;
         let launch = Launch {
             words: &argv,
             environment: &environment,
@@ -271,6 +237,9 @@ impl<C: Case> Episode<'_, C> {
         };
         let started = start(seam, record, &launch);
         let closed = close(log).map_err(|error| Failure::System(SystemError::of(&error, &[])));
+        // The started case is recorded before a failed close returns, so the phases after the run
+        // reach a case that runs; where the start and the close both fail, the close's error
+        // returns.
         match (started, closed) {
             (Ok(case), closed) => {
                 self.case = Some(case);
@@ -281,15 +250,46 @@ impl<C: Case> Episode<'_, C> {
         let reading = now(seam.clocks())?;
         let bound = run_bound(profile, self.operator, invocation.aws_seconds)?;
         self.deadlines.set_run(Some(reading + bound));
-        let ready_seconds = Seconds::of(field(profile, "ready_seconds")?)
-            .ok_or_else(|| {
-                Failure::Unreadable(Text::from("the profile's ready_seconds is no number"))
-            })?
-            .float()?;
-        Ok((
-            self.deadlines.window(seam.clocks(), ready_seconds)?,
-            frontier,
-        ))
+        Ok(frontier)
+    }
+
+    /// Records the case log's path, `fis-<episode>.case.log` under the resolved artifacts directory,
+    /// makes that directory and opens the log for writing, truncated, made with mode 0644 when
+    /// absent and refused where a link stands at its name.
+    fn open_case_log(&mut self, files: &impl Files) -> Result<File, Stopped> {
+        let resolved = paths::resolve(Path::new(self.invocation.artifacts))
+            .map_err(|error| SystemError::of(&error, &[]))?;
+        let mut name = OsString::from("fis-");
+        name.push(self.invocation.episode);
+        name.push(".case.log");
+        let path = resolved.join(name);
+        self.case_log = Some(path.clone());
+        make_directory(files, &resolved)?;
+        let log = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|error| SystemError::of(&error, &[&path]))?;
+        Ok(log)
+    }
+
+    /// The target check with no deadline, then whether the section records no failure. The run
+    /// reads the section and not the check's answer, so a check the run's deadline cut, which
+    /// records nothing, lets the run go on.
+    fn checked<S: Seam>(&mut self, seam: &mut S, record: &mut Record<'_>) -> Result<bool, Failure> {
+        self.validate(seam, record, None)?;
+        Ok(!self.failed())
+    }
+
+    /// One reading plus the contract's effect timeout, cut at the run's deadline.
+    fn effect_window<S: Seam>(&self, seam: &mut S) -> Result<f64, Failure> {
+        let effect = whole_float(self.operator.effect_timeout_seconds()).map_err(|_| {
+            Failure::Refused(Text::from("the effect timeout passes the largest float"))
+        })?;
+        self.deadlines.window(seam.clocks(), effect)
     }
 
     /// The highest `ordinal` of the observer log's events, compared as Python's `max` compares them,
@@ -426,7 +426,7 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// [`Failure::Unreadable`] for a profile the template cannot be built from; a clock's read, and
     /// a call's or a sleep's signal.
-    pub fn create<S: Seam>(
+    fn create<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
@@ -435,17 +435,18 @@ impl<C: Case> Episode<'_, C> {
         let episode = Text::from_os(self.invocation.episode);
         let template = Template::new(self.operator, self.profile, self.name, &episode);
         let document = Text::from(json::line(&template.document(tag, &self.least)?));
-        let request = ["fis", "create-experiment-template", "--cli-input-json"].map(Text::from);
-        let (flag, document) = (Text::from("--client-token"), document);
         let words = words(
-            &[&request[0], &request[1], &request[2], &document, &flag, tag],
+            &[
+                &Text::from("fis"),
+                &Text::from("create-experiment-template"),
+                &Text::from("--cli-input-json"),
+                &document,
+                &Text::from("--client-token"),
+                tag,
+            ],
             self.operator,
         );
-        let effect =
-            super::seconds::whole_float(self.operator.effect_timeout_seconds()).map_err(|_| {
-                Failure::Refused(Text::from("the effect timeout passes the largest float"))
-            })?;
-        let deadline = self.deadlines.window(seam.clocks(), effect)?;
+        let deadline = self.effect_window(seam)?;
         loop {
             let created = match &words {
                 Some(words) => call(seam, &self.deadlines, record, words, Some(deadline))?,
@@ -465,7 +466,8 @@ impl<C: Case> Episode<'_, C> {
         }
     }
 
-    /// Starts the experiment of `template` under the client token `token`: `fis start-experiment
+    /// Starts the experiment of `template` under the section's `start_token`, the token the armed
+    /// marker names: `fis start-experiment
     /// --experiment-template-id <template> --client-token <token> --tags request=<token>`, sent in
     /// one effect window until a reply acknowledges an experiment, whose ID it returns. It returns
     /// none where the case has exited before a request, clearing the start's reading before the
@@ -475,42 +477,37 @@ impl<C: Case> Episode<'_, C> {
     ///
     /// # Errors
     ///
-    /// A clock's read, a look at the case's end, the target check's errors, and a call's or a
-    /// sleep's signal.
-    pub fn start_experiment<S: Seam<Case = C>>(
+    /// [`Failure::Unreadable`] for a section with no `start_token`, before any request; a clock's
+    /// read, a look at the case's end, the target check's errors, and a call's or a sleep's signal.
+    fn start_experiment<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
         template: &Text,
-        token: &Text,
     ) -> Result<Option<Text>, Failure> {
-        let request = [
-            "fis",
-            "start-experiment",
-            "--experiment-template-id",
-            "--client-token",
-            "--tags",
-        ]
-        .map(Text::from);
+        let token = match self.section.get("start_token") {
+            Some(Value::String(token)) => token.clone(),
+            _ => {
+                return Err(Failure::Unreadable(Text::from(
+                    "the section records no start token for the start to carry",
+                )));
+            }
+        };
         let tags = text!("request=", token);
         let words = words(
             &[
-                &request[0],
-                &request[1],
-                &request[2],
+                &Text::from("fis"),
+                &Text::from("start-experiment"),
+                &Text::from("--experiment-template-id"),
                 template,
-                &request[3],
-                token,
-                &request[4],
+                &Text::from("--client-token"),
+                &token,
+                &Text::from("--tags"),
                 &tags,
             ],
             self.operator,
         );
-        let effect =
-            super::seconds::whole_float(self.operator.effect_timeout_seconds()).map_err(|_| {
-                Failure::Refused(Text::from("the effect timeout passes the largest float"))
-            })?;
-        let deadline = self.deadlines.window(seam.clocks(), effect)?;
+        let deadline = self.effect_window(seam)?;
         let mut first = true;
         loop {
             if self.case_exited()? {
@@ -561,6 +558,30 @@ fn uuid4() -> Result<String, Failure> {
     Ok(hex(&bytes))
 }
 
+/// The case's words: `--lane` split, `run`, then the lane's profile and role, the episode, the three
+/// directories as given and the hardware manifest, each behind its flag.
+fn case_words(
+    invocation: &Invocation<'_>,
+    lane_profile: &Text,
+    lane_role: &Text,
+) -> Result<Vec<OsString>, Failure> {
+    let mut argv = lane_words(invocation.lane)?;
+    argv.push("run".into());
+    for (flag, value) in [
+        ("--profile", os(lane_profile)?.as_os_str()),
+        ("--role", os(lane_role)?.as_os_str()),
+        ("--episode", invocation.episode),
+        ("--observer", invocation.observer),
+        ("--artifacts", invocation.artifacts),
+        ("--custody", invocation.custody),
+        ("--manifest", invocation.hardware_manifest.as_os_str()),
+    ] {
+        argv.push(flag.into());
+        argv.push(value.to_os_string());
+    }
+    Ok(argv)
+}
+
 /// `--lane` split by the shell's rules, each word as an argument.
 fn lane_words(lane: &Text) -> Result<Vec<OsString>, Failure> {
     let split = shell::split(lane).map_err(|error| {
@@ -588,6 +609,7 @@ fn variable(name: &str, value: OsString) -> (OsString, OsString) {
 
 /// `seconds` rounded up to a whole number, in decimal digits.
 fn ceiling(seconds: f64) -> Result<OsString, Failure> {
+    // Adding zero turns the `-0.0` a bound in (-1, 0] rounds up to into `0.0`, which prints `0`.
     if !seconds.is_finite() {
         return Err(Failure::Refused(text!(
             "the phase bound ",

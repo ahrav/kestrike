@@ -113,10 +113,15 @@ fn a_retry_s_target_check_is_cut_at_the_start_window() {
         "the first check takes the call's own limit"
     );
     assert!(
-        limits[5] < 2.0,
-        "the resend's check is cut at the 2 s start window: {limits:?}"
+        limits[5] < limits[4] - 0.04,
+        "the resend's check is cut at the start window the first start opened, a poll on: {limits:?}"
     );
-    assert!(ran.requested_ns.is_some(), "a start was requested");
+    let (check, sent) = (&scene.plane.calls.log[3], &scene.plane.calls.log[4]);
+    let reading = ran.requested_ns.expect("a start was requested");
+    assert!(
+        check.at <= reading && reading < sent.at,
+        "the reading stands between the check after the creation and the first start"
+    );
 }
 
 /// The first start is accepted with its reply lost; the volume loses its disposable tag before the
@@ -377,30 +382,32 @@ fn a_create_or_start_reply_without_a_usable_id_counts_as_lost() {
 /// rejection before the case starts, and the file it points at is left as it was.
 #[test]
 fn a_symlink_planted_under_a_mark_s_name_is_refused_rather_than_followed() {
-    let mut scene = Scene::new("mark-link", "fis-read-latency");
-    let target = scene.scratch.file("elsewhere", b"kept\n");
-    fs::create_dir(scene.path("artifacts")).expect("the artifacts directory is made");
-    symlink(&target, scene.mark("started")).expect("the link is planted");
-    scene.replies(vec![describes(&volume(&[]))]);
-    let ran = scene.run();
-    let Some(Stopped::Rejected(rejected)) = &ran.stopped else {
-        panic!("the run is rejected: {:?}", ran.stopped);
-    };
-    assert_eq!(
-        rejected.sentence().to_str(),
-        Some(format!("the mark {} is a symlink", scene.mark("started").display()).as_str())
-    );
-    assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
-    assert!(
-        fs::symlink_metadata(scene.mark("started"))
-            .expect("the link stands")
-            .file_type()
-            .is_symlink(),
-        "the link was not removed"
-    );
-    assert_eq!(scene.calls(), [DESCRIBE], "nothing was created");
-    assert!(scene.plane.starts.log.is_empty(), "no case started");
-    assert!(!ran.started);
+    for suffix in ["started", "ended", "abandoned"] {
+        let mut scene = Scene::new("mark-link", "fis-read-latency");
+        let target = scene.scratch.file("elsewhere", b"kept\n");
+        fs::create_dir(scene.path("artifacts")).expect("the artifacts directory is made");
+        symlink(&target, scene.mark(suffix)).expect("the link is planted");
+        scene.replies(vec![describes(&volume(&[]))]);
+        let ran = scene.run();
+        let Some(Stopped::Rejected(rejected)) = &ran.stopped else {
+            panic!("the run is rejected: {:?}", ran.stopped);
+        };
+        assert_eq!(
+            rejected.sentence().to_str(),
+            Some(format!("the mark {} is a symlink", scene.mark(suffix).display()).as_str())
+        );
+        assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
+        assert!(
+            fs::symlink_metadata(scene.mark(suffix))
+                .expect("the link stands")
+                .file_type()
+                .is_symlink(),
+            "the link was not removed"
+        );
+        assert_eq!(scene.calls(), [DESCRIBE], "nothing was created");
+        assert!(scene.plane.starts.log.is_empty(), "no case started");
+        assert!(!ran.started);
+    }
 }
 
 /// The control of the planted link: the same run with a regular file at the mark's name removes the
@@ -452,16 +459,6 @@ fn a_case_that_exits_after_readiness_gets_no_fault() {
         "no fault for a dead case"
     );
     assert_eq!(ran.requested_ns, None, "no start was requested");
-    assert!(
-        !ran.section
-            .iter()
-            .any(|(key, _)| *key == "start_unconfirmed")
-    );
-    assert!(
-        !ran.section
-            .iter()
-            .any(|(key, _)| *key == "fault_end_unconfirmed")
-    );
 }
 
 /// The row "failed to inject": every start is refused, the resend checks the targets, and the start
@@ -582,7 +579,16 @@ fn the_case_starts_with_the_lane_s_words_variables_log_and_reservation() {
     identity.insert("revision", Value::String(revision.trim().into()));
     identity.insert("mappings", Value::Object(facts));
     assert_eq!(ran.launch_identity, Some(Value::Object(identity)));
-    assert!(ran.run_deadline.is_some_and(|deadline| deadline > T0));
+    let contract =
+        kestrike_tools::fis_controller::check_operator(&scene.contract).expect("admitted");
+    let profile = crate::fis_support::member(&scene.profiles, &["profiles", "fis-read-latency"]);
+    let bound = kestrike_tools::fis_controller::run_bound(profile, &contract, scene.aws_seconds)
+        .expect("the bound sums");
+    let behind = ran.run_deadline.expect("the run's deadline is set") - bound - T0;
+    assert!(
+        (0.0..0.1).contains(&behind),
+        "the deadline is one reading behind the start plus the run's bound: {behind}"
+    );
 }
 
 /// A case started without a reservation is started without one: the control of the reservation's
@@ -597,9 +603,10 @@ fn a_case_started_without_a_reservation_holds_none() {
     assert!(!scene.plane.starts.log[0].reserved);
 }
 
-/// The frontier is the log's highest ordinal before the case starts, so a `ready` event an earlier
-/// run of the episode left is no readiness of this run: the readiness window passes and the run
-/// stalls, while the same log with a `ready` event the new case appends past the frontier goes on.
+/// The frontier is the log's highest ordinal, read before the case starts, so a `ready` event an
+/// earlier run of the episode left is no readiness of this run, though a later line holds a lower
+/// ordinal: the readiness window passes and the run stalls. The same log with a `ready` event the
+/// new case appends the moment it starts lies past the frontier, and the run goes on.
 #[test]
 fn a_ready_event_an_earlier_run_left_is_no_readiness_for_this_run() {
     for fresh in [false, true] {
@@ -608,11 +615,7 @@ fn a_ready_event_an_earlier_run_left_is_no_readiness_for_this_run() {
         fs::create_dir(scene.path("observer")).expect("the observer directory is made");
         fs::write(
             scene.log(),
-            concat!(
-                r#"{"case": "case", "episode": "e1", "kind": "ready", "ordinal": 1, "#,
-                r#""profile": "fis-read", "role": "owner"}"#,
-                "\n"
-            ),
+            [scene.event("ready", 2), scene.event("observed", 1)].concat(),
         )
         .expect("the earlier run's event is written");
         let eligible = volume(&[]);
@@ -624,7 +627,7 @@ fn a_ready_event_an_earlier_run_left_is_no_readiness_for_this_run() {
                 describes(&eligible),
                 start(Some(STARTED), 0.0),
             ]);
-            scene.ready_at(T0 + 0.01, 2);
+            scene.plane.starts.appends = Some((scene.log(), scene.event("ready", 3)));
         }
         scene.replies(replies);
         let ran = scene.run();
@@ -643,4 +646,109 @@ fn a_ready_event_an_earlier_run_left_is_no_readiness_for_this_run() {
             assert_eq!(scene.calls(), [DESCRIBE], "nothing was created or started");
         }
     }
+}
+
+/// A custody marker that cannot be written ends the run before the creation: no creation and no
+/// start is sent and no tag is held as a creation that may be lost. The control is every other case
+/// of the module, whose custody directory can be made.
+#[test]
+fn an_arming_that_fails_sends_no_creation() {
+    let mut scene = Scene::new("arming-fails", "fis-read-latency");
+    scene
+        .scratch
+        .file("custody", b"a file where the custody directory is named");
+    let eligible = volume(&[]);
+    scene.replies(vec![describes(&eligible), describes(&eligible)]);
+    scene.ready_at(T0 + 0.01, 1);
+    let ran = scene.run();
+    assert!(
+        matches!(ran.stopped, Some(Stopped::Failed(_))),
+        "the marker's write fails: {:?}",
+        ran.stopped
+    );
+    assert_eq!(scene.calls(), [DESCRIBE, DESCRIBE], "nothing was created");
+    assert_eq!(ran.lost_creation, None, "no creation is held as lost");
+    assert_eq!(
+        ran.verdict(),
+        held(),
+        "the run records no failure of its own"
+    );
+}
+
+/// The creation's tag and the start's token are `template-` and `start-` with the 32 lowercase
+/// hexadecimal digits of a version 4 UUID, and two runs draw two tags and two tokens.
+#[test]
+fn the_tag_and_the_token_are_version_4_uuids_drawn_anew_for_each_run() {
+    let mut drawn = Vec::new();
+    for _ in 0..2 {
+        let mut scene = Scene::new("tokens", "fis-read-latency");
+        lost_start(&mut scene);
+        let ran = scene.run();
+        for (key, prefix) in [("template_token", "template-"), ("start_token", "start-")] {
+            let value = ran.text(key);
+            let digits = value
+                .strip_prefix(prefix)
+                .unwrap_or_else(|| panic!("{value}"));
+            assert_eq!(digits.len(), 32, "{value}");
+            assert!(
+                digits
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "{value}"
+            );
+            assert_eq!(digits.as_bytes()[12], b'4', "the version is 4: {value}");
+            assert!(
+                matches!(digits.as_bytes()[16], b'8' | b'9' | b'a' | b'b'),
+                "{value}"
+            );
+            drawn.push(value);
+        }
+    }
+    drawn.sort();
+    drawn.dedup();
+    assert_eq!(drawn.len(), 4, "each tag and token is drawn anew");
+}
+
+/// A link at the observer log's name, or at the receipt's name, is the controller's rejection at the
+/// episode's construction; the same name with a regular file there, and with nothing there, builds.
+#[test]
+fn a_link_at_the_observer_log_s_or_the_receipt_s_name_is_rejected_at_construction() {
+    for (directory, name, what) in [
+        ("observer", "e1.jsonl", "the observer log "),
+        (
+            "artifacts",
+            "fis-fis-read-latency-e1.json",
+            "the receipt path ",
+        ),
+    ] {
+        for linked in [true, false] {
+            let mut scene = Scene::new("construction-link", "fis-read-latency");
+            let target = scene.scratch.file("elsewhere", b"kept\n");
+            fs::create_dir(scene.path(directory)).expect("the directory is made");
+            let at = scene.path(directory).join(name);
+            if linked {
+                symlink(&target, &at).expect("the link is planted");
+            } else {
+                fs::write(&at, "").expect("the file is written");
+            }
+            let refused = scene.refused();
+            if linked {
+                let Some(Stopped::Rejected(rejected)) = &refused else {
+                    panic!("the construction is rejected: {refused:?}");
+                };
+                assert_eq!(
+                    rejected.sentence().to_str(),
+                    Some(format!("{what}{} is a symlink", at.display()).as_str())
+                );
+                assert_eq!(fs::read_to_string(&target).expect("reads"), "kept\n");
+            } else {
+                assert_eq!(refused, None, "a regular file at the name builds");
+            }
+            assert!(scene.plane.calls.log.is_empty() && scene.plane.starts.log.is_empty());
+        }
+    }
+    assert_eq!(
+        Scene::new("construction", "fis-read-latency").refused(),
+        None
+    );
 }

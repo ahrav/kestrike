@@ -359,28 +359,30 @@ impl Scene {
         self.plane.calls = super::calls::Calls::new(replies);
     }
 
+    /// The lane's event of `kind` and `ordinal` as a line of the observer log.
+    pub(crate) fn event(&self, kind: &str, ordinal: u64) -> Vec<u8> {
+        let lane = self.lane_profile();
+        format!(
+            r#"{{"case": "case", "episode": "{EPISODE}", "host": "h", "kind": "{kind}", "monotonic_ns": 1, "ordinal": {ordinal}, "profile": "{lane}", "role": "owner", "wall_diagnostic": 1.0}}
+"#
+        )
+        .into_bytes()
+    }
+
     /// Posts the lane's `ready` event of `ordinal` to the observer log at `seconds` on the clock.
     pub(crate) fn ready_at(&self, seconds: f64, ordinal: u64) {
-        let lane = self.lane_profile();
-        let line = format!(
-            r#"{{"case": "case", "episode": "{EPISODE}", "host": "h", "kind": "ready", "monotonic_ns": 1, "ordinal": {ordinal}, "profile": "{lane}", "role": "owner", "wall_diagnostic": 1.0}}"#
-        );
         self.plane.clock.post_at(
             seconds,
             self.log(),
-            Post::Append(format!("{line}\n").into_bytes()),
+            Post::Append(self.event("ready", ordinal)),
         );
     }
 
-    /// Builds the episode over the scene's inputs and hands it to `body` with the plane and an
-    /// unarmed record.
-    ///
-    /// # Panics
-    ///
-    /// Where the episode cannot be built.
-    pub(crate) fn with_episode<T>(
+    /// Builds the episode over the scene's inputs and hands it, or the error of its construction,
+    /// to `body` with the plane and an unarmed record.
+    fn with_episode<T>(
         &mut self,
-        body: impl FnOnce(&mut Episode<'_, Case>, &mut Plane, &mut Record<'_>) -> T,
+        body: impl FnOnce(Result<&mut Episode<'_, Case>, Stopped>, &mut Plane, &mut Record<'_>) -> T,
     ) -> T {
         let contract = check_operator(&self.contract).expect("the scene's contract is admitted");
         let (observer, artifacts, custody) = (
@@ -404,12 +406,20 @@ impl Scene {
             environ: &self.environ,
             reservation: self.reservation.as_ref(),
         };
-        let mut episode: Episode<'_, Case> =
-            Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract)
-                .expect("the episode is built");
+        let mut episode: Result<Episode<'_, Case>, Stopped> =
+            Episode::new(&Disk, invocation, &self.profiles, &self.name, &contract);
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
-        body(&mut episode, &mut self.plane, &mut record)
+        body(
+            episode.as_mut().map_err(|error| error.clone()),
+            &mut self.plane,
+            &mut record,
+        )
+    }
+
+    /// The error the episode's construction ends with, or none where it is built.
+    pub(crate) fn refused(&mut self) -> Option<Stopped> {
+        self.with_episode(|episode, _, _| episode.err())
     }
 
     /// Builds the episode over the scene's inputs, holding a case where none is held, and runs it.
@@ -422,6 +432,7 @@ impl Scene {
             self.case();
         }
         self.with_episode(|episode, plane, record| {
+            let episode = episode.expect("the episode is built");
             let stopped = episode.run(plane, &Disk, record).err();
             let Value::Object(receipt) = episode.section().receipt() else {
                 unreachable!("a receipt is an object");
