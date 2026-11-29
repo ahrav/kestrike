@@ -1166,3 +1166,37 @@ fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
         }
     }
 }
+
+/// The models the run remembers are the texts the check read. The model file of [`FIRST`] is written
+/// over in the copy, with each panic line moved down by one, between the copy's check and the lookup of
+/// the models: the model the run judges the entry's test against is the text the check read.
+#[test]
+fn a_model_file_written_over_behind_the_check_is_judged_from_the_text_the_check_read() {
+    let scratch = Scratch::new("weaken-model-written-over");
+    fs::create_dir(scratch.0.join("copy")).expect("made");
+    fs::create_dir(scratch.0.join("evidence")).expect("made");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = Runner::new(&top(), &scratch.0, Vec::new(), &launch).expect("the copy is made");
+    seed(&runner.copy, None);
+    let test = Text::from(FIRST);
+    let name = crate::orderings::check::lookup_name(&test).expect("a lookup name");
+    let (path, first) =
+        crate::orderings::sources::module_file(&name, &runner.copy, &|path| runner.read(path))
+            .expect("inside the copy")
+            .expect("the model stands");
+    let (catalog, checked) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+        Ok(checked) => checked,
+        Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
+    };
+    let moved = format!("// a line that moves each panic\n{first}");
+    fs::write(runner.copy.join(&path), &moved).expect("written over");
+    assert_eq!(runner.read(&path).expect("reads"), moved);
+    runner
+        .remember_models(&catalog, &checked)
+        .expect("remembered");
+    assert_eq!(
+        runner.model(&test).expect("inside the copy"),
+        Some((path, first))
+    );
+}
