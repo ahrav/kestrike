@@ -1,0 +1,2968 @@
+{
+ "recorded": {
+  "commit": "1f2ede6c6017c553e629c6830bf99d3b90b6239f",
+  "python": "3.9.25",
+  "unicode": "13.0.0",
+  "reader": "pip._vendor.tomli",
+  "reader_version": "1.0.3"
+ },
+ "manifest_roots": [
+  [
+   "empty",
+   "",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package",
+   "[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_integer",
+   "lib = 1\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_text",
+   "lib = \"src/lib.rs\"\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_table",
+   "[package]\nname = \"p\"\n[lib]\nname = \"q\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_path_integer",
+   "[package]\nname = \"p\"\n[lib]\npath = 1\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_path_spelled",
+   "[package]\nname = \"p\"\n[lib]\npath = \"./src//x/../lib.rs\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_path_other",
+   "[package]\nname = \"p\"\n[lib]\npath = \"src/other.rs\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lib_path_date",
+   "[package]\nname = \"p\"\n[lib]\npath = 1979-05-27\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "autobins_true",
+   "[package]\nname = \"p\"\nautobins = true\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "autobins_false",
+   "[package]\nname = \"p\"\nautobins = false\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "autobins_text",
+   "[package]\nname = \"p\"\nautobins = \"false\"\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "autobins_integer",
+   "[package]\nname = \"p\"\nautobins = 1\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_text",
+   "package = \"p\"\n[[bin]]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_text_autobins",
+   "package = \"autobins = false\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_text",
+   "bin = \"src/x.rs\"\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_path",
+   "[package]\nname = \"p\"\n[[bin]]\npath = \"src/x.rs\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [
+     "src/x.rs"
+    ],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_table",
+   "[package]\nname = \"p\"\n[bin]\npath = \"src/x.rs\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_member_integer",
+   "bin = [1]\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_member_mixed",
+   "bin = [{ path = \"src/x.rs\" }, 1]\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_path_integer",
+   "[package]\nname = \"p\"\n[[bin]]\npath = \"src/x.rs\"\n[[bin]]\npath = 1\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_path_spelled",
+   "[package]\nname = \"p\"\n[[bin]]\npath = \"./src/bin//../x.rs\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [
+     "src/x.rs"
+    ],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": [
+     [
+      "src/bin/ab.rs",
+      "src/bin/ab/main.rs"
+     ]
+    ]
+   }
+  ],
+  [
+   "bin_name_slash",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"a/b\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name_twice",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"ab\"\n[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name_with_and_without_path",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"ab\"\npath = \"src/ab.rs\"\n[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [
+     "src/ab.rs"
+    ],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name_integer",
+   "[package]\nname = \"p\"\n[[bin]]\nname = 1\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name_dot",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \".\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": [
+     [
+      "src/bin/..rs",
+      "src/bin/./main.rs"
+     ]
+    ]
+   }
+  ],
+  [
+   "bin_name_empty",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": [
+     [
+      "src/bin/.rs",
+      "src/bin//main.rs"
+     ]
+    ]
+   }
+  ],
+  [
+   "no_package_name",
+   "[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "empty_package_name",
+   "[package]\nname = \"\"\n[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_name_integer",
+   "[package]\nname = 1\n[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "own_name",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": [
+     [
+      "src/bin/p.rs",
+      "src/bin/p/main.rs",
+      "src/main.rs"
+     ]
+    ]
+   }
+  ],
+  [
+   "own_and_other",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"p\"\n[[bin]]\nname = \"q\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": [
+     [
+      "src/bin/p.rs",
+      "src/bin/p/main.rs",
+      "src/main.rs"
+     ],
+     [
+      "src/bin/q.rs",
+      "src/bin/q/main.rs"
+     ]
+    ]
+   }
+  ],
+  [
+   "header_in_string",
+   "[package]\nname = \"p\"\ndescription = \"\"\"\n[lib]\npath = 1\n\"\"\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "key_in_string",
+   "[package]\nname = \"p\"\ndescription = \"lib = 1\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "comment",
+   "[package]\nname = \"p\"\n# lib = 1\nedition = \"2024\" # autobins = false\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "array",
+   "[package]\nname = \"p\"\nkeywords = [\n\"lib = 1\", # [lib]\n]\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "key_escaped",
+   "\"\\u006cib\" = 1\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "key_dotted",
+   "package.name = \"p\"\npackage.autobins = false\nlib.path = \"src/x.rs\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "key_inline",
+   "package = { name = \"p\", autobins = false }\nlib = { path = \"src/x.rs\" }\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "key_quoted_dotted",
+   "\"package\".\"autobins\" = false\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_inline",
+   "bin = [{ name = \"p\" }, { path = \"src/y.rs\" }]\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [
+     "src/y.rs"
+    ],
+    "inferred": [
+     [
+      "src/bin/p.rs",
+      "src/bin/p/main.rs",
+      "src/main.rs"
+     ]
+    ]
+   }
+  ],
+  [
+   "repeated_key",
+   "[package]\nname = \"p\"\nname = \"q\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "repeated_table",
+   "[package]\nname = \"p\"\n[lib]\n[lib]\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "refused",
+   "[lib\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "surrogate_escape",
+   "[package]\nname = \"p\"\n[lib]\npath = \"\\ud800\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bom",
+   "\ufeff[package]\nname = \"p\"\n[lib]\npath = 1\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bom_inside",
+   "[package]\nname = \"p\"\ndescription = \"\ufeff\"\n[lib]\npath = 1\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_inline_newline",
+   "lib = {\n path = \"src/x.rs\" }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_inline_comma",
+   "lib = { path = \"src/x.rs\", }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_escape_e",
+   "lib = { path = \"\\e\" }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_escape_x",
+   "lib = { path = \"src/\\x78.rs\" }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "toml11_time",
+   "lib = { path = 1, at = 07:32 }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "second_60",
+   "lib = { path = 1, at = 1990-12-31T23:59:60Z }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "year_0000",
+   "lib = { path = 1, at = 0000-01-01 }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "digits_4301",
+   "lib = { path = 1, at = 11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "digits_4300",
+   "lib = { path = 1, at = 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 }\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "nested_80",
+   "lib = { path = 1 }\nat = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "nested_81",
+   "lib = { path = 1 }\nat = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "dotted_80",
+   "lib = { path = 1 }\nk.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = 1\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "dotted_81",
+   "lib = { path = 1 }\nk.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = 1\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "lone_carriage_return",
+   "lib = { path = 1 }\nat = \"\"\"x\ry\"\"\"\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "header_then_dotted",
+   "[package]\nname = \"p\"\n[lib]\npath = 1\n[x.b]\nc = 1\n[x]\nb.d = 2\n",
+   {
+    "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "crlf",
+   "[package]\nname = \"p\"\n[[bin]]\npath = \"\"\"a\r\nb.rs\"\"\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [
+     "a\nb.rs"
+    ],
+    "inferred": []
+   }
+  ],
+  [
+   "nested_1000",
+   "lib = { path = 1 }\nat = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n[package]\nname = \"p\"\n",
+   {
+    "raises": "RecursionError"
+   }
+  ]
+ ],
+ "lossy": {
+  "bytes": [
+   128,
+   32,
+   195,
+   32,
+   226,
+   130,
+   32,
+   240,
+   159,
+   152,
+   32,
+   192,
+   175,
+   32,
+   224,
+   128,
+   175,
+   32,
+   237,
+   160,
+   128,
+   32,
+   245,
+   128,
+   32,
+   255
+  ],
+  "replacements": 15,
+  "text": "\ufffd \ufffd \ufffd \ufffd \ufffd\ufffd \ufffd\ufffd\ufffd \ufffd\ufffd\ufffd \ufffd\ufffd \ufffd"
+ },
+ "parent_gates": [
+  {
+   "name": "lib_root",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "lib_moved",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n[lib]\npath = \"src/other.rs\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/lib.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "lib_named_elsewhere",
+   "target": "src/other.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n[lib]\npath = \"src/other.rs\"\n"
+    ],
+    [
+     "src/other.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/other.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "main_root",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "main_no_autobins",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/main.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "main_own_name",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"p\"\n"
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_file_no_autobins",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "bin_main",
+   "target": "src/bin/tool/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_main_no_autobins",
+   "target": "src/bin/tool/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool/main.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "bin_dot",
+   "target": "src/bin/.tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/.tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/.tool.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "bin_dot_named",
+   "target": "src/bin/.tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n[[bin]]\nname = \"t\"\npath = \"src/bin/.tool.rs\"\n"
+    ],
+    [
+     "src/bin/.tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_dot_by_name",
+   "target": "src/bin/.tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n[[bin]]\nname = \".tool\"\n"
+    ],
+    [
+     "src/bin/.tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/.tool.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "bin_by_name_one",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_by_name_two",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "bin_by_name_untracked_second",
+   "target": "src/bin/tool.rs",
+   "untracked": [
+    "src/bin/tool/main.rs"
+   ],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_path_spelled",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"t\"\npath = \"./src/bin//tool.rs\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "bin_path_other",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"t\"\npath = \"src/bin/other.rs\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "manifest_untracked",
+   "target": "src/lib.rs",
+   "untracked": [
+    "Cargo.toml"
+   ],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/lib.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "manifest_link",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {
+    "Cargo.toml": "real.toml"
+   },
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "real.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/lib.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "manifest_directory",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [
+    "Cargo.toml"
+   ],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/lib.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "manifest_over_limit",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": 10,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its manifest Cargo.toml: manifest PosixPath('<root>/Cargo.toml') exceeds 10 bytes"
+   }
+  },
+  {
+   "name": "manifest_lossy",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     {
+      "bytes": [
+       91,
+       112,
+       97,
+       99,
+       107,
+       97,
+       103,
+       101,
+       93,
+       10,
+       110,
+       97,
+       109,
+       101,
+       32,
+       61,
+       32,
+       34,
+       112,
+       34,
+       10,
+       100,
+       101,
+       115,
+       99,
+       114,
+       105,
+       112,
+       116,
+       105,
+       111,
+       110,
+       32,
+       61,
+       32,
+       39,
+       255,
+       39,
+       10
+      ]
+     }
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "manifest_third_above",
+   "target": "src/bin/t/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/t/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "manifest_fourth_above",
+   "target": "src/bin/t/u/main.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/t/u/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/t/u/main.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "manifest_beside",
+   "target": "x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "x.rs",
+     ""
+    ],
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "no_manifest_beside",
+   "target": "x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above x.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "mod_rs",
+   "target": "src/a/mod.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a/mod.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "mod_rs_gated",
+   "target": "src/a/mod.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a/mod.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "directory_file",
+   "target": "src/a/b.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     "mod b;\n"
+    ],
+    [
+     "src/a/b.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "raw_identifier",
+   "target": "src/type.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod r#type;\n"
+    ],
+    [
+     "src/type.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "public_line",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "pub(crate) mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "plain_line",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "gated_line",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "gated_ancestor",
+   "target": "src/a/b.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a.rs",
+     "mod b;\n"
+    ],
+    [
+     "src/a/b.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "two_lines_one_gated",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/main.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "two_lines_both_gated",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/main.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "parent_untracked",
+   "target": "src/a.rs",
+   "untracked": [
+    "src/lib.rs"
+   ],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/a.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "parent_link",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {
+    "src/lib.rs": "real.rs"
+   },
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/real.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/a.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "parent_over_limit",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": 10,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/lib.rs",
+     "mod a;\n// over the limit\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/lib.rs: source PosixPath('<root>/src/lib.rs') exceeds 10 bytes"
+   }
+  },
+  {
+   "name": "parent_within_limit",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/lib.rs",
+     "mod a;\n// over the limit\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/lib.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "parent_refused",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/lib.rs",
+     "mod a;\nfn (\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   }
+  },
+  {
+   "name": "no_line",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod a;` line in src/lib.rs declares src/a.rs"
+   }
+  },
+  {
+   "name": "no_line_two_parents",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/main.rs",
+     "mod b;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod a;` line in src/lib.rs or src/main.rs declares src/a.rs"
+   }
+  },
+  {
+   "name": "no_file_above",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/a.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "manifest_in_module_directory",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/a.rs",
+     ""
+    ],
+    [
+     "src/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "met_again_broken",
+   "target": "d/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "d/lib.rs",
+     ""
+    ],
+    [
+     "d/main.rs",
+     "mod lib;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in d/lib.rs declares d/main.rs"
+   }
+  },
+  {
+   "name": "met_again",
+   "target": "d/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "d/lib.rs",
+     "mod main;\n"
+    ],
+    [
+     "d/main.rs",
+     "mod lib;\n"
+    ]
+   ],
+   "expected": {
+    "raises": "RecursionError"
+   }
+  },
+  {
+   "name": "no_repository",
+   "target": "src/lib.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": true,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "the tracked files cannot be listed: git ls-files exited 128: fatal: not a git repository (or any of the parent directories): .git"
+   }
+  },
+  {
+   "name": "path_gated",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "path_production",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[path = \"helper.rs\"]\nmod support;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "path_spelled",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"./helper.rs\"]\nmod support;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "path_spelled_production",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[path = \"./helper.rs\"]\nmod support;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "path_other_file",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"other.rs\"]\nmod support;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   }
+  },
+  {
+   "name": "path_beside_mod_rs",
+   "target": "src/a/mod.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a/mod.rs",
+     ""
+    ],
+    [
+     "src/a/b.rs",
+     "#[path = \"mod.rs\"]\nmod m;\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "path_beside_named",
+   "target": "src/a/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a/mod.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/a/x.rs",
+     ""
+    ],
+    [
+     "src/a/b.rs",
+     "#[path = \"x.rs\"]\nmod m;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod b;` line in src/a/mod.rs declares src/a/b.rs"
+   }
+  },
+  {
+   "name": "beside_tracked",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "beside_untracked",
+   "target": "src/helper.rs",
+   "untracked": [
+    "src/side.rs"
+   ],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   }
+  },
+  {
+   "name": "beside_link",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {
+    "src/side.rs": "../real/side.rs"
+   },
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "real/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   }
+  },
+  {
+   "name": "beside_directory",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [
+    "src/side.rs"
+   ],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   }
+  },
+  {
+   "name": "beside_gone",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [
+    "src/side.rs"
+   ],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   }
+  },
+  {
+   "name": "beside_production",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod side;` line in src/lib.rs declares src/side.rs"
+   }
+  },
+  {
+   "name": "beside_placed",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\nmod side;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[path = \"helper.rs\"]\nmod support;\n"
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "beside_walked",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/x.rs",
+     "#[path = \"y.rs\"]\nmod p;\n"
+    ],
+    [
+     "src/y.rs",
+     "#[path = \"x.rs\"]\nmod q;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod y;` line in src/lib.rs declares src/y.rs"
+   }
+  },
+  {
+   "name": "beside_refused",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/bad.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   }
+  },
+  {
+   "name": "beside_refused_then_placed",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\nmod good;\n"
+    ],
+    [
+     "src/bad.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "src/good.rs",
+     "#[path = \"x.rs\"]\nmod q;\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "beside_refused_then_gated",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\nmod good;\n"
+    ],
+    [
+     "src/bad.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "src/good.rs",
+     "#[cfg(test)]\n#[path = \"x.rs\"]\nmod q;\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   }
+  },
+  {
+   "name": "beside_two_refused",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/\ue000.rs",
+     "// path = nothing\nfn (\n// e000\n"
+    ],
+    [
+     "src/\udcff.rs",
+     "// path = nothing\nfn (\n// ff\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/\udcff.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   }
+  },
+  {
+   "name": "beside_over_limit",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": 10,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/big.rs",
+     "fn big() {}\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/big.rs: source PosixPath('<root>/src/big.rs') exceeds 10 bytes"
+   }
+  },
+  {
+   "name": "beside_within_limit",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/big.rs",
+     "fn big() {}\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/x.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "beside_unlisted",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [
+    "src/plain.rs"
+   ],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/plain.rs",
+     "fn plain() {}\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "beside_later_letter",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod t\ud838\ude90;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   }
+  },
+  {
+   "name": "beside_later_letter_ascii",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod tu;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   }
+  },
+  {
+   "name": "parent_lossy",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     {
+      "bytes": [
+       109,
+       111,
+       100,
+       32,
+       97,
+       59,
+       10,
+       47,
+       47,
+       32,
+       128,
+       32,
+       195,
+       32,
+       226,
+       130,
+       32,
+       240,
+       159,
+       152,
+       32,
+       192,
+       175,
+       32,
+       224,
+       128,
+       175,
+       32,
+       237,
+       160,
+       128,
+       32,
+       245,
+       128,
+       32,
+       255,
+       10
+      ]
+     }
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   }
+  },
+  {
+   "name": "dotdot_target",
+   "target": "../outside/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above ../outside/a.rs declares it, and it is no crate root"
+   }
+  },
+  {
+   "name": "not_below_root",
+   "target": "<above>/a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "raises": "ValueError"
+   }
+  },
+  {
+   "name": "not_below_root_inside",
+   "target": "a.rs",
+   "untracked": [],
+   "links": {},
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above a.rs declares it, and it is no crate root"
+   }
+  }
+ ],
+ "rows": {
+  "03c6145282f7e80ed3da654dd2729a14db2edc2dd9ac18feff002f4cb40eb134": "production\tmodule\tmod a\n",
+  "17f2a16fe66451fe90692fff0db8f8a19d37b526862619370172837cf712a6e9": "gated\titem\tmod support\ngated\tpath\tmod support = ./helper.rs\n",
+  "39aeb8c0dea12f66626d097a2953dc7e02c4c8c590327b3ea22be01afb59142f": "production\titem\tmod m\nproduction\tpath\tmod m = mod.rs\n",
+  "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24": "production\tmodule\tmod a\n",
+  "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea": "production\titem\tmod q\nproduction\tpath\tmod q = x.rs\n",
+  "4a218ec3c3b64aa04acc0094e9de01469b5a97317e167d979ac57926bed7d2c5": "production\tmodule\tpub(crate) mod a\n",
+  "4d9f56d946c0371d8a2bafba1b9de9ab2997d9644df955db37bbb2643c9f69a8": "production\tmodule\tmod other\nproduction\tmodule\tmod good\n",
+  "50d1d1766d18596970b5903256642d3ff7cf29b58274138372286e7d98c4b676": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\n",
+  "5870c18f46bfbd98cffea3bb0ef2038a5f2c3f32fd1efd217385b92dbb417949": "production\titem\tfn big\n",
+  "6a68bd9fa61bfdf6f258a409f327e270a1652dcf777e8c1d3002136d6cd8fdea": "production\tmodule\tmod a\n",
+  "72ed31694c2421ea3041ec9a595b6517ffe64dc48e72970fd54af780786815ce": "production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n",
+  "834ad57319e7f98351a854673c2820e8b1d6451504f5fa1f2f32c06554287f73": "production\tmodule\tmod r#type\n",
+  "8b060bcba8a87526f8ce2cd6aeb0cc3b287d93d9ed4ed7857d3cd07e018e6ae4": "gated\titem\tmod tu\ngated\tpath\tmod tu = helper.rs\n",
+  "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad": "production\tmodule\tmod lib\n",
+  "8fd6a691cc7e951c509cbe04fc4aaf0565ffdffb616467f86b1072e4f6ce828f": "gated\titem\tmod t\ud838\ude90\ngated\tpath\tmod t\ud838\ude90 = helper.rs\n",
+  "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1": "production\tmodule\tmod other\n",
+  "9d1d2c7726295c631367fde89860259e9ea32ecb230ec9974494860dddfa7c16": "gated\titem\tmod support\ngated\tpath\tmod support = other.rs\n",
+  "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e": "production\tmodule\tmod other\nproduction\tmodule\tmod side\n",
+  "ae6ca9216412906c6397d249293276b7f1ecb2c36db52ccb4c672c50462c5c54": "gated\titem\tmod q\ngated\tpath\tmod q = x.rs\n",
+  "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c": "production\tmodule\tmod b\n",
+  "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664": "gated\tmodule\tmod a\n",
+  "d83ea60ee329ce81480c112b401ca07ce1107c5f431ef58c97e316ca831e95c2": "production\titem\tmod support\nproduction\tpath\tmod support = ./helper.rs\n",
+  "e05c24920dff50fa6c59b5ebeb23bb580d29cc03043e3afbb6d2f88d4c29593b": "production\titem\tmod p\nproduction\tpath\tmod p = y.rs\n",
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "",
+  "e654fba8b7c65a4da604aec0c6298c7d627f9aa66554c6bcf00acd0d6a12c7ab": "production\titem\tmod m\nproduction\tpath\tmod m = x.rs\n",
+  "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238": "production\tmodule\tmod main\n",
+  "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1": "gated\tmodule\tmod x\n"
+ },
+ "refused": {
+  "315c3a661696b029b311e76cd0128c669cd5439d2acf326b492db5dc0d6102c6": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "a4a345c5ec03c6aa8d1bd39130bcfa6959718238aa14580b61f05236f51f08bf": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "d9c4d1a610f574f705c8935aa7fc9b3e71189521775a22aae519977f1a1623c1": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
+ }
+}

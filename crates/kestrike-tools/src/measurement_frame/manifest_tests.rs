@@ -1,0 +1,349 @@
+use std::collections::BTreeSet;
+
+use toml::de::DeTable;
+
+use super::{Roots, manifest_roots};
+use crate::json::Value;
+use crate::measurement_frame::replay::recorded;
+
+const DIFFERENCES: [&str; 14] = [
+    "toml11_inline_newline",
+    "toml11_inline_comma",
+    "toml11_escape_e",
+    "toml11_escape_x",
+    "toml11_time",
+    "second_60",
+    "year_0000",
+    "digits_4301",
+    "nested_81",
+    "dotted_81",
+    "lone_carriage_return",
+    "header_then_dotted",
+    "crlf",
+    "nested_1000",
+];
+
+fn texts(value: &Value) -> Vec<String> {
+    let Value::Array(items) = value else {
+        panic!("an array, not {value:?}");
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => text.to_str().expect("a recorded path is UTF-8").to_owned(),
+            other => panic!("a text, not {other:?}"),
+        })
+        .collect()
+}
+
+fn row(name: &str) -> (String, Option<Roots>) {
+    let Value::Array(rows) = recorded("manifest_roots") else {
+        panic!("the recorded manifests are an array");
+    };
+    for row in rows {
+        let Value::Array(row) = row else {
+            panic!("a recorded manifest is an array");
+        };
+        let [
+            Value::String(given),
+            Value::String(text),
+            Value::Object(roots),
+        ] = &row[..]
+        else {
+            panic!("a recorded manifest is a name, a text and its roots");
+        };
+        if *given != name {
+            continue;
+        }
+        let text = text
+            .to_str()
+            .expect("a recorded manifest is UTF-8")
+            .to_owned();
+        if roots.get("raises").is_some() {
+            return (text, None);
+        }
+        let flag = |key: &str| match roots.get(key) {
+            Some(Value::Bool(flag)) => *flag,
+            other => panic!("{key} is a boolean, not {other:?}"),
+        };
+        let inferred = match roots.get("inferred") {
+            Some(Value::Array(places)) => places.iter().map(texts).collect(),
+            other => panic!("inferred is an array, not {other:?}"),
+        };
+        let named = texts(roots.get("named").expect("the roots hold named"));
+        return (
+            text,
+            Some(Roots {
+                library: flag("library"),
+                autobins: flag("autobins"),
+                named: named.into_iter().collect(),
+                inferred,
+            }),
+        );
+    }
+    panic!("the recorded manifests hold {name}");
+}
+
+fn agreed(name: &str) -> Roots {
+    let (text, expected) = row(name);
+    let expected = expected.unwrap_or_else(|| panic!("the interpreter gave {name} its roots"));
+    assert_eq!(manifest_roots(&text), expected, "{name}");
+    expected
+}
+
+fn set(paths: &[&str]) -> BTreeSet<String> {
+    paths.iter().map(|path| (*path).to_owned()).collect()
+}
+
+#[test]
+fn every_recorded_manifest_outside_the_stated_differences_gives_the_recorded_roots() {
+    let Value::Array(rows) = recorded("manifest_roots") else {
+        panic!("the recorded manifests are an array");
+    };
+    let mut agreeing = 0;
+    for row in rows {
+        let Value::Array(row) = row else {
+            panic!("a recorded manifest is an array");
+        };
+        let Some(Value::String(name)) = row.first() else {
+            panic!("a recorded manifest is named");
+        };
+        let name = name.to_str().expect("a name is UTF-8");
+        if !DIFFERENCES.contains(&name) {
+            agreed(name);
+            agreeing += 1;
+        }
+    }
+    assert_eq!(agreeing, rows.len() - DIFFERENCES.len());
+}
+
+#[derive(Clone, Copy)]
+enum Member {
+    Library,
+    Autobins,
+    Named,
+    Inferred,
+}
+
+fn member(roots: &Roots, member: Member) -> String {
+    match member {
+        Member::Library => format!("{:?}", roots.library()),
+        Member::Autobins => format!("{:?}", roots.autobins()),
+        Member::Named => format!("{:?}", roots.named()),
+        Member::Inferred => format!("{:?}", roots.inferred()),
+    }
+}
+
+fn contrast(malformed: &str, taken: &str, read: Member) {
+    let (one, other) = (agreed(malformed), agreed(taken));
+    assert_ne!(
+        member(&one, read),
+        member(&other, read),
+        "{malformed} beside {taken}"
+    );
+}
+
+#[test]
+fn a_lib_of_another_kind_than_a_table_leaves_no_library_root() {
+    contrast("lib_integer", "lib_table", Member::Library);
+    contrast("lib_text", "lib_table", Member::Library);
+}
+
+#[test]
+fn a_lib_path_of_another_kind_than_a_text_leaves_no_library_root() {
+    contrast("lib_path_integer", "lib_path_spelled", Member::Library);
+    contrast("lib_path_date", "lib_path_spelled", Member::Library);
+}
+
+#[test]
+fn a_lib_path_that_normalizes_elsewhere_leaves_no_library_root() {
+    contrast("lib_path_other", "lib_path_spelled", Member::Library);
+}
+
+#[test]
+fn autobins_other_than_the_boolean_true_stops_cargo_finding_binaries() {
+    contrast("autobins_false", "autobins_true", Member::Autobins);
+    contrast("autobins_text", "autobins_true", Member::Autobins);
+    contrast("autobins_integer", "autobins_true", Member::Autobins);
+    assert!(agreed("package").autobins());
+}
+
+#[test]
+fn a_package_that_is_no_table_keeps_autobins_and_gives_no_name() {
+    contrast("package_text", "own_name", Member::Inferred);
+    assert!(agreed("package_text_autobins").autobins());
+}
+
+#[test]
+fn a_bin_that_is_no_array_of_tables_names_no_binary() {
+    contrast("bin_text", "bin_path", Member::Named);
+    contrast("bin_table", "bin_path", Member::Named);
+    contrast("bin_member_integer", "bin_path", Member::Named);
+    contrast("bin_member_mixed", "bin_path", Member::Named);
+}
+
+#[test]
+fn a_bin_path_of_another_kind_than_a_text_names_no_binary() {
+    contrast("bin_path_integer", "bin_path", Member::Named);
+    assert_eq!(*agreed("bin_path_spelled").named(), set(&["src/x.rs"]));
+}
+
+#[test]
+fn a_binary_name_is_matched_only_where_one_table_gives_it_without_a_slash() {
+    contrast("bin_name_slash", "bin_name", Member::Inferred);
+    contrast("bin_name_twice", "bin_name", Member::Inferred);
+    contrast(
+        "bin_name_with_and_without_path",
+        "bin_name",
+        Member::Inferred,
+    );
+    contrast("bin_name_integer", "bin_name", Member::Inferred);
+}
+
+#[test]
+fn a_binary_name_is_matched_only_under_a_package_name_that_is_a_non_empty_text() {
+    contrast("no_package_name", "bin_name", Member::Inferred);
+    contrast("empty_package_name", "bin_name", Member::Inferred);
+    contrast("package_name_integer", "bin_name", Member::Inferred);
+}
+
+#[test]
+fn the_package_s_own_name_adds_src_main_rs_to_its_places() {
+    let own = agreed("own_name");
+    let other = agreed("bin_name");
+    assert_eq!(own.inferred().iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+    assert_eq!(
+        other.inferred().iter().map(Vec::len).collect::<Vec<_>>(),
+        [2]
+    );
+    agreed("own_and_other");
+    agreed("bin_name_dot");
+    agreed("bin_name_empty");
+}
+
+#[test]
+fn a_header_or_key_inside_a_string_a_comment_or_an_array_is_text() {
+    for name in ["header_in_string", "key_in_string", "comment", "array"] {
+        assert_eq!(agreed(name), agreed("package"), "{name}");
+    }
+}
+
+#[test]
+fn a_key_written_with_an_escape_dotted_or_inline_is_the_table_it_spells() {
+    contrast("key_escaped", "package", Member::Library);
+    contrast("key_dotted", "package", Member::Autobins);
+    contrast("key_inline", "package", Member::Autobins);
+    contrast("key_quoted_dotted", "package", Member::Autobins);
+    contrast("bin_inline", "package", Member::Named);
+}
+
+#[test]
+fn a_text_the_reader_refuses_gives_no_root() {
+    for name in [
+        "repeated_key",
+        "repeated_table",
+        "refused",
+        "surrogate_escape",
+    ] {
+        assert!(DeTable::parse(&row(name).0).is_err(), "{name}");
+        assert_eq!(agreed(name), Roots::none(), "{name}");
+    }
+    assert_eq!(agreed("empty"), agreed("package"));
+}
+
+#[test]
+fn a_text_that_starts_with_u_feff_gives_no_root_though_the_reader_takes_it() {
+    let (text, _) = row("bom");
+    assert!(DeTable::parse(&text).is_ok());
+    assert_eq!(agreed("bom"), Roots::none());
+    let bare = manifest_roots(text.trim_start_matches('\u{feff}'));
+    assert!(!bare.library() && bare.autobins());
+    assert_eq!(agreed("bom_inside"), manifest_roots(&row("bom_inside").0));
+}
+
+fn differs(name: &str, parsed: bool, found: &Roots) {
+    let (text, expected) = row(name);
+    assert_eq!(DeTable::parse(&text).is_ok(), parsed, "{name}");
+    assert_eq!(manifest_roots(&text), *found, "{name}");
+    assert_ne!(expected.as_ref(), Some(found), "{name}");
+}
+
+fn only_autobins() -> Roots {
+    Roots {
+        autobins: true,
+        ..Roots::none()
+    }
+}
+
+#[test]
+fn a_form_of_toml_1_1_alone_gives_its_roots_where_the_interpreter_s_reader_gives_none() {
+    for name in [
+        "toml11_inline_newline",
+        "toml11_inline_comma",
+        "toml11_escape_e",
+        "toml11_escape_x",
+        "toml11_time",
+    ] {
+        assert_eq!(row(name).1, Some(Roots::none()), "{name}");
+        differs(name, true, &only_autobins());
+    }
+}
+
+#[test]
+fn a_second_of_60_a_year_of_0000_and_an_integer_past_4300_digits_parse() {
+    for name in ["second_60", "year_0000", "digits_4301"] {
+        assert_eq!(row(name).1, Some(Roots::none()), "{name}");
+        differs(name, true, &only_autobins());
+    }
+    assert_eq!(agreed("digits_4300"), only_autobins());
+}
+
+#[test]
+fn nesting_or_a_dotted_key_past_80_levels_is_refused() {
+    for name in ["nested_81", "dotted_81"] {
+        assert_eq!(row(name).1, Some(only_autobins()), "{name}");
+        differs(name, false, &Roots::none());
+    }
+    assert_eq!(agreed("nested_80"), only_autobins());
+    assert_eq!(agreed("dotted_80"), only_autobins());
+}
+
+#[test]
+fn a_lone_carriage_return_in_a_multi_line_string_is_refused() {
+    assert_eq!(row("lone_carriage_return").1, Some(only_autobins()));
+    differs("lone_carriage_return", false, &Roots::none());
+}
+
+#[test]
+fn a_table_that_a_header_defines_and_a_later_dotted_key_extends_is_refused() {
+    assert_eq!(row("header_then_dotted").1, Some(only_autobins()));
+    differs("header_then_dotted", false, &Roots::none());
+}
+
+#[test]
+fn a_carriage_return_and_line_feed_inside_a_multi_line_string_stay() {
+    let (_, expected) = row("crlf");
+    assert_eq!(
+        expected.expect("the interpreter gave roots").named,
+        set(&["a\nb.rs"])
+    );
+    let found = Roots {
+        library: true,
+        autobins: true,
+        named: set(&["a\r\nb.rs"]),
+        inferred: BTreeSet::new(),
+    };
+    differs("crlf", true, &found);
+}
+
+/// The text nests 1,000 arrays, so the case parses on a thread whose stack holds 8 MiB.
+#[test]
+fn nesting_past_the_interpreter_s_recursion_limit_gives_no_root() {
+    assert_eq!(row("nested_1000").1, None);
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| differs("nested_1000", false, &Roots::none()))
+        .expect("the case's thread starts")
+        .join()
+        .expect("the case's thread ends");
+}

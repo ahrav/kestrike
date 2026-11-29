@@ -1,0 +1,513 @@
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::parent_gates;
+use crate::hit_gate::{Kind, Refusal};
+use crate::json::{Object, Value};
+use crate::measurement_frame::Sources;
+use crate::measurement_frame::replay::{recorded, replay};
+use crate::measurement_frame::tracked_tree::{environ, git};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Value(bool),
+    Refused(Text),
+    Raises(Text),
+}
+
+fn spec(name: &str) -> &'static Object {
+    let Value::Array(cases) = recorded("parent_gates") else {
+        panic!("the recorded cases are an array");
+    };
+    cases
+        .iter()
+        .find_map(|case| match case {
+            Value::Object(case) if matches!(case.get("name"), Some(Value::String(given)) if *given == name) => {
+                Some(case)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the recorded cases hold {name}"))
+}
+
+fn bytes(text: &Text) -> Vec<u8> {
+    text.to_os().expect("a recorded path encodes").into_vec()
+}
+
+fn paths(case: &Object, key: &str) -> Vec<Vec<u8>> {
+    match case.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(path) => bytes(path),
+                other => panic!("{key} holds texts, not {other:?}"),
+            })
+            .collect(),
+        other => panic!("{key} is an array, not {other:?}"),
+    }
+}
+
+fn content(value: &Value) -> Vec<u8> {
+    match value {
+        Value::String(text) => text.as_bytes().to_vec(),
+        Value::Object(raw) => match raw.get("bytes") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Value::Integer(byte) => byte.to_string().parse().expect("a recorded byte fits"),
+                    other => panic!("a byte, not {other:?}"),
+                })
+                .collect(),
+            other => panic!("raw content holds bytes, not {other:?}"),
+        },
+        other => panic!("content is a text or bytes, not {other:?}"),
+    }
+}
+
+fn os(path: &[u8]) -> PathBuf {
+    PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()))
+}
+
+struct Built {
+    scratch: Scratch,
+    root: PathBuf,
+    sources: Sources,
+    target: PathBuf,
+}
+
+fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
+    let case = spec(name);
+    let scratch = Scratch::new("gates");
+    let root = scratch.0.join("tree");
+    fs::create_dir(&root).expect("the tree is made");
+    let tools = replay(&scratch.0);
+    let place = |path: &[u8]| {
+        let place = root.join(os(path));
+        fs::create_dir_all(place.parent().expect("a file has a directory"))
+            .expect("its directory is made");
+        place
+    };
+    for (path, data) in files {
+        fs::write(place(path), data).expect("the file is written");
+    }
+    let Some(Value::Object(links)) = case.get("links") else {
+        panic!("links is an object");
+    };
+    for (link, target) in links.iter() {
+        let Value::String(target) = target else {
+            panic!("a link's target is a text");
+        };
+        symlink(os(&bytes(target)), place(&bytes(link))).expect("the link is made");
+    }
+    if !matches!(case.get("bare"), Some(Value::Bool(true))) {
+        git(&root, &["init", "--quiet"]);
+        let untracked = paths(case, "untracked");
+        let mut added: Vec<Vec<u8>> = files.iter().map(|(path, _)| path.clone()).collect();
+        added.extend(links.iter().map(|(link, _)| bytes(link)));
+        added.retain(|path| !untracked.contains(path));
+        let mut command = std::process::Command::new("git");
+        command
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "--"])
+            .env_clear()
+            .envs(environ());
+        command.args(added.iter().map(|path| os(path)));
+        let done = command.output().expect("git starts");
+        assert!(
+            done.status.success(),
+            "git add: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+    for path in paths(case, "dirs") {
+        let place = root.join(os(&path));
+        fs::remove_file(&place).expect("the file is removed");
+        fs::create_dir(&place).expect("the directory is made");
+    }
+    for path in paths(case, "gone") {
+        fs::remove_file(root.join(os(&path))).expect("the file is removed");
+    }
+    let mut sources =
+        Sources::new(root.clone(), root.clone(), environ()).with_cargo(tools.into_os_string());
+    if let Some(Value::Integer(limit)) = case.get("limit") {
+        sources = sources.with_blob_limit(limit.to_string().parse().expect("a limit fits"));
+    }
+    let Some(Value::String(target)) = case.get("target") else {
+        panic!("target is a text");
+    };
+    let target = match bytes(target).strip_prefix(b"<above>/") {
+        Some(rest) => scratch.0.join(os(rest)),
+        None => root.join(os(&bytes(target))),
+    };
+    Built {
+        scratch,
+        root,
+        sources,
+        target,
+    }
+}
+
+fn recorded_files(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let Some(Value::Array(files)) = spec(name).get("files") else {
+        panic!("files is an array");
+    };
+    files
+        .iter()
+        .map(|file| match file {
+            Value::Array(pair) => match &pair[..] {
+                [Value::String(path), data] => (bytes(path), content(data)),
+                other => panic!("a file is a path and its content, not {other:?}"),
+            },
+            other => panic!("a file is an array, not {other:?}"),
+        })
+        .collect()
+}
+
+fn outcome(found: Result<bool, Refusal>, root: &Path) -> Outcome {
+    match found {
+        Ok(gated) => Outcome::Value(gated),
+        Err(refusal) => {
+            let shown = Text::from_os(root.as_os_str());
+            let sentence = refusal.sentence().replace(&shown, &Text::from("<root>"));
+            match refusal.kind() {
+                Kind::Refused => Outcome::Refused(sentence),
+                Kind::Fault => Outcome::Raises(sentence),
+            }
+        }
+    }
+}
+
+fn run(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Outcome {
+    let mut built = built(name, files);
+    let found = parent_gates(&mut built.sources, &built.target);
+    let found = outcome(found, &built.root);
+    drop(built.scratch);
+    found
+}
+
+fn expected(name: &str) -> Outcome {
+    let Some(Value::Object(expected)) = spec(name).get("expected") else {
+        panic!("expected is an object");
+    };
+    match (
+        expected.get("value"),
+        expected.get("refused"),
+        expected.get("raises"),
+    ) {
+        (Some(Value::Bool(gated)), None, None) => Outcome::Value(*gated),
+        (None, Some(Value::String(sentence)), None) => Outcome::Refused(sentence.clone()),
+        (None, None, Some(Value::String(class))) => Outcome::Raises(class.clone()),
+        other => panic!("an expected value, refusal or class, not {other:?}"),
+    }
+}
+
+fn agreed(name: &str) -> Outcome {
+    let expected = expected(name);
+    assert_eq!(run(name, &recorded_files(name)), expected, "{name}");
+    expected
+}
+
+fn contrast(changed: &str, taken: &str) {
+    assert_ne!(agreed(changed), agreed(taken), "{changed} beside {taken}");
+}
+
+fn refused(sentence: &str) -> Outcome {
+    Outcome::Refused(Text::from(sentence))
+}
+
+const DIFFERENCES: [&str; 3] = ["met_again", "not_below_root", "beside_later_letter"];
+
+#[test]
+fn every_recorded_case_outside_the_stated_differences_gives_the_recorded_answer() {
+    let Value::Array(cases) = recorded("parent_gates") else {
+        panic!("the recorded cases are an array");
+    };
+    let mut agreeing = 0;
+    for case in cases {
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object");
+        };
+        let Some(Value::String(name)) = case.get("name") else {
+            panic!("a recorded case is named");
+        };
+        let name = name.to_str().expect("a name is UTF-8");
+        if !DIFFERENCES.contains(&name) {
+            agreed(name);
+            agreeing += 1;
+        }
+    }
+    assert_eq!(agreeing, cases.len() - DIFFERENCES.len());
+}
+
+#[test]
+fn each_crate_root_answers_ungated_where_its_manifest_leaves_it_in_place() {
+    contrast("lib_root", "lib_moved");
+    contrast("main_root", "main_no_autobins");
+    contrast("bin_file", "bin_file_no_autobins");
+    contrast("bin_main", "bin_main_no_autobins");
+    assert_eq!(agreed("main_own_name"), Outcome::Value(false));
+    assert_ne!(agreed("lib_named_elsewhere"), Outcome::Value(false));
+}
+
+#[test]
+fn a_dot_named_file_of_src_bin_is_a_root_only_where_a_binary_names_its_path() {
+    contrast("bin_dot", "bin_dot_named");
+    contrast("bin_dot_by_name", "bin_dot_named");
+}
+
+#[test]
+fn a_named_binary_is_a_root_where_one_tracked_file_alone_matches_its_name() {
+    contrast("bin_by_name_two", "bin_by_name_one");
+    contrast("bin_by_name_two", "bin_by_name_untracked_second");
+}
+
+#[test]
+fn a_binary_s_path_names_its_root_in_any_spelling() {
+    contrast("bin_path_other", "bin_path_spelled");
+}
+
+#[test]
+fn an_untracked_linked_or_directory_manifest_gives_no_root() {
+    for name in ["manifest_untracked", "manifest_link", "manifest_directory"] {
+        contrast(name, "lib_root");
+    }
+}
+
+#[test]
+fn a_manifest_over_the_read_limit_is_refused_with_its_place() {
+    contrast("manifest_over_limit", "lib_root");
+    assert_eq!(
+        agreed("manifest_over_limit"),
+        refused(
+            "its manifest Cargo.toml: manifest PosixPath('<root>/Cargo.toml') exceeds 10 bytes"
+        )
+    );
+    assert_eq!(agreed("manifest_lossy"), Outcome::Value(false));
+}
+
+#[test]
+fn a_manifest_is_read_in_the_three_directories_above_the_target_s_alone() {
+    contrast("manifest_fourth_above", "manifest_third_above");
+}
+
+#[test]
+fn a_file_with_no_file_above_is_a_root_where_its_module_directory_holds_a_manifest() {
+    contrast("no_file_above", "manifest_in_module_directory");
+    contrast("no_manifest_beside", "manifest_beside");
+}
+
+#[test]
+fn a_module_is_declared_by_mod_rs_the_directory_s_file_and_a_raw_identifier() {
+    contrast("mod_rs", "mod_rs_gated");
+    assert_eq!(agreed("directory_file"), Outcome::Value(false));
+    assert_eq!(agreed("raw_identifier"), Outcome::Value(false));
+    assert_eq!(agreed("public_line"), Outcome::Value(false));
+}
+
+#[test]
+fn a_gated_line_or_a_gated_ancestor_gates_the_module() {
+    contrast("gated_line", "plain_line");
+    contrast("gated_ancestor", "directory_file");
+}
+
+#[test]
+fn a_module_is_gated_only_where_every_declaring_line_gates_it() {
+    contrast("two_lines_one_gated", "two_lines_both_gated");
+}
+
+#[test]
+fn an_untracked_or_linked_file_above_declares_nothing() {
+    contrast("parent_untracked", "plain_line");
+    contrast("parent_link", "plain_line");
+}
+
+#[test]
+fn a_file_above_that_cannot_be_read_or_listed_is_refused_with_its_place() {
+    contrast("parent_over_limit", "parent_within_limit");
+    contrast("parent_refused", "parent_within_limit");
+}
+
+#[test]
+fn files_above_that_hold_no_declaring_line_are_refused_by_name() {
+    contrast("no_line", "plain_line");
+    assert_eq!(
+        agreed("no_line_two_parents"),
+        refused("no `mod a;` line in src/lib.rs or src/main.rs declares src/a.rs")
+    );
+}
+
+#[test]
+fn a_listing_refused_ahead_of_the_walk_is_the_answer() {
+    contrast("no_repository", "lib_root");
+}
+
+#[test]
+fn a_path_line_beside_the_target_places_it_in_either_spelling() {
+    contrast("path_gated", "path_production");
+    contrast("path_spelled", "path_spelled_production");
+    contrast("path_other_file", "path_gated");
+}
+
+#[test]
+fn a_target_named_mod_rs_is_placed_by_no_path_line() {
+    contrast("path_beside_mod_rs", "path_beside_named");
+}
+
+#[test]
+fn a_file_beside_is_read_only_where_it_is_tracked_and_a_regular_file() {
+    for name in [
+        "beside_untracked",
+        "beside_link",
+        "beside_directory",
+        "beside_gone",
+    ] {
+        contrast(name, "beside_tracked");
+    }
+}
+
+#[test]
+fn a_file_beside_that_no_line_places_keeps_its_refusal_for_the_end() {
+    contrast("beside_production", "beside_placed");
+    assert_eq!(
+        agreed("beside_production"),
+        refused("no `mod side;` line in src/lib.rs declares src/side.rs")
+    );
+}
+
+#[test]
+fn a_file_beside_that_the_walk_came_through_is_passed_over() {
+    assert_eq!(
+        agreed("beside_walked"),
+        refused("no `mod y;` line in src/lib.rs declares src/y.rs")
+    );
+}
+
+#[test]
+fn a_refused_file_beside_is_raised_only_where_no_line_answers_ungated() {
+    contrast("beside_refused", "beside_refused_then_placed");
+    assert_eq!(
+        agreed("beside_refused_then_gated"),
+        agreed("beside_refused")
+    );
+}
+
+#[test]
+fn the_files_beside_are_read_in_code_point_order_of_their_names() {
+    let byte = Text::from_os(std::ffi::OsStr::from_bytes(b"\xff"));
+    let sentence = crate::text::text!(
+        "its parent module src/",
+        byte,
+        ".rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+    );
+    assert_eq!(agreed("beside_two_refused"), Outcome::Refused(sentence));
+}
+
+#[test]
+fn a_file_beside_over_the_read_limit_is_refused_with_its_place() {
+    contrast("beside_over_limit", "beside_within_limit");
+}
+
+#[test]
+fn a_file_beside_with_no_match_of_pathed_is_never_listed() {
+    assert_eq!(agreed("beside_unlisted"), Outcome::Value(true));
+    let mut files = recorded_files("beside_unlisted");
+    for (path, data) in &mut files {
+        if path == b"src/plain.rs" {
+            *data = b"// path = unrecorded\nfn plain() {}\n".to_vec();
+        }
+    }
+    let Outcome::Refused(sentence) = run("beside_unlisted", &files) else {
+        panic!("the listing of a source without recorded rows is refused");
+    };
+    let prefix = Text::from("its parent module src/plain.rs: replay: no rows for ");
+    assert!(sentence.starts_with(&prefix), "{sentence:?}");
+}
+
+#[test]
+fn a_letter_assigned_after_unicode_13_passes_the_word_class_of_a_path_line() {
+    assert_eq!(
+        expected("beside_later_letter"),
+        refused("no `mod helper;` line in src/lib.rs declares src/helper.rs")
+    );
+    assert_eq!(
+        run(
+            "beside_later_letter",
+            &recorded_files("beside_later_letter")
+        ),
+        Outcome::Value(true)
+    );
+    assert_eq!(agreed("beside_later_letter_ascii"), Outcome::Value(true));
+}
+
+#[test]
+fn ill_formed_utf_8_decodes_to_the_recorded_replacements() {
+    let Value::Object(lossy) = recorded("lossy") else {
+        panic!("the recorded decoding is an object");
+    };
+    let raw = content(&Value::Object({
+        let mut raw = Object::new();
+        raw.insert(
+            "bytes",
+            lossy.get("bytes").expect("the bytes are recorded").clone(),
+        );
+        raw
+    }));
+    let decoded = String::from_utf8_lossy(&raw);
+    let Some(Value::Integer(count)) = lossy.get("replacements") else {
+        panic!("the count is recorded");
+    };
+    assert_eq!(
+        decoded.matches('\u{fffd}').count().to_string(),
+        count.to_string()
+    );
+    assert_eq!(
+        Some(&Value::String(Text::from(decoded.into_owned()))),
+        lossy.get("text")
+    );
+    assert_eq!(agreed("parent_lossy"), Outcome::Value(false));
+}
+
+#[test]
+fn a_file_above_that_the_walk_meets_again_is_a_fault() {
+    assert_eq!(
+        expected("met_again"),
+        Outcome::Raises(Text::from("RecursionError"))
+    );
+    assert_eq!(
+        run("met_again", &recorded_files("met_again")),
+        Outcome::Raises(Text::from("the walk above d/main.rs meets d/lib.rs again"))
+    );
+    assert_eq!(
+        agreed("met_again_broken"),
+        refused("no `mod main;` line in d/lib.rs declares d/main.rs")
+    );
+}
+
+#[test]
+fn a_target_outside_the_root_is_a_fault() {
+    assert_eq!(
+        expected("not_below_root"),
+        Outcome::Raises(Text::from("ValueError"))
+    );
+    let mut built = built("not_below_root", &recorded_files("not_below_root"));
+    let found = parent_gates(&mut built.sources, &built.target);
+    let target = Text::from_os(built.target.as_os_str()).repr();
+    let root = Text::from_os(built.root.as_os_str()).repr();
+    assert_eq!(
+        outcome(found, Path::new("/nowhere")),
+        Outcome::Raises(Text::from(format!("{target} is not below the root {root}")))
+    );
+    assert_eq!(
+        agreed("not_below_root_inside"),
+        refused("no file above a.rs declares it, and it is no crate root")
+    );
+    assert_eq!(
+        agreed("dotdot_target"),
+        refused("no file above ../outside/a.rs declares it, and it is no crate root")
+    );
+}
