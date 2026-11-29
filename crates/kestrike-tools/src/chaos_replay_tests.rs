@@ -1660,9 +1660,8 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
         let error = std::io::Error::from_raw_os_error(libc::EMFILE);
         let sentence = if foreign {
             format!(
-                "the scratch tree {} has an owner or a mode that is not the replaying user's as its \
-                 file system reports them; name a TMPDIR on a file system that reports the user's \
-                 own files as the user's",
+                "the scratch tree {} is not a directory owned by the effective user with no group or \
+                 other bits, or its name was replaced",
                 scratch.display()
             )
         } else {
