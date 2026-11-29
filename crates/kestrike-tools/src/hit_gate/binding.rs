@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::Path;
 
 use super::statistics::{fault, room, shown};
@@ -113,7 +114,7 @@ pub fn bound_samples(
     let entry = cell_case(section, q)?
         .ok_or_else(|| Refusal::refused(Text::from("the client receipt ran no hit-gate cell")))?;
     let line = printed_line(entry)?;
-    let [count, _, digest] = match &line {
+    let [count, _, digest] = match &*line {
         Value::String(line) => SAMPLES.fullmatch(line),
         _ => None,
     }
@@ -125,11 +126,11 @@ pub fn bound_samples(
         ))
     })?;
     let path = samples_path(run, entry)?;
-    let data = read_named(&path, "samples file")?;
+    let data = read_named(path, "samples file")?;
     if Text::from(python::hexdigest(&data)) != digest {
         return Err(Refusal::refused(text!(
             "samples file ",
-            python::repr(&path),
+            python::repr(path),
             " is not the one the cell printed"
         )));
     }
@@ -137,7 +138,7 @@ pub fn bound_samples(
         member(q, "protocol", "qualification")?,
         "qualification.protocol",
     )?;
-    let requests = counted(protocol, "requests", "qualification.protocol")?;
+    let requests = member(protocol, "requests", "qualification.protocol")?;
     let printed = count
         .to_str()
         .map(python::decimal)
@@ -148,6 +149,13 @@ pub fn bound_samples(
                 count.len()
             ))
         })?;
+    let Value::Integer(requests) = requests else {
+        return Err(fault(format!(
+            "qualification.protocol.requests is no integer: {}",
+            shown(requests)
+        )));
+    };
+    let requests = requests.clone();
     let another_count = || {
         Refusal::refused(text!(
             "the samples file holds another count than the protocol's ",
@@ -213,7 +221,7 @@ fn cell_case<'a>(section: &'a Object, q: &Object) -> Result<Option<&'a Object>, 
     Ok(None)
 }
 
-fn printed_line(entry: &Object) -> Result<Value, Refusal> {
+fn printed_line(entry: &Object) -> Result<Cow<'_, Value>, Refusal> {
     const OBSERVED: &str = "the cell case's observed";
     let name = Value::String(Text::from("hit-gate"));
     let mut first = None;
@@ -228,8 +236,7 @@ fn printed_line(entry: &Object) -> Result<Value, Refusal> {
     match first {
         Some(observed) if count == 1 => Ok(observed
             .get("detail")
-            .cloned()
-            .unwrap_or_else(|| Value::String(Text::new()))),
+            .map_or_else(|| Cow::Owned(Value::String(Text::new())), Cow::Borrowed)),
         _ => Err(Refusal::refused(text!(
             "the cell printed ",
             count,
@@ -238,13 +245,13 @@ fn printed_line(entry: &Object) -> Result<Value, Refusal> {
     }
 }
 
-fn samples_path(run: &Object, entry: &Object) -> Result<Value, Refusal> {
+fn samples_path<'a>(run: &'a Object, entry: &'a Object) -> Result<&'a Value, Refusal> {
     let given = got(run, "samples");
     if python::truthy(given) {
-        return Ok(given.clone());
+        return Ok(given);
     }
     let inputs = under(got(entry, "inputs"), "the cell case's inputs")?;
-    Ok(within(inputs, "KESTRIKE_HIT_SAMPLES").clone())
+    Ok(within(inputs, "KESTRIKE_HIT_SAMPLES"))
 }
 
 fn counted(object: &Object, key: &str, path: &str) -> Result<Integer, Refusal> {
@@ -348,10 +355,13 @@ fn checked_header<'a>(
         )));
     }
     let offered = counted(q, "offered_rate", "qualification")?;
-    let declared = [offered, requests.clone(), Integer::from(seed)];
-    if !["rate", "requests", "seed"]
-        .iter()
-        .zip(declared)
+    let declared = [
+        ("rate", offered),
+        ("requests", requests.clone()),
+        ("seed", Integer::from(seed)),
+    ];
+    if !declared
+        .into_iter()
         .all(|(key, value)| python::equal(got(&header, key), &Value::Integer(value)))
     {
         return Err(Refusal::refused(Text::from(
@@ -478,12 +488,11 @@ fn checked_samples(
                 "'s intended send is off the fixed-interval schedule"
             )));
         }
-        if weights.is_none() {
-            weights = Some(weight_list(plan.weights)?);
-        }
-        let drawn = weights
-            .as_deref()
-            .and_then(|weights| draw(seed, i as u64, weights))
+        let list = match weights {
+            Some(ref list) => list,
+            None => weights.insert(weight_list(plan.weights)?),
+        };
+        let drawn = draw(seed, i as u64, list)
             .ok_or_else(|| fault("the run's workload's weights sum to 0".to_owned()))?;
         if u64::try_from(drawn).ok() != Some(sample.record()) {
             return Err(Refusal::refused(text!(

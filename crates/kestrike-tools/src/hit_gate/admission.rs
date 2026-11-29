@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use super::binding::{got, item, listed, member, object, read_named, under, within};
 use super::statistics::{fault, shown};
@@ -82,9 +83,9 @@ struct Placed<'a> {
     peers: Vec<&'a Value>,
 }
 
-type Named<'a> = Box<dyn Iterator<Item = Cow<'a, Value>> + 'a>;
+type Paths<'a> = Box<dyn Iterator<Item = Cow<'a, Value>> + 'a>;
 
-fn named(receipts: &Value) -> Result<Named<'_>, Refusal> {
+fn receipt_paths(receipts: &Value) -> Result<Paths<'_>, Refusal> {
     match receipts {
         Value::Array(paths) => Ok(Box::new(paths.iter().map(Cow::Borrowed))),
         Value::Object(paths) => Ok(Box::new(
@@ -106,6 +107,7 @@ fn named(receipts: &Value) -> Result<Named<'_>, Refusal> {
 
 fn keyed<'a>(receipts: &'a [Value]) -> Result<Vec<Role<'a>>, Refusal> {
     let mut roles: Vec<Role<'a>> = Vec::new();
+    let mut texts: BTreeMap<&'a Text, usize> = BTreeMap::new();
     for (at, receipt) in receipts.iter().enumerate() {
         let path = format!("receipt {at}");
         let receipt = object(receipt, &path)?;
@@ -113,34 +115,45 @@ fn keyed<'a>(receipts: &'a [Value]) -> Result<Vec<Role<'a>>, Refusal> {
         let path = format!("receipt {at}.hardware");
         let section = object(hardware, &path)?;
         let key = member(section, "role", &path)?;
-        if matches!(key, Value::Array(_) | Value::Object(_)) {
-            return Err(fault(format!("{path}.role is no key: {}", shown(key))));
-        }
-        match roles.iter_mut().find(|role| python::same(role.key, key)) {
-            Some(role) => (role.section, role.at) = (section, at),
-            None => roles.push(Role { key, section, at }),
+        let found = match key {
+            Value::Array(_) | Value::Object(_) => {
+                return Err(fault(format!("{path}.role is no key: {}", shown(key))));
+            }
+            Value::String(name) => texts.get(name).copied(),
+            _ => roles.iter().position(|role| {
+                !matches!(role.key, Value::String(_)) && python::same(role.key, key)
+            }),
+        };
+        match found {
+            Some(slot) => (roles[slot].section, roles[slot].at) = (section, at),
+            None => {
+                if let Value::String(name) = key {
+                    texts.insert(name, roles.len());
+                }
+                roles.push(Role { key, section, at });
+            }
         }
     }
     Ok(roles)
 }
 
-fn holds(ids: &Value, cell: &Value) -> Result<bool, Refusal> {
-    const ROLES: &str = "qualification.interface.roles";
+fn holds(ids: &Value, cell: &Value, place: usize) -> Result<bool, Refusal> {
+    let roles = format!("the role at place {place} of qualification.interface.roles");
     match (ids, cell) {
         (Value::Array(ids), _) => Ok(ids.iter().any(|id| python::same(id, cell))),
         (Value::String(ids), Value::String(cell)) => Ok(ids.contains(cell)),
         (Value::String(_), other) => Err(fault(format!(
-            "{ROLES} holds a text, in which the cell is sought, and the cell is no text: {}",
+            "{roles} holds a text, in which the cell is sought, and the cell is no text: {}",
             shown(other)
         ))),
         (Value::Object(_), Value::Array(_) | Value::Object(_)) => Err(fault(format!(
-            "{ROLES} holds an object, in which the cell is sought as a key, and the cell is no key: {}",
+            "{roles} holds an object, in which the cell is sought as a key, and the cell is no key: {}",
             shown(cell)
         ))),
         (Value::Object(ids), Value::String(cell)) => Ok(ids.get_text(cell).is_some()),
         (Value::Object(_), _) => Ok(false),
         (other, _) => Err(fault(format!(
-            "{ROLES} holds a value in which no cell can be sought: {}",
+            "{roles} holds a value in which no cell can be sought: {}",
             shown(other)
         ))),
     }
@@ -151,8 +164,8 @@ fn client_role(q: &Object) -> Result<Text, Refusal> {
     let interface = object(interface, "qualification.interface")?;
     let roles = member(interface, "roles", "qualification.interface")?;
     let roles = object(roles, "qualification.interface.roles")?;
-    for (role, ids) in roles.iter() {
-        if holds(ids, member(q, "cell", "qualification")?)? {
+    for (place, (role, ids)) in roles.iter().enumerate() {
+        if holds(ids, member(q, "cell", "qualification")?, place)? {
             return Ok(role.clone());
         }
     }
@@ -178,16 +191,14 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
     for (at, case) in listed(role.section.get("cases"), &path)?.iter().enumerate() {
         cases.push(item(case, &path, at)?);
     }
-    let mut mappings = Vec::new();
-    for (at, &case) in cases.iter().enumerate() {
-        mappings.push(under(
-            got(case, "mappings"),
-            &format!("{path}[{at}].mappings"),
-        )?);
+    let mut paired = Vec::new();
+    for (at, case) in cases.into_iter().enumerate() {
+        let mapping = under(got(case, "mappings"), &format!("{path}[{at}].mappings"))?;
+        paired.push((case, mapping));
     }
-    let volumes: Vec<Value> = mappings
+    let volumes: Vec<Value> = paired
         .iter()
-        .map(|&m| within(m, "volume").clone())
+        .map(|&(_, mapping)| within(mapping, "volume").clone())
         .collect();
     if !volumes.iter().all(|volume| match volume {
         Value::Null => true,
@@ -199,7 +210,7 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
             python::repr(&Value::Array(volumes))
         )));
     }
-    for (&case, &mapping) in cases.iter().zip(&mappings) {
+    for &(case, mapping) in &paired {
         let before = within(mapping, "sha256");
         let kept = match before {
             Value::String(digest) => {
@@ -213,7 +224,10 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
             ));
         }
     }
-    let addresses: Vec<&Value> = mappings.iter().map(|&m| within(m, "address")).collect();
+    let addresses: Vec<&Value> = paired
+        .iter()
+        .map(|&(_, mapping)| within(mapping, "address"))
+        .collect();
     let address = match addresses.first() {
         Some(Value::String(first))
             if addresses.iter().all(|address| {
@@ -224,12 +238,12 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
         }
         _ => return Err(named(" records no ENI address")),
     };
-    let functions = mappings
+    let functions = paired
         .iter()
-        .map(|&m| within(m, "functions").clone())
+        .map(|&(_, mapping)| within(mapping, "functions").clone())
         .collect();
     let mut peers = Vec::new();
-    for (at, &case) in cases.iter().enumerate() {
+    for (at, &(case, _)) in paired.iter().enumerate() {
         let inputs = under(got(case, "inputs"), &format!("{path}[{at}].inputs"))?;
         peers.push(within(inputs, "KESTRIKE_PEER"));
     }
@@ -245,19 +259,20 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
 
 fn commas(peer: &Text) -> Vec<Value> {
     let mut parts = Vec::new();
-    let mut part = Vec::new();
+    let mut part = Text::new();
     for code in peer.code_points() {
         if code == u32::from(b',') {
-            parts.push(std::mem::take(&mut part));
+            parts.push(Value::String(std::mem::take(&mut part).strip()));
         } else {
-            part.push(code);
+            part.push_code_point(code).expect("a code point of a text");
         }
     }
-    parts.push(part);
+    parts.push(Value::String(part.strip()));
     parts
-        .into_iter()
-        .map(|codes| Value::String(Text::from_code_points(codes).unwrap_or_default().strip()))
-        .collect()
+}
+
+fn lists_only(peer: &Value, address: &Text) -> bool {
+    matches!(peer, Value::String(peer) if !peer.as_bytes().contains(&b',') && peer.strip() == *address)
 }
 
 fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, Value)> {
@@ -268,12 +283,10 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
         entry.insert("functions", Value::Array(place.functions));
         entry.insert("volumes", Value::Array(place.volumes));
         entry.insert("address", Value::String(place.address));
-        match identity
-            .iter_mut()
-            .find(|(key, _)| python::same(key, place.key))
-        {
-            Some((_, slot)) => *slot = Value::Object(entry),
-            None => identity.push((place.key.clone(), Value::Object(entry))),
+        if python::same(&identity[0].0, place.key) {
+            identity[0].1 = Value::Object(entry);
+        } else {
+            identity.push((place.key.clone(), Value::Object(entry)));
         }
     }
     identity
@@ -291,7 +304,7 @@ pub fn admit(
     let document = object(document, "the manifest")?;
     let q = member(document, "qualification", "the manifest")?;
     let mut receipts = Vec::new();
-    for path in named(member(run, "receipts", "run")?)? {
+    for path in receipt_paths(member(run, "receipts", "run")?)? {
         let data = read_named(&path, "receipt")?;
         receipts.push(parse(&data, &text!("receipt ", python::str_of(&path)))?);
     }
@@ -406,10 +419,12 @@ fn checked_routes(id: &Text, places: &[Placed<'_>], client_at: usize) -> Result<
         }
     }
     let own = &places[client_at];
-    let client = Value::Array(vec![Value::String(own.address.clone())]);
     for place in others() {
-        let wanted = Value::String(place.address.clone());
-        if let Some(stray) = own.peers.iter().find(|peer| !python::equal(peer, &wanted)) {
+        if let Some(stray) = own
+            .peers
+            .iter()
+            .find(|peer| !matches!(peer, Value::String(peer) if *peer == place.address))
+        {
             return Err(Refusal::refused(text!(
                 "run ",
                 id,
@@ -422,11 +437,11 @@ fn checked_routes(id: &Text, places: &[Placed<'_>], client_at: usize) -> Result<
             )));
         }
         for peer in &place.peers {
-            let listed = match peer {
-                Value::String(peer) => Value::Array(commas(peer)),
-                _ => Value::Null,
-            };
-            if !python::equal(&listed, &client) {
+            if !lists_only(peer, &own.address) {
+                let listed = match peer {
+                    Value::String(peer) => Value::Array(commas(peer)),
+                    _ => Value::Null,
+                };
                 return Err(role_refusal(
                     id,
                     place.key,
