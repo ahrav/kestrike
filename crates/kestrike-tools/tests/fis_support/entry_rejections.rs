@@ -8,10 +8,12 @@ use super::Inputs;
 use super::entered::table_args;
 use super::process::Fixture;
 
+pub(crate) type Arranged = (Vec<OsString>, Vec<(OsString, OsString)>);
+
 pub(crate) struct EntryRow {
     pub(crate) case: &'static str,
     pub(crate) line: u32,
-    pub(crate) arrange: fn(&Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>),
+    pub(crate) arrange: fn(&Fixture) -> Arranged,
     pub(crate) out: &'static str,
     pub(crate) entry: Option<&'static str>,
 }
@@ -21,7 +23,10 @@ fn base(fixture: &Fixture) -> Vec<OsString> {
 }
 
 fn replaced(mut args: Vec<OsString>, flag: &str, given: OsString) -> Vec<OsString> {
-    let at = args.iter().position(|arg| arg == flag).expect("the words name the flag");
+    let at = args
+        .iter()
+        .position(|arg| arg == flag)
+        .expect("the words name the flag");
     args[at + 1] = given;
     args
 }
@@ -29,20 +34,23 @@ fn replaced(mut args: Vec<OsString>, flag: &str, given: OsString) -> Vec<OsStrin
 fn campaign(fixture: &Fixture, profiles: &str, budget: &str) -> Vec<OsString> {
     let mut args = replaced(base(fixture), "--profile", OsString::from(profiles));
     args[0] = OsString::from("campaign");
-    let at = args.iter().position(|arg| arg == "--profile").expect("the words name --profile");
+    let at = args
+        .iter()
+        .position(|arg| arg == "--profile")
+        .expect("the words name --profile");
     args[at] = OsString::from("--profiles");
     args.extend([OsString::from("--budget-seconds"), OsString::from(budget)]);
     args
 }
 
-fn torn(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn torn(fixture: &Fixture) -> Arranged {
     let torn = fixture.at("torn.json");
     fs::write(&torn, r#"{"version": 1, "platforms": "#).expect("the manifest is written");
     let args = replaced(base(fixture), "--hardware-manifest", torn.into_os_string());
     (args, fixture.environ(&[]))
 }
 
-fn missing(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn missing(fixture: &Fixture) -> Arranged {
     let args = replaced(
         base(fixture),
         "--hardware-manifest",
@@ -51,23 +59,29 @@ fn missing(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
     (args, fixture.environ(&[]))
 }
 
-fn unnamed(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
-    (base(fixture), fixture.environ(&[("KESTRIKE_HARDWARE_PLATFORM", None)]))
+fn unnamed(fixture: &Fixture) -> Arranged {
+    (
+        base(fixture),
+        fixture.environ(&[("KESTRIKE_HARDWARE_PLATFORM", None)]),
+    )
 }
 
-fn unknown_row(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn unknown_row(fixture: &Fixture) -> Arranged {
     let row = Some(OsString::from("no-such-row"));
-    (base(fixture), fixture.environ(&[("KESTRIKE_HARDWARE_PLATFORM", row)]))
+    (
+        base(fixture),
+        fixture.environ(&[("KESTRIKE_HARDWARE_PLATFORM", row)]),
+    )
 }
 
-fn custody_file(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn custody_file(fixture: &Fixture) -> Arranged {
     let custody = fixture.at("custody-file");
     fs::write(&custody, "").expect("the file is written");
     let args = replaced(base(fixture), "--custody", custody.into_os_string());
     (args, fixture.environ(&[]))
 }
 
-fn custody_read_only(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn custody_read_only(fixture: &Fixture) -> Arranged {
     let custody = fixture.at("custody-read-only");
     fs::create_dir(&custody).expect("the directory is made");
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o500)).expect("the mode is set");
@@ -75,21 +89,27 @@ fn custody_read_only(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsStri
     (args, fixture.environ(&[]))
 }
 
-fn no_profile(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn no_profile(fixture: &Fixture) -> Arranged {
     let args = replaced(base(fixture), "--profile", OsString::from("fis-nope"));
     (args, fixture.environ(&[]))
 }
 
-fn undeclared(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
-    (campaign(fixture, "fis-read-latency fis-paus", "11000"), fixture.environ(&[]))
+fn undeclared(fixture: &Fixture) -> Arranged {
+    (
+        campaign(fixture, "fis-read-latency fis-paus", "11000"),
+        fixture.environ(&[]),
+    )
 }
 
-fn none_chosen(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn none_chosen(fixture: &Fixture) -> Arranged {
     (campaign(fixture, "", "11000"), fixture.environ(&[]))
 }
 
-fn past_budget(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
-    (campaign(fixture, "fis-read-latency fis-pause", "100"), fixture.environ(&[]))
+fn past_budget(fixture: &Fixture) -> Arranged {
+    (
+        campaign(fixture, "fis-read-latency fis-pause", "100"),
+        fixture.environ(&[]),
+    )
 }
 
 fn linked(fixture: &Fixture, directory: &str, name: &str) {
@@ -99,12 +119,12 @@ fn linked(fixture: &Fixture, directory: &str, name: &str) {
     std::os::unix::fs::symlink(&target, fixture.at(directory).join(name)).expect("the link");
 }
 
-fn observer_link(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn observer_link(fixture: &Fixture) -> Arranged {
     linked(fixture, "observer", "e1.jsonl");
     (base(fixture), fixture.environ(&[]))
 }
 
-fn receipt_link(fixture: &Fixture) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+fn receipt_link(fixture: &Fixture) -> Arranged {
     linked(fixture, "artifacts", "fis-fis-read-latency-e1.json");
     (base(fixture), fixture.environ(&[]))
 }
@@ -115,7 +135,9 @@ pub(crate) const ENTRY_REJECTIONS: [EntryRow; 11] = [
         line: 1839,
         arrange: torn,
         out: "rejected input: Rejected: the hardware manifest <d>/torn.json is unusable: malformed hardware manifest: JSONDecodeError: Expecting value: line 1 column 29 (char 28)\n",
-        entry: Some("rejected input: Rejected: the hardware manifest <d>/torn.json is unusable: malformed hardware manifest: the bytes are no JSON document: expected a value at byte 28\n"),
+        entry: Some(
+            "rejected input: Rejected: the hardware manifest <d>/torn.json is unusable: malformed hardware manifest: the bytes are no JSON document: expected a value at byte 28\n",
+        ),
     },
     EntryRow {
         case: "a missing hardware manifest",
@@ -189,17 +211,19 @@ pub(crate) const ENTRY_REJECTIONS: [EntryRow; 11] = [
     },
 ];
 
-pub(crate) const RECEIPT_LINK: EntryRow =
-    EntryRow {
-        case: "a link at the receipt's name",
-        line: 384,
-        arrange: receipt_link,
-        out: "rejected input: Rejected: the receipt path <d>/artifacts/fis-fis-read-latency-e1.json is a symlink\n",
-        entry: None,
-    };
+pub(crate) const RECEIPT_LINK: EntryRow = EntryRow {
+    case: "a link at the receipt's name",
+    line: 384,
+    arrange: receipt_link,
+    out: "rejected input: Rejected: the receipt path <d>/artifacts/fis-fis-read-latency-e1.json is a symlink\n",
+    entry: None,
+};
 
 pub(crate) fn rows() -> Vec<&'static EntryRow> {
-    ENTRY_REJECTIONS.iter().chain(std::iter::once(&RECEIPT_LINK)).collect()
+    ENTRY_REJECTIONS
+        .iter()
+        .chain(std::iter::once(&RECEIPT_LINK))
+        .collect()
 }
 
 pub(crate) fn unlocked(fixture: &Fixture) {

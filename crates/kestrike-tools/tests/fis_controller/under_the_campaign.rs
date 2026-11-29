@@ -85,17 +85,26 @@ fn a_creation_whose_every_response_was_lost_leaves_the_fault_end_unconfirmed_and
     };
     let (ran, out) = campaign("campaign-creation", run, Some(60.0));
     halted(&ran, &out, "a creation whose every response was lost");
-    let marker = ran.marker.as_ref().expect("the marker stands under the campaign's episode");
+    let marker = ran
+        .marker
+        .as_ref()
+        .expect("the marker stands under the campaign's episode");
     let record = value(std::str::from_utf8(marker).expect("the marker is UTF-8"));
     let Value::String(custody) = member(&record, &["custody"]) else {
         panic!("the marker names its custody");
     };
     assert!(
-        custody.to_string().contains("template tagged request=template-"),
+        custody
+            .to_string()
+            .contains("template tagged request=template-"),
         "{custody}"
     );
     assert!(custody.to_string().contains("may remain"), "{custody}");
-    assert_eq!(count(&ran, "fis start-experiment"), 0, "nothing was started");
+    assert_eq!(
+        count(&ran, "fis start-experiment"),
+        0,
+        "nothing was started"
+    );
 }
 
 #[test]

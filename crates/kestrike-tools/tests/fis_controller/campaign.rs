@@ -69,7 +69,10 @@ fn a_signal_recorded_between_two_episodes_ends_the_campaign_before_the_next_star
          - the matrix credits only with every profile HELD; 6 unrun\n"
     );
     assert_eq!(
-        ran.calls.iter().filter(|call| *call == "fis start-experiment").count(),
+        ran.calls
+            .iter()
+            .filter(|call| *call == "fis start-experiment")
+            .count(),
         1,
         "no later profile was injected: {:?}",
         ran.calls
@@ -80,8 +83,172 @@ fn a_signal_recorded_between_two_episodes_ends_the_campaign_before_the_next_star
 #[test]
 fn a_campaign_with_no_signal_between_its_episodes_runs_the_next_profile() {
     let (ran, out, delivered) = campaign("campaign-quiet", Run::default(), None);
-    assert!(out.starts_with("fis-read-latency: HELD\n"), "{out}{}", ran.err);
+    assert!(
+        out.starts_with("fis-read-latency: HELD\n"),
+        "{out}{}",
+        ran.err
+    );
     assert!(out.contains("\nfis-pause: "), "the next profile ran: {out}");
     assert!(!out.contains("the campaign was interrupted"), "{out}");
     assert_eq!(delivered.stored(), None);
+}
+
+const EPISODE: [&str; 3] = ["episode", "--profile", LATENCY];
+
+#[test]
+fn a_signal_recorded_before_the_first_episode_ends_it_with_a_receipt_and_exit_5() {
+    let mut scene = Scene::new("campaign-early-signal", LATENCY);
+    let delivered = store();
+    delivered.deliver(Signal::Terminate);
+    scene.signals = Some(delivered);
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut out);
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert_eq!(ran.code, 5, "{out}{}", ran.err);
+    assert!(
+        out.starts_with(
+            "fis-read-latency: INCONCLUSIVE: the controller was interrupted by signal 15"
+        ),
+        "{out}"
+    );
+    assert!(
+        ran.receipt.is_some(),
+        "the interrupted episode wrote its receipt"
+    );
+    assert!(
+        !ran.calls.iter().any(|call| call == "fis start-experiment"),
+        "nothing was started: {:?}",
+        ran.calls
+    );
+}
+
+#[test]
+fn a_signal_standing_when_the_one_episode_returns_raises_its_code_to_5() {
+    let mut scene = Scene::new("episode-late-signal", LATENCY);
+    let delivered = store();
+    scene.signals = Some(delivered);
+    let mut out = Delivering {
+        lines: Vec::new(),
+        delivered: Some((delivered, "fis-read-latency: HELD\n")),
+    };
+    let ran = scene.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut out);
+    assert_eq!(
+        ran.code,
+        5,
+        "{}{}",
+        String::from_utf8_lossy(&out.lines),
+        ran.err
+    );
+    let mut quiet = Scene::new("episode-quiet", LATENCY);
+    quiet.signals = Some(store());
+    let mut lines = Vec::new();
+    let ran = quiet.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut lines);
+    assert_eq!(
+        ran.code,
+        0,
+        "{}{}",
+        String::from_utf8_lossy(&lines),
+        ran.err
+    );
+}
+
+#[test]
+fn an_entry_reads_kestrike_mappings_from_the_environment_it_is_given() {
+    let mut scene = Scene::new("episode-mappings", LATENCY);
+    let given = scene.path("mappings");
+    assert_ne!(
+        std::env::var_os("KESTRIKE_MAPPINGS").as_deref(),
+        Some(given.as_os_str()),
+        "the test process names another mappings file"
+    );
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), Vec::new(), "e1", &EPISODE, &mut out);
+    assert_eq!(
+        ran.code, 0,
+        "the target check read the given mappings: {}",
+        ran.err
+    );
+    let asked = scene.plane.judges.log.first().expect("the judge was asked");
+    let path = crate::fis_support::member(&asked.identity, &["mappings", "path"]);
+    assert_eq!(
+        path,
+        &kestrike_tools::json::Value::String(kestrike_tools::json::Text::from_os(
+            given.as_os_str()
+        )),
+        "the launch identity names the given mappings"
+    );
+    let bases = &scene.plane.starts.bases;
+    assert_eq!(bases.len(), 1, "one case started");
+    assert!(
+        bases[0]
+            .iter()
+            .any(|(name, value)| name == "KESTRIKE_MAPPINGS" && value == given.as_os_str()),
+        "the case starts under the given mappings"
+    );
+}
+
+#[test]
+fn a_later_episode_whose_state_cannot_be_built_drops_the_earlier_codes_and_the_matrix_line() {
+    let mut scene = Scene::new("campaign-defect", LATENCY);
+    let artifacts = scene.path("artifacts");
+    std::fs::create_dir_all(&artifacts).expect("the artifacts directory is made");
+    std::os::unix::fs::symlink(
+        scene.path("elsewhere"),
+        artifacts.join("fis-fis-pause-e1-fis-pause.json"),
+    )
+    .expect("the link is planted");
+    let mut out = Vec::new();
+    let ran = scene.campaigned(
+        Run::default(),
+        Vec::new(),
+        "e1-fis-read-latency",
+        &BOTH,
+        &mut out,
+    );
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert_eq!(ran.code, 2, "{out}{}", ran.err);
+    assert!(out.starts_with("fis-read-latency: HELD\n"), "{out}");
+    assert!(out.ends_with(" is a symlink\n"), "{out}");
+    assert!(
+        out.contains("rejected input: Rejected: the receipt path "),
+        "{out}"
+    );
+    assert!(!out.contains("the matrix credits"), "{out}");
+    let mut control = Scene::new("campaign-defect-control", LATENCY);
+    let mut lines = Vec::new();
+    let ran = control.campaigned(
+        Run::default(),
+        Vec::new(),
+        "e1-fis-read-latency",
+        &BOTH,
+        &mut lines,
+    );
+    let lines = String::from_utf8(lines).expect("UTF-8");
+    assert_ne!(ran.code, 2, "{lines}");
+    assert!(lines.contains("the matrix credits"), "{lines}");
+}
+
+#[test]
+fn a_panic_caught_in_cleanup_stops_the_campaign_behind_an_unconfirmed_end() {
+    let mut scene = Scene::new("campaign-panic", LATENCY);
+    let taps = vec![crate::fis_support::close_out::Tap::panic(
+        "delete-experiment-template",
+        1,
+    )];
+    let mut out = Vec::new();
+    let ran = scene.campaigned(Run::default(), taps, "e1-fis-read-latency", &BOTH, &mut out);
+    let out = String::from_utf8(out).expect("UTF-8");
+    assert!(ran.code >= 1, "{out}{}", ran.err);
+    assert!(
+        out.contains("- fis-pause: unrun; the previous fault's end is unconfirmed\n"),
+        "{out}"
+    );
+    assert_eq!(
+        ran.calls
+            .iter()
+            .filter(|call| *call == "fis start-experiment")
+            .count(),
+        1,
+        "no later profile was injected"
+    );
 }

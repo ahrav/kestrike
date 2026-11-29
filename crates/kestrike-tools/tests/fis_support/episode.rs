@@ -288,12 +288,14 @@ impl Scene {
 
     /// The observer log the lane and the controller append to.
     pub(crate) fn log(&self) -> PathBuf {
-        self.path("observer").join(format!("{}.jsonl", self.episode))
+        self.path("observer")
+            .join(format!("{}.jsonl", self.episode))
     }
 
     /// The custody marker of the episode.
     pub(crate) fn marker(&self) -> PathBuf {
-        self.path("custody").join(format!("fis-{}.json", self.episode))
+        self.path("custody")
+            .join(format!("fis-{}.json", self.episode))
     }
 
     /// The mark `fis-<episode>.<suffix>` under the artifacts directory.

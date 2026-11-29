@@ -12,17 +12,6 @@ fn volumes(described: Vec<Value>) -> Value {
     object(vec![("volumes", Value::Array(described))])
 }
 
-fn plain() -> Value {
-    volumes(vec![volume(&[])])
-}
-
-fn observing(names: &[&str]) -> Value {
-    object(vec![(
-        "observe",
-        Value::Array(names.iter().map(|name| string(name)).collect()),
-    )])
-}
-
 fn both() -> Run<'static> {
     Run {
         profile: Some("fis-read-latency fis-pause"),
@@ -1122,4 +1111,83 @@ fn an_entry_with_no_aws_named_and_none_on_its_path_makes_no_call() {
         "the stand-in on PATH was called"
     );
     assert!(!fixture.at("lane-ran").exists(), "no case was started");
+}
+
+fn signalled_at_the_describe(
+    signal: libc::c_int,
+) -> (std::process::ExitStatus, String, String, Fixture) {
+    let mut fixture = Fixture::new("signalled");
+    fixture.plan(
+        Some(object(vec![
+            ("volumes", Value::Array(vec![volume(&[])])),
+            (
+                "hang",
+                object(vec![("describe-volumes", Value::Float(5.0))]),
+            ),
+        ])),
+        None,
+    );
+    let manifest = fixture.manifest(&[("duration_seconds", Value::Integer(1u64.into()))]);
+    fixture.write_operator();
+    let argv = fixture.argv(&Run::default(), &manifest);
+    let environ = fixture.environ(&[]);
+    let running = fixture.start(&argv, &environ);
+    let begun = std::time::Instant::now();
+    while !fixture
+        .calls()
+        .iter()
+        .any(|call| call == "ec2 describe-volumes")
+    {
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(60),
+            "the describe began"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pid = libc::pid_t::try_from(running.pid()).expect("a process id fits");
+    // SAFETY: `running` holds the controller unreaped, so `pid` names that child alone.
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "the signal is sent");
+    let (status, out, err) = running.wait(crate::fis_support::process::LIMIT);
+    (status, out, err, fixture)
+}
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn a_hangup_reaches_no_signal_record_and_ends_the_controller_by_its_default_action() {
+    use std::os::unix::process::ExitStatusExt;
+    let (status, out, err, fixture) = signalled_at_the_describe(libc::SIGHUP);
+    assert_eq!(status.signal(), Some(libc::SIGHUP), "{out}{err}");
+    assert!(
+        !fixture
+            .at("artifacts/fis-fis-read-latency-e1.json")
+            .exists(),
+        "no receipt"
+    );
+    let (status, out, err, fixture) = signalled_at_the_describe(libc::SIGTERM);
+    assert_eq!(status.code(), Some(5), "{out}{err}");
+    let ran = fixture.finish((status, out, err));
+    assert_eq!(ran.text("status"), "CONTROLLER_LOST");
+}
+
+#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[test]
+fn the_script_holds_an_episode_under_the_rust_stand_ins_and_its_judge_takes_the_lane_receipt() {
+    let mut fixture = Fixture::new("script-held");
+    let program = crate::fis_support::tree().join("scripts/fis-controller.py");
+    fixture.program = Some(vec![
+        OsString::from("/usr/bin/python3"),
+        program.into_os_string(),
+    ]);
+    let ran = fixture.run_episode(Run::default());
+    assert_eq!(verdict(&ran), held(), "{}", ran.out());
+    assert!(
+        ran.flag("release_proof") || ran.get("lane_receipt").is_some(),
+        "{}",
+        ran.out()
+    );
+    assert_eq!(
+        fixture.logged("python3.log"),
+        Vec::<String>::new(),
+        "the script judged in its own process"
+    );
 }

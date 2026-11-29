@@ -415,10 +415,11 @@ impl Call<'_> {
         if lost == Some(string("watch")) || lost == Some(string("final")) && now() - started > 0.5 {
             return 255;
         }
-        if lost == Some(string("after_stop")) && exists(&self.at("stopped")) {
-            if taken_once(&self.at("gets-after-stop")) > 1 {
-                return 255;
-            }
+        if lost == Some(string("after_stop"))
+            && exists(&self.at("stopped"))
+            && taken_once(&self.at("gets-after-stop")) > 1
+        {
+            return 255;
         }
         if truthy(self.plan("flaky")) && !exists(&self.at("flaked")) {
             write(&self.at("flaked"), "");
@@ -466,9 +467,8 @@ impl Call<'_> {
         let done = exists(&self.at("done"))
             && !truthy(self.plan("stop_refused"))
             && !truthy(self.plan("stop_lost"));
-        let status = if ended {
-            string("stopped")
-        } else if exists(&self.at("alarmed")) && ran > alarm.expect("an alarm") + lag {
+        let alarmed = || exists(&self.at("alarmed")) && ran > alarm.expect("an alarm") + lag;
+        let status = if ended || alarmed() {
             string("stopped")
         } else if ran > duration + lag || done {
             self.plan("final")
@@ -539,7 +539,7 @@ impl Call<'_> {
             member("stopConditions", Value::Array(Vec::new())),
         );
         for (field, value) in later {
-            if field.to_string() == "resourceArns" {
+            if field.to_str() == Some("resourceArns") {
                 let mut volumes =
                     match get(&shape, "targets").and_then(|targets| get(targets, "Volumes")) {
                         Some(Value::Object(volumes)) => volumes.clone(),

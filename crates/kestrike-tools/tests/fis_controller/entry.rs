@@ -10,9 +10,16 @@ use crate::fis_support::process::Fixture;
 use crate::fis_support::rejections::REJECTIONS;
 
 fn no_call(fixture: &Fixture, case: &str) {
-    assert_eq!(fixture.calls(), Vec::<String>::new(), "{case}: no call was made");
+    assert_eq!(
+        fixture.calls(),
+        Vec::<String>::new(),
+        "{case}: no call was made"
+    );
     fixture.no_failed_role();
-    assert!(!fixture.at("artifacts").exists(), "{case}: no case was started");
+    assert!(
+        !fixture.at("artifacts").exists(),
+        "{case}: no case was started"
+    );
 }
 
 /// When multiple chosen profiles fail validation, the campaign reports the first failing profile in
@@ -74,7 +81,10 @@ fn each_row_of_the_rejection_table_gives_the_script_s_streams_and_code() {
             && entered.out == scripted.out
             && entered.error_line() == scripted.error_line();
         if !same {
-            differences.push(format!("{}:\n  entry {entered:?}\n  script {scripted:?}", row.case));
+            differences.push(format!(
+                "{}:\n  entry {entered:?}\n  script {scripted:?}",
+                row.case
+            ));
         }
         no_call(&fixture, row.case);
     }
@@ -111,10 +121,25 @@ fn each_row_of_the_entry_s_own_rejections_gives_the_script_s_streams_and_code() 
         let scripted = script(&mut fixture, &args, &environ);
         crate::fis_support::entry_rejections::unlocked(&fixture);
         let norm = |entered: &Entered| (entered.code, fixture.scratch.norm(&entered.out));
-        assert_eq!(norm(&scripted), (Some(2), row.out.to_owned()), "{}: {scripted:?}", row.case);
+        assert_eq!(
+            norm(&scripted),
+            (Some(2), row.out.to_owned()),
+            "{}: {scripted:?}",
+            row.case
+        );
         let expected = row.entry.unwrap_or(row.out);
-        assert_eq!(norm(&entered), (Some(2), expected.to_owned()), "{}", row.case);
-        assert_eq!(scripted.err.is_empty(), entered.err.is_empty(), "{}", row.case);
+        assert_eq!(
+            norm(&entered),
+            (Some(2), expected.to_owned()),
+            "{}",
+            row.case
+        );
+        assert_eq!(
+            scripted.err.is_empty(),
+            entered.err.is_empty(),
+            "{}",
+            row.case
+        );
     }
 }
 
@@ -127,14 +152,189 @@ fn each_row_of_the_entry_s_own_rejections_is_rejected_input_with_no_call() {
         crate::fis_support::entry_rejections::unlocked(&fixture);
         let expected = row.entry.unwrap_or(row.out);
         assert_eq!(
-            (entered.code, fixture.scratch.norm(&entered.out), entered.err.as_str()),
+            (
+                entered.code,
+                fixture.scratch.norm(&entered.out),
+                entered.err.as_str()
+            ),
             (Some(2), expected.to_owned(), ""),
             "{} (line {})",
             row.case,
             row.line
         );
-        assert_eq!(fixture.calls(), Vec::<String>::new(), "{}: no call was made", row.case);
+        assert_eq!(
+            fixture.calls(),
+            Vec::<String>::new(),
+            "{}: no call was made",
+            row.case
+        );
         fixture.no_failed_role();
-        assert!(!fixture.at("artifacts").join("fis-e1.case.log").exists(), "{}", row.case);
+        assert!(
+            !fixture.at("artifacts").join("fis-e1.case.log").exists(),
+            "{}",
+            row.case
+        );
     }
+}
+
+#[test]
+fn an_unusable_hardware_manifest_is_rejected_before_any_aws_call() {
+    let fixture = Fixture::new("entry-unusable");
+    fs::write(fixture.at("torn.json"), r#"{"version": 1, "platforms": "#).expect("written");
+    let base = table_args(&fixture, &Inputs::base());
+    let at = base
+        .iter()
+        .position(|arg| arg == "--hardware-manifest")
+        .expect("the words name the manifest");
+    for name in ["torn.json", "missing.json"] {
+        let path = fixture.at(name);
+        let mut args = base.clone();
+        args[at + 1] = path.clone().into_os_string();
+        let entered = enter(&args, &fixture.environ(&[]));
+        assert_eq!(entered.code, Some(2), "{name}: {entered:?}");
+        let expected = format!(
+            "rejected input: Rejected: the hardware manifest {} is unusable",
+            path.display()
+        );
+        assert!(entered.out.contains(&expected), "{name}: {entered:?}");
+        assert_eq!(
+            fixture.calls(),
+            Vec::<String>::new(),
+            "the refusal precedes every AWS call"
+        );
+    }
+}
+
+#[test]
+fn a_custody_directory_whose_group_and_other_bits_are_set_is_accepted_and_the_run_reaches_the_reservation()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("entry-custody-bits");
+    let custody = fixture.at("custody");
+    fs::create_dir(&custody).expect("the custody directory is made");
+    fs::set_permissions(&custody, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    let holder = fs::File::create(custody.join("fis.lock")).expect("the lock opens");
+    holder.lock().expect("the lock is taken");
+    let entered = enter(
+        &table_args(&fixture, &Inputs::base()),
+        &fixture.environ(&[]),
+    );
+    assert_eq!(entered.code, Some(4), "{entered:?}");
+    assert_eq!(
+        entered.out,
+        format!(
+            "another sweep or FIS controller holds this host through {}\n",
+            custody.join("fis.lock").display()
+        )
+    );
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+    drop(holder);
+}
+
+#[test]
+fn a_signal_recorded_before_a_rejection_stays_in_the_record_and_the_rejection_exits_2() {
+    let fixture = Fixture::new("entry-signal-rejected");
+    let delivered = crate::fis_support::delivered();
+    delivered.deliver(kestrike_tools::host_stop::Signal::Terminate);
+    let args = table_args(&fixture, &Inputs::changed(REJECTIONS[0].changes));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = kestrike_tools::fis_controller::entry(
+        &crate::fis_support::tree(),
+        &args,
+        &fixture.environ(&[]),
+        &mut out,
+        &mut err,
+        delivered,
+    );
+    assert_eq!(code, 2);
+    assert_eq!(
+        String::from_utf8(out).expect("UTF-8"),
+        format!("rejected input: Rejected: {}\n", REJECTIONS[0].sentence)
+    );
+    assert_eq!(
+        delivered.stored(),
+        Some(kestrike_tools::host_stop::Signal::Terminate)
+    );
+}
+
+#[test]
+fn help_ahead_of_the_command_s_word_exits_0_with_the_help_on_standard_output() {
+    for words in [&["--help"][..], &["-h"], &["--help", "episode"]] {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        let entered = enter(&args, &Vec::new());
+        assert_eq!(
+            (entered.code, entered.out.as_str(), entered.err.as_str()),
+            (Some(0), kestrike_tools::fis_controller::HELP, ""),
+            "{words:?}"
+        );
+    }
+    let entered = enter(&[OsString::from("sweep")], &Vec::new());
+    assert_eq!(entered.code, Some(2));
+    assert_eq!(
+        entered.error_line(),
+        Some("argument command: invalid choice: 'sweep' (choose from 'episode', 'campaign')")
+    );
+}
+
+#[test]
+fn the_reader_gives_the_lane_as_text_and_reads_no_file() {
+    let top = std::path::Path::new("/nonexistent/top");
+    let args: Vec<OsString> = [
+        "campaign",
+        "--operator",
+        "/nonexistent/operator.json",
+        "--lane",
+        "/usr/bin/env 'lane stand-in' ''",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    let kestrike_tools::args::Parsed::Run(command) = read(top, &Vec::new(), &args) else {
+        panic!("the words are read");
+    };
+    assert_eq!(
+        command.lane(),
+        &Text::from("/usr/bin/env 'lane stand-in' ''")
+    );
+    assert_eq!(
+        command.word(),
+        kestrike_tools::fis_controller::Word::Campaign
+    );
+}
+
+#[test]
+fn the_request_check_names_each_request_outside_the_nine_shapes_and_clears_its_log() {
+    let fixture = Fixture::new("request-check");
+    let token = "0123456789abcdef0123456789abcdef";
+    let documented = [
+        "ec2 describe-volumes --volume-ids vol-0123456789abcdef0 --region us-east-1 --output json"
+            .to_owned(),
+        format!(
+            "fis start-experiment --experiment-template-id EXT1 --client-token start-{token} --tags request=start-{token} --region us-east-1 --output json"
+        ),
+        "fis list-experiment-templates --region us-east-1 --output json".to_owned(),
+    ];
+    let outside = [
+        "ec2 attach-volume --volume-id vol-0123456789abcdef0 --region us-east-1 --output json"
+            .to_owned(),
+        format!(
+            "fis start-experiment --experiment-template-id EXT1 --client-token start-{token} --tags request=start-{} --region us-east-1 --output json",
+            "f".repeat(32)
+        ),
+        "fis list-experiments --region us-east-1 --output json".to_owned(),
+    ];
+    let mut log = documented.join("\n");
+    log.push('\n');
+    fs::write(fixture.at("requests.log"), &log).expect("the log is written");
+    assert_eq!(
+        fixture.undocumented(),
+        Vec::<String>::new(),
+        "the nine shapes admit these"
+    );
+    log.push_str(&outside.join("\n"));
+    log.push('\n');
+    fs::write(fixture.at("requests.log"), &log).expect("the log is written");
+    assert_eq!(fixture.undocumented(), outside.to_vec());
+    fixture.clear_requests();
+    assert_eq!(fixture.undocumented(), Vec::<String>::new());
 }

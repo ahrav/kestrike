@@ -30,6 +30,7 @@ use crate::text::{Text, text};
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 
+#[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Rejected(Text),
     Uncaught(Text),
@@ -464,3 +465,7 @@ impl Admitted<'_> {
         Ok(worst)
     }
 }
+
+#[cfg(test)]
+#[path = "entry_tests.rs"]
+mod tests;

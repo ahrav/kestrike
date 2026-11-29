@@ -105,7 +105,6 @@ pub(crate) struct Run<'a> {
 #[derive(Debug)]
 pub(crate) struct Ran {
     pub(crate) code: Option<i32>,
-    pub(crate) status: ExitStatus,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
     pub(crate) section: Object,
@@ -480,7 +479,6 @@ impl Fixture {
         };
         Ran {
             code: status.code(),
-            status,
             stdout,
             stderr,
             section,
