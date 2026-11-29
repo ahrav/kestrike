@@ -9,13 +9,13 @@ use std::path::Path;
 use kestrike_tools::fis_controller::{
     Failure, Marks, Opening, Section, event, observer, observer_failure,
 };
-use kestrike_tools::hardware_host::{Observer, ObserverError};
-use kestrike_tools::host_stop::{Delivered, Disk, Record};
+use kestrike_tools::hardware_host::{Observer, ObserverError, POLL};
+use kestrike_tools::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use kestrike_tools::json::{self, Integer, Object, Text, Value};
 use kestrike_tools::python::repr;
 
 use crate::fis_support::Scratch;
-use crate::fis_support::clock::Clock;
+use crate::fis_support::clock::{Clock, nanoseconds};
 
 fn text(value: &str) -> Text {
     Text::from(value)
@@ -532,10 +532,7 @@ fn an_event_of_another_shape_before_the_one_found_is_refused() {
     assert_eq!(got, ["2"]);
 }
 
-/// An append that fails changes nothing of the section: a signal stored under an armed record ends
-/// it in the wait for a lock another holder keeps, a regular file in place of the log's directory
-/// fails its making, and a directory at the log's name fails its open, which names the log. Control:
-/// the same mark with none of these appends and records its window.
+/// An append failure leaves `effect_window` and the mark unchanged.
 #[test]
 fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
     let scratch = Scratch::new("marks-append");
@@ -560,10 +557,10 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
             Clock::at(100.0).patient()
         };
         let held = (arm == "signal").then(|| {
-            store.deliver(kestrike_tools::host_stop::Signal::Terminate);
             fs::create_dir_all(log.join("deeper")).expect("the directory is made");
             let holder = fs::File::create(log.join("deeper/e1.jsonl")).expect("the log is made");
             holder.lock().expect("the lock is held");
+            clock.signal_at(100.02, Signal::Terminate, store);
             holder
         });
         let mut section = section();
@@ -576,7 +573,19 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
             &text("EXP1"),
         );
         match arm {
-            "signal" => assert!(matches!(marked, Err(Failure::Interrupted(_))), "{marked:?}"),
+            "signal" => {
+                assert_eq!(
+                    marked,
+                    Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+                );
+                assert_eq!(
+                    clock.readings(),
+                    2,
+                    "the entry's read passed, one try refused"
+                );
+                assert_eq!(clock.sleeps(), [POLL], "the wait's first sleep raises it");
+                assert_eq!(clock.now(), nanoseconds(100.02));
+            }
             "file" => assert!(matches!(marked, Err(Failure::System(_))), "{marked:?}"),
             "open" => {
                 let Err(Failure::System(error)) = &marked else {
@@ -880,6 +889,17 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
             format!("{named} stayed locked for 5.0 s"),
             "{label}"
         );
+        let errno = error.errno().expect("the held lock's error holds a number");
+        let words = held
+            .strip_prefix(&format!("[Errno {errno}] "))
+            .expect("the text opens with the error number");
+        let flattened =
+            kestrike_tools::fis_controller::SystemError::worded(Some(errno), words, &[]);
+        assert_eq!(
+            error == flattened,
+            label == "utf8",
+            "{label}: the text holds the name's code points, where its printed form holds an escape"
+        );
         drop(holder);
 
         fs::write(&path, "not json\n").expect("the log is written");
@@ -936,4 +956,86 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
 /// refuses for a moment adds one reading and one sleep, so this is the count an uncontended run reads.
 fn uncontended(clock: &Clock) -> usize {
     clock.readings() - clock.sleeps().len()
+}
+
+#[test]
+fn a_stored_signal_ends_a_mark_before_its_append_makes_anything() {
+    let scratch = Scratch::new("marks-stored");
+    for signalled in [true, false] {
+        let directory = scratch.path().join(format!("stored-{signalled}"));
+        fs::create_dir(&directory).expect("the directory is made");
+        let log = observer(
+            directory.join("obs").as_os_str(),
+            OsStr::new("e1"),
+            text("p"),
+        );
+        let marks = Marks::new(&directory.join("art"), OsStr::new("e1")).expect("resolves");
+        let store = crate::fis_support::delivered();
+        if signalled {
+            store.deliver(Signal::Terminate);
+        }
+        let mut record = Record::new(store);
+        record.arm();
+        let mut clock = Clock::at(100.0).patient();
+        let mut section = section();
+        let marked = marks.start(
+            &Disk,
+            &log,
+            &mut clock,
+            &mut record,
+            &mut section,
+            &text("EXP1"),
+        );
+        let made = crate::fis_support::listing(&directory);
+        if signalled {
+            assert_eq!(
+                marked,
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+            );
+            assert!(made.is_empty(), "{made:?}");
+            assert_eq!(clock.readings(), 0);
+        } else {
+            assert_eq!(marked, Ok(Integer::from(1u64)));
+            assert_eq!(made, ["art/", "obs/"]);
+        }
+        assert_eq!(section.contains("effect_window"), !signalled);
+    }
+}
+
+#[test]
+fn a_stored_signal_ends_an_event_s_read_before_the_log_is_read() {
+    let scratch = Scratch::new("event-stored");
+    let directory = scratch.path().join("obs");
+    fs::create_dir(&directory).expect("the directory is made");
+    fs::write(directory.join("e1.jsonl"), format!("{}\n", LOG[1])).expect("the log is written");
+    let log = observer(directory.as_os_str(), OsStr::new("e1"), text("p"));
+    for signalled in [true, false] {
+        let store = crate::fis_support::delivered();
+        if signalled {
+            store.deliver(Signal::Terminate);
+        }
+        let mut record = Record::new(store);
+        record.arm();
+        let mut clock = Clock::at(100.0).patient();
+        let read = event(
+            &log,
+            &mut clock,
+            &mut record,
+            "timeout",
+            &integer(0),
+            &text("p"),
+            &text("r"),
+        );
+        if signalled {
+            assert_eq!(
+                read,
+                Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
+            );
+            assert_eq!(clock.readings(), 0, "the log's lock is not tried");
+        } else {
+            let found = read.expect("the log reads").expect("the event is found");
+            assert_eq!(found.get("ordinal"), Some(&integer(2)));
+            assert_eq!(uncontended(&clock), 1);
+        }
+    }
 }

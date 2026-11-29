@@ -185,15 +185,7 @@ pub(crate) fn place(document: &mut Value, path: &[&str], new: Option<&str>) {
         *document = value(new.expect("a whole document takes a value"));
         return;
     };
-    let mut at = document;
-    for key in parents {
-        at = match at {
-            Value::Object(object) => object
-                .get_mut(key)
-                .unwrap_or_else(|| panic!("no member {key}")),
-            other => panic!("{other:?} holds no member {key}"),
-        };
-    }
+    let at = member_mut(document, parents);
     let Value::Object(object) = at else {
         panic!("{at:?} holds no member {last}");
     };
@@ -205,6 +197,22 @@ pub(crate) fn place(document: &mut Value, path: &[&str], new: Option<&str>) {
                 .unwrap_or_else(|| panic!("no member {last}"));
         }
     }
+}
+
+/// # Panics
+///
+/// `member_mut` panics if a value on the path is not an object or lacks the next key.
+pub(crate) fn member_mut<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut Value {
+    let mut at = document;
+    for key in path {
+        at = match at {
+            Value::Object(object) => object
+                .get_mut(key)
+                .unwrap_or_else(|| panic!("no member {key}")),
+            other => panic!("{other:?} holds no member {key}"),
+        };
+    }
+    at
 }
 
 /// A directory the case made with mode 0700 under the temporary directory, removed on drop.

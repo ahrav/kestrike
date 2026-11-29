@@ -57,6 +57,34 @@ fn written(files: &Steps, target: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+#[test]
+fn the_published_file_is_the_file_that_was_synced() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("write-identity");
+    let entry = |path: &Path| {
+        let found = fs::symlink_metadata(path).expect("the entry stands");
+        assert!(found.is_file(), "a regular file stands at the name");
+        (found.dev(), found.ino())
+    };
+    for previous in [false, true] {
+        let (_, target) = place(&scratch, &format!("identity-{previous}"));
+        let before = previous.then(|| {
+            fs::write(&target, "old").expect("the file is written");
+            entry(&target)
+        });
+        let files = Steps::default();
+        written(&files, &target).expect("the write passes");
+        let published = entry(&target);
+        assert_eq!(
+            *files.synced_files.borrow(),
+            [published],
+            "previous {previous}: one sync, of the file now at the name"
+        );
+        assert_ne!(Some(published), before, "the previous file is replaced");
+        assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
+    }
+}
+
 /// An absent name, a present file and a partial file a killed write left each end with the new text
 /// alone at the name.
 #[test]
@@ -218,18 +246,15 @@ fn a_directory_another_maker_made_first_is_taken() {
         let result = written(&files, &target);
         if made {
             assert_eq!(result, Ok(()));
-            let steps = files.steps(scratch.path());
-            let raced = format!(
-                "mkdir {}",
-                scratch.norm(&base.join("sub").display().to_string())
-            );
-            let synced = format!("sync {}", scratch.norm(&base.display().to_string()));
+            let steps = files.steps(&scratch);
+            let raced = "mkdir <d>/raced-true/sub";
+            let synced = "sync <d>/raced-true";
             let after = steps
                 .iter()
                 .position(|step| *step == raced)
                 .expect("the raced mkdir is logged");
             assert!(
-                steps[after..].contains(&synced),
+                steps[after..].iter().any(|step| step == synced),
                 "the parent is synced after the raced mkdir: {steps:?}"
             );
             assert_eq!(fs::read_to_string(&target).expect("reads"), "new\n");
@@ -300,7 +325,7 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
         "the new text stood at the name when its directory was synced"
     );
     assert_eq!(
-        files.steps(scratch.path()),
+        files.steps(&scratch),
         [
             "mkdir <d>/write-deep",
             "open <d>",
@@ -419,7 +444,7 @@ fn a_directory_an_earlier_write_left_gets_no_sync_of_its_parent() {
     let files = Steps::default();
     assert_eq!(written(&files, &target), Ok(()));
     assert_eq!(
-        files.steps(scratch.path()),
+        files.steps(&scratch),
         ["write 4", "fsync", "open <d>/base/sub", "sync <d>/base/sub"],
         "no sync of <d>/base follows"
     );

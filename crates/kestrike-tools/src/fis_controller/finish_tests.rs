@@ -1,7 +1,17 @@
+use std::ffi::OsString;
 use std::fs;
-use std::io::{BufReader, Cursor};
+use std::io::{self, BufReader, Cursor};
+use std::path::Path;
+use std::time::Duration;
 
 use super::{last_receipt, read_receipt, receipt_line};
+use crate::fis_controller::{
+    Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, check_manifest,
+    check_operator,
+};
+use crate::hardware_host::Clocks;
+use crate::hardware_lane::manifest_path;
+use crate::host_stop::{Delivered, Disk, Interrupted, Record, Signal};
 use crate::json::{self, MAX_DEPTH, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -175,5 +185,146 @@ fn the_log_s_scan_holds_one_line_at_a_time_whatever_ends_its_lines() {
         let expected = Text::from("/a/long/path/to/the/last/receipt.json");
         assert_eq!(found, Some(expected), "{end:?}");
         assert!(line.capacity() <= 128, "{end:?}: {}", line.capacity());
+    }
+}
+
+struct Idle;
+
+impl Clocks for Idle {
+    fn monotonic_ns(&self) -> io::Result<u64> {
+        unreachable!("these arms read no clock")
+    }
+
+    fn wall(&self) -> f64 {
+        unreachable!("these arms read no clock")
+    }
+
+    fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
+        unreachable!("these arms sleep nowhere")
+    }
+}
+
+impl Case for Idle {
+    fn ended(&mut self) -> io::Result<Option<i32>> {
+        unreachable!("these arms hold no case")
+    }
+
+    fn wait(&mut self, _: &mut Record<'_>, _: Duration) -> Result<Option<i32>, Failure> {
+        unreachable!("these arms hold no case")
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        unreachable!("these arms hold no case")
+    }
+
+    fn kill(&mut self, _: &mut Record<'_>) -> Result<i32, Failure> {
+        unreachable!("these arms hold no case")
+    }
+}
+
+impl Seam for Idle {
+    type Clocks = Self;
+    type Case = Self;
+
+    fn call(
+        &mut self,
+        _: &mut Record<'_>,
+        words: &[OsString],
+        _: Duration,
+    ) -> Result<Option<Value>, Interrupted> {
+        unreachable!("these arms make no call: {words:?}")
+    }
+
+    fn clocks(&mut self) -> &mut Self {
+        unreachable!("these arms read no observer log")
+    }
+
+    fn start(&mut self, _: &Launch<'_>) -> io::Result<Self> {
+        unreachable!("these arms start no case")
+    }
+
+    fn judge(&mut self, _: &mut Record<'_>, _: &Judgment<'_>) -> Result<Judged, Interrupted> {
+        unreachable!("these arms judge nothing")
+    }
+}
+
+fn with_episode<T>(body: impl FnOnce(&mut Episode<'_, Idle>) -> T) -> T {
+    let scratch = Scratch::new("fis-witness");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout's top resolves");
+    let profiles = fs::read_to_string(top.join("scripts/fis-profiles.json"))
+        .map(|text| json::parse(&text).expect("the profiles parse"))
+        .expect("the profiles read");
+    let manifest = check_manifest(&profiles).expect("the checked-in profiles are admitted");
+    let contract = json::parse(
+        r#"{"account": "111122223333", "region": "us-east-1", "role_arn": "arn:aws:iam::1:role/fis",
+            "volumes": ["vol-0123456789abcdef0"], "attachments": {"vol-0123456789abcdef0": ["i-1"]},
+            "effect_timeout_seconds": 2, "stop_alarms": []}"#,
+    )
+    .expect("the contract parses");
+    let operator = check_operator(&contract).expect("the contract is admitted");
+    let (observer, artifacts, custody) = (
+        scratch.0.join("observer").into_os_string(),
+        scratch.0.join("artifacts").into_os_string(),
+        scratch.0.join("custody").into_os_string(),
+    );
+    let hardware = manifest_path(&top);
+    let lane = Text::from("true");
+    let environ = Vec::new();
+    let invocation = Invocation {
+        episode: "unit".as_ref(),
+        observer: &observer,
+        artifacts: &artifacts,
+        custody: &custody,
+        hardware_manifest: &hardware,
+        lane: &lane,
+        aws_seconds: 10.0,
+        poll: 0.02,
+        top: &top,
+        environ: &environ,
+        reservation: None,
+        profiles_sha256: None,
+    };
+    let name = Text::from("fis-read-latency");
+    let mut episode: Episode<'_, Idle> =
+        Episode::new(&Disk, invocation, manifest, &name, &operator).expect("the episode is built");
+    body(&mut episode)
+}
+
+#[test]
+fn a_stored_signal_ends_the_witness_of_a_proven_stop_and_of_an_episode_with_no_timeout() {
+    for (stopped, signalled) in [(true, true), (true, false), (false, true), (false, false)] {
+        let row = format!("a proven stop: {stopped}; a stored signal: {signalled}");
+        with_episode(|episode| {
+            if stopped {
+                let timeout = json::parse(r#"{"ordinal": 3}"#).expect("the event parses");
+                episode.insert("first_timeout", timeout);
+                episode.insert("stop_under_fault", json::parse("4").expect("it parses"));
+            }
+            let store = Delivered::new();
+            let mut record = Record::new(&store);
+            record.arm();
+            if signalled {
+                store.deliver(Signal::Terminate);
+            }
+            let witnessed = episode.witness(&mut Idle, &mut record);
+            let proof = episode.section.get("release_proof");
+            if signalled {
+                let raised = Failure::Interrupted(Interrupted(Signal::Terminate));
+                assert_eq!(witnessed, Err(raised), "{row}");
+                assert_eq!(proof, Some(&Value::Bool(false)), "{row}");
+                assert_eq!(store.stored(), None, "{row}: the signal is raised once");
+            } else {
+                assert_eq!(witnessed, Ok(()), "{row}");
+                assert_eq!(proof, Some(&Value::Bool(stopped)), "{row}");
+            }
+            assert_eq!(
+                episode.section.get("first_failure"),
+                Some(&Value::Null),
+                "{row}"
+            );
+        });
     }
 }
