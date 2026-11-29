@@ -20,12 +20,16 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new(label: &str) -> Self {
+        let parent = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temporary directory resolves");
+        Self::under(&parent, label)
+    }
+
+    pub(crate) fn under(parent: &Path, label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let parent = std::env::temp_dir()
-                .canonicalize()
-                .expect("the temporary directory resolves");
             let path = parent.join(format!(
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
@@ -43,6 +47,21 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+pub(crate) fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("lists")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 fn tree() -> Scratch {
@@ -105,6 +124,37 @@ fn a_link_loop_stays_unresolved_unless_the_final_path_loops() {
             "{looping}"
         );
     }
+}
+
+/// The walk reads every component of a path without a link loop, and stops at a link whose target
+/// leads back to it: the components after that link are unread, a `..` that leaves the link included.
+#[test]
+fn a_walk_reads_every_component_up_to_a_link_that_leads_back_to_itself() {
+    let scratch = tree();
+    let whole = |rest: &str| {
+        let path = format!("{}{rest}", scratch.0.display());
+        super::walks_whole(path.as_bytes()).expect("the path is walked")
+    };
+    for rest in [
+        "",
+        "/",
+        "/link/new/../x",
+        "/missing/a",
+        "/real/up/x",
+        "/down/..",
+    ] {
+        assert!(whole(rest), "{rest}");
+    }
+    for rest in [
+        "/loop",
+        "/loop/",
+        "/loop/x",
+        "/loop/../real",
+        "/link/../loop/..",
+    ] {
+        assert!(!whole(rest), "{rest}");
+    }
+    assert!(super::walks_whole(b"").expect("the empty path is walked"));
 }
 
 #[test]

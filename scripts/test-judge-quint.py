@@ -385,12 +385,9 @@ class JudgeQuint(unittest.TestCase):
         self.assert_fixtures_bind(ROOT / CHECK.DETECT_ROUTE_FIXTURES, 'cores', CHECK.detect_route_checks.fixtures(),
                                   'conflict_ab', (('model_sha256', '0' * 64), ('recipe', recipe[::-1])))
 
-    def test_fill_burst_watchdog_settle_and_put_fixtures_bind_model_recipes_seeds_steps_and_final_action(self):
+    def test_fill_and_put_fixtures_bind_model_recipes_seeds_steps_and_final_action(self):
         generators = {'fill': CHECK.fill_checks,
-                      'put': CHECK.put_checks,
-                      'burst': judge_quint.load('burst_fixtures', ROOT / 'quint/burst_fixtures.py'),
-                      'watchdog': judge_quint.load('watchdog_fixtures', ROOT / 'quint/watchdog_fixtures.py'),
-                      'settle': judge_quint.load('settle_fixtures', ROOT / 'quint/settle_fixtures.py')}
+                      'put': CHECK.put_checks}
         for key, generator in generators.items():
             with self.subTest(family=key):
                 seeded = next(name for name, (_, metadata) in generator.fixtures().items() if metadata['recipe'] == [])

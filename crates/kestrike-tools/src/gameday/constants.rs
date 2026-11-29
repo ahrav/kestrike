@@ -7,6 +7,9 @@ pub const CATALOG: &str = "verification/readiness/gamedays.json";
 pub(super) const PACKAGE: &str = "GD-2";
 /// The largest file the judge reads, in bytes.
 pub const FILE_LIMIT: u64 = 64 << 20;
+/// The length of the buffer a read past the page cache fills, a whole number of pages at each page size
+/// Linux runs with: 4, 16 and 64 KiB.
+pub(super) const DIRECT_BLOCK: usize = 1 << 20;
 /// The fewest shards the target owns before the stop.
 pub(super) const MIN_OWNED: usize = 2;
 /// The fewest shards the target stands by for before the stop.

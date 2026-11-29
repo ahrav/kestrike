@@ -19,6 +19,7 @@ mod constants;
 mod evidence;
 mod exact;
 mod facts;
+mod judge;
 mod layout;
 mod listing;
 mod order;
@@ -49,14 +50,15 @@ pub use facts::{
     BUDGETS, Budget, Facts, History, Observed, Reach, Reading, RuleResult, Word, bounds,
     found_or_held, in_run, inside, observed, placed, reach, reading, takeover_write,
 };
+pub use judge::{InputRefusal, Unfound, encode, judge, package_digest, parse_input};
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};
 pub use order::{ends_observation, later, ordered};
 pub use package::{FleetBounds, check_package};
 pub use parse::{decode, parsed};
 pub use reach::roles_reach;
-pub(crate) use read::read_file_with;
 pub use read::{ReadError, read_file};
+pub(crate) use read::{SyncSteps, read_file_with};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
 pub use version_rules::{

@@ -12,11 +12,13 @@
 //!
 //! The checker counts non-overlapping occurrences of `find` and matches the row at the first one. It
 //! reads `find` against the production text with one space per code point of a blanked test-only
-//! element.
+//! element, and refuses a `find` whose one occurrence covers such a space.
 //!
 //! A matched row without a binding names its enclosing item in `scope`; a bound row's enclosing item is
-//! its binding's production scope. Either must resolve to one body that holds the `find`, with the site
-//! outside every `fn` or `impl` nested in it. A bound row whose binding's production scope is an empty
+//! its binding's production scope. Either must resolve to one body that holds the `find`, with the site,
+//! at its own place in the normalized production text, inside an occurrence of that body's text and
+//! outside every `fn` or `impl` nested in it. A header that normalizes to empty text resolves to no
+//! body. A bound row whose binding's production scope is an empty
 //! list passes the enclosing-item check. Every accepted row, matched or not, holds exactly one
 //! well-formed disposition, names a run unless it is one of [`UNMODELED`], records a 40-digit lowercase
 //! hex revision when it is decided, and names only positive tests of its lanes, whose model sources or
@@ -30,12 +32,14 @@
 //! rows in code point order; `sites`, the count of sites in the files read; `excluded`, the files
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
 //! code point order; and `credited`. `credited` is true exactly when both `refusals` and `unrun` are
-//! empty. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one. The refusals
+//! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one. The refusals
 //! follow the check's passes in order: the include defects, the scope rule, the listed and included
 //! files, each read file's spellings and loaders, the rows in catalog order, then each file's sites.
 //!
-//! An unreadable or misshapen catalog, declaration, litmus list or obligation record, and a kernel
-//! package that cannot be walked or resolved, give exit 2 and a report of one member, `error`. An
+//! An unreadable or misshapen catalog, declaration, litmus list or obligation record, a kernel package
+//! whose path, joined to the root with links followed, names no directory, and a kernel package that
+//! cannot be walked or resolved, give exit 2 and a report of one member, `error`. The scope rule
+//! classifies the sources the walk lists and the `#[path]` includes of every kernel text. An
 //! unreadable listed file or model source is a refusal.
 //!
 //! Exit 2 and `error` also end a check that meets a path outside the checkout, before the file is read:
@@ -55,20 +59,22 @@
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{self, Kind, Op, Pin, Strength, body_open, line_of};
+use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
     INCLUDE, PackageWalk, Reader, References, confined_text, diagnostics, include_defects,
     mod_keywords, module_source, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
-use crate::genmc::{self, normalized};
+use crate::genmc::{self, INCLUDED, no_nul, normalized};
 use crate::json::{Integer, Object, Text, UniqueError, Value, parse_unique};
-use crate::paths::Outside;
+use crate::ownership::status;
+use crate::paths::{Outside, resolve};
 use crate::production_text::closing;
 use crate::python::{repr, str_of};
 use crate::text::{text, words};
@@ -160,29 +166,36 @@ struct Scoped {
 }
 
 /// The text a row's `find` is matched in: a scoped file's production text with one space for each code
-/// point a test-only element blanks, and for each byte offset of the production text at a code point's
-/// start, or at its end, the offset in `text`.
+/// point a test-only element blanks, for each byte offset of the production text at a code point's
+/// start, or at its end, the offset in `text`, and the offset in `text` of each of those spaces.
 struct Matched {
     text: String,
     offsets: Vec<usize>,
+    spaces: Vec<usize>,
 }
 
 impl Matched {
     fn new(source: &str, production: &str) -> Self {
-        let (raw, blanked) = (source.as_bytes(), production.as_bytes());
+        let (raw, produced) = (source.as_bytes(), production.as_bytes());
         let mut text = String::with_capacity(production.len());
         let mut offsets = vec![0; production.len() + 1];
+        let mut spaces = Vec::new();
         for (at, code) in source.char_indices() {
             offsets[at] = text.len();
             let end = at + code.len_utf8();
-            text.push(if raw[at..end] == blanked[at..end] {
-                code
+            if raw[at..end] == produced[at..end] {
+                text.push(code);
             } else {
-                ' '
-            });
+                spaces.push(text.len());
+                text.push(' ');
+            }
         }
         offsets[production.len()] = text.len();
-        Self { text, offsets }
+        Self {
+            text,
+            offsets,
+            spaces,
+        }
     }
 }
 
@@ -276,10 +289,15 @@ fn row_defect<'v>(row: &'v Value, ids: &BTreeSet<Text>, files: &[Text]) -> Resul
 }
 
 /// Records `row` against the one site its `find` holds in `scoped` and returns the site's offset in the
-/// `find`, or refuses the row.
+/// production text, or refuses the row. A find whose one occurrence covers a space that stands for a
+/// code point of a test-only element is refused.
 fn match_row(row: &Row<'_>, scoped: &mut Scoped, refusals: &mut Refusals) -> Option<usize> {
     let name = row.id;
-    let Matched { text, offsets } = &scoped.matched;
+    let Matched {
+        text,
+        offsets,
+        spaces,
+    } = &scoped.matched;
     let find = row.find.to_str();
     let count = find.map_or(0, |find| text.matches(find).count());
     let Some(find) = find.filter(|_| count == 1) else {
@@ -292,6 +310,16 @@ fn match_row(row: &Row<'_>, scoped: &mut Scoped, refusals: &mut Refusals) -> Opt
     let start = text
         .find(find)
         .expect("a find that occurs once has a first offset");
+    if spaces
+        .iter()
+        .any(|&space| start <= space && space < start + find.len())
+    {
+        refusals.refuse(
+            "find",
+            text!(name, ": its find covers test-only text of ", row.path),
+        );
+        return None;
+    }
     let held: Vec<usize> = (0..scoped.reading.sites().len())
         .filter(|&index| {
             let site = scoped.reading.sites()[index];
@@ -345,7 +373,7 @@ fn match_row(row: &Row<'_>, scoped: &mut Scoped, refusals: &mut Refusals) -> Opt
         return None;
     };
     scoped.targets[index].push(target);
-    Some(low)
+    Some(site.start())
 }
 
 /// The `(start, end)` of each place in `code`, a scoped file's production text with comments and literals
@@ -417,7 +445,8 @@ fn nonblank(value: Option<&Value>) -> bool {
 }
 
 /// The entries of a well-formed disposition `value` of `kind`, or `None`: a `survives` object with a
-/// nonblank `reason` and a `passed` list of entries without a failure; a `kill` list, or an `unrun`
+/// nonblank `reason` and a `passed` list of lane entries with an optional `failure` member of any
+/// value; a `kill` list, or an `unrun`
 /// object's `needs` list, of entries with a failure, an empty one only beside a nonblank `reason`, and a
 /// `kill` naming each lane once.
 fn disposition_entries<'v>(kind: &str, value: &'v Value) -> Option<Vec<&'v Object>> {
@@ -534,7 +563,8 @@ fn is_revision(revision: &Text) -> bool {
 }
 
 /// Refuses the disposition of `row`, which holds the disposition keys `held`: a count other than one, a
-/// malformed one, no run outside [`UNMODELED`], a decided one without its revision, and each entry
+/// malformed one or a `survives` one with a `passed` entry that holds a `failure` member of any value,
+/// no run outside [`UNMODELED`], a decided one without its revision, and each entry
 /// whose tests or failure the references and model sources do not hold.
 fn check_disposition(
     row: &Row<'_>,
@@ -558,7 +588,9 @@ fn check_disposition(
         return;
     };
     let value = row.object.get(kind).expect("the row holds its disposition");
-    let Some(entries) = disposition_entries(kind, value) else {
+    let Some(entries) = disposition_entries(kind, value).filter(|entries| {
+        kind != "survives" || entries.iter().all(|entry| entry.get("failure").is_none())
+    }) else {
         refusals.refuse(
             "disposition",
             text!(
@@ -723,7 +755,8 @@ fn check_failure(
 }
 
 /// Refuses the references of `row`: a binding that binds no operation in the row's file, holds no call
-/// or scope, or binds a call the row's `find` lacks, as [`normalized`] reads both; and a twin list that
+/// or scope, holds a call that [`normalized`] reads as empty text, or binds a call the row's `find`
+/// lacks, as [`normalized`] reads both; and a twin list that
 /// is no list of lane entries, names no lane, names a lane twice, or holds an entry whose `test` is no
 /// twin of its lane or whose `steps` is no positive integer.
 fn check_references(
@@ -738,6 +771,11 @@ fn check_references(
         let (call, scope) = (field("call"), field("scope"));
         let bound = matches!(field("file"), Some(Value::String(file)) if file == row.path);
         let headers = all_strings(scope);
+        let forms = match call {
+            Some(Value::String(call)) => Some((call, normal_forms(call)))
+                .filter(|(_, forms)| forms.iter().all(|form| !form.is_empty())),
+            _ => None,
+        };
         if !bound {
             refusals.refuse(
                 "reference",
@@ -749,20 +787,10 @@ fn check_references(
                     row.path
                 ),
             );
-        } else if !(nonblank(call) && headers) {
-            refusals.refuse(
-                "reference",
-                text!(
-                    name,
-                    ": binding ",
-                    binding.repr(),
-                    " holds no call or scope"
-                ),
-            );
-        } else if let Some(Value::String(call)) = call {
+        } else if let Some((call, forms)) = forms.filter(|_| headers) {
             let held = normal_forms(row.find)
                 .iter()
-                .zip(normal_forms(call))
+                .zip(forms)
                 .all(|(find, call)| find.contains(&call));
             if !held {
                 refusals.refuse(
@@ -777,6 +805,16 @@ fn check_references(
                     ),
                 );
             }
+        } else {
+            refusals.refuse(
+                "reference",
+                text!(
+                    name,
+                    ": binding ",
+                    binding.repr(),
+                    " holds no call or scope"
+                ),
+            );
         }
     }
     let entries: Option<Vec<&Object>> = match row.object.get("twin") {
@@ -836,24 +874,96 @@ fn check_references(
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled("fn|impl"));
 
-/// Whether `position` of `body` lies in the body of an `fn` or `impl` nested in it.
+/// Whether `position` of `body` lies strictly inside a brace block of an `fn` or `impl` nested in it:
+/// the item's body, or a const argument of its header. A match of [`ITEM`] directly behind `r#` is a
+/// raw identifier, and an `fn` with `(` next past white space is a function pointer type; `nested`
+/// reads a header from every other match. `nested` sums the header's angle depth over the stretches
+/// between the item's word and each brace block outside round and square brackets, with
+/// [`angle_depth`]. A brace block that opens while that sum is above zero, with `<` or `,` the last
+/// character before it past white space, Rust's own included, is a const argument, and `nested`
+/// searches past it for the item's body. Each search ends where the text between its start and the
+/// next brace block holds a `)`, `]` or `}` whose opener precedes that start: the parameter list's `)`
+/// after `impl Tr` or `impl Tr<{ N }>`, the `]` after `[impl Tr<{ N }>]`, and the `}` of a macro call
+/// whose tokens hold `impl Tr<{ 1 }>`.
 fn nested(body: &str, position: usize) -> bool {
     bounded_iter(&ITEM, body).any(|item| {
-        body_open(body, item.get_match().end()).is_some_and(|brace| {
-            brace < position && position < closing(body, brace).unwrap_or(body.len())
-        })
+        let word = item.get_match();
+        let pointer = word.as_str() == "fn"
+            && body[word.end()..]
+                .trim_start_matches(is_rust_space)
+                .starts_with('(');
+        if pointer || body[..word.start()].ends_with("r#") {
+            return false;
+        }
+        let (mut from, mut angles) = (word.end(), 0_isize);
+        while let Some(brace) = body_open(body, from) {
+            if closes_unopened(&body[from..brace]) {
+                break;
+            }
+            let close = closing(body, brace).unwrap_or(body.len());
+            if brace < position && position < close {
+                return true;
+            }
+            let piece = &body[from..brace];
+            angles += angle_depth(piece);
+            let piece = piece.trim_end_matches(|c: char| c.is_whitespace() || is_rust_space(c));
+            if angles <= 0 || !piece.ends_with(['<', ',']) {
+                break;
+            }
+            from = close;
+        }
+        false
     })
 }
 
+/// Whether `piece` holds a `)`, `]` or `}` whose opener precedes `piece`.
+fn closes_unopened(piece: &str) -> bool {
+    piece
+        .chars()
+        .try_fold(0_usize, |depth, c| match c {
+            '(' | '[' | '{' => Some(depth + 1),
+            ')' | ']' | '}' => depth.checked_sub(1),
+            _ => Some(depth),
+        })
+        .is_none()
+}
+
+/// `angle_depth` returns the signed change in angle depth over `piece`, one stretch of a header between
+/// brace blocks. Bracketed spans and `->` contribute zero to the change.
+fn angle_depth(piece: &str) -> isize {
+    let (mut depth, mut angles, mut prior) = (0_usize, 0_isize, None);
+    for c in piece.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '<' if depth == 0 => angles += 1,
+            '>' if depth == 0 && prior != Some('-') => angles -= 1,
+            _ => {}
+        }
+        prior = Some(c);
+    }
+    angles
+}
+
+/// The place in `normal`, the [`normalized`] form of `production`, of the code at byte `start` of
+/// `production`: the length of the normalized text before `start`, and one more where `normal` keeps a
+/// space there.
+fn place_of(normal: &str, production: &str, start: usize) -> usize {
+    let before = normalized(&production[..start]).len();
+    before + usize::from(normal.as_bytes().get(before) == Some(&b' '))
+}
+
 /// Refuses `row` unless `scope`, its enclosing item's headers, resolves in `normal`, its file's
-/// [`normalized`] production text, to one body that holds its `find`, with its site, `offset` bytes into
-/// the find, outside every `fn` or `impl` nested in that body.
+/// [`normalized`] production text, to one body that holds its `find`, with its site, at `place` of
+/// `normal`, inside an occurrence of that body's text and outside every `fn` or `impl` nested in the
+/// body there. A header that normalizes to empty text resolves to no body. Two occurrences of one brace
+/// block cannot overlap, so at most one holds `place`.
 fn check_enclosing(
     row: &Row<'_>,
     refusals: &mut Refusals,
     normal: &str,
     scope: Option<&Value>,
-    offset: usize,
+    place: usize,
 ) -> Result<(), Malformed> {
     let name = row.id;
     let headers = match scope {
@@ -882,7 +992,7 @@ fn check_enclosing(
             break;
         }
         let [header, other] = normal_forms(header);
-        bodies = if header == other {
+        bodies = if header == other && !header.is_empty() {
             bodies
                 .iter()
                 .flat_map(|text| genmc::bodies(text, &header))
@@ -891,32 +1001,38 @@ fn check_enclosing(
             Vec::new()
         };
     }
-    let find = row.find.to_str().unwrap_or_default();
-    let start = match &bodies[..] {
-        [body] => body.find(&normalized(find)),
-        _ => None,
-    };
+    let find = normalized(row.find.to_str().unwrap_or_default());
     let joined = Text::join(" > ", headers);
-    match start {
-        None => refusals.refuse(
+    let lacks = |refusals: &mut Refusals, count: usize| {
+        refusals.refuse(
             "enclosing item",
             text!(
                 name,
                 ": ",
-                joined,
+                joined.clone(),
                 " resolves to ",
-                bodies.len(),
+                count,
                 " bodies, or its body lacks the find"
             ),
-        ),
-        Some(start) => {
-            if nested(&bodies[0], start + normalized(&find[..offset]).len()) {
-                refusals.refuse(
-                    "enclosing item",
-                    text!(name, ": its site lies in an item nested in ", joined),
-                );
-            }
-        }
+        );
+    };
+    let [body] = &bodies[..] else {
+        lacks(refusals, bodies.len());
+        return Ok(());
+    };
+    let occurrence = normal
+        .match_indices(body.as_str())
+        .map(|(at, _)| at)
+        .find(|&at| at < place && place < at + body.len());
+    let Some(at) = occurrence.filter(|_| body.contains(&find)) else {
+        lacks(refusals, 1);
+        return Ok(());
+    };
+    if nested(body, place - at) {
+        refusals.refuse(
+            "enclosing item",
+            text!(name, ": its site lies in an item nested in ", joined),
+        );
     }
     Ok(())
 }
@@ -932,7 +1048,7 @@ fn check_row(
     reading: Reading<'_>,
 ) -> Result<(), Malformed> {
     if let Some(file) = file {
-        let offset = match_row(row, file, refusals);
+        let start = match_row(row, file, refusals);
         let binding = match row.object.get("binding") {
             Some(Value::String(binding)) => Some(production(references, binding)?),
             _ => None,
@@ -943,8 +1059,9 @@ fn check_row(
         };
         let enclosed = binding.is_none()
             || matches!(scope, Some(Value::Array(headers)) if !headers.is_empty());
-        if let Some(offset) = offset.filter(|_| enclosed) {
-            check_enclosing(row, refusals, &file.normal, scope, offset)?;
+        if let Some(start) = start.filter(|_| enclosed) {
+            let place = place_of(&file.normal, file.reading.production(), start);
+            check_enclosing(row, refusals, &file.normal, scope, place)?;
         }
     }
     check_disposition(row, held, refusals, references, reading);
@@ -981,13 +1098,16 @@ fn surrogates_in(text: &Text, plane: u32) -> String {
 
 /// The [`normalized`] form of `text` with its lone surrogates written in private use plane 15, then in
 /// plane 16. A surrogate inside a comment or a literal leaves the two forms equal.
-fn normal_forms(text: &Text) -> [String; 2] {
-    [15, 16].map(|plane| normalized(&surrogates_in(text, plane)))
+pub(crate) fn normal_forms(text: &Text) -> [String; 2] {
+    STAND_IN_PLANES.map(|plane| normalized(&surrogates_in(text, plane)))
 }
+
+/// The two private use planes whose code points stand for lone surrogates in [`normal_forms`].
+pub(crate) const STAND_IN_PLANES: [u32; 2] = [15, 16];
 
 /// The name that finds loom test `test`'s model source: its modules, each `::` they end in, and an empty
 /// test name, read up to the last `::` of a left-to-right split, or the empty name when it holds none.
-fn lookup_name(test: &Text) -> Option<String> {
+pub(crate) fn lookup_name(test: &Text) -> Option<String> {
     let codes: Vec<u32> = test.code_points().collect();
     let (mut at, mut last) = (0, None);
     while at + 1 < codes.len() {
@@ -1019,14 +1139,14 @@ fn failed(prefix: &str, reason: &str) -> (Value, u8) {
 }
 
 /// The catalog's files and rows, the references of the three declarations, and the kernel package's
-/// path under the checkout, `None` for a package name with no form as a path, which names no directory
-/// to walk: such a package holds no sources and no kernel texts, and the scope rule still reads the
-/// crate's path holders.
+/// name as declared with its path under the checkout, `None` for a package name with no form as a path,
+/// which names no directory to walk: such a package holds no sources and no kernel texts, and the scope
+/// rule still reads the crate's path holders.
 struct Inputs {
     files: Vec<Text>,
     rows: Vec<Value>,
     references: References,
-    package: Option<PathBuf>,
+    package: Option<(Text, PathBuf)>,
 }
 
 /// The inputs `read` gives, or what leads the report's `error` and the reason: one cannot be read or has
@@ -1084,7 +1204,9 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String
     })?;
     let package = match declared {
         Value::Object(declared) => match declared.get("package") {
-            Some(Value::String(package)) => package.to_os(),
+            Some(Value::String(package)) => package
+                .to_os()
+                .map(|path| (package.clone(), root.join(path))),
             _ => None,
         },
         _ => None,
@@ -1093,15 +1215,46 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String
         files,
         rows: rows.clone(),
         references,
-        package: package.map(|package| root.join(package)),
+        package,
     })
+}
+
+/// The sources `package_walk` lists for `package` under the checkout `root`, then, each once and in path order, the resolved path
+/// of each `#[path]` include that [`INCLUDED`] finds in a text of `kernels`, the package's kernel texts,
+/// that the walk does not list.
+///
+/// # Errors
+///
+/// `kernel_walk` returns the error of `package_walk`, of [`no_nul`] and of [`resolve`] for an include.
+fn kernel_walk(
+    package: &Path,
+    root: &Path,
+    kernels: &BTreeMap<String, String>,
+    package_walk: PackageWalk<'_>,
+) -> io::Result<Vec<PathBuf>> {
+    let mut listed = package_walk(package, root)?;
+    let mut included = BTreeSet::new();
+    for (path, text) in kernels {
+        let source = package.join(path);
+        let directory = source.parent().unwrap_or(package);
+        for found in INCLUDED.captures_iter(text) {
+            let target = found.get(1).expect("INCLUDED has group 1").as_str();
+            included.insert(resolve(&directory.join(no_nul(target)?))?);
+        }
+    }
+    for path in &listed {
+        included.remove(path);
+    }
+    listed.extend(included);
+    Ok(listed)
 }
 
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
 /// files, the crate's module files and path holders, and each loom test's model source come from
 /// `read`, the kernel package is walked under the checkout `root`, and the crate sources that can
-/// declare an included file are found under `tree`. `package_walk` lists the sources the scope rule
-/// classifies; the kernel texts and the include defects are read on disk under `root`. A strength
+/// declare an included file are found under `tree`. The scope rule classifies the sources
+/// `package_walk` lists and each `#[path]` include of a kernel text; the kernel texts and the include
+/// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
 /// The check acts with the authority of its caller and trusts the directories it is given; it reads
@@ -1125,14 +1278,32 @@ pub fn check(
         Ok(inputs) => inputs,
         Err((prefix, reason)) => return failed(prefix, &reason),
     };
+    if let Some((declared, path)) = &package {
+        match status(path) {
+            Ok(Some(found)) if found.is_dir() => {}
+            Ok(_) => {
+                let mut report = Object::new();
+                let error = text!(
+                    "unreadable kernel package: ",
+                    declared,
+                    " names no directory"
+                );
+                report.insert("error", Value::String(error));
+                return (Value::Object(report), 2);
+            }
+            Err(error) => return failed("unreadable kernel package: ", &error.to_string()),
+        }
+    }
     let mut refusals = Refusals::default();
     let scope = match package {
         None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
-        Some(package) => include_defects(&package, references.kernels()).and_then(|defects| {
+        Some((_, package)) => include_defects(&package, references.kernels()).and_then(|defects| {
             for defect in defects {
                 refusals.refuse(defect.name(), Text::from(defect.message()));
             }
-            scope_files(&package, root, read, tree, package_walk)
+            let walk =
+                |at: &Path, root: &Path| kernel_walk(at, root, references.kernels(), package_walk);
+            scope_files(&package, root, read, tree, &walk)
         }),
     };
     let scope = match scope {
@@ -1300,7 +1471,7 @@ pub fn check(
     let mut excluded = scope.excluded().to_vec();
     excluded.sort_unstable();
     let count: usize = scoped.iter().map(|file| file.reading.sites().len()).sum();
-    let credited = refusals.is_empty() && unrun.is_empty();
+    let credited = refusals.is_empty() && unrun.is_empty() && count > 0;
     let code = u8::from(!refusals.is_empty());
     let mut report = Object::new();
     report.insert("refusals", Value::Array(refusals.listed));

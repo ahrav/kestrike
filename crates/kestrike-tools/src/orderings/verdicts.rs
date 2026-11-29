@@ -3,7 +3,9 @@
 //! and the checkout root it names. [`genmc_result`] treats files under both as trusted input, builds
 //! each evidence path from the case's name, which its caller holds to
 //! [`is_case_name`](crate::genmc::is_case_name), and reads the kernel file a kill names where
-//! [`check_line`](crate::genmc::case::check_line) finds it under the root.
+//! [`check_line`](crate::genmc::case::check_line) finds it under the root. Its caller's predicate on
+//! the [`Roots`] of a passed command check decides, ahead of every read of the judgment, whether the case
+//! is judged or gets the refusal of [`Outcome::moved`].
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -12,14 +14,14 @@ use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
 use crate::genmc::case::judge_case;
-use crate::genmc::evidence::{check_command, check_config};
+use crate::genmc::evidence::{Roots, check_command, check_config};
 use crate::genmc::is_file;
 use crate::genmc::read_text;
 use crate::genmc::refusal::{
     Error, lines, member, open_file, parse_json, read_replaced, read_strict, replaced, strict,
 };
 use crate::json::{Integer, Object, Text, Value};
-use crate::python::{ascii_digits, decimal, int, str_of, truthy};
+use crate::python::{DIGIT, ascii_digits, decimal, int, str_of, truthy};
 
 static LOOM_PASS: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;"));
@@ -29,9 +31,13 @@ static LOOM_IGNORED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^test result: ok\. 0 passed; 0 failed; 1 ignored;"));
 static LOOM_ABSENT: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^test result: ok\. 0 passed; 0 failed; 0 ignored;"));
-static LOOM_RUNNING: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^running \d+ tests?$"));
+static LOOM_RUNNING: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?m)^running {d}+ tests?$", d = *DIGIT)));
 static PANIC: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(r"(?m)^thread '[^']*'(?: \(\d+\))? panicked at ([^\n]*?):(\d+):\d+:\n(.*)$")
+    compiled(&format!(
+        r"(?m)^thread '[^']*'(?: \({d}+\))? panicked at ([^\n]*?):({d}+):{d}+:\n(.*)$",
+        d = *DIGIT
+    ))
 });
 
 /// The Cargo status line of a build that compiled the `kestrike` crate, the evidence that a plant took
@@ -129,8 +135,11 @@ pub fn loom_result(
     ))
 }
 
-/// The exit the lane recorded for `case` in `genmc-<case>.exit`, read as `int` reads a string, or `None`
-/// for a file that does not read or holds no integer.
+/// The exit the lane recorded for `case` in `genmc-<case>.exit`, read as Python 3.9's `int` reads a
+/// string, or `None` for a file that does not read or holds no integer. The digits are the decimal
+/// digits of Unicode 13.0, so a digit assigned later makes the text no integer. The file is opened by
+/// its name and read to its end with no check of its type and no deadline, so a FIFO at the path holds
+/// the call until a writer has opened and closed it.
 pub fn case_exit(evidence: &Path, case: &str) -> Option<Integer> {
     let text = read_text(&evidence.join(format!("genmc-{case}.exit"))).ok()?;
     let digits = ascii_digits(&text);
@@ -169,11 +178,14 @@ pub fn identity_record(evidence: &Path) -> Result<Value, Error> {
     Ok(record)
 }
 
+/// The judgment of one GenMC case. A case whose command check passed carries the [`Roots`] its command
+/// names, whatever its verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     verdict: Verdict,
     reason: String,
     executions: Option<Integer>,
+    roots: Option<Roots>,
 }
 
 impl Outcome {
@@ -182,7 +194,32 @@ impl Outcome {
             verdict: Verdict::NoVerdict,
             reason,
             executions: None,
+            roots: None,
         }
+    }
+
+    fn under(self, roots: Roots) -> Self {
+        Self {
+            roots: Some(roots),
+            ..self
+        }
+    }
+
+    /// The outcome of case `case` of a lane call whose roots differ from those of the call's cases before
+    /// it: a [`Verdict::NoVerdict`] outcome that keeps the case's own roots.
+    pub fn moved(self, case: &str) -> Self {
+        Self {
+            roots: self.roots,
+            ..Self::none(format!(
+                "the lane's build or command is not the declared one: {case} ran under another evidence \
+                 directory or checkout than the cases before it"
+            ))
+        }
+    }
+
+    /// The roots of the case's command, where its command check passed.
+    pub fn roots(&self) -> Option<&Roots> {
+        self.roots.as_ref()
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -203,7 +240,7 @@ fn checked_command(
     declared: &Value,
     case: &str,
     evidence: &Path,
-) -> Result<(), Error> {
+) -> Result<Roots, Error> {
     check_config(evidence)?;
     let mut env = Object::new();
     let env_text = read_strict(&evidence.join(format!("genmc-{case}.env")))?;
@@ -226,13 +263,20 @@ fn checked_command(
 /// [`case_exit`] of the same directory and case; this function checks that the exit file is present and
 /// judges with `code`. A lane that passed its own deadline is the caller's to refuse before this call.
 ///
+/// `admit` decides whether the case is judged under the [`Roots`] its command check returned. It is
+/// asked once, directly behind a passed command check and ahead of every read of the case's judgment,
+/// and never for a case whose command check gave no roots. A case whose roots `admit` refuses gets the
+/// outcome of [`Outcome::moved`] with those roots and no executions.
+///
 /// # Errors
 ///
 /// A refusal, an OS error, a value error or a missing member of the configuration and command check,
 /// and a refusal or an OS error of each attempt, become a no-verdict reason. `genmc_result` returns
-/// every other error: a link loop at the graph path, nesting past [`crate::json::MAX_DEPTH`] in the
-/// identity record, a type error of the declaration, and a failed read or bytes that are no UTF-8 in
-/// the intrinsics file.
+/// every other error: a link loop at the graph path or the checkout root, nesting past
+/// [`crate::json::MAX_DEPTH`] in the identity record, a type error of the declaration, and a failed read
+/// or bytes that are no UTF-8 in the intrinsics file. A case whose roots `admit` refuses meets no error
+/// of its judgment, since none of the judgment's reads takes place.
+#[allow(clippy::too_many_arguments)]
 pub fn genmc_result(
     root: &Path,
     declared: &Value,
@@ -241,6 +285,7 @@ pub fn genmc_result(
     evidence: &Path,
     planted: bool,
     code: Option<&Integer>,
+    admit: impl FnOnce(&Roots) -> bool,
 ) -> Result<Outcome, Error> {
     for kind in ["txt", "exit", "argv", "env"] {
         if !is_file(&evidence.join(format!("genmc-{case}.{kind}"))).map_err(Error::Os)? {
@@ -250,15 +295,32 @@ pub fn genmc_result(
     if !is_file(&evidence.join("identity.json")).map_err(Error::Os)? {
         return Ok(Outcome::none("the lane left no output".to_owned()));
     }
-    match checked_command(root, declared, case, evidence) {
-        Ok(()) => {}
+    let roots = match checked_command(root, declared, case, evidence) {
+        Ok(roots) => roots,
         Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Value(_) | Error::Key(_))) => {
             return Ok(Outcome::none(format!(
                 "the lane's build or command is not the declared one: {error}"
             )));
         }
         Err(error) => return Err(error),
+    };
+    if !admit(&roots) {
+        return Ok(Outcome::none(String::new()).under(roots).moved(case));
     }
+    Ok(judged(root, declared, case, kill, evidence, planted, code)?.under(roots))
+}
+
+/// The judgment of case `case` behind its passed command check and its admitted roots, as
+/// [`genmc_result`] gives it.
+fn judged(
+    root: &Path,
+    declared: &Value,
+    case: &str,
+    kill: Option<(&Value, &str)>,
+    evidence: &Path,
+    planted: bool,
+    code: Option<&Integer>,
+) -> Result<Outcome, Error> {
     let check_log = evidence.join(format!("check-{case}.txt"));
     let rebuilt = |check_log: &Path| -> Result<bool, Error> {
         Ok(match open_file(check_log).map_err(Error::Os)? {
@@ -314,6 +376,7 @@ pub fn genmc_result(
                         str_of(member(declaration, "expect")?)
                     ),
                     executions: Some(judged.executions().clone()),
+                    roots: None,
                 });
             }
             Err(error @ (Error::Refusal(_) | Error::Os(_))) => reasons.push(error.to_string()),
