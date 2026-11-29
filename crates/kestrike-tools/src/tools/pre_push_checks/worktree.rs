@@ -182,24 +182,31 @@ pub(super) fn run_checks(
     let mut unit = Unit {
         target,
         lock: lock.as_ref().map_err(String::as_str),
-        group: None,
+        groups: Vec::new(),
     };
     let ran = make_tree(Some(&parent))
         .map_err(refused)
         .and_then(|tree| checks_at(environ, top, &tree, tip, checks, Some(&mut unit)));
-    let Unit { target, group, .. } = unit;
+    let Unit { target, groups, .. } = unit;
     let path = target.join(LOCK);
-    let left = group.filter(|group| !cancel::gone(*group));
+    let left = groups.into_iter().find(|group| !cancel::gone(*group));
     let closed = match (lock, left) {
         (Ok(held), None) => held
             .release()
             .map_err(|error| fail(&format!("{NAME}: {}: {error}", shown(&path)), 1)),
-        (Ok(_), Some(group)) => say(&format!(
-            "pre-push: {}: a process of the row's process group {group} still holds the lock {}; \
-             the next push of this checkout waits for it",
-            short(tip),
-            shown(&path)
-        )),
+        (Ok(held), Some(group)) => {
+            drop(held);
+            match cancel::check() {
+                Ok(()) => say(&format!(
+                    "pre-push: {}: a process of the row's process group {group} still runs, and \
+                     the lock {} stays held while it or a process it started holds the lock's \
+                     descriptor; a later push that builds into that directory waits for it",
+                    short(tip),
+                    shown(&path)
+                )),
+                Err(_) => Ok(()),
+            }
+        }
         (Err(_), _) => Ok(()),
     };
     let failures = ran?;
@@ -210,7 +217,7 @@ pub(super) fn run_checks(
 struct Unit<'a> {
     target: PathBuf,
     lock: Result<&'a Held, &'a str>,
-    group: Option<u32>,
+    groups: Vec<u32>,
 }
 
 fn checks_at(
@@ -310,15 +317,24 @@ fn checks_in(
                     failures.push(format!("{command}: {reason}"));
                     continue;
                 }
+                if !held.names(&place.build().join(LOCK)) {
+                    failures.push(format!(
+                        "{command}: the lock this push holds is no longer the file {} of the \
+                         build directory, which changed while the push waited or ran; push again",
+                        shown(&place.build().join(LOCK))
+                    ));
+                    continue;
+                }
                 copy_lock(top, tree)?;
                 configured(&place, tree, tip)?;
                 started
-                    .env("CARGO_TARGET_DIR", &unit.target)
-                    .env("CARGO_BUILD_BUILD_DIR", &unit.target)
+                    .env("CARGO_TARGET_DIR", place.build())
+                    .env("CARGO_BUILD_BUILD_DIR", place.build())
                     .env("CARGO_CACHE_RUSTC_INFO", "0");
                 cancel::check().map_err(Ended::Cancelled)?;
                 let spawned = held.spawn(started);
-                unit.group = spawned.as_ref().ok().map(std::process::Child::id);
+                unit.groups
+                    .extend(spawned.as_ref().ok().map(std::process::Child::id));
                 spawned
             }
         };
@@ -350,7 +366,8 @@ fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
                 };
                 stands.then(|| {
                     format!(
-                        "the row's build reads {}, which stands above the tip's worktree",
+                        "{} stands above the tip's worktree, where the row's Cargo and rustup \
+                         look for configuration",
                         shown(&entry)
                     )
                 })
@@ -384,7 +401,8 @@ fn row_lock(target: &Path, tip: &Text) -> Result<Result<Held, String>, Exit> {
     let path = target.join(LOCK);
     let waiting = || {
         say(&format!(
-            "pre-push: {}: waiting for the lock {}, which another push of this checkout holds",
+            "pre-push: {}: waiting for the lock {}, which another push that builds into its \
+             directory, or a process such a push started, holds",
             short(tip),
             shown(&path)
         ))
@@ -470,11 +488,11 @@ fn refusal(
                 .to_owned(),
         ));
     }
-    let bytes = target.as_os_str().as_bytes();
+    let bytes = place.build().as_os_str().as_bytes();
     if bytes.contains(&b'{') || bytes.contains(&b'}') {
         return Ok(Some(format!(
             "{} holds a brace, which Cargo reads in a build directory as a template",
-            shown(target)
+            shown(place.build())
         )));
     }
     Ok(None)

@@ -39,6 +39,12 @@ impl Clock for Stepped<'_> {
     }
 }
 
+const OPEN: &str = "is open to its group or to other users; clear those bits of its mode, which keeps \
+                    the file that a waiting push has open";
+const OWNED: &str = "is owned by another user; remove it with no push of this checkout running, nor \
+                     of another checkout that builds into its directory, and with no process of an \
+                     earlier push holding it, and the next push makes it";
+
 fn holder(path: &Path) -> File {
     let file = open(path).expect("the lock file opens");
     assert_eq!(attempt(&file).ok(), Some(true), "the lock is free");
@@ -74,8 +80,13 @@ fn a_lock_that_stays_held_is_refused_once_the_limit_has_passed_since_the_first_a
     let waiter = open(&path).expect("the lock file opens again");
     let limit = Duration::from_millis(1_000);
     let notes = Cell::new(0);
+    let reads = Cell::new(0);
     let mut clock = Stepped::new(|_| {});
-    let refused = waited(&waiter, &path, limit, &mut clock, running, || {
+    let counted = || {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    let refused = waited(&waiter, &path, limit, &mut clock, counted, || {
         notes.set(notes.get() + 1);
         Ok(())
     });
@@ -87,6 +98,11 @@ fn a_lock_that_stays_held_is_refused_once_the_limit_has_passed_since_the_first_a
         )))
     );
     assert_eq!(notes.get(), 1);
+    assert_eq!(
+        reads.get(),
+        clock.pauses.len() + 2,
+        "one attempt before each pause and one behind the limit, with the note's read"
+    );
     assert_eq!(clock.pauses.iter().sum::<Duration>(), limit);
     assert_eq!(clock.pauses[0], FIRST_PAUSE);
     assert_eq!(clock.pauses[1], FIRST_PAUSE * 2);
@@ -201,8 +217,8 @@ fn the_open_uses_a_regular_file_as_it_stands_and_refuses_a_link_and_any_other_en
         assert_eq!(
             open(&path).err(),
             Some(Unheld::Refused(format!(
-                "the lock {} is open to its group or to other users; remove it with no push of \
-                 this checkout running, and the next push makes it",
+                "the lock {} is open to its group or to other users; clear those bits of its \
+                 mode, which keeps the file that a waiting push has open",
                 path.display()
             ))),
             "{mode:o}"
@@ -323,28 +339,13 @@ fn a_standing_lock_is_used_only_as_the_user_s_own_private_file() {
     for (owner, mode, user, state) in [
         (1000, 0o100_600, 1000, None),
         (1000, 0o100_400, 1000, None),
-        (
-            1000,
-            0o100_644,
-            1000,
-            Some("is open to its group or to other users"),
-        ),
-        (
-            1000,
-            0o100_660,
-            1000,
-            Some("is open to its group or to other users"),
-        ),
-        (
-            1000,
-            0o100_602,
-            1000,
-            Some("is open to its group or to other users"),
-        ),
-        (1001, 0o100_600, 1000, Some("is owned by another user")),
-        (0, 0o100_600, 1000, Some("is owned by another user")),
+        (1000, 0o100_644, 1000, Some(OPEN)),
+        (1000, 0o100_660, 1000, Some(OPEN)),
+        (1000, 0o100_602, 1000, Some(OPEN)),
+        (1001, 0o100_600, 1000, Some(OWNED)),
+        (0, 0o100_600, 1000, Some(OWNED)),
         (0, 0o100_600, 0, None),
-        (1001, 0o100_666, 1000, Some("is owned by another user")),
+        (1001, 0o100_666, 1000, Some(OWNED)),
     ] {
         assert_eq!(exposed(owner, mode, user), state, "{owner} {mode:o} {user}");
     }
@@ -386,6 +387,7 @@ fn a_lock_that_comes_free_while_the_note_outlasts_the_limit_is_taken() {
         });
         if freed_meanwhile {
             assert_eq!(taken, Ok(()));
+            unlock(&waiter);
         } else {
             assert_eq!(
                 taken,
@@ -488,5 +490,70 @@ fn a_release_frees_the_lock_that_a_running_child_still_holds() {
     assert!(
         free,
         "the unlock frees the lock beside the child's descriptor"
+    );
+}
+
+#[test]
+fn one_attempt_follows_the_limit_where_a_pause_reaches_it() {
+    let scratch = Scratch::new("lock-one-attempt");
+    let path = scratch.0.join("lock");
+    let held = RefCell::new(Some(holder(&path)));
+    let waiter = open(&path).expect("the lock file opens again");
+    let limit = FIRST_PAUSE * 3;
+    let reads = Cell::new(0);
+    let mut clock = Stepped::new(|_| {});
+    let refused = waited(
+        &waiter,
+        &path,
+        limit,
+        &mut clock,
+        || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 4 {
+                unlock(
+                    &held
+                        .borrow_mut()
+                        .take()
+                        .expect("the holder is released once"),
+                );
+            }
+            Ok(())
+        },
+        running,
+    );
+    assert!(matches!(refused, Err(Unheld::Refused(_))), "{refused:?}");
+    assert_eq!(clock.pauses, [FIRST_PAUSE, FIRST_PAUSE * 2]);
+    assert_eq!(
+        reads.get(),
+        4,
+        "a read behind each of three attempts and one behind the note"
+    );
+    assert_eq!(
+        attempt(&waiter).ok(),
+        Some(true),
+        "the lock came free behind the last attempt"
+    );
+    unlock(&waiter);
+}
+
+#[test]
+fn a_held_lock_names_its_own_file_and_no_other() {
+    let scratch = Scratch::new("lock-names");
+    let path = scratch.0.join("lock");
+    let held = Held {
+        file: holder(&path),
+    };
+    assert!(held.names(&path));
+    let moved = scratch.0.join("moved");
+    fs::rename(&path, &moved).expect("the file is renamed");
+    assert!(!held.names(&path), "an absent name is not the held file");
+    assert!(held.names(&moved));
+    fs::write(&path, "").expect("another file is made");
+    assert!(!held.names(&path), "another file is not the held file");
+    fs::remove_file(&path).expect("the file is removed");
+    symlink(&moved, &path).expect("the link is made");
+    assert!(
+        !held.names(&path),
+        "a link to the held file is not the held file"
     );
 }

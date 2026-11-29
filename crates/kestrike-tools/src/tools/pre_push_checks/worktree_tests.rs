@@ -1883,6 +1883,11 @@ fn a_path_follows_40_links_and_stops_at_the_41st() {
     let scratch = crate::paths::tests::Scratch::new("link-chain");
     let at = |name: &str| scratch.0.join(name);
     std::fs::create_dir(at("directory")).expect("the directory is made");
+    std::fs::set_permissions(
+        at("directory"),
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .expect("the mode is set");
     symlink("directory", at("link-1")).expect("the link is made");
     for link in 2..=41 {
         symlink(format!("link-{}", link - 1), at(&format!("link-{link}")))

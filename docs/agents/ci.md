@@ -1773,42 +1773,59 @@ require:
   tip with this row holds a lock of the build directory, the file
   `target/tools/pre-push.lock`, from before its worktree's directory is made
   until `git worktree remove` and the directory's removal have returned: one
-  tip's checkout, its build and its cases run as one unit, every file of the
-  worktree is newer than what an earlier tip's build left, which is what
-  Cargo compares, and a waiting push adds its worktree only after the
-  holder's is gone. The lock is keyed by the build directory: two checkouts
+  tip's checkout, its build and its cases run as one unit, and a waiting
+  push adds its worktree only after the holder's is gone. The lock orders
+  the pushes, not their files' times: where the clock does not step back
+  between two pushes, every file of the later worktree is newer than what
+  the earlier tip's build left, which is what Cargo compares, and the
+  package's build script, which names files of its worktree by their path,
+  runs again at each tip. The lock is keyed by the build directory: two checkouts
   whose `target/tools` are links to one directory take one lock. In that
   directory Cargo and the launcher make `CACHEDIR.TAG`, `.rustc_info.json`,
   `tmp`, `doc`, `package`, a profile's directory, whose name holds letters,
-  digits, `-` and `_` alone, and a target's directory; none of them is
-  `pre-push.lock`. The tool takes the lock with a nonblocking `flock` on a
+  digits, `-` and `_` alone, and a target's directory, which carries the target's triple or the file
+  stem of a custom specification: a custom target named `pre-push.lock.json`
+  takes the lock's name, and the row then fails with
+  `the lock PATH is no regular file`. A tool built before this lock took the
+  file `target/pre-push.d/lock` and does not take this one, so a push that
+  such a tool started and one this tool starts do not exclude each other;
+  let the first end before the second starts. The tool takes the lock with a nonblocking `flock` on a
   descriptor that closes on exec, and the row's `cargo` alone inherits that
   descriptor: the child clears the close-on-exec flag before its exec, and
   Git's children and the other rows' checks get no descriptor of the lock.
   An `flock` belongs to the open file description, so the lock lasts while
   the tool, that `cargo` or a process that inherited the descriptor from it
   (rustc, a build script, a test executable and what it starts) holds it.
+  Before `cargo` starts the row requires that the file it holds is the
+  entry `pre-push.lock` of the resolved build directory, by device and
+  inode, and fails with
+  `the lock this push holds is no longer the file PATH of the build directory, which changed while the push waited or ran; push again`
+  where a link on the way was changed meanwhile; it then gives `cargo` the
+  resolved directory as `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`.
+  That is a snapshot: a link changed while `cargo` runs is not seen.
   When the worktree is removed the tool unlocks, which frees the lock for
   every such descriptor, where the row started no `cargo` or the process
-  group of its `cargo` holds no process any more; the tool probes the group
-  for at most one second. Where a process of that group still runs then, or
-  an ended one has not been reaped, the tool closes its own descriptor
-  without an unlock, prints
-  `pre-push: TIP: a process of the row's process group PGID still holds the lock PATH; the next push of this checkout waits for it`
+  group of each `cargo` it started holds no process that still runs; the
+  tool probes the group for at most one second, and reads a member that has
+  ended and waits for its reap, from `/proc`, as ended. Where a process of
+  that group still runs then, or `/proc` cannot be read, the tool closes its
+  own descriptor without an unlock and then prints, unless a signal is
+  recorded,
+  `pre-push: TIP: a process of the row's process group PGID still runs, and the lock PATH stays held while it or a process it started holds the lock's descriptor; a later push that builds into that directory waits for it`
   and exits as the checks' results ask; the lock is free once the last
-  process that holds the descriptor has ended, and a later push waits for
-  such a process up to the lock's 600 seconds and then fails the row with
-  the line below. A tool that SIGKILL ends does the same by its
+  process that holds the descriptor has ended, a process outside the group
+  included, and a later push waits for such a process up to the lock's 600
+  seconds and then fails the row with the line below. A tool that SIGKILL ends does the same by its
   death: the lock stays held while its `cargo` or what that started runs, a
   test executable that outlives a killed `cargo` included, and a process
   that left the group and kept the descriptor, such as a compiler cache's
   server, holds it until it ends. `fuser target/tools/pre-push.lock` names
   the holders. A second push prints
-  `pre-push: TIP: waiting for the lock PATH, which another push of this checkout holds`,
+  `pre-push: TIP: waiting for the lock PATH, which another push that builds into its directory, or a process such a push started, holds`,
   tries again at most 50 ms apart, reads the signal record after each attempt,
   and fails the row with `another push held the lock PATH for 600 seconds`
-  once 600 seconds have passed on the monotonic clock since its first attempt
-  and one more attempt after that has found the lock held; the tip's other
+  once an attempt that starts 600 seconds or more after its first, on the
+  monotonic clock, has found the lock held, and it makes one such attempt; the tip's other
   checks then still run. The waiting line is written as every line is, so a
   standard error that cannot take a write holds the wait until it can or a
   signal is recorded, and the attempt after the limit takes a lock that came
@@ -1817,11 +1834,13 @@ require:
   an entry that is no regular file at the lock's name fails the row with
   `the lock PATH is a link` or `the lock PATH is no regular file`, and a file
   that another user owns, or that its group or other users can open, fails it
-  with `the lock PATH is owned by another user` or
-  `the lock PATH is open to its group or to other users` and the advice to
-  remove it with no push of this checkout running: a push that waits keeps
-  the first file open, so a name removed under it gives the next push a new
-  file and two pushes a lock each. A lock file that cannot be opened ends
+  with `the lock PATH is owned by another user` and the advice to remove it
+  with no push of this checkout running, nor of another checkout that builds
+  into its directory, and with no process of an earlier push holding it, or
+  with `the lock PATH is open to its group or to other users` and the advice
+  to clear those bits of its mode: a push that waits keeps the first file
+  open, so a name removed under it gives the next push a new file and two
+  pushes a lock each, while a changed mode keeps the file. A lock file that cannot be opened ends
   the push with exit 1. The row runs the integration cases of
   `--test tools`
   and leaves the modules' unit cases to the `workspace` job. The worktree of a
@@ -1895,16 +1914,27 @@ require:
   bit, it is an ordinary directory or a regular file with one link, reached
   through no link, on the top's device, and neither it nor the top carries
   an extended access list (the attribute `system.posix_acl_access`, whose
-  mask shows as the group's mode bits; where the attribute cannot be read,
-  the full test applies). The allowance has three limits. A mount of the
+  mask shows as the group's mode bits; only the answer that the file has no
+  such attribute reads as no list, and every other answer, that of a file
+  system that takes no such attribute included, as NFSv4 and CIFS give it,
+  leaves the full test). The check shows the absence of that one attribute
+  and of no other access model a server may keep. The allowance has three limits. A mount of the
   same device between the top and an entry is not seen. Group ids are
   compared as the user namespace shows them, so two groups of the host that
   both read as the overflow id compare equal (Refs #557). And the snapshot
   limit above holds for it. So a checkout made under a umask of 002, whose
   top, `target`, `.cargo` and tracked configuration files carry the group's
-  write bit and one group, runs the row. The row fails, and names each path with what is
-  wrong and the remedy, for a top that other users can write
-  (`chmod o-w`), for a top its group can write that is sticky or gives the
+  write bit and one group, runs the row, where the directories above its top
+  pass too: a `.cargo` or a configuration file above the top that its group
+  can write, in the pushing user's home directory for one, still fails it.
+  The row judges these files by owner, group and mode and does not follow
+  what their content names: a file that a configuration includes, a
+  `rustc-wrapper`, a linker or a runner. A route through a link of procfs,
+  such as `/proc/self/cwd`, is judged in the tool's own view, while `cargo`
+  resolves it from the worktree; such a link is the pushing user's to avoid. The row fails, and names each path with what is
+  wrong and the remedy, for a top or a directory below it that another user owns, root included,
+  as a `target` that a build under `sudo` made (`chown`), for a top that
+  other users can write (`chmod o-w`), for a top its group can write that is sticky or gives the
   group no search access, for a group-writable Cargo or rustup entry that
   misses a condition of the allowance (`chmod g-w`), for a `target` or `target/tools` with a write bit the top
   lacks, as Cargo makes under a umask of 002 in a checkout whose top is
@@ -1947,9 +1977,10 @@ require:
   regular file or is longer than 1 MiB counts as differing. For every other
   directory, `target`, `pre-push.d` and those above the top or above a
   link's target, the line is
-  `pre-push: TIP: the row's build reads PATH, which stands above the tip's worktree`
+  `pre-push: TIP: PATH stands above the tip's worktree, where the row's Cargo and rustup look for configuration`
   for each such file that stands there, a file of the pushing user's home
-  directory above the checkout included. Those lines do not show a rustup
+  directory above the checkout included; which of those files `cargo` and
+  rustup then select is theirs to decide. Those lines do not show a rustup
   directory override. `git worktree add` and
   `git worktree remove` behave under the checkout as under the scratch
   directory, a recorded signal included. A tool
@@ -1959,8 +1990,8 @@ require:
   for the lock and runs the row once they have ended, or fails the row after
   600 seconds. No system cleaner removes that
   worktree. `git worktree list` shows it, and
-  `git worktree remove --force --force PATH` removes it; with no push of
-  this checkout running
+  `git worktree remove --force --force PATH` removes it; with no push that
+  builds into the same directory running
   and no `cargo` of a killed push left, deleting `target/pre-push.d` or the
   whole `target` and then running `git worktree prune` clears every such
   worktree. `cargo clean`, or removing `target`, while a push runs this row

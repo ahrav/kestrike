@@ -422,7 +422,8 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
         .args(["pre-push-checks", "origin", "url"]);
     let run = super::push::finished(super::push::spawn_with_input(&mut command, &input));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let target = fx.repo.join(&relative).join("target/tools");
+    let target =
+        fs::canonicalize(fx.top.join("target/tools")).expect("the build directory resolves");
     assert_eq!(fx.targets(), [target.to_string_lossy().into_owned()]);
     fx.clear();
     let mut command = fx.command(super::push::BINARY);

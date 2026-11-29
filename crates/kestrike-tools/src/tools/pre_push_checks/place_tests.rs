@@ -3,7 +3,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::super::worktree::{Mapping, Root, host_mapping, mapping};
-use super::{Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence};
+use super::{
+    Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence, unlisted,
+};
 use crate::ownership::{SHARED, real_uid};
 use crate::paths::tests::Scratch;
 
@@ -294,6 +296,11 @@ struct Layout {
 impl Layout {
     fn new(label: &str) -> Self {
         let scratch = Scratch::new(label);
+        // SAFETY: `getegid` always succeeds.
+        let own = unsafe { libc::getegid() };
+        std::os::unix::fs::chown(&scratch.0, None, Some(own)).expect("the group is set");
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700))
+            .expect("the mode is set");
         let top = scratch.0.join("top");
         let layout = Self { scratch, top };
         for (name, mode) in [
@@ -379,6 +386,7 @@ fn the_checkout_s_own_directories_are_judged_by_the_top() {
     assert_eq!(layout.faults(), named("", Fault::Foreign));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
     let layout = Layout::new("place-entries");
@@ -386,7 +394,6 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
     layout.file("top/.cargo/config.toml", 0o644);
     layout.file("top/target/rust-toolchain.toml", 0o644);
     layout.file("top/target/pre-push.d/rust-toolchain", 0o600);
-    layout.file("rust-toolchain.toml", 0o644);
     assert_eq!(layout.faults(), []);
     layout.mode("top/.cargo/config.toml", 0o664);
     assert_eq!(
@@ -450,21 +457,71 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
         named("top/target/pre-push.d/rust-toolchain", Fault::Foreign)
     );
     layout.mode("top/target/pre-push.d/rust-toolchain", 0o600);
-    layout.mode("rust-toolchain.toml", 0o664);
+    layout.file("rust-toolchain.toml", 0o664);
     assert_eq!(
         layout.faults(),
         named("rust-toolchain.toml", Fault::Foreign)
     );
-    layout.mode("rust-toolchain.toml", 0o644);
+    fs::remove_file(layout.at("rust-toolchain.toml")).expect("the entry is removed");
     symlink("absent", layout.at("top/rust-toolchain")).expect("the link is made");
-    assert_eq!(layout.faults(), named("top/rust-toolchain", Fault::Foreign));
-    fs::remove_file(layout.at("top/rust-toolchain")).expect("the link is removed");
-    symlink(".cargo/config.toml", layout.at("top/rust-toolchain")).expect("the link is made");
-    assert_eq!(layout.faults(), named("top/rust-toolchain", Fault::Foreign));
-    layout.mode("top", 0o755);
-    layout.mode("top/.cargo", 0o755);
-    layout.mode("top/.cargo/config.toml", 0o644);
-    assert_eq!(layout.faults(), []);
+    assert_eq!(layout.faults(), named("top/rust-toolchain", Fault::Linked));
+}
+
+#[test]
+fn an_entry_at_or_below_the_top_that_another_user_owns_is_foreign() {
+    let layout = Layout::new("place-owner");
+    layout.directory("top/.cargo", 0o755);
+    layout.file("top/.cargo/config.toml", 0o644);
+    layout.file("top/target/rust-toolchain.toml", 0o644);
+    let place = layout.place();
+    let me = real_uid();
+    let entries = |user: u32| -> Vec<(PathBuf, Fault)> {
+        place
+            .faults(user, Mapping::Whole)
+            .expect("the layout reads")
+            .into_iter()
+            .filter(|(path, _)| {
+                path.strip_prefix(&layout.top).is_ok_and(|below| {
+                    below.starts_with(".cargo") || below.ends_with("rust-toolchain.toml")
+                })
+            })
+            .collect()
+    };
+    assert_eq!(entries(me), []);
+    assert_eq!(
+        entries(me + 1),
+        [
+            (layout.at("top/target/rust-toolchain.toml"), Fault::Foreign),
+            (layout.at("top/.cargo"), Fault::Foreign),
+            (layout.at("top/.cargo/config.toml"), Fault::Foreign),
+        ]
+    );
+}
+
+#[test]
+fn only_an_absent_attribute_reads_as_no_access_list() {
+    assert_eq!(unlisted(Some(libc::ENODATA)), Some(false));
+    for unread in [
+        Some(libc::ENOTSUP),
+        Some(libc::EOPNOTSUPP),
+        Some(libc::EACCES),
+        Some(libc::ERANGE),
+        None,
+    ] {
+        assert_eq!(unlisted(unread), None, "{unread:?}");
+    }
+    let top = seen(USER, GROUP, 0o040_775, Kind::Directory);
+    let config = seen(USER, GROUP, 0o100_664, Kind::File { links: 1 });
+    for part in [0, 1] {
+        let unread = unlisted(Some(libc::ENOTSUP));
+        let (mut top, mut config) = (top, config);
+        if part == 0 {
+            top.listed = unread;
+        } else {
+            config.listed = unread;
+        }
+        assert!(!allowed(top, &[config], USER), "{part}");
+    }
 }
 
 #[test]
@@ -547,9 +604,9 @@ fn the_sentence_names_each_path_with_its_fault_and_its_remedy() {
     assert_eq!(
         one("/work/target", Fault::Owned).as_deref(),
         Some(
-            "another user owns /work/target, each the checkout's top /work or an entry below it; \
-             push from a checkout whose top, target directories and Cargo and rustup entries are \
-             your own"
+            "another user, root included, owns /work/target, each the checkout's top /work or a \
+             directory below it; push from a checkout whose top and target directories are your \
+             own"
         )
     );
     assert_eq!(

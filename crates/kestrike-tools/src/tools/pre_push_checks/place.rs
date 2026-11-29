@@ -22,21 +22,23 @@ const STICKY: u32 = 0o1000;
 
 /// Why [`Place::faults`] names a path. Each variant has its own clause in [`sentence`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(super) enum Fault {
-    /// [`Stand::Outside`] or [`Stand::Own`]: another user owns the path, or its mode has a [`SHARED`]
-    /// bit. Root may own a directory at [`Stand::Outside`].
+    /// A directory at [`Stand::Outside`] or [`Stand::Own`], or a non-symlink Cargo or rustup entry,
+    /// that another user owns or can write.
     Foreign,
-    /// At or below the checkout's top: another user, root included, owns the path.
+    /// The checkout's top or a directory below it that another user, root included, owns.
     Owned,
     /// The checkout's top has the write bit for other users.
     Others,
+    Barred,
     /// Below the checkout's top: the path has a [`SHARED`] bit that the top's mode lacks.
     Wider,
     /// Below the checkout's top: the directory's group differs from the top's.
     Grouped,
     /// An entry at or below the top has the group write bit and [`allowed`] is false for it.
     Unallowed,
-    Barred,
+    Linked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,8 +135,7 @@ impl Seen {
 }
 
 /// `listed` reads whether `path` carries an extended access list, whose mask shows as the group's mode
-/// bits, so owner, group and mode alone can name fewer writers than the list admits. `ENODATA` and
-/// `ENOTSUP` mean no list; any other failed read is `None`.
+/// bits, so owner, group and mode alone can name fewer writers than the list admits.
 #[cfg(target_os = "linux")]
 fn listed(path: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
@@ -152,10 +153,14 @@ fn listed(path: &Path) -> Option<bool> {
     if size >= 0 {
         return Some(true);
     }
-    match io::Error::last_os_error().raw_os_error() {
-        Some(libc::ENODATA | libc::ENOTSUP) => Some(false),
-        _ => None,
-    }
+    unlisted(io::Error::last_os_error().raw_os_error())
+}
+
+/// `ENODATA` is the one error that shows a file with no access list. Every other error, `ENOTSUP`
+/// among them, leaves the access list's presence unknown.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn unlisted(errno: Option<i32>) -> Option<bool> {
+    (errno == Some(libc::ENODATA)).then_some(false)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -251,13 +256,11 @@ impl Place {
         let top = fs::metadata(&self.top).map_err(|error| PathError::new(&self.top, error))?;
         let top = Facts::from(&top);
         let mut directories: Vec<PathBuf> = Vec::new();
-        let routes = [
-            traversed(&self.tree)?,
-            traversed(&self.target.join("entry"))?,
-        ];
+        let mut seen = std::collections::HashSet::new();
+        let routes = [traversed(&self.tree)?, traversed(&self.target)?];
         let named = routes.iter().flatten().map(PathBuf::as_path);
         for at in self.lineage().chain(self.build.ancestors()).chain(named) {
-            if !directories.iter().any(|seen| seen == at) {
+            if seen.insert(at) {
                 directories.push(at.to_path_buf());
             }
         }
@@ -284,12 +287,16 @@ impl Place {
                             .then_some(Fault::Unallowed)
                     }
                 } else {
-                    match fs::metadata(&entry) {
+                    let fault = match fs::metadata(&entry) {
                         Err(_) => Some(Fault::Foreign),
                         Ok(target) => match self::entry(facts, (&target).into(), user) {
                             Some(fault) => Some(fault),
                             None => self.reached(&entry, top, user, mapping)?,
                         },
+                    };
+                    match fault {
+                        Some(_) if link.is_symlink() => Some(Fault::Linked),
+                        fault => fault,
                     }
                 };
                 if let Some(fault) = fault {
@@ -362,66 +369,69 @@ impl Place {
 
 pub(super) fn sentence(top: &Path, faults: &[(PathBuf, Fault)]) -> Option<String> {
     let top = shown(top);
-    let named = |kind: Fault| {
-        let paths: Vec<Text> = faults
-            .iter()
-            .filter(|(_, fault)| *fault == kind)
-            .map(|(path, _)| shown(path))
-            .collect();
-        (!paths.is_empty()).then(|| Text::join(", ", &paths))
-    };
-    let clauses = [
-        named(Fault::Foreign).map(|paths| {
-            format!(
-                "another user owns or can write {paths}, and so can configure Cargo or rustup in \
-                 the tip's worktree or replace its build; clear the group and other write bits of \
-                 each named path that you own, or push from a checkout below directories that only \
-                 you can write"
-            )
-        }),
-        named(Fault::Owned).map(|paths| {
-            format!(
-                "another user owns {paths}, each the checkout's top {top} or an entry below it; \
-                 push from a checkout whose top, target directories and Cargo and rustup entries \
-                 are your own"
-            )
-        }),
-        named(Fault::Others).map(|paths| {
-            format!(
-                "every user can write the checkout's top {paths}; clear its write bit for other \
-                 users"
-            )
-        }),
-        named(Fault::Barred).map(|paths| {
-            format!(
-                "the checkout's top {paths} gives its group write access and is sticky or gives \
-                 that group no search access; clear the sticky bit and give the group search \
-                 access, or clear the group's write bit"
-            )
-        }),
-        named(Fault::Wider).map(|paths| {
-            format!(
-                "its group or other users can write {paths}, and the checkout's top {top} gives \
-                 them no such access; clear the write bits that the top lacks from each named path"
-            )
-        }),
-        named(Fault::Grouped).map(|paths| {
-            format!(
-                "another group than that of the checkout's top {top} holds {paths}; give each \
-                 named path the top's group"
-            )
-        }),
-        named(Fault::Unallowed).map(|paths| {
-            format!(
-                "its group can write {paths}, and the row passes a group's write bit on a Cargo or \
-                 rustup entry only where the entry is your own file with one link or your own \
-                 directory, has the group of the checkout's top {top} and no access list, and is \
-                 reached from the top through no link and no mount point, under a top that gives \
-                 that group write and search access, is not sticky and has no access list; clear \
-                 the group write bit of each named path"
-            )
-        }),
-    ];
-    let clauses: Vec<String> = clauses.into_iter().flatten().collect();
+    let mut kinds: Vec<Fault> = Vec::new();
+    for (_, fault) in faults {
+        if !kinds.contains(fault) {
+            kinds.push(*fault);
+        }
+    }
+    kinds.sort_by_key(|kind| *kind as u8);
+    let clauses: Vec<String> = kinds
+        .into_iter()
+        .map(|kind| {
+            let named: Vec<Text> = faults
+                .iter()
+                .filter(|(_, fault)| *fault == kind)
+                .map(|(path, _)| shown(path))
+                .collect();
+            clause(kind, &Text::join(", ", &named), &top)
+        })
+        .collect();
     (!clauses.is_empty()).then(|| clauses.join("; also, "))
+}
+
+fn clause(kind: Fault, paths: &Text, top: &Text) -> String {
+    match kind {
+        Fault::Foreign => format!(
+            "another user owns or can write {paths}, and so can configure Cargo or rustup in the \
+             tip's worktree or replace its build; clear the group and other write bits of each \
+             named path that you own, or push from a checkout below directories that only you can \
+             write"
+        ),
+        Fault::Owned => format!(
+            "another user, root included, owns {paths}, each the checkout's top {top} or a \
+             directory below it; push from a checkout whose top and target directories are your \
+             own"
+        ),
+        Fault::Others => format!(
+            "every user can write the checkout's top {paths}; clear its write bit for other users"
+        ),
+        Fault::Barred => format!(
+            "the checkout's top {paths} gives its group write access and is sticky or gives that \
+             group no search access; clear the sticky bit and give the group search access, or \
+             clear the group's write bit"
+        ),
+        Fault::Wider => format!(
+            "its group or other users can write {paths}, and the checkout's top {top} gives them \
+             no such access; clear the write bits that the top lacks from each named path"
+        ),
+        Fault::Grouped => format!(
+            "another group than that of the checkout's top {top} holds {paths}; give each named \
+             path the top's group"
+        ),
+        Fault::Unallowed => format!(
+            "its group can write {paths}, and the row passes a group's write bit on a Cargo or \
+             rustup entry only where the entry is your own file with one link or your own \
+             directory, has the group of the checkout's top {top} and no access list, and is \
+             reached from the top through no link and no mount point, under a top that gives that \
+             group write and search access, is not sticky and has no access list; clear the group \
+             write bit of each named path"
+        ),
+        Fault::Linked => format!(
+            "the Cargo or rustup entry {paths} is a link that another user owns, that names no \
+             file, or whose target or route another user owns or can write; put a file of your \
+             own in its place, or clear the group and other write bits of its target and of each \
+             directory on the way to it"
+        ),
+    }
 }

@@ -59,7 +59,7 @@ pub const ROW_LOCK: &str = "target/tools/pre-push.lock";
 /// finds the marker absent, the stand-in appends a diagnostic to `STUB_LOG.unsent`. The case sends the
 /// signal.
 pub fn signal_tool() -> &'static str {
-    r#": > "$STUB_LOG.reached"; n=0; while [ ! -e "$STUB_LOG.signalled" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done; if [ ! -e "$STUB_LOG.signalled" ]; then printf 'the case sent no signal while the stand-in waited\n' >> "$STUB_LOG.unsent"; fi"#
+    r#": > "$STUB_LOG.reached"; n=0; while [ ! -e "$STUB_LOG.signalled" ] && [ "$n" -lt 3000 ]; do : > "$STUB_LOG.waiting"; sleep 0.01; n=$((n + 1)); done; if [ ! -e "$STUB_LOG.signalled" ]; then printf 'the case sent no signal while the stand-in waited\n' >> "$STUB_LOG.unsent"; fi"#
 }
 
 pub const HOLDS_LOCK: &str = r#"holds_lock() {
@@ -118,7 +118,16 @@ eval "code=\${STUB_$var:-0}"
 exit "$code"
 "#;
 
-const CARGO: &str = r#"line=cargo
+const CARGO: &str = r#"released() {
+  n=0
+  while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
+}
+if [ "${1-}" = --outside ]; then
+  printf '%s %s\n' "$$" "$(holds_lock)" > "$STUB_LOG.outside.tmp" && mv "$STUB_LOG.outside.tmp" "$STUB_LOG.outside"
+  released
+  exit 0
+fi
+line=cargo
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 printf '%s\n' "${CARGO_TARGET_DIR-unset}" >> "$STUB_LOG.target"
@@ -130,11 +139,26 @@ printf '%s\n' "$#" "$@" >> "$STUB_LOG.args"
 pwd -P >> "$STUB_LOG.cwd"
 holds_lock >> "$STUB_LOG.lock"
 if [ -n "${STUB_RELOCK-}" ]; then printf '# relocked\n' >> Cargo.lock && cat Cargo.lock > "$STUB_LOG.relocked"; fi
-case "${STUB_LEAVE-}" in
-  group) ( n=0; while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done ) > /dev/null 2>&1 < /dev/null & ;;
-  session) setsid sh -c 'n=0; while [ ! -e "$1.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & ;;
-esac
-if [ -n "${STUB_LEAVE-}" ]; then printf '%s\n' "$!" > "$STUB_LOG.left.tmp" && mv "$STUB_LOG.left.tmp" "$STUB_LOG.left"; fi
+for leave in ${STUB_LEAVE-}; do
+  case "$leave" in
+    group) ( released ) > /dev/null 2>&1 < /dev/null & ;;
+    ended)
+      ( sh -c 'printf "%s\n" "$$" > "$1.left.tmp" && mv "$1.left.tmp" "$1.left"' sh "$STUB_LOG" > /dev/null 2>&1 < /dev/null & )
+      n=0
+      while [ "$n" -lt 1000 ]; do
+        pid=$(cat "$STUB_LOG.left" 2>/dev/null) && case "$(cut -d' ' -f3 "/proc/$pid/stat" 2>/dev/null)" in Z) break ;; esac
+        sleep 0.01; n=$((n + 1))
+      done
+      continue ;;
+    session)
+      setsid "$0" --outside > /dev/null 2>&1 < /dev/null &
+      n=0
+      while [ ! -e "$STUB_LOG.outside" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done
+      [ -e "$STUB_LOG.outside" ] || exit 97
+      continue ;;
+  esac
+  printf '%s\n' "$!" > "$STUB_LOG.left.tmp" && mv "$STUB_LOG.left.tmp" "$STUB_LOG.left"
+done
 if [ -n "${STUB_BUILT-}" ]; then
   own=$(git rev-parse HEAD)
   printf '%s\n' "$own" > "$STUB_BUILT"
@@ -146,7 +170,7 @@ fi
 if [ -n "${STUB_HOLD-}" ]; then
   printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
   n=0
-  while [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
+  while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
 fi
 exit "${STUB_CARGO:-0}"
 "#;
@@ -211,12 +235,12 @@ pub fn directory(path: &Path, mode: u32) {
         at = step.parent();
     }
     for step in missing.into_iter().rev() {
-        DirBuilder::new()
-            .mode(mode)
-            .create(step)
-            .unwrap_or_else(|error| panic!("{}: {error}", step.display()));
-        fs::set_permissions(step, fs::Permissions::from_mode(mode))
-            .unwrap_or_else(|error| panic!("{}: {error}", step.display()));
+        match DirBuilder::new().mode(mode).create(step) {
+            Ok(()) => fs::set_permissions(step, fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|error| panic!("{}: {error}", step.display())),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && step.is_dir() => {}
+            Err(error) => panic!("{}: {error}", step.display()),
+        }
     }
 }
 
@@ -253,6 +277,18 @@ pub fn scratch_root() -> &'static Path {
         }
     });
     root
+}
+
+/// A directory made below a setgid directory takes that directory's group and its setgid bit.
+/// `own_group` sets `path`'s group to the process's effective group and its mode to 0700, which clears
+/// the setgid bit.
+pub fn own_group(path: &Path) {
+    // SAFETY: `getegid` always succeeds.
+    let group = unsafe { libc::getegid() };
+    std::os::unix::fs::chown(path, None, Some(group))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 /// One run of the tool: its exit code and both streams.
@@ -306,6 +342,7 @@ impl Fixture {
     pub fn with(extra: &[(&str, &str)]) -> Self {
         subreaper();
         let temp = fresh(scratch_root(), "pre-push-tool-");
+        own_group(&temp);
         let (repo, tmp, bin) = (temp.join("repo"), temp.join("tmp"), temp.join("bin"));
         let top = temp.join("top");
         for dir in [&repo, &tmp, &bin, &top] {
@@ -477,7 +514,10 @@ impl Fixture {
             ".relocked",
             ".fds",
             ".left",
+            ".outside",
+            ".hold",
             ".reached",
+            ".waiting",
             ".signalled",
         ] {
             let _ = fs::remove_file(self.logged(suffix));

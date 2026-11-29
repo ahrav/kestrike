@@ -61,6 +61,15 @@ impl Held {
     /// # Errors
     ///
     /// `release` retries `File::unlock` on `Interrupted` and returns any other error.
+    pub(super) fn names(&self, path: &Path) -> bool {
+        match (self.file.metadata(), fs::symlink_metadata(path)) {
+            (Ok(held), Ok(found)) => {
+                found.is_file() && found.dev() == held.dev() && found.ino() == held.ino()
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn release(self) -> io::Result<()> {
         loop {
             match self.file.unlock() {
@@ -135,25 +144,33 @@ fn open(path: &Path) -> Result<File, Unheld> {
             });
         }
     };
+    let file = if file.as_raw_fd() < 3 {
+        file.try_clone().map_err(|error| fault(&error))?
+    } else {
+        file
+    };
     let found = file.metadata().map_err(|error| fault(&error))?;
     if !found.is_file() {
         return Err(other());
     }
     match exposed(found.uid(), found.mode(), real_uid()) {
-        Some(state) => Err(Unheld::Refused(format!(
-            "the lock {} {state}; remove it with no push of this checkout running, and the next push \
-             makes it",
-            shown(path)
-        ))),
+        Some(state) => Err(Unheld::Refused(format!("the lock {} {state}", shown(path)))),
         None => Ok(file),
     }
 }
 
 fn exposed(owner: u32, mode: u32, user: u32) -> Option<&'static str> {
     if owner != user {
-        Some("is owned by another user")
+        Some(
+            "is owned by another user; remove it with no push of this checkout running, nor of \
+             another checkout that builds into its directory, and with no process of an earlier \
+             push holding it, and the next push makes it",
+        )
     } else {
-        (mode & 0o077 != 0).then_some("is open to its group or to other users")
+        (mode & 0o077 != 0).then_some(
+            "is open to its group or to other users; clear those bits of its mode, which keeps \
+             the file that a waiting push has open",
+        )
     }
 }
 
@@ -170,15 +187,15 @@ fn waited(
 ) -> Result<(), Unheld> {
     let mut note = Some(note);
     let mut pause = FIRST_PAUSE;
-    let mut expired = false;
     loop {
+        let last = clock.elapsed() >= limit;
         match attempt(file) {
             Ok(true) => return cancelled().map_err(Unheld::Cancelled),
             Ok(false) => {}
             Err(error) => return Err(Unheld::Fault(format!("{}: {error}", shown(path)))),
         }
         cancelled().map_err(Unheld::Cancelled)?;
-        if expired {
+        if last {
             return Err(Unheld::Refused(format!(
                 "another push held the lock {} for {} seconds",
                 shown(path),
@@ -191,9 +208,7 @@ fn waited(
             said.map_err(Unheld::Unsaid)?;
         }
         let rest = limit.saturating_sub(clock.elapsed());
-        if rest.is_zero() {
-            expired = true;
-        } else {
+        if !rest.is_zero() {
             clock.pause(pause.min(rest));
             pause = (pause * 2).min(LONGEST_PAUSE);
         }

@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{RECORD, Unwaited, gone, terminal, wait, waited};
+use super::{RECORD, Unwaited, gone, member, terminal, wait, waited};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -843,6 +843,11 @@ fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refuse
     let open = std::fs::File::open(&held).expect("the directory opens");
     std::fs::remove_dir(&held).expect("the directory is removed");
     std::fs::create_dir(&named).expect("the directory is made");
+    std::fs::set_permissions(
+        &named,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .expect("the mode is set");
     let task = std::fs::read_link("/proc/self").expect("the link reads");
     let magic = std::path::Path::new("/proc")
         .join(task)
@@ -925,4 +930,55 @@ fn a_root_that_stands_and_is_no_procfs_root_refuses_the_scratch_directory() {
     let recorded = check(&link);
     RECORD.store(0, Ordering::SeqCst);
     assert_eq!(recorded, Err(Unusable::Cancelled(143)));
+}
+
+#[test]
+fn a_process_counts_for_its_group_until_it_has_ended() {
+    for (stat, expected) in [
+        ("41 (cargo) S 7 40 40 0 -1 4194304", Some(true)),
+        ("41 (cargo) R 7 40 40 0", Some(true)),
+        ("41 (cargo) D 7 40 40 0", Some(true)),
+        ("41 (cargo) T 7 40 40 0", Some(true)),
+        ("41 (cargo) Z 7 40 40 0", Some(false)),
+        ("41 (cargo) X 7 40 40 0", Some(false)),
+        ("41 (cargo) S 7 39 40 0", Some(false)),
+        ("41 (a) S 7 40) R 7 40 40 0", Some(true)),
+        ("41 (a) Z 7 40) S 7 39 39 0", Some(false)),
+        ("41 (cargo) S 7", None),
+        ("41 (cargo) S 7 x 40", None),
+        ("41 cargo S 7 40", None),
+        ("", None),
+    ] {
+        assert_eq!(member(stat, 40), expected, "{stat}");
+    }
+}
+
+#[test]
+fn the_first_group_that_still_holds_a_process_is_found_among_several() {
+    let start = || {
+        Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("the leader starts")
+    };
+    let (mut ended, mut running) = (start(), start());
+    ended.kill().expect("the leader is killed");
+    ended.wait().expect("the leader is reaped");
+    let left = [ended.id(), running.id()]
+        .into_iter()
+        .find(|group| !gone(*group));
+    running.kill().expect("the leader is killed");
+    let unreaped = gone(running.id());
+    running.wait().expect("the leader is reaped");
+    assert_eq!(left, Some(running.id()));
+    if cfg!(target_os = "linux") {
+        assert!(
+            unreaped,
+            "a group whose one member has ended and waits for its reap is gone"
+        );
+    }
 }

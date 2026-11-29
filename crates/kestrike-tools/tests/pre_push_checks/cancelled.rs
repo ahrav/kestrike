@@ -711,15 +711,17 @@ fn a_stand_in_waits_at_its_step_for_the_case_s_mark_and_signals_no_process() {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
             .map(Held)
             .expect("the parent starts")
     };
     let mut parent = start();
     assert!(
-        waited(|| fx.logged(".reached").exists()),
-        "the stand-in reaches its step"
+        waited(|| fx.logged(".waiting").exists()),
+        "the stand-in finds no mark and waits"
     );
+    assert!(fx.logged(".reached").exists());
     assert!(
         !fx.logged(".returned").exists(),
         "the stand-in waits for the case's mark"
@@ -740,14 +742,20 @@ fn a_stand_in_waits_at_its_step_for_the_case_s_mark_and_signals_no_process() {
     fx.clear();
     fs::remove_file(fx.logged(".returned")).expect("the mark is removed");
     let mut parent = start();
+    let group = libc::pid_t::try_from(parent.0.id()).expect("a process id fits pid_t");
     assert!(
-        waited(|| fx.logged(".reached").exists()),
-        "the stand-in reaches its step"
+        waited(|| fx.logged(".waiting").exists()),
+        "the stand-in finds no mark and waits"
     );
     signal(parent.0.id(), libc::SIGTERM);
     let status = parent.0.wait().expect("the parent is reaped");
-    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
     fs::write(fx.logged(".signalled"), "").expect("the stand-in is let go");
+    let ended = group_ended(group);
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert!(
+        ended,
+        "the stand-in sees the mark and ends before the fixture is removed"
+    );
     assert!(!fx.logged(".returned").exists());
     assert!(!fx.logged(".unsent").exists());
 }
@@ -756,6 +764,11 @@ struct Held(std::process::Child);
 
 impl Drop for Held {
     fn drop(&mut self) {
+        if let Ok(group) = libc::pid_t::try_from(self.0.id())
+            && self.0.try_wait().is_ok_and(|status| status.is_none())
+        {
+            killpg(group, libc::SIGKILL);
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }

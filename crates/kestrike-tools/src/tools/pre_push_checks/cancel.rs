@@ -247,12 +247,48 @@ pub(super) fn gone(group: u32) -> bool {
     let mut pause = FIRST_PAUSE;
     loop {
         // SAFETY: `killpg` with signal 0 sends nothing and touches no memory of the caller.
-        let empty = unsafe { libc::killpg(group, 0) } != 0
+        let absent = unsafe { libc::killpg(group, 0) } != 0
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        let empty = absent || !live(group);
         if empty || start.elapsed() >= GROUP_WAIT {
             return empty;
         }
         thread::sleep(pause);
         pause = (pause * 2).min(LONGEST_PAUSE);
     }
+}
+
+fn live(group: libc::pid_t) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let name = entry.file_name();
+        let numeric = name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
+        if !numeric {
+            continue;
+        }
+        match std::fs::read_to_string(entry.path().join("stat")) {
+            Ok(stat) => {
+                if member(&stat, group) != Some(false) {
+                    return true;
+                }
+            }
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+fn member(stat: &str, group: libc::pid_t) -> Option<bool> {
+    let (_, rest) = stat.rsplit_once(") ")?;
+    let mut fields = rest.split(' ');
+    let state = fields.next()?;
+    fields.next()?;
+    let of: libc::pid_t = fields.next()?.parse().ok()?;
+    Some(of == group && !matches!(state, "Z" | "X"))
 }
