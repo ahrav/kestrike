@@ -1,8 +1,8 @@
 //! Replay of committed traces of the settle-rule model, `quint/settle.qnt`, against [`Namespace`].
 //!
-//! The traces are the model's instance of one peer with one wire slot, a table of two handles and generation 4 as
-//! the limit: the directed recipes and seeded runs that `quint/settle_fixtures.py` writes. The namespace has one
-//! peer, a width of one, a table of two and a share of two. A model generation below the limit is the wire
+//! The traces are the model's instance of one peer with one wire slot, a table of two handles and generation 4 as the
+//! limit: the directed recipes and seeded runs that `bash scripts/tool.sh settle_fixtures` writes. The namespace has
+//! one peer, a width of one, a table of two and a share of two. A model generation below the limit is the wire
 //! generation of the same number and the model's limit is [`GENERATION_LIMIT`]; the model's zero watermark and zero
 //! refused generation are a slot with none.
 //!

@@ -27,18 +27,30 @@ pub fn bounded(model: &str, bound: usize, recipe: Option<&[&str]>) -> String {
 }
 
 pub fn marklog(bound: usize, recipe: Option<&[&str]>) -> String {
-    let mut extra = String::new();
-    if let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) {
-        extra.push_str("  action recipe = any {\n");
-        for (turn, action) in recipe.iter().enumerate() {
-            writeln!(extra, "    all {{ turn == {turn}, {action} }},")
-                .expect("a String takes every write");
-        }
-        extra.push_str("  }\n");
-    }
     format!(
-        "module marklogCase {{\n  import marklog(BOUND = {bound}).* from \"./marklog\"\n{extra}}}\n"
+        "module marklogCase {{\n  import marklog(BOUND = {bound}).* from \"./marklog\"\n{}}}\n",
+        turned(recipe)
     )
+}
+
+pub fn settle(bound: usize, recipe: Option<&[&str]>) -> String {
+    format!(
+        "module settleCase {{\n  import settle(BOUND = {bound}).* from \"./settle\"\n{}}}\n",
+        turned(recipe)
+    )
+}
+
+fn turned(recipe: Option<&[&str]>) -> String {
+    let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) else {
+        return String::new();
+    };
+    let mut extra = String::from("  action recipe = any {\n");
+    for (turn, action) in recipe.iter().enumerate() {
+        writeln!(extra, "    all {{ turn == {turn}, {action} }},")
+            .expect("a String takes every write");
+    }
+    extra.push_str("  }\n");
+    extra
 }
 
 fn grouped(recipe: Option<&[&str]>) -> String {

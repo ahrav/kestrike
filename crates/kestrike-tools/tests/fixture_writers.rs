@@ -25,11 +25,13 @@ struct Writer {
     directed: (&'static str, &'static str),
     seeded: (&'static str, &'static str),
     count: usize,
+    /// The directed traces in the order the writer runs them, then each seeded trace whose place the
+    /// writer sets apart from its seed. The byte test orders the other seeded traces by seed.
     recipes: &'static [&'static str],
 }
 
 /// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 7] = [
+const WRITERS: [Writer; 10] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -225,6 +227,92 @@ const WRITERS: [Writer; 7] = [
         seeded: (
             "step_c",
             "module registerCase {\n  import register(BOUND = 14).* from \"./register\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "burst_fixtures",
+        style: Style::Record,
+        count: 14,
+        recipes: &[
+            "uncertain_settles",
+            "unproven_holds",
+            "down",
+            "lost_after_restart",
+            "freed",
+            "kept_unsettled",
+            "lost_then_settled",
+            "unsettled_kept",
+            "unsettled_untaken",
+            "cleanup",
+        ],
+        model: "burst",
+        fixtures: "crates/kestrike/src/native/burst_tests/replay_fixtures",
+        directed: (
+            "down",
+            "module burstCase {\n  import burst(BOUND = 7).* from \"./burst\"\n  action recipe = \
+             any {\n    all { Set(0).contains(turn), send(2, 2, \"no\") },\n    all { \
+             Set(1).contains(turn), reclaim(true, true, \"fail\", true) },\n    all { \
+             Set(2).contains(turn), send(1, 1, \"no\") },\n    all { Set(3).contains(turn), \
+             reclaim(true, true, \"ok\", true) },\n    all { Set(4, 6).contains(turn), complete \
+             },\n    all { Set(5).contains(turn), close(true) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_c",
+            "module burstCase {\n  import burst(BOUND = 10).* from \"./burst\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "settle_fixtures",
+        style: Style::FormatRecord,
+        count: 8,
+        recipes: &[
+            "refused_order",
+            "free_slot",
+            "pressure",
+            "replaced",
+            "step_5e771e",
+            "step_a11ce",
+            "step_ddba11",
+            "step_7e57",
+        ],
+        model: "settle",
+        fixtures: "crates/kestrike/src/net/settle_replay_fixtures",
+        directed: (
+            "free_slot",
+            "module settleCase {\n  import settle(BOUND = 8).* from \"./settle\"\n  action recipe = \
+             any {\n    all { turn == 0, settle(2, true) },\n    all { turn == 1, refuse(2) \
+             },\n    all { turn == 2, refuse(1) },\n    all { turn == 3, route(2) },\n    all { \
+             turn == 4, admit(3, 1) },\n    all { turn == 5, settle(2, true) },\n    all { turn == \
+             6, end },\n    all { turn == 7, release(1) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_ddba11",
+            "module settleCase {\n  import settle(BOUND = 24).* from \"./settle\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "watchdog_fixtures",
+        style: Style::Record,
+        count: 10,
+        recipes: &[
+            "idle_then_full_deadline",
+            "disarm_then_rearm",
+            "partial_then_expiry",
+            "three_episodes",
+        ],
+        model: "watchdog",
+        fixtures: "crates/kestrike/src/native/watchdog_tests/replay_fixtures",
+        directed: (
+            "three_episodes",
+            "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n  action \
+             recipe = any {\n    all { Set(0, 4, 8).contains(turn), rearm },\n    all { Set(1, \
+             5).contains(turn), wake(1) },\n    all { Set(2, 6).contains(turn), disarm },\n    all \
+             { Set(3).contains(turn), pass(3) },\n    all { Set(7, 9).contains(turn), wake(3) \
+             },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_c",
+            "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n}\n",
         ),
     },
 ];
@@ -597,7 +685,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
             writer.tool
         );
         let printed: String = match writer.style {
-            Style::Format => String::new(),
+            Style::Format | Style::FormatRecord => String::new(),
             Style::Record => order
                 .iter()
                 .map(|name| format!("stand-in: writing {name}\n"))
@@ -616,7 +704,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
 fn a_trace_generator_writes_its_traces_under_a_relative_output_directory() {
     for writer in WRITERS
         .iter()
-        .filter(|writer| writer.style == Style::Record)
+        .filter(|writer| matches!(writer.style, Style::Record | Style::FormatRecord))
     {
         let scratch = Scratch::new();
         let quint = stand_in(&scratch.0, writer, &scratch.0.join("traces"), reply);
@@ -676,7 +764,7 @@ fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_format_writ
             .expect("the first recipe is committed");
         let file = output.join(format!("{}.itf.json", first.name));
         match writer.style {
-            Style::Format => {
+            Style::Format | Style::FormatRecord => {
                 assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
                 assert_eq!(
                     stderr(&result),
@@ -809,7 +897,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
             )
         );
         let printed = match writer.style {
-            Style::Format => "",
+            Style::Format | Style::FormatRecord => "",
             Style::Record => "quint: on standard output\n",
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);

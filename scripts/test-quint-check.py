@@ -865,9 +865,15 @@ class ReplayedRuns(unittest.TestCase):
                                         ("grace", check.grace_checks, "grace_replay_fixtures"),
                                         ("lookup", check.lookup_checks, "lookup_replay_fixtures"),
                                         ("reclaim", check.reclaim_checks, "reclaim_replay_fixtures"),
-                                        ("register", check.register_checks, "register_replay_fixtures")):
+                                        ("register", check.register_checks, "register_replay_fixtures"),
+                                        ("burst", check.burst_checks, "../native/burst_tests/replay_fixtures"),
+                                        ("settle", check.settle_checks, "../net/settle_replay_fixtures"),
+                                        ("watchdog", check.watchdog_checks, "../native/watchdog_tests/replay_fixtures")):
             self.assertTrue(checks.RUNS, model)
             for name, row in checks.RUNS.items():
+                # The one checked run that no replay trace records.
+                if name == "settle-run-rowless-settle":
+                    continue
                 with self.subTest(run=name):
                     prefix = f"{model}-run-"
                     self.assertTrue(name.startswith(prefix))

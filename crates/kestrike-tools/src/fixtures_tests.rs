@@ -78,7 +78,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
 }
 
 #[test]
-fn one_quint_run_is_limited_to_120_seconds_for_format_writers_and_60_for_record_writers() {
+fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
     let models = [
         (tools::escrow_fixtures::MODEL, Style::Format, 120),
         (tools::gate_fixtures::MODEL, Style::Format, 120),
@@ -87,6 +87,9 @@ fn one_quint_run_is_limited_to_120_seconds_for_format_writers_and_60_for_record_
         (tools::lookup_fixtures::MODEL, Style::Record, 60),
         (tools::reclaim_fixtures::MODEL, Style::Record, 60),
         (tools::register_fixtures::MODEL, Style::Record, 60),
+        (tools::burst_fixtures::MODEL, Style::Record, 60),
+        (tools::settle_fixtures::MODEL, Style::FormatRecord, 120),
+        (tools::watchdog_fixtures::MODEL, Style::Record, 60),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -121,7 +124,11 @@ fn a_child_exit_status_reaches_the_caller() {
 
 #[test]
 fn a_writer_at_the_limit_exits_with_the_trace_named_and_writes_no_later_trace() {
-    for (name, style) in [("gate", Style::Format), ("grace", Style::Record)] {
+    for (name, style) in [
+        ("gate", Style::Format),
+        ("grace", Style::Record),
+        ("settle", Style::FormatRecord),
+    ] {
         let scratch = Scratch::new("writer-limit");
         let quint = scratch.0.join("quint");
         script(&quint, "#!/bin/sh\nexec sleep 5\n");
@@ -182,9 +189,14 @@ fn a_step_count_of_usize_max_fails_the_state_count_check() {
     );
 }
 
-/// The models of one writer of each style: `gate` with `Style::Format` and `grace` with `Style::Record`.
-fn models() -> [Model; 2] {
-    [tools::gate_fixtures::MODEL, tools::grace_fixtures::MODEL]
+/// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record` and
+/// `settle` with `Style::FormatRecord`.
+fn models() -> [Model; 3] {
+    [
+        tools::gate_fixtures::MODEL,
+        tools::grace_fixtures::MODEL,
+        tools::settle_fixtures::MODEL,
+    ]
 }
 
 /// A trace of one state whose `#meta` holds Quint's `format`, which a seeded trace of 0 steps accepts.

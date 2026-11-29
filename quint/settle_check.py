@@ -17,7 +17,7 @@ RUNS = {
                              'st.ev.res == "Released" and st.mark == 3 and st.row and st.answered.size() == 2'),
     "settle-run-rowless-settle": (["settle(2, false)", "refuse(2)"],
                                   'st.ev.res == "Stale" and st.mark == 2 and not(st.row) and not(witnessStaleAfterRefusal)'),
-    # The recipes of the committed replay traces `pressure` and `replaced` (settle_fixtures.py), each as a checked run.
+    # The recipes of the committed replay traces `pressure` and `replaced` (tool settle_fixtures), each as a checked run.
     # Two draining records fill the table, the limit refuses and settles nothing, and both release unbound.
     "settle-run-pressure": (["admit(1, 1)", "end", "unbind", "admit(2, 2)", "end", "unbind", "refuse(3)", "refuse(4)",
                              "settle(4, false)", "route(1)", "release(1)", "release(2)"],
