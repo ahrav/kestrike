@@ -1,4 +1,5 @@
-//! The one `aws` child of a call, cut at a deadline on the monotonic clock.
+//! [`launch`] runs the one `aws` child of a host stop call, and [`output`] runs one command its caller
+//! prepared; each kills its child at a limit counted on the monotonic clock from the spawn's return.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -14,8 +15,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::record::{Interrupted, Record, SLICE, ignored, left_at};
+use super::record::{Interrupted, Record, SLICE, left_at};
 use crate::environ;
+use crate::process::refuse_ignored_sigchld;
 use crate::python::returncode;
 use crate::text::{newlines, strip_str};
 
@@ -147,18 +149,45 @@ fn run(
         |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(call.argv, reason));
     record.read().map_err(Ended::Interrupted)?;
     environ::check(call.env).map_err(|error| no_answer(&error))?;
-    if ignored(libc::SIGCHLD).map_err(|error| no_answer(&error))? {
-        return Err(no_answer(
-            &"SIGCHLD is ignored, so the child's exit cannot be read",
-        ));
-    }
+    readable_exit(call.argv)?;
     let command = find(call.env).map(|program| command(program, call));
     record.read().map_err(Ended::Interrupted)?;
-    let Some(mut command) = command else {
+    let Some(command) = command else {
         return Err(no_answer(&"no directory of PATH holds an executable aws"));
     };
+    output(record, command, call.argv, call.cut)
+}
+
+/// `output` spawns `command` with piped standard output and standard error and leaves its standard input as the caller set it.
+/// It returns the child's standard output, read as UTF-8 with `\r\n` and `\r` as `\n`.
+/// The caller reads `record` before the call; `output` reads it in each turn of the wait.
+/// `output` drops `command` after the spawn, which releases the caller's copy of a pipe end given as standard input.
+/// `argv` names the call in a failure.
+/// `cut` bounds the wait for the child's exit and both streams, counted from the spawn's return.
+/// At the cut or a raised signal, `output` sends the child SIGKILL and waits for its exit with no bound,
+/// so `output` can return after the cut.
+/// A reader thread that `output` abandons at the cut, on a pipe a descendant of the child holds open,
+/// ends when that pipe closes or carries bytes.
+///
+/// # Errors
+///
+/// [`Ended::Interrupted`] for a signal the record raised in the wait; [`Ended::Failed`] for a SIGCHLD
+/// that is ignored or carries `SA_NOCLDWAIT`, a start, a reader thread, a wait or a read that fails,
+/// output other than UTF-8, the cut, or an exit other than 0.
+pub fn output(
+    record: &mut Record<'_>,
+    mut command: Command,
+    argv: &[&str],
+    cut: Duration,
+) -> Result<String, Ended> {
+    let no_answer = |reason: &dyn fmt::Display| Ended::Failed(CallFailed::no_answer(argv, reason));
+    readable_exit(argv)?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| no_answer(&error))?;
     let started = Instant::now();
+    // `command` owns the parent's copy of a pipe end given as the child's standard input. Dropping it
+    // releases that copy. Once all read ends close, the next write signals a broken pipe.
+    drop(command);
     let abandoned = Arc::new(AtomicBool::new(false));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         let stopped = stop(&mut child, &abandoned);
@@ -185,24 +214,31 @@ fn run(
         &abandoned,
         &finished,
         started,
-        call.cut,
+        cut,
         Instant::now,
     )
     .map_err(|end| match end {
         Waited::Raised(raised) => Ended::Interrupted(raised),
-        Waited::Cut(stopped) => no_answer(&unstopped(
-            format_args!("timed out after {:?}", call.cut),
-            stopped,
-        )),
+        Waited::Cut(stopped) => {
+            no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
+        }
         Waited::Failed(error) => no_answer(&error),
     })?;
     let stdout = joined(out).map_err(|error| no_answer(&error))?;
     let stderr = joined(err).map_err(|error| no_answer(&error))?;
     let code = returncode(status);
     if code != 0 {
-        return Err(Ended::Failed(CallFailed::exited(call.argv, code, &stderr)));
+        return Err(Ended::Failed(CallFailed::exited(argv, code, &stderr)));
     }
     Ok(stdout)
+}
+
+/// `readable_exit` refuses, before any spawn, a process whose SIGCHLD is ignored or carries
+/// `SA_NOCLDWAIT`: under either the kernel reaps each child as it ends, so the child's exit status
+/// cannot be read. It judges one read of the action and gives the sentence of
+/// [`refuse_ignored_sigchld`].
+fn readable_exit(argv: &[&str]) -> Result<(), Ended> {
+    refuse_ignored_sigchld().map_err(|reason| Ended::Failed(CallFailed::no_answer(argv, reason)))
 }
 
 fn unstopped(reason: impl fmt::Display, stopped: io::Result<()>) -> String {
@@ -240,10 +276,7 @@ fn command(program: PathBuf, call: &Call<'_>) -> Command {
             .env("AWS_MAX_ATTEMPTS", "1")
             .env("AWS_RETRY_MODE", "standard");
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.stdin(Stdio::null());
     command
 }
 

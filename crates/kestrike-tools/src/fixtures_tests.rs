@@ -78,7 +78,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
 }
 
 #[test]
-fn one_quint_run_is_limited_to_120_seconds_for_format_writers_and_60_for_record_writers() {
+fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
     let models = [
         (tools::escrow_fixtures::MODEL, Style::Format, 120),
         (tools::gate_fixtures::MODEL, Style::Format, 120),
@@ -87,6 +87,9 @@ fn one_quint_run_is_limited_to_120_seconds_for_format_writers_and_60_for_record_
         (tools::lookup_fixtures::MODEL, Style::Record, 60),
         (tools::reclaim_fixtures::MODEL, Style::Record, 60),
         (tools::register_fixtures::MODEL, Style::Record, 60),
+        (tools::burst_fixtures::MODEL, Style::Record, 60),
+        (tools::settle_fixtures::MODEL, Style::FormatRecord, 120),
+        (tools::watchdog_fixtures::MODEL, Style::Record, 60),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -121,34 +124,44 @@ fn a_child_exit_status_reaches_the_caller() {
 
 #[test]
 fn a_writer_at_the_limit_exits_with_the_trace_named_and_writes_no_later_trace() {
-    for (name, style) in [("gate", Style::Format), ("grace", Style::Record)] {
-        let scratch = Scratch::new("writer-limit");
-        let quint = scratch.0.join("quint");
-        script(&quint, "#!/bin/sh\nexec sleep 5\n");
+    for model in models() {
         let model = Model {
-            tool: "writer",
-            about: "About.",
-            name,
-            style,
-            limit: Duration::from_millis(300),
+            limit: Duration::from_secs(2),
+            ..model
         };
-        let traces = [seeded("first", 12), seeded("second", 12)];
-        let output = scratch.0.join("out");
-        let outcome = generate(
-            &model,
-            &checkout(),
-            quint.as_os_str(),
-            &output,
-            &traces,
-            keep,
-        );
-        assert_eq!(
-            outcome,
-            Err("first: Quint ran past 0.3 seconds and was sent SIGKILL".to_owned()),
-            "{style:?}"
-        );
-        assert!(output.join("first/case.qnt").exists());
-        assert!(!output.join("second").exists());
+        let style = model.style;
+        let traces = [seeded("first", 0), seeded("second", 0)];
+        // The stand-in sleeps past the limit where `slow` stands beside `<output>`; the control arm without
+        // it writes both traces.
+        for slow in [false, true] {
+            let scratch = Scratch::new("writer-limit");
+            let quint = scratch.0.join("quint");
+            script(&quint, &writer("[ -e ../../slow ] && exec sleep 20", ""));
+            if slow {
+                fs::write(scratch.0.join("slow"), "").expect("the marker is written");
+            }
+            let output = scratch.0.join("out");
+            let outcome = generate(
+                &model,
+                &checkout(),
+                quint.as_os_str(),
+                &output,
+                &traces,
+                keep,
+            );
+            assert!(output.join("first/case.qnt").exists());
+            if slow {
+                assert_eq!(
+                    outcome,
+                    Err("first: Quint ran past 2 seconds and was sent SIGKILL".to_owned()),
+                    "{style:?}"
+                );
+                assert!(!output.join("second").exists());
+            } else {
+                assert_eq!(outcome, Ok(()), "{style:?}");
+                assert!(output.join("second.itf.json").exists());
+            }
+        }
     }
 }
 
@@ -182,9 +195,14 @@ fn a_step_count_of_usize_max_fails_the_state_count_check() {
     );
 }
 
-/// The models of one writer of each style: `gate` with `Style::Format` and `grace` with `Style::Record`.
-fn models() -> [Model; 2] {
-    [tools::gate_fixtures::MODEL, tools::grace_fixtures::MODEL]
+/// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record` and
+/// `settle` with `Style::FormatRecord`.
+fn models() -> [Model; 3] {
+    [
+        tools::gate_fixtures::MODEL,
+        tools::grace_fixtures::MODEL,
+        tools::settle_fixtures::MODEL,
+    ]
 }
 
 /// A trace of one state whose `#meta` holds Quint's `format`, which a seeded trace of 0 steps accepts.
@@ -218,6 +236,43 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The writer of the style that keeps Quint's `format` and adds a record copies, for a seeded trace of 0
+/// steps, the value Quint wrote ahead of its record.
+#[test]
+fn a_writer_that_keeps_the_format_copies_quints_value() {
+    let model = tools::settle_fixtures::MODEL;
+    let scratch = Scratch::new("format-value");
+    let quint = scratch.0.join("quint");
+    let raw = ONE_STATE.replace(r#""format":"ITF""#, r#""format":"ITF-x""#);
+    script(
+        &quint,
+        &format!("#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s' '{raw}' > \"$out\"\n"),
+    );
+    let output = scratch.0.join("out");
+    let outcome = generate(
+        &model,
+        &checkout(),
+        quint.as_os_str(),
+        &output,
+        &[seeded("first", 0)],
+        keep,
+    );
+    assert_eq!(outcome, Ok(()), "{}", model.name);
+    let written = fs::read_to_string(output.join("first.itf.json")).expect("the trace reads");
+    let Ok(Value::Object(data)) = parse(&written) else {
+        panic!("the trace is an object: {written}");
+    };
+    let Some(Value::Object(meta)) = data.get("#meta") else {
+        panic!("the trace has #meta: {written}");
+    };
+    let keys: Vec<&str> = meta
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+        .collect();
+    assert_eq!(keys, ["format", model.name], "{written}");
+    assert_eq!(meta.get("format"), Some(&Value::String("ITF-x".into())));
 }
 
 /// A trace name is one path component without a template: `Trace::new` panics on each name below and

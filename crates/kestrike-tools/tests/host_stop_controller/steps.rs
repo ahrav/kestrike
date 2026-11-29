@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ pub(crate) enum Step<'p> {
     FsyncDirectory(PathBuf),
     /// A read of the file at this path, before its open.
     Read(PathBuf),
+    /// A read of the open file past the page cache at this offset into a buffer of this length.
+    ReadAt(&'p File, u64, usize),
     Link(&'p OsStr),
     Unlink(&'p OsStr),
     /// The `flock` of the directory open on this file, before the lock is attempted.
@@ -42,13 +45,49 @@ pub(crate) enum Step<'p> {
 pub(crate) type Plant = Box<dyn FnMut(&mut State, &Step<'_>) -> Option<io::Error>>;
 pub(crate) type Plants = Rc<RefCell<Vec<Plant>>>;
 
-/// The file steps of one case. `cap` bounds the bytes one write takes, and `stall` makes each write
-/// take none.
+/// What storage holds for one file, told by its device and inode, in place of what it was written.
+#[derive(Clone, Debug)]
+pub(crate) struct Held {
+    device: u64,
+    inode: u64,
+    bytes: Vec<u8>,
+}
+
+impl Held {
+    /// Storage that holds `bytes` for the file at `path`.
+    pub(crate) fn at(path: &Path, bytes: Vec<u8>) -> Self {
+        let info = fs::metadata(path).expect("the held file stands");
+        Self {
+            device: info.dev(),
+            inode: info.ino(),
+            bytes,
+        }
+    }
+
+    /// Whether `file` is the held file.
+    pub(crate) fn holds(&self, file: &File) -> bool {
+        file.metadata()
+            .is_ok_and(|info| (info.dev(), info.ino()) == (self.device, self.inode))
+    }
+
+    /// A read at `offset` into `buffer` from the held bytes.
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> usize {
+        let start = usize::try_from(offset).expect("an offset fits a usize");
+        let part = self.bytes.get(start..).unwrap_or_default();
+        let taken = part.len().min(buffer.len());
+        buffer[..taken].copy_from_slice(&part[..taken]);
+        taken
+    }
+}
+
+/// The file steps of one case. `cap` bounds the bytes one write takes, `stall` makes each write
+/// take none, and `held` answers each read past the page cache of its file from the bytes it holds.
 pub(crate) struct Steps {
     pub(crate) state: Shared,
     pub(crate) plants: Plants,
     pub(crate) cap: Rc<Cell<Option<usize>>>,
     pub(crate) stall: Rc<Cell<bool>>,
+    pub(crate) held: Rc<RefCell<Option<Held>>>,
     /// Set by a case that holds the lock on purpose, so a taken lock is refused at once.
     pub(crate) contended: Rc<Cell<bool>>,
 }
@@ -100,6 +139,14 @@ impl Files for Steps {
     fn fsync(&self, file: &File) -> io::Result<()> {
         self.enter(&Step::Fsync(file.as_raw_fd()))?;
         Disk.fsync(file)
+    }
+
+    fn read_at(&self, file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.enter(&Step::ReadAt(file, offset, buffer.len()))?;
+        match self.held.borrow().as_ref() {
+            Some(held) if held.holds(file) => Ok(held.read_at(buffer, offset)),
+            _ => Disk.read_at(file, buffer, offset),
+        }
     }
 
     fn fsync_directory(&self, directory: &File) -> io::Result<()> {
@@ -158,12 +205,17 @@ impl Files for Steps {
     }
 }
 
-/// The seal's read over [`Files`]'s own reader, its sync passed through the case's file steps.
+/// The seal's read over [`Files`]'s own reader, its sync and its reads past the page cache passed
+/// through the case's file steps.
 struct Reader<'s>(&'s Steps);
 
 impl Files for Reader<'_> {
     fn fsync(&self, file: &File) -> io::Result<()> {
         self.0.fsync(file)
+    }
+
+    fn read_at(&self, file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.0.read_at(file, buffer, offset)
     }
 }
 
