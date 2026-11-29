@@ -74,6 +74,8 @@ mod auth_tests;
 mod campaign_tests;
 #[cfg(test)]
 mod challenge_epoch_tests;
+#[cfg(test)]
+mod chunk_device_hold_tests;
 mod client;
 #[cfg(test)]
 mod client_bootstrap_resend_tests;
@@ -163,6 +165,8 @@ mod geometry;
 #[cfg(test)]
 mod geometry_tests;
 #[cfg(test)]
+mod get_retry_wait_tests;
+#[cfg(test)]
 mod held_get_retry_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod history_tests;
@@ -204,6 +208,8 @@ mod read_share_tests;
 pub(crate) use observe::teardowns;
 #[cfg(test)]
 mod observe_tests;
+#[cfg(test)]
+mod oldest_command_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
 mod owner;
@@ -232,6 +238,8 @@ mod pace;
 #[cfg(test)]
 mod pace_model_tests;
 #[cfg(test)]
+mod paced_resend_tests;
+#[cfg(test)]
 mod packed_scene_tests;
 #[cfg(test)]
 mod packed_tests;
@@ -250,6 +258,8 @@ mod peer_get_reserve_tests;
 mod permit;
 #[cfg(test)]
 mod permit_tests;
+#[cfg(test)]
+mod poll_alternation_tests;
 #[cfg(test)]
 mod prepare_ttl_tests;
 mod put;
@@ -277,6 +287,10 @@ mod q1_replay_tests;
 mod receipt_mask_tests;
 #[cfg(test)]
 mod replacement_tests;
+#[cfg(test)]
+mod replay_window_tests;
+#[cfg(test)]
+mod request_share_tests;
 mod requests;
 #[cfg(test)]
 mod reserve_tests;
@@ -288,6 +302,8 @@ mod restart_tests;
 mod retired_upload_reply_tests;
 #[cfg(test)]
 pub(crate) mod rules;
+#[cfg(test)]
+mod same_ack_backoff_tests;
 #[cfg(test)]
 mod same_boot_replacement_tests;
 mod serve;
@@ -303,6 +319,8 @@ mod serve_logical_end_tests;
 mod serve_search_tests;
 #[cfg(test)]
 mod serve_tests;
+#[cfg(test)]
+mod serve_unsent_fragment_tests;
 mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -315,6 +333,8 @@ mod session_bootstrap_floor_tests;
 #[cfg(test)]
 mod session_older_boot_hello_tests;
 #[cfg(test)]
+mod session_rekey_tests;
+#[cfg(test)]
 mod session_repeat_confirm_tests;
 #[cfg(test)]
 mod settle_replay_tests;
@@ -326,6 +346,8 @@ pub(crate) mod sha_one;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;
+#[cfg(test)]
+mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
 #[cfg(test)]
@@ -344,6 +366,8 @@ pub(crate) mod terminal_tests;
 mod timer_last_timestamp_tests;
 #[cfg(test)]
 mod transport_tests;
+#[cfg(test)]
+mod unknown_late_reply_tests;
 mod upload;
 #[cfg(test)]
 mod upload_close_abandon_tests;

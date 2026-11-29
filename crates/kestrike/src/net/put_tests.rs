@@ -1157,6 +1157,42 @@ fn prepare_refusals_end_the_attempt_with_their_status() {
     });
 }
 
+/// The control of the refusals above: the same steps with a body inside the cap and admission open. The PREPARE is answered READY, the upload stays live, and neither it nor its resend moves `reserve_refused` or a pressure part, so a refusal alone accounts for the count.
+#[test]
+fn an_admitted_prepare_counts_no_refusal() {
+    scene(&PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let counts = |report: &PutReport| (report.reserve_refused, refusal_parts(report));
+        let before = counts(&scene.owner.put_report());
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, prepare(serial, 100, 1_000));
+        let reply = scene.one(1, &header);
+        assert_eq!(
+            (reply.kind, error(&reply)),
+            (Kind::PutReady, None),
+            "the PREPARE is admitted"
+        );
+        assert_eq!(scene.live(), 1, "the upload stays live");
+        assert_eq!(
+            counts(&scene.owner.put_report()),
+            before,
+            "an admitted PREPARE counts no refusal"
+        );
+        let resent = scene.frame(1, Kind::PutPrepare, at, 10, prepare(serial, 100, 1_000));
+        let reply = scene.one(1, &resent);
+        assert_eq!(
+            (reply.kind, error(&reply)),
+            (Kind::PutReady, None),
+            "the resent PREPARE is answered READY"
+        );
+        assert_eq!(
+            counts(&scene.owner.put_report()),
+            before,
+            "a resent admitted PREPARE counts no refusal"
+        );
+    });
+}
+
 /// A PREPARE for an object of three extents reaches READY under reservation
 /// work that funds the promise and one extent's placement per call, and
 /// under work one step short of the promise and a placement, which places
@@ -5590,6 +5626,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             None,
         ),
         (Fill(Error::Closed), Status::Closed, None),
+        (Fill(Error::Withdrawn), Status::Closed, None),
         (Fill(Error::BudgetExhausted), Status::Contended, None),
         (Fill(Error::Contended), Status::Contended, None),
         (
@@ -5655,6 +5692,11 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         .unwrap();
         assert_eq!(core.report(), PutReport::default());
         assert_eq!(core.reserve_status(refusal), status, "{refusal:?}");
+        assert_eq!(
+            part.is_some(),
+            status == Status::StoragePressure,
+            "{refusal:?}: the pressure causes are the StoragePressure refusals"
+        );
         let report = core.report();
         let mut expected = [0; 4];
         if let Some(part) = part {
