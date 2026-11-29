@@ -7,7 +7,7 @@ use super::{
 };
 use crate::decimal::Decimal;
 use crate::gameday::constants::{MAX_INTERVALS, WRITTEN_GUARDRAILS};
-use crate::gameday::facts::{Facts, Observed, Verdict, Word, reading};
+use crate::gameday::facts::{Facts, Observed, RuleResult, Word, reading};
 use crate::gameday::test_support::{Edit, Fixture, budgets, held, object, tree, value};
 use crate::gameday::window_controls::{
     FLOOD, FLOOD_FIRST, FLOOD_LAST, K1_GONE, K3_UNHIT, controls,
@@ -17,7 +17,7 @@ use crate::json::Value;
 use crate::python::repr;
 use crate::text::Text;
 
-type Rule = fn(&Observed<'_>, &Facts) -> Verdict;
+type Rule = fn(&Observed<'_>, &Facts) -> RuleResult;
 
 const RULES: [(&str, Rule); 6] = [
     ("no-volume-created", no_volume_created),
@@ -34,7 +34,7 @@ fn rule(name: &str) -> Rule {
 }
 
 /// Python's `repr` of a rule's `(result, detail, guardrail met)`.
-fn said((word, detail, met): Verdict) -> String {
+fn said((word, detail, met): RuleResult) -> String {
     let detail = repr(&Value::Array(
         detail.into_iter().map(Value::String).collect(),
     ));
@@ -771,7 +771,7 @@ fn rates(
     times: &[&str],
     stop: Option<&str>,
     error: &str,
-) -> Verdict {
+) -> RuleResult {
     let stop = stop.map(value);
     let error = exact(&value(error)).expect("a clock error is a number");
     let rows = origin_rows(times);

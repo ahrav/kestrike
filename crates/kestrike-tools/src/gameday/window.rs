@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::exact::shown;
-use super::facts::{Facts, Observed, Verdict, Word, found_or_held, in_run, inside, records, role};
+use super::facts::{
+    Facts, Observed, RuleResult, Word, found_or_held, in_run, inside, records, role,
+};
 use super::order::{later, later_exact, time};
 use super::package::number;
 use super::refusal::said;
@@ -41,7 +43,7 @@ fn whole(count: usize) -> Decimal {
 ///
 /// When the cut evidence holds no `provider.jsonl`. A package that names the provider outside its world
 /// leaves the file out; for such a package the caller grades the rule `outside` in place of calling it.
-pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> Verdict {
+pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> RuleResult {
     let principal = checked_member(observed.package(), "reconciler_principal");
     let rows = in_run(observed, rows(observed, "provider.jsonl"));
     let field = |row: &Value, key: &str| str_of(checked_field(row, key));
@@ -87,7 +89,7 @@ pub fn no_volume_created(observed: &Observed<'_>, _facts: &Facts) -> Verdict {
 
 /// `no_replacement_receipt` reads the receipts of `records/receipts.jsonl` inside the run window: one
 /// whose `principal` is the package's reconciler principal is a finding and meets the guardrail.
-pub fn no_replacement_receipt(observed: &Observed<'_>, _facts: &Facts) -> Verdict {
+pub fn no_replacement_receipt(observed: &Observed<'_>, _facts: &Facts) -> RuleResult {
     let principal = checked_member(observed.package(), "reconciler_principal");
     let found = in_run(observed, rows(observed, "records/receipts.jsonl"))
         .into_iter()
@@ -156,7 +158,7 @@ fn in_drain(
 /// shard with a takeover write, under evidence with no stopped report. Also when such a drain starts and
 /// the cut evidence holds no `blockers.jsonl`, which a package that names the re-enrollment outside its
 /// world leaves out.
-pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let Some(bound) = facts.bound("re-enrollment-drain") else {
         let detail = "the re-enrollment drain has neither a catalog value nor a working value";
         return (Word::Unobserved, vec![Text::from(detail)], false);
@@ -256,7 +258,7 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> Verdict {
 ///
 /// When the cut evidence holds no `origin.jsonl`, which a package that names the origin outside its
 /// world leaves out.
-pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let Some(bound) = facts.bound("origin-load") else {
         let detail = "the origin-load budget has neither a catalog value nor a working value";
         return (Word::Unobserved, vec![Text::from(detail)], false);
@@ -289,7 +291,7 @@ fn origin_rates(
     bound: &Value,
     stop: Option<&Value>,
     error: &Decimal,
-) -> Verdict {
+) -> RuleResult {
     let step = number(interval);
     let (start, end) = (time_at(run, "start"), time_at(run, "end"));
     let since = stop.map_or_else(|| start.clone(), |stop| start.clone().max(number(stop)));
@@ -427,7 +429,7 @@ fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Tex
 /// The rule reads the takeover write of each requested key's shard, which the facts hold for each shard
 /// the target owned; [`reading`](super::reading) refuses a key of another shard under a met reach, and a
 /// key of another shard that the facts hold requested panics here.
-pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (mut wrong, mut unsure) = (Vec::new(), Vec::new());
     for (key, w) in witness_keys(observed) {
         if !facts.requested().contains(key) {
@@ -507,7 +509,7 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> Verdict {
 ///
 /// When an origin row names a requested key and the facts hold no stop, and when the cut evidence holds
 /// no `origin.jsonl`, which a package that names the origin outside its world leaves out.
-pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> Verdict {
+pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let error = facts.error();
     let (mut early, mut unsure) = (Vec::new(), Vec::new());
     for row in rows(observed, "origin.jsonl") {
