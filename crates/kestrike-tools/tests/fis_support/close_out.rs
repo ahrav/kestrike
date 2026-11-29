@@ -18,7 +18,7 @@ use super::clock::Clock;
 use super::ending::Closing;
 use super::episode::{EPISODE, Scene};
 use super::fis::{Fis, Stage};
-use super::service::Run;
+use super::service::{Run, Seen};
 use super::{tree, value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,6 +293,7 @@ pub(crate) struct Closed {
     pub(crate) marker: Option<Vec<u8>>,
     pub(crate) marker_path: PathBuf,
     pub(crate) calls: Vec<String>,
+    pub(crate) seen: Seen,
     pub(crate) stopped: Vec<String>,
     pub(crate) deleted: Vec<String>,
     pub(crate) looked: Vec<Option<String>>,
@@ -410,7 +411,7 @@ impl Scene {
         };
         let mut fis: Fis = self.fis(run.plan, run.lane);
         fis.signal = run.signal;
-        let (_, service) = run.aws.service(self.plane.clock.clone());
+        let (seen, service) = run.aws.service(self.plane.clock.clone());
         fis.service = Some(service);
         for answer in run.answers {
             self.plane.judges.answer(answer);
@@ -494,6 +495,7 @@ impl Scene {
             marker: fs::read(&marker_path).ok(),
             marker_path,
             calls: fis.calls(),
+            seen: seen.borrow().clone(),
             stopped: fis.sent("stop-experiment", "--id"),
             deleted: fis.sent("delete-experiment-template", "--id"),
             looked,

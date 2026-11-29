@@ -110,7 +110,6 @@ fn closed_hooked(scene: &mut Scene, run: Run, mut hook: Hook) -> Closed {
         err: String::from_utf8(err).expect("the receipt's line is UTF-8"),
         receipt: fs::read(&receipt_path).ok(),
         marker: fs::read(&marker_path).ok(),
-        receipt_path,
         marker_path,
         calls: fis.calls(),
         seen: seen.borrow().clone(),
