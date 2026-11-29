@@ -1533,12 +1533,17 @@ The sentence names the scratch directory and the entry. The filesystem root
 is judged as every directory on the way is: a `/` that another account owns
 is refused, and since every path passes through it, the remedy is a host or
 a user namespace in which root or the pushing user owns `/`. The tool
-reads the statuses again before each worktree it adds, and makes a
-worktree's directory only under a scratch directory that this second read
-reached: where a name on the way is absent then, where the path ends at an
-entry that is no directory, or where it passes through more than 40 links,
+reads the statuses again before each worktree it adds under the scratch
+directory, and makes that worktree's directory only where this second read
+reached a directory and the kernel resolves the path to the same directory:
+where a name on the way is absent then, where an entry on the path is a
+file, or where the path passes through more than 40 links,
 the push ends with exit 1 and a `pre-push-checks: ` line that names the
-scratch directory and the entry. The default `/tmp` is sticky and root's, and
+scratch directory and the entry, and so it does where the kernel resolves
+the path to another entry than its names and links give, as a link under
+`/proc` can. The comparison is of the directory's identity at the check; the
+`mkdir` that follows names the path again. A push that adds no worktree
+under the scratch directory does not end for a path that names no directory. The default `/tmp` is sticky and root's, and
 passes.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
@@ -1552,7 +1557,9 @@ where the map leaves ids unmapped and that id is 0 or the pushing user's id,
 or the pushing user's own id is unmapped, as with a map that holds no line:
 an unmapped account's directory then reads as root's or the pusher's. The
 remedy is a push from a host or a user namespace that maps the pushing
-user's id and whose `kernel.overflowuid` is neither 0 nor that id. One
+user's id and whose `kernel.overflowuid` is neither 0 nor that id. Where
+the map leaves the pushing user's id unmapped and the overflow file cannot
+be read, the refusal is the same and its sentence names no value. One
 exception passes a directory on the way whose owner reads as the overflow
 id. It rests on the owner of the opened `/proc/sys/kernel/overflowuid`, which
 the initial namespace's root owns: where that owner reads as the overflow id
@@ -1562,11 +1569,20 @@ directory from another unmapped account's there, and passes a directory with
 that owner where the directory that holds it gives its group and other users
 no write access: such a `/`, `/home` and `/tmp` pass on the way to a `TMPDIR`
 the user owns, and such a `/tmp` is refused as the scratch directory itself.
-In a namespace that maps root, the file's owner reads as 0 and a directory
+In a namespace that maps the initial namespace's root, as the map `0 0 1`
+beside the pusher's line does, the file's owner reads as the id root is
+mapped to and a directory
 that reads as the overflow id is another account's: it is refused, and the
-remedy is a `TMPDIR` outside it. Where a range of the map covers the overflow
+remedy is a `TMPDIR` outside it. A namespace that maps an id 0 of its own,
+such as a container's root, while the initial namespace's root is unmapped,
+has the exception as the pusher-alone namespace has it. The tool trusts an
+owner that reads as 0 as root in every namespace, so where a map gives id 0
+to another account of the host, that account's directories pass as root's. Where a range of the map covers the overflow
 id there is no exception either: a directory that reads as that id is
-refused. Where either file cannot be read, is no regular file or is longer than
+refused. The tool takes the two files from procfs alone: a regular file
+that stands at either name on another filesystem is not read. Where the map
+cannot be read, where the overflow file cannot be read while the map covers
+the pushing user's id, where a file is no regular file or is longer than
 the tool's bound for it (16 bytes for the id and 340 lines of 33 bytes for
 the map, which the kernel's own texts stay within), or where its text has
 another form (a missing final line feed, a line
@@ -1575,7 +1591,9 @@ range of length 0, ranges that overlap
 or pass the largest id 4294967294), there is no exception and no refusal for
 the overflow id: the tool compares each owner with root's id and the pushing
 user's alone. A map that covers every id, as the initial namespace's does,
-reads the same way.
+reads the same way, whatever the overflow id. A mount that maps ids of its
+own can show an owner as the overflow id under any map of the process; the
+tool compares that owner by number too.
 A build the launcher starts, and the programs that build starts, make their
 own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three

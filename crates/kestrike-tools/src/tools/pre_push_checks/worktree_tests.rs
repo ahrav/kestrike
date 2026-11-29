@@ -1,8 +1,8 @@
 use std::io::Cursor;
 
 use super::{
-    Exposure, Gap, MAP_LIMIT, MAP_LINES, Mapping, OVERFLOW_LIMIT, PROC, Taken, Unusable, Walk,
-    barred, exposed, foreign_entry, letters, mapping, placed, planted, taken, unrunnable, writable,
+    Exposure, Gap, Mapping, Taken, Unusable, Walk, barred, exposed, foreign_entry, letters,
+    mapping, placed, planted, taken, unrunnable, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -44,8 +44,15 @@ fn a_scratch_parent_is_judged_by_its_owner_and_then_its_write_and_sticky_bits() 
     );
     assert_eq!(exposed(0, 0o041_777, 0, Mapping::Whole), None);
     for (owner, mapping) in [
-        (0, Mapping::Indistinct { overflow: 0 }),
-        (1000, Mapping::Indistinct { overflow: 1000 }),
+        (0, Mapping::Indistinct { overflow: Some(0) }),
+        (
+            1000,
+            Mapping::Indistinct {
+                overflow: Some(1000),
+            },
+        ),
+        (1000, Mapping::Indistinct { overflow: None }),
+        (0, Mapping::Indistinct { overflow: None }),
         (
             65_534,
             Mapping::Partial {
@@ -61,7 +68,12 @@ fn a_scratch_parent_is_judged_by_its_owner_and_then_its_write_and_sticky_bits() 
         );
     }
     assert_eq!(
-        exposed(1000, 0o040_700, user, Mapping::Indistinct { overflow: 0 }),
+        exposed(
+            1000,
+            0o040_700,
+            user,
+            Mapping::Indistinct { overflow: Some(0) }
+        ),
         None
     );
     for (mode, expected) in [
@@ -136,7 +148,7 @@ fn a_link_is_judged_by_its_owner_where_others_can_write_its_directory() {
         "root trusts no other user's link"
     );
     assert!(!planted(0, 0o041_777, 0, Mapping::Whole));
-    for (owner, overflow) in [(0, 0), (1000, 1000)] {
+    for (owner, overflow) in [(0, Some(0)), (1000, Some(1000)), (1000, None), (0, None)] {
         let mapping = Mapping::Indistinct { overflow };
         assert!(planted(owner, 0o041_777, user, mapping), "{mapping:?}");
         assert!(!planted(owner, 0o040_755, user, mapping), "{mapping:?}");
@@ -266,8 +278,8 @@ fn reached(directory: &std::path::Path) -> Walk {
     let found = std::fs::symlink_metadata(directory).expect("the directory's status reads");
     assert!(found.is_dir(), "{}", directory.display());
     Walk::Reached {
-        owner: found.uid(),
-        mode: found.mode(),
+        device: found.dev(),
+        inode: found.ino(),
     }
 }
 
@@ -315,7 +327,9 @@ const ROOTED: &str = "0 0 1\n1000 1000 1\n";
 fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
     let user = 1000;
     let partial = |overflow: u32, root: bool| Mapping::Partial { overflow, root };
-    let indistinct = |overflow: u32| Mapping::Indistinct { overflow };
+    let indistinct = |overflow: u32| Mapping::Indistinct {
+        overflow: Some(overflow),
+    };
     for (shape, overflow, map, owner, expected) in [
         ("the initial namespace", OVERFLOW, FULL, 0, Mapping::Whole),
         (
@@ -424,6 +438,48 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
             indistinct(65_534),
         ),
         (
+            "the overflow id one past a range's end, the file's owner reading as it",
+            OVERFLOW,
+            "1000 1000 64534\n",
+            65_534,
+            partial(65_534, true),
+        ),
+        (
+            "that range one id longer",
+            OVERFLOW,
+            "1000 1000 64535\n",
+            65_534,
+            partial(65_534, false),
+        ),
+        (
+            "the user's id one past a range's end",
+            OVERFLOW,
+            "0 0 1000\n",
+            0,
+            indistinct(65_534),
+        ),
+        (
+            "that range one id longer",
+            OVERFLOW,
+            "0 0 1001\n",
+            0,
+            partial(65_534, false),
+        ),
+        (
+            "root and the user, the file's owner reading as the overflow id",
+            OVERFLOW,
+            ROOTED,
+            65_534,
+            partial(65_534, true),
+        ),
+        (
+            "a map one id short of every id",
+            OVERFLOW,
+            "0 0 4294967294\n",
+            0,
+            partial(65_534, false),
+        ),
+        (
             "an overflow id of 0 with the full map",
             "0\n",
             FULL,
@@ -446,6 +502,32 @@ fn the_reading_names_the_overflow_id_and_whether_root_reads_as_it() {
         ),
     ] {
         assert_eq!(mapping(overflow, map, owner, user), expected, "{shape}");
+    }
+    let unread = Mapping::Indistinct { overflow: None };
+    for (shape, overflow, map, expected) in [
+        ("no overflow id and no map line", "", "", unread),
+        (
+            "no overflow id and a map without the user",
+            "",
+            "0 0 1\n",
+            unread,
+        ),
+        ("an overflow id of another form", "x\n", "0 0 1\n", unread),
+        (
+            "no overflow id and a map with the user",
+            "",
+            ALONE,
+            Mapping::Unread,
+        ),
+        ("no overflow id and the full map", "", FULL, Mapping::Whole),
+        (
+            "an overflow id and no map of the form",
+            OVERFLOW,
+            "x\n",
+            Mapping::Unread,
+        ),
+    ] {
+        assert_eq!(mapping(overflow, map, 0, user), expected, "{shape}");
     }
 }
 
@@ -506,23 +588,6 @@ fn a_text_of_another_form_reads_as_no_mapping() {
             "{shape}"
         );
     }
-    let lines = |count: u32| {
-        (0..count)
-            .map(|id| format!("{id} {id} 1\n"))
-            .collect::<String>()
-    };
-    let most = u32::try_from(MAP_LINES).expect("the count of lines fits");
-    assert_eq!(
-        mapping(OVERFLOW, &lines(most), 65_534, 5),
-        Mapping::Partial {
-            overflow: 65_534,
-            root: true
-        }
-    );
-    assert_eq!(
-        mapping(OVERFLOW, &lines(most + 1), 65_534, 5),
-        Mapping::Unread
-    );
 }
 
 /// A directory on the way passes for its owner where the pushing user or root owns it. Another owner
@@ -589,6 +654,14 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
             "the unmapped overflow id in a sticky directory everyone can write",
             65_534,
             0o041_777,
+            ALONE,
+            65_534,
+            true,
+        ),
+        (
+            "the unmapped overflow id in a sticky directory its group can write",
+            65_534,
+            0o041_770,
             ALONE,
             65_534,
             true,
@@ -679,7 +752,7 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
         barred(1000, 0o040_755, 0, Mapping::Whole),
         "root trusts no other user"
     );
-    for (owner, overflow) in [(0, 0), (1000, 1000)] {
+    for (owner, overflow) in [(0, Some(0)), (1000, Some(1000)), (1000, None), (0, None)] {
         let mapping = Mapping::Indistinct { overflow };
         assert!(barred(owner, 0o040_755, user, mapping), "{mapping:?}");
         assert!(barred(owner, 0, user, mapping), "{mapping:?}");
@@ -779,7 +852,7 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
             "home/file/parent",
             me,
             Mapping::Whole,
-            missing("home/file/parent", Gap::Absent),
+            missing("home/file", Gap::Other),
         ),
     ] {
         if reader == me || me != 0 {
@@ -809,6 +882,11 @@ fn the_filesystem_root_is_judged_unless_a_trusted_prefix_holds_it() {
         foreign_entry(None, top, me, partial(false)),
         Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
     );
+    let below = top.join("kestrike-absent-below-the-root/scratch");
+    assert_eq!(
+        foreign_entry(None, &below, me, partial(false)),
+        Ok(Walk::Foreign(top.to_path_buf(), Exposure::Planted))
+    );
     assert_eq!(
         foreign_entry(None, top, me, partial(true)),
         Ok(reached(top))
@@ -825,47 +903,76 @@ fn the_filesystem_root_is_judged_unless_a_trusted_prefix_holds_it() {
     }
 }
 
-pub(in crate::tools::pre_push_checks) fn proc(
+fn files(
     scratch: &std::path::Path,
     name: &str,
-    overflow: Option<&[u8]>,
-    map: Option<&[u8]>,
+    overflow: Option<&str>,
+    map: Option<&str>,
 ) -> std::path::PathBuf {
     let proc = scratch.join(name);
-    for (file, bytes) in [("sys/kernel/overflowuid", overflow), ("self/uid_map", map)] {
+    for (file, text) in [("sys/kernel/overflowuid", overflow), ("self/uid_map", map)] {
         let path = proc.join(file);
         std::fs::create_dir_all(path.parent().expect("the file has a directory"))
             .expect("the directory is made");
-        if let Some(bytes) = bytes {
-            std::fs::write(&path, bytes).expect("the file is written");
+        if let Some(text) = text {
+            std::fs::write(&path, text).expect("the file is written");
         }
     }
     proc
 }
 
 #[test]
-fn the_reader_gives_the_mapping_of_the_two_files_under_its_directory() {
+fn the_reader_gives_the_mapping_of_the_two_files_it_is_handed() {
     let scratch = crate::paths::tests::Scratch::new("user-ids");
     let me = crate::ownership::real_uid();
-    let (user, free) = (me + 1, me + 2);
+    let mut ids = [1000, 1001, 1002].into_iter().filter(|id| *id != me);
+    let (user, free) = (
+        ids.next()
+            .expect("two of three ids are no id of the runner"),
+        ids.next()
+            .expect("two of three ids are no id of the runner"),
+    );
     let alone = format!("{user} {user} 1\n");
     let (own, other) = (format!("{me}\n"), format!("{free}\n"));
     let read = |name: &str, overflow: Option<&str>, map: Option<&str>| {
-        let (overflow, map) = (overflow.map(str::as_bytes), map.map(str::as_bytes));
-        super::overflow(&proc(&scratch.0, name, overflow, map), user)
+        let proc = files(&scratch.0, name, overflow, map);
+        super::read(
+            |file, limit| super::text(&proc.join(file), limit, false),
+            user,
+        )
     };
     let partial = |overflow: u32, root: bool| Mapping::Partial { overflow, root };
+    let rooted = if me == 0 {
+        Mapping::Indistinct { overflow: Some(0) }
+    } else {
+        partial(me, true)
+    };
     for (name, overflow, map, expected) in [
-        ("root", Some(&own), Some(alone.as_str()), partial(me, true)),
+        ("root", Some(&own), Some(alone.as_str()), rooted),
         ("mapped", Some(&other), Some(&alone), partial(free, false)),
         ("whole", Some(&own), Some(FULL), Mapping::Whole),
         (
             "empty",
             Some(&other),
             Some(""),
-            Mapping::Indistinct { overflow: free },
+            Mapping::Indistinct {
+                overflow: Some(free),
+            },
+        ),
+        (
+            "no-overflow-empty",
+            None,
+            Some(""),
+            Mapping::Indistinct { overflow: None },
+        ),
+        (
+            "no-overflow-other",
+            None,
+            Some("0 0 1\n"),
+            Mapping::Indistinct { overflow: None },
         ),
         ("no-overflow", None, Some(&alone), Mapping::Unread),
+        ("no-overflow-whole", None, Some(FULL), Mapping::Whole),
         ("no-map", Some(&own), None, Mapping::Unread),
         ("neither", None, None, Mapping::Unread),
     ] {
@@ -881,8 +988,8 @@ fn the_reader_gives_the_mapping_of_the_two_files_under_its_directory() {
 fn the_reader_takes_the_owner_of_the_overflow_file_and_each_file_s_own_limit() {
     let files = |overflow: u32, map: u32| {
         move |name: &str, limit: u64| match (name, limit) {
-            ("sys/kernel/overflowuid", OVERFLOW_LIMIT) => Some((OVERFLOW.to_owned(), overflow)),
-            ("self/uid_map", MAP_LIMIT) => Some((ALONE.to_owned(), map)),
+            ("sys/kernel/overflowuid", 16) => Some((OVERFLOW.to_owned(), overflow)),
+            ("self/uid_map", 11_220) => Some((ALONE.to_owned(), map)),
             _ => None,
         }
     };
@@ -892,6 +999,37 @@ fn the_reader_takes_the_owner_of_the_overflow_file_and_each_file_s_own_limit() {
     };
     assert_eq!(super::read(files(65_534, 1000), 1000), partial(true));
     assert_eq!(super::read(files(1000, 65_534), 1000), partial(false));
+}
+
+#[test]
+fn a_map_of_340_lines_and_11220_bytes_is_read_and_one_line_or_one_byte_more_is_not() {
+    let scratch = crate::paths::tests::Scratch::new("user-id-bounds");
+    let lines = |count: u32, width: usize| {
+        (0..count)
+            .map(|id| format!("{id:>width$} {id:>width$} {:>width$}\n", 1))
+            .collect::<String>()
+    };
+    let read = |name: &str, map: &str| {
+        let path = scratch.0.join(name);
+        std::fs::write(&path, map).expect("the map is written");
+        let file = |file: &str, limit: u64| match file {
+            "self/uid_map" => super::text(&path, limit, false),
+            _ => Some((OVERFLOW.to_owned(), 65_534)),
+        };
+        super::read(file, 5)
+    };
+    let partial = Mapping::Partial {
+        overflow: 65_534,
+        root: true,
+    };
+    let padded = lines(340, 10);
+    assert_eq!(padded.len(), 11_220);
+    assert_eq!(read("padded", &padded), partial);
+    assert_eq!(read("byte", &format!(" {padded}")), Mapping::Unread);
+    let compact = lines(341, 1);
+    assert!(compact.len() < 11_220, "{}", compact.len());
+    assert_eq!(read("lines", &lines(340, 1)), partial);
+    assert_eq!(read("line", &compact), Mapping::Unread);
 }
 
 /// The test derives the expected reading directly from `/proc/sys/kernel/overflowuid` and
@@ -910,6 +1048,10 @@ fn the_host_s_two_files_read_as_the_mapping_of_their_text_and_owner() {
             if map == FULL {
                 assert_eq!(expected, Mapping::Whole);
             }
+            assert_eq!(
+                super::kernel("sys/kernel/overflowuid", 16),
+                Some((overflow, found.uid()))
+            );
             expected
         }
         _ => Mapping::Unread,
@@ -919,48 +1061,159 @@ fn the_host_s_two_files_read_as_the_mapping_of_their_text_and_owner() {
         expected != Mapping::Unread,
         "{expected:?}"
     );
-    assert_eq!(super::overflow(std::path::Path::new(PROC), me), expected);
+    assert_eq!(super::read(super::kernel, me), expected);
 }
 
 #[test]
-fn a_file_is_read_whole_through_one_descriptor_only_as_a_regular_file_within_its_limit() {
+fn a_file_is_read_only_as_a_regular_file_within_its_limit_and_from_procfs_where_asked() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     let scratch = crate::paths::tests::Scratch::new("user-id-file");
     let me = crate::ownership::real_uid();
     let at = |name: &str| scratch.0.join(name);
-    let most = usize::try_from(MAP_LIMIT).expect("the limit fits");
     for (name, bytes, limit, expected) in [
-        ("short", b"65534\n".to_vec(), OVERFLOW_LIMIT, true),
-        ("empty", Vec::new(), OVERFLOW_LIMIT, true),
-        ("full", vec![b'1'; 16], OVERFLOW_LIMIT, true),
-        ("long", vec![b'1'; 17], OVERFLOW_LIMIT, false),
-        ("map", vec![b' '; most], MAP_LIMIT, true),
-        ("long-map", vec![b' '; most + 1], MAP_LIMIT, false),
-        ("bytes", b"65534\xff\n".to_vec(), OVERFLOW_LIMIT, false),
+        ("short", b"65534\n".to_vec(), 16, true),
+        ("empty", Vec::new(), 16, true),
+        ("full", vec![b'1'; 16], 16, true),
+        ("long", vec![b'1'; 17], 16, false),
+        ("map", vec![b' '; 11_220], 11_220, true),
+        ("long-map", vec![b' '; 11_221], 11_220, false),
+        ("bytes", b"65534\xff\n".to_vec(), 16, false),
     ] {
         std::fs::write(at(name), &bytes).expect("the file is written");
         let text = String::from_utf8(bytes).ok();
         assert_eq!(
-            super::text(&at(name), limit),
+            super::text(&at(name), limit, false),
             text.filter(|_| expected).map(|text| (text, me)),
             "{name}"
         );
     }
     symlink("short", at("link")).expect("the link is made");
     assert_eq!(
-        super::text(&at("link"), OVERFLOW_LIMIT),
+        super::text(&at("link"), 16, false),
         Some(("65534\n".to_owned(), me))
     );
+    assert_eq!(super::text(&at("short"), 16, true), None);
     std::fs::create_dir(at("directory")).expect("the directory is made");
     let fifo =
         std::ffi::CString::new(at("fifo").as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     for name in ["directory", "fifo", "absent"] {
-        assert_eq!(super::text(&at(name), OVERFLOW_LIMIT), None, "{name}");
+        assert_eq!(super::text(&at(name), 16, false), None, "{name}");
     }
+}
+
+#[test]
+fn the_owner_and_the_text_come_from_the_opened_file_once_its_name_is_gone() {
+    let scratch = crate::paths::tests::Scratch::new("user-id-open");
+    let me = crate::ownership::real_uid();
+    let path = scratch.0.join("file");
+    std::fs::write(&path, "65534\n").expect("the file is written");
+    let file = std::fs::File::open(&path).expect("the file opens");
+    std::fs::remove_file(&path).expect("the name is removed");
+    std::fs::create_dir(&path).expect("a directory takes the name");
+    assert_eq!(super::content(file, 16), Some(("65534\n".to_owned(), me)));
+}
+
+#[test]
+fn files_outside_procfs_grant_no_exception_to_the_account_that_wrote_them() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("user-id-forged");
+    let me = crate::ownership::real_uid();
+    let user = if me == 1000 { 1001 } else { 1000 };
+    let home = scratch.0.join("home");
+    std::fs::create_dir(&home).expect("the directory is made");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755))
+        .expect("the mode is set");
+    let proc = files(
+        &scratch.0,
+        "proc",
+        Some(&format!("{me}\n")),
+        Some(&format!("{user} {user} 1\n")),
+    );
+    let read = |procfs: bool| {
+        super::read(
+            |file, limit| super::text(&proc.join(file), limit, procfs),
+            user,
+        )
+    };
+    let walk = |mapping: Mapping| foreign_entry(Some(&scratch.0), &home, user, mapping);
+    assert_eq!(read(true), Mapping::Unread);
+    if me == 0 {
+        return;
+    }
+    assert_eq!(
+        walk(read(true)),
+        Ok(Walk::Foreign(home.clone(), Exposure::Planted))
+    );
+    assert_eq!(
+        read(false),
+        Mapping::Partial {
+            overflow: me,
+            root: true
+        }
+    );
+    assert_eq!(walk(read(false)), Ok(reached(&home)));
+}
+
+/// The start 40 links from the directory reaches it, and the start 41 links away stops at the
+/// 41st link it reads.
+#[test]
+fn a_path_follows_40_links_and_stops_at_the_41st() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = crate::paths::tests::Scratch::new("link-chain");
+    let at = |name: &str| scratch.0.join(name);
+    std::fs::create_dir(at("directory")).expect("the directory is made");
+    symlink("directory", at("link-1")).expect("the link is made");
+    for link in 2..=41 {
+        symlink(format!("link-{}", link - 1), at(&format!("link-{link}")))
+            .expect("the link is made");
+    }
+    let me = crate::ownership::real_uid();
+    let walk = |name: &str| foreign_entry(Some(&scratch.0), &at(name), me, Mapping::Whole);
+    assert_eq!(walk("link-40"), Ok(reached(&at("directory"))));
+    assert_eq!(
+        walk("link-40/absent"),
+        Ok(Walk::Missing(at("directory/absent"), Gap::Absent))
+    );
+    assert_eq!(
+        walk("link-41"),
+        Ok(Walk::Missing(at("link-1"), Gap::Looped))
+    );
+}
+
+/// The walk stops at an absent name before it reads a directory the path names behind it; with the
+/// name present, the same spelling is refused for the directory others can write.
+#[test]
+fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_in_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("writable-holder");
+    let at = |name: &str| scratch.0.join(name);
+    for (directory, mode) in [("open", 0o777), ("open/leaf", 0o700), ("sticky", 0o1777)] {
+        std::fs::create_dir(at(directory)).expect("the directory is made");
+        std::fs::set_permissions(at(directory), std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    std::fs::create_dir(at("sticky/leaf")).expect("the directory is made");
+    let me = crate::ownership::real_uid();
+    let walk = |path: &str| foreign_entry(Some(&scratch.0), &at(path), me, Mapping::Whole);
+    let open = |path: &str| Ok(Walk::Foreign(at(path), Exposure::Writable));
+    assert_eq!(walk("open"), Ok(reached(&at("open"))));
+    assert_eq!(walk("open/leaf"), open("open"));
+    assert_eq!(walk("open/absent"), open("open"));
+    assert_eq!(walk("open/.."), Ok(reached(&scratch.0)));
+    assert_eq!(walk("sticky/leaf"), Ok(reached(&at("sticky/leaf"))));
+    assert_eq!(
+        walk("absent/../open/leaf"),
+        Ok(Walk::Missing(at("absent"), Gap::Absent))
+    );
+    std::fs::create_dir(at("absent")).expect("the directory is made");
+    assert_eq!(walk("absent/../open/leaf"), open("absent/../open"));
 }
 
 #[test]
@@ -1023,29 +1276,58 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             2
         )
     );
-    let root = Unusable::Exposed {
+    let root = |exposure| Unusable::Exposed {
         parent: "/".into(),
         at: "/".into(),
-        exposure: Exposure::Owned,
+        exposure,
     };
     assert_eq!(
-        line(root),
+        line(root(Exposure::Planted)),
         (
-            format!("pre-push: the scratch directory / is owned by another user; {top}"),
+            format!(
+                "pre-push: the scratch directory / is reached through the directory /, which \
+                 another user owns; {top}"
+            ),
+            2
+        )
+    );
+    assert_eq!(
+        line(root(Exposure::Owned)),
+        (
+            format!("pre-push: the scratch directory / is owned by another user; {advice}"),
             2
         )
     );
     assert_eq!(
         line(exposed("/", Exposure::Writable)),
         (
-            format!(
-                "pre-push: the scratch directory /tmp/build/tmp is reached through /, which is \
-                 writable by its group or by other users and has no sticky bit; {advice}"
-            ),
+            "pre-push: the scratch directory /tmp/build/tmp is reached through /, which is \
+             writable by its group or by other users and has no sticky bit; every path passes \
+             through /, so clear its group and other write bits, or push from a host or a user \
+             namespace where only its owner can write /"
+                .to_owned(),
             2
         )
     );
-    for overflow in [0, 1000] {
+    let remedy = "push from a host or a user namespace that maps your user id and whose \
+                  kernel.overflowuid is neither 0 nor that id";
+    for (overflow, cause) in [
+        (
+            Some(0),
+            "leaves user ids unmapped and kernel.overflowuid is 0, so a directory of an unmapped \
+             account reads as root's or yours",
+        ),
+        (
+            Some(1000),
+            "leaves user ids unmapped and kernel.overflowuid is 1000, so a directory of an \
+             unmapped account reads as root's or yours",
+        ),
+        (
+            None,
+            "leaves your user id unmapped and kernel.overflowuid cannot be read, so a directory \
+             of an unmapped account reads as yours",
+        ),
+    ] {
         let indistinct = Unusable::Indistinct {
             parent: "/tmp/build/tmp".into(),
             overflow,
@@ -1055,10 +1337,7 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
             (
                 format!(
                     "pre-push: the scratch directory /tmp/build/tmp is refused: this user \
-                     namespace leaves user ids unmapped and kernel.overflowuid is {overflow}, so \
-                     a directory of an unmapped account reads as root's or yours; set TMPDIR on \
-                     a host or in a user namespace that maps your user id and whose \
-                     kernel.overflowuid is neither 0 nor that id"
+                     namespace {cause}; {remedy}"
                 ),
                 2
             )

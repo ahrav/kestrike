@@ -62,6 +62,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
@@ -74,7 +75,6 @@ use crate::git::{self, GitError};
 use crate::hook::{Check, TOOLS_TARGET, argument, short};
 use crate::ownership::{
     self, Opened, SHARED, TOOLCHAIN_FILES, foreign_toolchain_paths, ignored, real_uid, status,
-    traversed,
 };
 use crate::text::{Text, strip_str};
 
@@ -102,7 +102,7 @@ const STICKY: u32 = 0o1000;
 /// The most links [`foreign_entry`] reads on one path, the most Linux follows in one path's resolution.
 const MAX_LINKS: usize = 40;
 
-pub(super) const PROC: &str = "/proc";
+const PROC: &str = "/proc";
 
 /// [`OVERFLOW`], under [`PROC`], holds the id the kernel reports for unmapped owners. The initial
 /// namespace's root owns the file.
@@ -126,7 +126,7 @@ const MAP_LIMIT: u64 = 340 * 33;
 
 #[cfg(test)]
 #[path = "worktree_tests.rs"]
-pub(super) mod tests;
+mod tests;
 
 /// How the checks of a tip ended before their last one returned.
 enum Ended {
@@ -578,7 +578,8 @@ pub(super) enum Mapping {
     Partial { overflow: u32, root: bool },
     /// An entry with an unmapped owner id reports `overflow` as its owner id. Root's entries or the
     /// real user's report the same id.
-    Indistinct { overflow: u32 },
+    /// `overflow` is `None` when [`OVERFLOW`] supplies no id.
+    Indistinct { overflow: Option<u32> },
 }
 
 impl Mapping {
@@ -586,7 +587,7 @@ impl Mapping {
         match self {
             Self::Unread | Self::Whole => None,
             Self::Partial { overflow, root } => (owner == overflow).then_some(root),
-            Self::Indistinct { overflow } => (owner == overflow).then_some(false),
+            Self::Indistinct { overflow } => overflow.is_none_or(|id| id == owner).then_some(false),
         }
     }
 
@@ -611,10 +612,12 @@ pub(super) fn writable(mode: u32) -> bool {
     mode & SHARED != 0 && mode & STICKY == 0
 }
 
+/// `owner` identifies the link's owner; `holder` is the parent directory's mode.
 pub(super) fn planted(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bool {
     holder & SHARED != 0 && mapping.foreign(owner, user)
 }
 
+/// `owner` identifies the directory's owner; `holder` is the parent directory's mode.
 /// `barred` rejects foreign-owned path directories, with one exception for a possible root owner.
 pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bool {
     match mapping.unmapped(owner) {
@@ -626,11 +629,7 @@ pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bo
 /// `mapping` reads the overflow id from `overflow` and the mapped ranges from `map`. `owner` is the
 /// owner of [`OVERFLOW`] and `user` the real user's id.
 pub(super) fn mapping(overflow: &str, map: &str, owner: u32, user: u32) -> Mapping {
-    let overflow = overflow
-        .strip_suffix('\n')
-        .and_then(number)
-        .filter(|id| *id <= LARGEST);
-    let (Some(overflow), Some(ranges)) = (overflow, ranges(map)) else {
+    let Some(ranges) = ranges(map) else {
         return Mapping::Unread;
     };
     let mapped: u64 = ranges.iter().map(|(_, length)| u64::from(*length)).sum();
@@ -642,11 +641,18 @@ pub(super) fn mapping(overflow: &str, map: &str, owner: u32, user: u32) -> Mappi
             .iter()
             .any(|(first, length)| id >= *first && id - first < *length)
     };
-    if overflow == 0 || overflow == user || !covers(user) {
-        Mapping::Indistinct { overflow }
-    } else {
-        let root = owner == overflow && !covers(overflow);
-        Mapping::Partial { overflow, root }
+    let overflow = overflow
+        .strip_suffix('\n')
+        .and_then(number)
+        .filter(|id| *id <= LARGEST);
+    match overflow {
+        _ if !covers(user) => Mapping::Indistinct { overflow },
+        None => Mapping::Unread,
+        Some(id) if id == 0 || id == user => Mapping::Indistinct { overflow },
+        Some(id) => Mapping::Partial {
+            overflow: id,
+            root: owner == id && !covers(id),
+        },
     }
 }
 
@@ -662,12 +668,11 @@ fn ranges(map: &str) -> Option<Vec<(u32, u32)>> {
     if map.is_empty() {
         return Some(Vec::new());
     }
-    let lines: Vec<&str> = map.strip_suffix('\n')?.split('\n').collect();
-    if lines.len() > MAP_LINES {
-        return None;
-    }
     let (mut inside, mut outside) = (Vec::new(), Vec::new());
-    for line in lines {
+    for (count, line) in map.strip_suffix('\n')?.split('\n').enumerate() {
+        if count >= MAP_LINES {
+            return None;
+        }
         let mut fields = line.split(' ').filter(|field| !field.is_empty());
         let mut field = || fields.next().and_then(number);
         let (first, lower, length) = (field()?, field()?, field()?);
@@ -691,21 +696,28 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
     })
 }
 
-fn overflow(proc: &Path, user: u32) -> Mapping {
-    read(|name, limit| text(&proc.join(name), limit), user)
-}
-
 fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping {
-    match (file(OVERFLOW, OVERFLOW_LIMIT), file(MAP, MAP_LIMIT)) {
-        (Some((overflow, owner)), Some((map, _))) => mapping(&overflow, &map, owner, user),
-        _ => Mapping::Unread,
-    }
+    let Some((map, _)) = file(MAP, MAP_LIMIT) else {
+        return Mapping::Unread;
+    };
+    let (overflow, owner) = file(OVERFLOW, OVERFLOW_LIMIT).unwrap_or_default();
+    mapping(&overflow, &map, owner, user)
 }
 
-fn text(path: &Path, limit: u64) -> Option<(String, u32)> {
+fn kernel(name: &str, limit: u64) -> Option<(String, u32)> {
+    text(&Path::new(PROC).join(name), limit, true)
+}
+
+fn text(path: &Path, limit: u64, procfs: bool) -> Option<(String, u32)> {
     let Ok(Opened::File(file)) = ownership::open_regular(path) else {
         return None;
     };
+    (!procfs || on_procfs(&file))
+        .then(|| content(file, limit))
+        .flatten()
+}
+
+fn content(file: File, limit: u64) -> Option<(String, u32)> {
     let owner = file.metadata().ok()?.uid();
     let mut bytes = Vec::new();
     let read = file.take(limit + 1).read_to_end(&mut bytes).ok()?;
@@ -713,15 +725,29 @@ fn text(path: &Path, limit: u64) -> Option<(String, u32)> {
     (u64::try_from(read).ok()? <= limit).then_some((text, owner))
 }
 
+#[cfg(target_os = "linux")]
+fn on_procfs(file: &File) -> bool {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
+    let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+    // SAFETY: a `fstatfs` that returned 0 wrote the whole `statfs`.
+    read == 0 && unsafe { found.assume_init() }.f_type == libc::PROC_SUPER_MAGIC
+}
+
+#[cfg(not(target_os = "linux"))]
+fn on_procfs(_: &File) -> bool {
+    false
+}
+
 /// The result of [`foreign_entry`]'s walk of a path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Walk {
-    /// The path names a directory and every entry on the way passed; the fields are that directory's
-    /// owner and mode.
-    Reached { owner: u32, mode: u32 },
+    /// Every entry passed the walk's checks; `device` and `inode` identify the resolved directory.
+    Reached { device: u64, inode: u64 },
     /// The path names no directory, for the entry and the [`Gap`] given.
     Missing(PathBuf, Gap),
-    /// The first link that [`planted`] holds for, or the first directory that [`barred`] holds for.
+    /// The first link that [`planted`] holds for, the first directory that [`barred`] holds for, or
+    /// the first directory in which the walk looks a name up while [`writable`] holds for its mode.
     Foreign(PathBuf, Exposure),
 }
 
@@ -730,7 +756,7 @@ pub(super) enum Walk {
 pub(super) enum Gap {
     /// The entry is absent by [`ignored`].
     Absent,
-    /// The path's last entry is no directory.
+    /// The walk encounters a regular file, socket, FIFO, block device, or character device.
     Other,
     /// The entry is the link read after [`MAX_LINKS`] others.
     Looped,
@@ -738,7 +764,8 @@ pub(super) enum Gap {
 
 /// `foreign_entry` resolves the absolute `path` from the root with `lstat`, following each link through
 /// its target, and judges each link with [`planted`] and each directory, `/` and the final one
-/// included, with [`barred`].
+/// included, with [`barred`]. Before it looks a name up in a directory, it judges that directory's
+/// mode with [`writable`].
 /// A `..` component participates only in path resolution.
 /// `foreign_entry` passes an entry that is `trusted` or one of its ancestors.
 ///
@@ -761,12 +788,11 @@ pub(super) fn foreign_entry(
         let mut names = path.components();
         let link = loop {
             let Some(name) = names.next() else {
-                return Ok(match reached {
-                    Some((true, owner)) => Walk::Reached { owner, mode },
-                    Some((false, _)) => Walk::Missing(holder, Gap::Other),
-                    None => Walk::Missing(path.clone(), Gap::Absent),
-                });
+                return Ok(reached.unwrap_or_else(|| Walk::Missing(path.clone(), Gap::Absent)));
             };
+            if matches!(name, Component::Normal(_)) && writable(mode) {
+                return Ok(Walk::Foreign(holder, Exposure::Writable));
+            }
             let entry = holder.join(name);
             let found = match fs::symlink_metadata(&entry) {
                 Ok(found) => found,
@@ -789,7 +815,13 @@ pub(super) fn foreign_entry(
             if found.is_symlink() {
                 break entry;
             }
-            reached = Some((found.is_dir(), found.uid()));
+            if !found.is_dir() {
+                return Ok(Walk::Missing(entry, Gap::Other));
+            }
+            reached = Some(Walk::Reached {
+                device: found.dev(),
+                inode: found.ino(),
+            });
             (holder, mode) = (entry, found.mode());
         };
         let target = fs::read_link(&link).map_err(|error| fault(&link, error))?;
@@ -811,7 +843,10 @@ pub(super) enum Unusable {
         exposure: Exposure,
     },
     /// An entry with an unmapped owner id reports `overflow` as its owner id.
-    Indistinct { parent: PathBuf, overflow: u32 },
+    Indistinct {
+        parent: PathBuf,
+        overflow: Option<u32>,
+    },
     /// `at` identifies where directory lookup for `parent` failed; `gap` gives the reason.
     Missing {
         parent: PathBuf,
@@ -932,9 +967,14 @@ impl Unusable {
                     }
                 };
                 let advice = match exposure {
-                    Exposure::Planted | Exposure::Owned if at == Path::new("/") => {
+                    Exposure::Planted if at == Path::new("/") => {
                         "every path passes through /, so push from a host or a user namespace \
                          where root or you own /"
+                            .to_owned()
+                    }
+                    Exposure::Writable if at == Path::new("/") => {
+                        "every path passes through /, so clear its group and other write bits, \
+                         or push from a host or a user namespace where only its owner can write /"
                             .to_owned()
                     }
                     Exposure::Planted => format!(
@@ -945,17 +985,26 @@ impl Unusable {
                 };
                 Ok((format!("pre-push: {named}; {advice}"), 2))
             }
-            Self::Indistinct { parent, overflow } => Ok((
-                format!(
-                    "pre-push: the scratch directory {} is refused: this user namespace leaves user \
-                     ids unmapped and kernel.overflowuid is {overflow}, so a directory of an \
-                     unmapped account reads as root's or yours; set TMPDIR on a host or in a user \
-                     namespace that maps your user id and whose kernel.overflowuid is neither 0 \
-                     nor that id",
-                    shown(parent)
-                ),
-                2,
-            )),
+            Self::Indistinct { parent, overflow } => {
+                let cause = match overflow {
+                    Some(id) => format!(
+                        "leaves user ids unmapped and kernel.overflowuid is {id}, so a directory \
+                         of an unmapped account reads as root's or yours"
+                    ),
+                    None => "leaves your user id unmapped and kernel.overflowuid cannot be read, \
+                             so a directory of an unmapped account reads as yours"
+                        .to_owned(),
+                };
+                Ok((
+                    format!(
+                        "pre-push: the scratch directory {} is refused: this user namespace \
+                         {cause}; push from a host or a user namespace that maps your user id \
+                         and whose kernel.overflowuid is neither 0 nor that id",
+                        shown(parent)
+                    ),
+                    2,
+                ))
+            }
             Self::Missing { parent, at, gap } => {
                 let (parent, entry) = (shown(parent), shown(at));
                 let found = match gap {
@@ -999,16 +1048,20 @@ fn parent() -> Result<PathBuf, Unusable> {
     let chosen = std::env::var_os("TMPDIR")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| OsString::from("/tmp"));
-    checked(Path::new(PROC), None, &chosen)
+    checked(&chosen)
 }
 
-pub(super) fn checked(
-    proc: &Path,
+pub(super) fn checked(chosen: &OsStr) -> Result<PathBuf, Unusable> {
+    checked_with(kernel, None, chosen)
+}
+
+pub(super) fn checked_with(
+    file: impl Fn(&str, u64) -> Option<(String, u32)>,
     trusted: Option<&Path>,
     chosen: &OsStr,
 ) -> Result<PathBuf, Unusable> {
     let user = real_uid();
-    judged(trusted, chosen, user, overflow(proc, user))
+    judged(trusted, chosen, user, read(file, user))
 }
 
 /// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`
@@ -1036,25 +1089,28 @@ pub(super) fn judged(
         if let Mapping::Indistinct { overflow } = mapping {
             return Err(Unusable::Indistinct { parent, overflow });
         }
-        let directory = |at: &Path| Ok(status(at).map_err(fault)?.filter(fs::Metadata::is_dir));
-        for at in traversed(&parent).map_err(fault)? {
-            if directory(&at)?.is_some_and(|found| writable(found.mode())) {
-                let exposure = Exposure::Writable;
-                return Err(Unusable::Exposed {
-                    parent,
-                    at,
-                    exposure,
-                });
-            }
-        }
         let (at, exposure) = match foreign_entry(trusted, &parent, user, mapping)? {
             Walk::Missing(at, gap) => return Err(Unusable::Missing { parent, at, gap }),
-            Walk::Foreign(at, Exposure::Planted) if at == parent => (at, Exposure::Owned),
+            Walk::Foreign(at, Exposure::Planted) if at == parent && at != Path::new("/") => {
+                (at, Exposure::Owned)
+            }
             Walk::Foreign(at, exposure) => (at, exposure),
-            Walk::Reached { owner, mode } => match exposed(owner, mode, user, mapping) {
-                Some(exposure) => (parent.clone(), exposure),
-                None => return Ok(parent),
-            },
+            Walk::Reached { device, inode } => {
+                let found = status(&parent).map_err(fault)?.filter(|found| {
+                    found.is_dir() && (found.dev(), found.ino()) == (device, inode)
+                });
+                let Some(found) = found else {
+                    return Err(Unusable::Fault(format!(
+                        "{}: the path resolves to another entry than the directory its names \
+                         and links give",
+                        shown(&parent)
+                    )));
+                };
+                match exposed(found.uid(), found.mode(), user, mapping) {
+                    Some(exposure) => (parent.clone(), exposure),
+                    None => return Ok(parent),
+                }
+            }
         };
         Err(Unusable::Exposed {
             parent,

@@ -543,11 +543,16 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     let gone = fx.temp.join("gone");
     let parent = gone.join("tmp");
     fx.set("TMPDIR", parent.clone());
+    let trace = fx.temp.join("trace");
+    fx.set("GIT_TRACE", trace.clone());
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi",
     );
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(trace.exists(), "no Git command started");
+    fs::remove_file(&trace).expect("the trace is removed");
+    fx.unset("GIT_TRACE");
     assert_eq!(
         run.stderr.lines().last(),
         Some(missing_line(&parent, &gone, "does not exist").as_str()),

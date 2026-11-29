@@ -623,14 +623,15 @@ fn an_overflow_id_that_root_or_the_user_reads_as_refuses_the_scratch_directory()
         ])
     {
         let (mapping, judged) = read(overflow, map);
+        let named = Some(overflow);
         assert_eq!(
             mapping,
-            Mapping::Indistinct { overflow },
+            Mapping::Indistinct { overflow: named },
             "{shape}: {map:?}"
         );
         let refused = Unusable::Indistinct {
             parent: private.clone(),
-            overflow,
+            overflow: named,
         };
         let (line, code) = refused.line().expect("the refusal has a line");
         assert!(
@@ -706,11 +707,10 @@ fn the_scratch_directory_s_own_owner_is_judged_once_every_directory_above_it_pas
 }
 
 #[test]
-fn the_check_reads_the_mapping_from_the_two_files_under_the_directory_it_is_given() {
+fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it() {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::worktree::tests::proc;
-    use super::super::worktree::{PROC, Unusable, checked};
+    use super::super::worktree::{Unusable, checked_with};
     let _serial = serial();
     let scratch = crate::paths::tests::Scratch::new("scratch-files");
     let private = scratch.0.join("private");
@@ -718,33 +718,72 @@ fn the_check_reads_the_mapping_from_the_two_files_under_the_directory_it_is_give
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
     let me = crate::ownership::real_uid();
-    let own = format!("{me}\n");
     let alone = format!("{me} {me} 1\n");
-    let trusted = Some(scratch.0.as_path());
-    let files =
-        |name: &str, map: &str| proc(&scratch.0, name, Some(own.as_bytes()), Some(map.as_bytes()));
-    assert_eq!(
-        checked(&files("alone", &alone), trusted, private.as_os_str()),
+    let check = |overflow: Option<&str>, map: Option<&str>| {
+        let file = |name: &str, _: u64| {
+            let text = match name {
+                "sys/kernel/overflowuid" => overflow,
+                "self/uid_map" => map,
+                _ => None,
+            };
+            text.map(|text| (text.to_owned(), me))
+        };
+        checked_with(file, Some(&scratch.0), private.as_os_str())
+    };
+    let refused = |overflow: Option<u32>| {
         Err(Unusable::Indistinct {
             parent: private.clone(),
-            overflow: me
+            overflow,
         })
-    );
+    };
+    let own = format!("{me}\n");
+    let full = "0 0 4294967295\n";
+    assert_eq!(check(Some(&own), Some(&alone)), refused(Some(me)));
+    assert_eq!(check(Some(&own), Some(full)), Ok(private.clone()));
+    assert_eq!(check(None, Some("")), refused(None));
+    assert_eq!(check(None, Some(full)), Ok(private.clone()));
+    assert_eq!(check(None, Some(&alone)), Ok(private.clone()));
+    assert_eq!(check(Some(&own), None), Ok(private.clone()));
+    assert_eq!(check(None, None), Ok(private.clone()));
+}
+
+#[test]
+fn a_path_the_kernel_resolves_to_another_directory_than_its_links_name_is_refused() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::symlink;
+
+    use super::super::worktree::{Mapping, Unusable, judged};
+    let _serial = serial();
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let scratch = crate::paths::tests::Scratch::new("scratch-moved");
+    let (held, named) = (scratch.0.join("held"), scratch.0.join("held (deleted)"));
+    std::fs::create_dir(&held).expect("the directory is made");
+    let open = std::fs::File::open(&held).expect("the directory opens");
+    std::fs::remove_dir(&held).expect("the directory is removed");
+    std::fs::create_dir(&named).expect("the directory is made");
+    let magic = std::path::PathBuf::from(format!("/proc/self/fd/{}", open.as_raw_fd()));
     assert_eq!(
-        checked(
-            &files("whole", "0 0 4294967295\n"),
-            trusted,
-            private.as_os_str()
-        ),
-        Ok(private.clone())
+        std::fs::read_link(&magic).expect("the link reads"),
+        named,
+        "the link's text names the second directory"
     );
-    assert_eq!(
-        checked(&scratch.0.join("absent"), trusted, private.as_os_str()),
-        Ok(private.clone())
-    );
-    let host = checked(std::path::Path::new(PROC), trusted, private.as_os_str());
-    assert!(
-        matches!(host, Ok(_) | Err(Unusable::Indistinct { .. })),
-        "{host:?}"
-    );
+    let (plain, through) = (scratch.0.join("plain"), scratch.0.join("through"));
+    symlink(&named, &plain).expect("the link is made");
+    symlink(&magic, &through).expect("the link is made");
+    let me = crate::ownership::real_uid();
+    let check =
+        |path: &std::path::Path| judged(Some(&scratch.0), path.as_os_str(), me, Mapping::Whole);
+    assert_eq!(check(&plain), Ok(plain.clone()));
+    for path in [&magic, &through] {
+        let refused = check(path);
+        let Err(Unusable::Fault(text)) = &refused else {
+            panic!("{}: {refused:?}", path.display());
+        };
+        assert!(
+            text.ends_with("resolves to another entry than the directory its names and links give"),
+            "{text}"
+        );
+    }
 }
