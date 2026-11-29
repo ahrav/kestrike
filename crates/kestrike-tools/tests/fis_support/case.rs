@@ -28,6 +28,7 @@ struct State {
     killed_after: Cell<u64>,
     killed: Cell<bool>,
     lost_at: Cell<Option<u64>>,
+    failed_looks: RefCell<Vec<u64>>,
     signals: RefCell<Vec<&'static str>>,
     log: RefCell<Option<File>>,
 }
@@ -83,6 +84,7 @@ impl Case {
             killed_after: Cell::new(0),
             killed: Cell::new(false),
             lost_at: Cell::new(None),
+            failed_looks: RefCell::new(Vec::new()),
             signals: RefCell::new(Vec::new()),
             log: RefCell::new(None),
         });
@@ -200,11 +202,17 @@ impl Handle {
     pub(crate) fn signals(&self) -> Vec<&'static str> {
         self.0.signals.borrow().clone()
     }
+
+    pub(crate) fn failed_looks(&self) -> Vec<u64> {
+        self.0.failed_looks.borrow().clone()
+    }
 }
 
 impl fis_controller::Case for Case {
     fn ended(&mut self) -> io::Result<Option<i32>> {
         if self.state.lost() {
+            let now = self.state.clock.now();
+            self.state.failed_looks.borrow_mut().push(now);
             return Err(io::Error::from_raw_os_error(libc::ECHILD));
         }
         Ok(self.state.settled())

@@ -493,6 +493,8 @@ fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
         "fis-read-latency",
         Plan {
             run_seconds: Some(100.0),
+            unended_behind_stop: 1,
+            impaired_samples: 1,
             ..Plan::default()
         },
         LanePlan {
@@ -502,7 +504,11 @@ fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
     );
     let proven = (
         "fis-family-stop",
-        Plan::default(),
+        Plan {
+            unended_behind_stop: 1,
+            impaired_samples: 1,
+            ..Plan::default()
+        },
         LanePlan {
             observe: vec!["timeout", "stop"],
             seconds: 1.0,
@@ -558,6 +564,10 @@ fn a_stop_goes_only_to_the_experiment_the_start_acknowledged() {
                 .collect()
         };
         let one_end = |ends: &[u64], what: &str| {
+            assert!(
+                ends.len() >= 2,
+                "{profile}: {what} are two or more: {ends:?}"
+            );
             let spread = ends.iter().max().zip(ends.iter().min());
             assert!(
                 spread.is_some_and(|(last, first)| last - first < 10_000_000),
@@ -656,33 +666,56 @@ fn a_signal_stored_during_a_lost_reading_records_no_failure_of_it() {
 /// stop again, and the credit stands beside that failure.
 #[test]
 fn a_proven_stop_that_is_never_seen_through_keeps_its_credit() {
-    let mut scene = Scene::new("watch-unseen-stop", "fis-family-stop");
-    scene.profile_set("duration_seconds", "10");
-    let plan = Plan {
-        stop_refused: true,
-        run_seconds: Some(100.0),
-        ..Plan::default()
-    };
-    let lane = LanePlan {
-        observe: vec!["timeout", "stop"],
-        seconds: 1.0,
-        ..LanePlan::default()
-    };
-    let mut fis = scene.fis(plan, lane);
-    let watched = scene.watch(&mut fis);
-    let (verdict, status, reason) = watched.outcome();
-    assert_eq!(
-        (verdict.as_str(), status.as_str()),
-        ("INCONCLUSIVE", "HALTED")
-    );
-    assert_eq!(reason, "the experiment outlived its duration");
-    assert!(
-        watched.get("stop_under_fault").is_some(),
-        "the credit stands"
-    );
-    assert_eq!(watched.text("abort"), "refused");
-    assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1", "EXP1"]);
-    assert!(!watched.terminal && watched.unconfirmed());
+    let accepted = || Some(value(STARTED));
+    let arms = [
+        ("both refused", vec![], "refused"),
+        ("accepted, then lost", vec![accepted(), None], "refused"),
+        ("accepted twice", vec![accepted(), accepted()], "issued"),
+    ];
+    for (name, stop_replies, last) in arms {
+        let mut scene = Scene::new("watch-unseen-stop", "fis-family-stop");
+        scene.profile_set("duration_seconds", "10");
+        let plan = Plan {
+            stop_refused: true,
+            stop_replies,
+            run_seconds: Some(100.0),
+            ..Plan::default()
+        };
+        let lane = LanePlan {
+            observe: vec!["timeout", "stop"],
+            seconds: 1.0,
+            ..LanePlan::default()
+        };
+        let mut fis = scene.fis(plan, lane);
+        let watched = scene.watch(&mut fis);
+        let (verdict, status, reason) = watched.outcome();
+        assert_eq!(
+            (verdict.as_str(), status.as_str()),
+            ("INCONCLUSIVE", "HALTED"),
+            "{name}"
+        );
+        assert_eq!(reason, "the experiment outlived its duration", "{name}");
+        assert!(
+            watched.get("stop_under_fault").is_some(),
+            "{name}: the credit stands"
+        );
+        assert_eq!(
+            fis.sent("stop-experiment", "--id"),
+            ["EXP1", "EXP1"],
+            "{name}"
+        );
+        assert_eq!(watched.text("abort"), last, "{name}: the second reply");
+        assert!(!watched.terminal && watched.unconfirmed(), "{name}");
+        let stops = fis.log_times(STOP);
+        let between = fis.log_times(GET);
+        let between = between
+            .iter()
+            .filter(|at| stops[0] < **at && **at < stops[1]);
+        assert!(
+            between.count() >= 2,
+            "{name}: the wait behind the first stop read the experiment unended"
+        );
+    }
 }
 
 /// The start request's reading the run takes on the scene's clock, which the cases below put a
@@ -871,11 +904,21 @@ fn a_failed_look_at_the_case_ends_the_watch_with_its_error_and_no_stop() {
         let mut fis = scene.fis(plan, lane);
         let watched = scene.watch(&mut fis);
         let (_, status, reason) = watched.outcome();
+        let looks = handle.failed_looks();
         if lost {
             let Err(Failure::System(error)) = &watched.watched else {
                 panic!("the look's error ends the watch: {:?}", watched.watched);
             };
             assert_eq!(error.errno(), Some(libc::ECHILD));
+            let [look] = looks.as_slice() else {
+                panic!("one failed look ends the watch: {looks:?}");
+            };
+            let gets = fis.log_times(GET);
+            assert!(
+                !gets.is_empty() && gets.iter().all(|at| at <= look),
+                "no reading follows the failed look at {look}: {gets:?}"
+            );
+            assert!(fis.log_times(STATUS).is_empty(), "{:?}", fis.calls());
             assert!(fis.log_times(STOP).is_empty(), "{:?}", fis.calls());
             assert_ne!(status, "HALTED", "{:?}", watched.section);
             assert_eq!(reason, "", "no failure is recorded");
@@ -886,6 +929,7 @@ fn a_failed_look_at_the_case_ends_the_watch_with_its_error_and_no_stop() {
             );
         } else {
             assert!(watched.watched.is_ok(), "{:?}", watched.watched);
+            assert!(looks.is_empty(), "the control's looks succeed: {looks:?}");
             assert_eq!(fis.log_times(STOP).len(), 1, "{:?}", fis.calls());
             assert_eq!(status, "HALTED");
             assert!(reason.contains("without an observed timeout"), "{reason}");
@@ -949,14 +993,14 @@ fn the_terminal_window_ends_with_the_run_deadline() {
 #[test]
 fn a_reading_lost_at_the_terminal_window_s_end_is_the_window_s_end() {
     let arms = [
-        (3.0, "HALTED", "the experiment outlived its duration"),
+        (true, "HALTED", "the experiment outlived its duration"),
         (
-            1.0,
+            false,
             "CONTROLLER_LOST",
             "the experiment's final state was lost",
         ),
     ];
-    for (duration, (lost_after, status, reason)) in ["1", "1.0"]
+    for (duration, (late, status, reason)) in ["1", "1.0"]
         .into_iter()
         .flat_map(|duration| arms.map(|arm| (duration, arm)))
     {
@@ -964,20 +1008,29 @@ fn a_reading_lost_at_the_terminal_window_s_end_is_the_window_s_end() {
         scene.profile_set("duration_seconds", duration);
         let plan = Plan {
             run_seconds: Some(100.0),
-            lost: Some(Lost::After(lost_after)),
+            lost: Some(Lost::BehindTimeout { late }),
             ..Plan::default()
         };
         let mut fis = scene.fis(plan, LanePlan::default());
         let watched = scene.watch(&mut fis);
         let (_, got_status, got_reason) = watched.outcome();
-        assert!(fis.lost > 0, "{lost_after}: a reading was lost");
-        assert_eq!(got_status, status, "{lost_after}: {:?}", watched.section);
-        assert_eq!(got_reason, reason, "{duration} {lost_after}");
-        assert_eq!(
-            fis.sent("stop-experiment", "--id"),
-            ["EXP1"],
-            "{lost_after}"
+        let arm = format!("{duration} {late}");
+        assert!(
+            watched.get("first_timeout").is_some(),
+            "{arm}: the terminal window opened: {:?}",
+            watched.section
         );
+        let calls = fis.calls();
+        let stop = calls.iter().position(|call| call == STOP);
+        assert!(
+            fis.first_lost
+                .zip(stop)
+                .is_some_and(|(lost, stop)| lost < stop),
+            "{arm}: a reading of the terminal window was lost before the stop: {calls:?}"
+        );
+        assert_eq!(got_status, status, "{arm}: {:?}", watched.section);
+        assert_eq!(got_reason, reason, "{arm}");
+        assert_eq!(fis.sent("stop-experiment", "--id"), ["EXP1"], "{arm}");
     }
 }
 
@@ -1187,6 +1240,9 @@ fn a_signal_stored_during_an_answered_call_records_nothing_from_its_answer() {
 fn a_falsy_stop_reply_is_refused_and_a_stop_behind_the_end_is_refused() {
     let replies = [
         ("{}", "refused"),
+        ("false", "refused"),
+        ("[]", "refused"),
+        ("true", "stopped"),
         (STARTED, "stopped"),
         (r#"{"experiment": {"id": "EXP9"}}"#, "stopped"),
         (r#"{"accepted": true}"#, "stopped"),
@@ -1557,6 +1613,20 @@ fn a_second_stop_whose_reply_is_lost_overwrites_an_issued_abort() {
         let (first, again, aborts) = scene.staged(&mut fis, STARTED, |episode, stage, record| {
             let first = episode.stop(stage, record).map(|ended| ended.is_some());
             let issued = episode.section().get("abort").cloned();
+            let (calls, section) = (stage.fis.log.len(), episode.section().clone());
+            assert!(
+                !episode.terminal(),
+                "{abort}: the issued stop observed no end"
+            );
+            let restored = episode.restored(stage, record);
+            assert!(matches!(restored, Err(Failure::Refused(_))), "{restored:?}");
+            assert_eq!(
+                stage.fis.log.len(),
+                calls,
+                "{abort}: the refusal makes no call"
+            );
+            assert_eq!(episode.restoration(), None, "{abort}: no result is kept");
+            assert_eq!(*episode.section(), section, "{abort}: the section stands");
             let again = episode.stop(stage, record).map(|ended| ended.is_some());
             let after = episode.section().get("abort").cloned();
             (first, again, (issued, after))
