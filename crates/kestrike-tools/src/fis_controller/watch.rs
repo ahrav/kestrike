@@ -24,6 +24,10 @@
 //! A turn that finds no timeout ends the watch as `HALTED` with a stop where the window has passed or
 //! the case has ended, and else waits one poll interval.
 //!
+//! An episode is watched once: a watch refuses an episode whose binding has run or that holds an
+//! `abort`, an `effect_window` or a first timeout, since each of those stands only behind a watch
+//! or a stop, so a second call opens no second window and writes no second mark.
+//!
 //! The terminal window is the profile's `duration_seconds` plus one effect timeout, cut at the run's
 //! deadline. Each turn reads the experiment the same way: a lost reading inside the window is
 //! `CONTROLLER_LOST` with a stop, and behind it ends the turns; a terminal state goes to the
@@ -57,7 +61,7 @@ use super::replies::{experiment, faulting, object, partial, terminal};
 use super::seam::{Case, Seam};
 use super::seconds::{Seconds, whole_float, whole_sum};
 use super::section::{Status, Verdict};
-use super::stop::{status, text_value};
+use super::stop::status;
 use crate::host_stop::{Files, Record};
 use crate::json::{Integer, Object, Value};
 use crate::text::{Text, text};
@@ -70,10 +74,10 @@ impl<C: Case> Episode<'_, C> {
     /// # Errors
     ///
     /// [`Failure::Refused`] for an episode whose run acknowledged no experiment or took no start
-    /// reading, before any call; a clock's read, a profile whose `duration_seconds` is no number, the
-    /// observer log's read or append, the marks' writes, a case event's `monotonic_ns` that is no
-    /// number, the restoration poll's failure, a look at the case's end, and a call's or a sleep's
-    /// signal.
+    /// reading, or that a watch or a stop has already reached, before any call; a clock's read, a
+    /// profile whose `duration_seconds` is no number, the observer log's read or append, the marks'
+    /// writes, a case event's `monotonic_ns` that is no number, the restoration poll's failure, a
+    /// look at the case's end, and a call's or a sleep's signal.
     pub fn watch<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -81,9 +85,17 @@ impl<C: Case> Episode<'_, C> {
         record: &mut Record<'_>,
     ) -> Result<(), Failure> {
         let id = self.acknowledged()?;
-        if self.requested_ns.is_none() {
+        let Some(requested) = self.requested_ns else {
             return Err(Failure::Refused(Text::from(
                 "the episode's run took no reading before the start it acknowledged",
+            )));
+        };
+        let reached = ["effect_window", "first_timeout"]
+            .iter()
+            .any(|key| self.section.contains(key));
+        if self.binding.checked() || self.terminal || !self.abort_is_null() || reached {
+            return Err(Failure::Refused(Text::from(
+                "the episode's experiment has already been watched",
             )));
         }
         let Some(timeout) = self.first_timeout(seam, files, record, &id)? else {
@@ -99,30 +111,27 @@ impl<C: Case> Episode<'_, C> {
                 if now(seam.clocks())? >= end {
                     break;
                 }
-                let reason = Text::from("the experiment's final state was lost");
-                self.fail_read(
+                let reason = "the experiment's final state was lost";
+                return self.halt(
+                    seam,
                     record,
                     Verdict::Inconclusive,
                     reason,
-                    Some(Status::ControllerLost),
-                )?;
-                self.stop(seam, record)?;
-                return Ok(());
+                    Status::ControllerLost,
+                );
             };
             if terminal(&status(&experiment)?) {
                 self.terminal = true;
-                return self.conclude(seam, files, record, &experiment, &after);
+                return self.conclude(seam, files, record, &id, &experiment, &after);
             }
-            if let Some(ended) = self.proven_stop(seam, record, &id, end, &after)? {
+            if let Some(ended) = self.proven_end(seam, record, &id, requested, end, &after)? {
                 self.terminal = true;
-                return self.conclude(seam, files, record, &ended, &after);
+                return self.conclude(seam, files, record, &id, &ended, &after);
             }
             self.deadlines.nap(seam.clocks(), record, &[Some(end)])?;
         }
-        let reason = Text::from("the experiment outlived its duration");
-        self.fail_read(record, Verdict::Inconclusive, reason, Some(Status::Halted))?;
-        self.stop(seam, record)?;
-        Ok(())
+        let reason = "the experiment outlived its duration";
+        self.halt(seam, record, Verdict::Inconclusive, reason, Status::Halted)
     }
 
     /// The first-timeout window, as the module states: the case's first `timeout` behind the
@@ -139,35 +148,24 @@ impl<C: Case> Episode<'_, C> {
         let mut start: Option<Value> = None;
         loop {
             let Some(experiment) = self.observe(seam, record, id, deadline)? else {
-                let (reason, status) = if now(seam.clocks())? < deadline {
-                    (
-                        "the experiment's telemetry was lost",
+                if now(seam.clocks())? < deadline {
+                    let reason = "the experiment's telemetry was lost";
+                    self.halt(
+                        seam,
+                        record,
+                        Verdict::Inconclusive,
+                        reason,
                         Status::ControllerLost,
-                    )
+                    )?;
                 } else {
-                    (
-                        "the experiment ran without an observed timeout",
-                        Status::Halted,
-                    )
-                };
-                self.fail_read(
-                    record,
-                    Verdict::Inconclusive,
-                    Text::from(reason),
-                    Some(status),
-                )?;
-                self.stop(seam, record)?;
+                    let reason = "the experiment ran without an observed timeout";
+                    self.halt(seam, record, Verdict::Inconclusive, reason, Status::Halted)?;
+                }
                 return Ok(None);
             };
             if !self.binding.checked() && self.unbound(&experiment) {
                 let reason = "the experiment differs from the template the controller created";
-                self.fail_read(
-                    record,
-                    Verdict::Invalid,
-                    Text::from(reason),
-                    Some(Status::Halted),
-                )?;
-                self.stop(seam, record)?;
+                self.halt(seam, record, Verdict::Invalid, reason, Status::Halted)?;
                 self.insert("fault_end_unconfirmed", Value::Bool(true));
                 return Ok(None);
             }
@@ -179,25 +177,16 @@ impl<C: Case> Episode<'_, C> {
                 } else {
                     (Verdict::Inconclusive, "the experiment failed to inject")
                 };
-                self.fail_read(
-                    record,
-                    verdict,
-                    Text::from(reason),
-                    Some(Status::FailedToInject),
-                )?;
-                self.restored(seam, record)?;
+                self.settle(seam, record, verdict, reason, Some(Status::FailedToInject))?;
                 return Ok(None);
             }
             if terminal(&state) {
                 self.terminal = true;
-                let timeout = match &start {
-                    Some(start) => self.case_event(seam, record, "timeout", start)?,
-                    None => None,
-                };
-                if let Some(timeout) = timeout {
+                if let Some(start) = &start
+                    && let Some(timeout) = self.case_event(seam, record, "timeout", start)?
+                {
                     self.insert("first_timeout", Value::Object(timeout.clone()));
-                    let after = ordinal(&timeout)?;
-                    self.conclude(seam, files, record, &experiment, &after)?;
+                    self.conclude(seam, files, record, id, &experiment, &ordinal(&timeout)?)?;
                     return Ok(None);
                 }
                 let status = if state == "completed" {
@@ -210,22 +199,20 @@ impl<C: Case> Episode<'_, C> {
                     state,
                     " before the case observed a timeout"
                 );
-                self.fail_read(record, Verdict::Inconclusive, reason, Some(status))?;
-                self.restored(seam, record)?;
+                self.settle(seam, record, Verdict::Inconclusive, reason, Some(status))?;
                 return Ok(None);
             }
             if failed_action(&experiment)? {
-                let reason = Text::from("the fault injected partially");
-                self.fail_read(
+                let reason = "the fault injected partially";
+                self.halt(
+                    seam,
                     record,
                     Verdict::Invalid,
                     reason,
-                    Some(Status::FailedToInject),
+                    Status::FailedToInject,
                 )?;
-                self.stop(seam, record)?;
                 return Ok(None);
             }
-            let mut timeout = None;
             if running(&experiment)? {
                 if start.is_none() {
                     record.read()?;
@@ -239,17 +226,15 @@ impl<C: Case> Episode<'_, C> {
                     )?;
                     start = Some(Value::Integer(ordinal));
                 }
-                if let Some(start) = &start {
-                    timeout = self.case_event(seam, record, "timeout", start)?;
+                if let Some(start) = &start
+                    && let Some(timeout) = self.case_event(seam, record, "timeout", start)?
+                {
+                    return Ok(Some(timeout));
                 }
             }
-            if let Some(timeout) = timeout {
-                return Ok(Some(timeout));
-            }
             if now(seam.clocks())? > deadline || self.case_exited()? {
-                let reason = Text::from("the experiment ran without an observed timeout");
-                self.fail_read(record, Verdict::Inconclusive, reason, Some(Status::Halted))?;
-                self.stop(seam, record)?;
+                let reason = "the experiment ran without an observed timeout";
+                self.halt(seam, record, Verdict::Inconclusive, reason, Status::Halted)?;
                 return Ok(None);
             }
             self.deadlines
@@ -257,21 +242,22 @@ impl<C: Case> Episode<'_, C> {
         }
     }
 
-    /// A proven stop of the terminal window's turn, as the module states: the terminal experiment
-    /// that the stop of a proven `stop` event observed, or none.
-    fn proven_stop<S: Seam>(
+    /// The terminal experiment of a stop the case proves under the fault in this turn of the terminal
+    /// window, as the module states. None where no stop is proven, and where a proven stop's wait saw
+    /// no end: `stop_under_fault` then stands recorded with the experiment unended.
+    fn proven_end<S: Seam>(
         &mut self,
         seam: &mut S,
         record: &mut Record<'_>,
         id: &Text,
+        requested: u64,
         end: f64,
         after: &Value,
     ) -> Result<Option<Value>, Failure> {
         let Some(stop) = self.case_event(seam, record, "stop", after)? else {
             return Ok(None);
         };
-        let unstopped = self.section.get("abort") == Some(&Value::Null);
-        if !unstopped || self.section.contains("stop_under_fault") {
+        if !self.abort_is_null() || self.section.contains("stop_under_fault") {
             return Ok(None);
         }
         let reading = stop
@@ -282,7 +268,7 @@ impl<C: Case> Episode<'_, C> {
                     "the case's stop event holds no number monotonic_ns",
                 ))
             })?;
-        if reading.order(&self.lift()?) != Some(std::cmp::Ordering::Less) {
+        if reading.order(&self.lift(requested)?) != Some(std::cmp::Ordering::Less) {
             return Ok(None);
         }
         let Some(fresh) = self.observe(seam, record, id, end)? else {
@@ -295,13 +281,14 @@ impl<C: Case> Episode<'_, C> {
         self.stop(seam, record)
     }
 
-    /// Records the end of a terminal experiment and confirms the restoration, as the module states;
-    /// `after` is the first timeout's ordinal.
+    /// Records the end of the terminal experiment `experiment` of `id` and confirms the restoration,
+    /// as the module states; `after` is the first timeout's ordinal.
     fn conclude<S: Seam>(
         &mut self,
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
+        id: &Text,
         experiment: &Value,
         after: &Value,
     ) -> Result<(), Failure> {
@@ -318,15 +305,14 @@ impl<C: Case> Episode<'_, C> {
         }
         window.insert("end_after_ordinal", after.clone());
         if failed_action(experiment)? {
-            let reason = Text::from("the fault injected partially");
-            self.fail_read(
+            let reason = "the fault injected partially";
+            return self.settle(
+                seam,
                 record,
                 Verdict::Invalid,
                 reason,
                 Some(Status::FailedToInject),
-            )?;
-            self.restored(seam, record)?;
-            return Ok(());
+            );
         }
         if state != "completed" && state != "stopped" {
             let status = if state == "failed" {
@@ -335,36 +321,61 @@ impl<C: Case> Episode<'_, C> {
                 Status::Halted
             };
             let reason = text!("the experiment ended ", state);
-            self.fail_read(record, Verdict::Inconclusive, reason, Some(status))?;
-            self.restored(seam, record)?;
-            return Ok(());
+            return self.settle(seam, record, Verdict::Inconclusive, reason, Some(status));
         }
         self.section.set_status(if state == "completed" {
             Status::Completed
         } else {
             Status::Halted
         });
-        if self.section.get("abort") != Some(&Value::Null) {
+        if !self.abort_is_null() {
             self.attribute_stop(&state);
         }
-        if state == "stopped" && self.section.get("abort") != Some(&text_value("stopped")) {
+        if state == "stopped" && !self.abort_is("stopped") {
             self.remove("stop_under_fault");
             let reason = "a stop condition ended the experiment, so its fault window is unknown";
-            self.fail_read(record, Verdict::Inconclusive, Text::from(reason), None)?;
+            self.fail_read(record, Verdict::Inconclusive, reason, None)?;
         }
         if !self.restored(seam, record)? {
             return Ok(());
         }
         record.read()?;
-        let id = self.acknowledged()?;
         self.marks.end(
             files,
             &self.observer,
             seam.clocks(),
             record,
             &mut self.section,
-            &id,
+            id,
         )?;
+        Ok(())
+    }
+
+    /// Records the failure behind a read of the record, then stops the experiment.
+    fn halt<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+        verdict: Verdict,
+        reason: impl Into<Text>,
+        status: Status,
+    ) -> Result<(), Failure> {
+        self.fail_read(record, verdict, reason, Some(status))?;
+        self.stop(seam, record)?;
+        Ok(())
+    }
+
+    /// Records the failure behind a read of the record, then confirms the restoration.
+    fn settle<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+        verdict: Verdict,
+        reason: impl Into<Text>,
+        status: Option<Status>,
+    ) -> Result<(), Failure> {
+        self.fail_read(record, verdict, reason, status)?;
+        self.restored(seam, record)?;
         Ok(())
     }
 
@@ -424,27 +435,20 @@ impl<C: Case> Episode<'_, C> {
         }
     }
 
-    /// The start request's reading plus `duration_seconds` in nanoseconds: a whole number for a whole
-    /// duration, and for a float duration the float of the reading plus the duration times 1e9.
-    fn lift(&self) -> Result<Seconds, Failure> {
-        let requested = self.requested_ns.ok_or_else(|| {
-            Failure::Refused(Text::from("the episode's run took no start reading"))
-        })?;
+    /// The start request's reading `requested` plus `duration_seconds` in nanoseconds: a whole
+    /// number for a whole duration, and for a float duration the float of the reading plus the
+    /// duration times 1e9.
+    fn lift(&self, requested: u64) -> Result<Seconds, Failure> {
         Ok(match self.duration()? {
             Seconds::Whole(duration) => {
-                let shown = duration.to_string();
-                let (negative, digits) = match shown.strip_prefix('-') {
-                    Some(digits) => (true, digits),
-                    None => (false, shown.as_str()),
-                };
-                let scaled = Integer::from_digits(negative, &format!("{digits}000000000"))
+                let lift = nanoseconds(&duration)
                     .and_then(|scaled| Integer::sum([&Integer::from(requested), &scaled]))
                     .ok_or_else(|| {
                         Failure::Refused(Text::from(
                             "the fault's lift passes the digits an integer holds",
                         ))
                     })?;
-                Seconds::Whole(scaled)
+                Seconds::Whole(lift)
             }
             Seconds::Real(duration) => Seconds::Real(requested as f64 + duration * 1e9),
         })
@@ -456,6 +460,17 @@ impl<C: Case> Episode<'_, C> {
             Failure::Unreadable(Text::from("the profile's duration_seconds is no number"))
         })
     }
+}
+
+/// `seconds` times 10^9, by nine zero digits behind its digits: the sign stays, zero stays zero, and
+/// none where the product passes the digits an [`Integer`] holds.
+fn nanoseconds(seconds: &Integer) -> Option<Integer> {
+    let shown = seconds.to_string();
+    let (negative, digits) = match shown.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, shown.as_str()),
+    };
+    Integer::from_digits(negative, &format!("{digits}000000000"))
 }
 
 /// The `ordinal` of an event the observer log's read found, which that read compared.

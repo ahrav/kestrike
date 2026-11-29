@@ -27,6 +27,7 @@
 //! call's result, so a signal stored during the call raises in place of that record.
 
 use std::cmp::Ordering;
+use std::ffi::OsString;
 
 use super::aws::words;
 use super::deadline::{call, now};
@@ -58,27 +59,14 @@ impl<C: Case> Episode<'_, C> {
         seam: &mut S,
         record: &mut Record<'_>,
     ) -> Result<Option<Value>, Failure> {
-        let id = self.acknowledged()?;
-        let request = words(
-            &[
-                &Text::from("fis"),
-                &Text::from("stop-experiment"),
-                &Text::from("--id"),
-                &id,
-            ],
-            self.operator,
-        );
-        let accepted = match &request {
-            Some(request) => call(seam, &self.deadlines, record, request, None)?,
-            None => None,
-        };
-        record.read()?;
+        let request = self.by_id("stop-experiment")?;
+        let accepted = self.ask(seam, record, request.as_deref(), None)?;
         let abort = if accepted.as_ref().is_some_and(truthy) {
             "issued"
         } else {
             "refused"
         };
-        self.insert("abort", text_value(abort));
+        self.insert("abort", Value::String(Text::from(abort)));
         self.insert("fault_end_unconfirmed", Value::Bool(true));
         self.await_end(seam, record)
     }
@@ -95,23 +83,10 @@ impl<C: Case> Episode<'_, C> {
         seam: &mut S,
         record: &mut Record<'_>,
     ) -> Result<Option<Value>, Failure> {
-        let id = self.acknowledged()?;
-        let request = words(
-            &[
-                &Text::from("fis"),
-                &Text::from("get-experiment"),
-                &Text::from("--id"),
-                &id,
-            ],
-            self.operator,
-        );
+        let request = self.by_id("get-experiment")?;
         let deadline = self.effect_window(seam)?;
         while now(seam.clocks())? < deadline {
-            let got = match &request {
-                Some(request) => call(seam, &self.deadlines, record, request, Some(deadline))?,
-                None => None,
-            };
-            record.read()?;
+            let got = self.ask(seam, record, request.as_deref(), Some(deadline))?;
             if let Some(experiment) = got.as_ref().and_then(observed) {
                 let state = status(experiment)?;
                 if terminal(&state) {
@@ -131,16 +106,41 @@ impl<C: Case> Episode<'_, C> {
         Ok(None)
     }
 
+    /// The words of `fis <verb> --id <the acknowledged experiment>`, none where [`words`] finds a
+    /// word no argument can carry.
+    fn by_id(&self, verb: &str) -> Result<Option<Vec<OsString>>, Failure> {
+        let id = self.acknowledged()?;
+        let (fis, verb, flag) = (Text::from("fis"), Text::from(verb), Text::from("--id"));
+        Ok(words(&[&fis, &verb, &flag, &id], self.operator))
+    }
+
+    /// One call of `request` within `deadline` by [`call`], none without a call where `request` is
+    /// none; the record is read behind it.
+    fn ask<S: Seam>(
+        &self,
+        seam: &mut S,
+        record: &mut Record<'_>,
+        request: Option<&[OsString]>,
+        deadline: Option<f64>,
+    ) -> Result<Option<Value>, Failure> {
+        let reply = match request {
+            Some(request) => call(seam, &self.deadlines, record, request, deadline)?,
+            None => None,
+        };
+        record.read()?;
+        Ok(reply)
+    }
+
     /// Records the controller's stop as `stopped` once the experiment ended in `state`: an `issued`
     /// abort, and a `refused` one where the experiment ended `stopped` and the contract names no stop
     /// alarm, so nothing else could have stopped it. Any other abort stays as it is.
     pub(super) fn attribute_stop(&mut self, state: &Text) {
-        let abort = self.section.get("abort");
-        let issued = is(abort, "issued");
-        let unalarmed =
-            is(abort, "refused") && *state == "stopped" && self.operator.stop_alarms().is_empty();
+        let issued = self.abort_is("issued");
+        let unalarmed = self.abort_is("refused")
+            && *state == "stopped"
+            && self.operator.stop_alarms().is_empty();
         if issued || unalarmed {
-            self.insert("abort", text_value("stopped"));
+            self.insert("abort", Value::String(Text::from("stopped")));
         }
     }
 
@@ -197,29 +197,21 @@ impl<C: Case> Episode<'_, C> {
         call_words.extend(volumes.iter().cloned());
         let request = words(&call_words.iter().collect::<Vec<_>>(), self.operator);
         loop {
-            let status = match &request {
-                Some(request) => call(seam, &self.deadlines, record, request, Some(deadline))?,
-                None => None,
-            };
-            record.read()?;
+            let status = self.ask(seam, record, request.as_deref(), Some(deadline))?;
             let rows = rows(status.as_ref());
             let reported = reported(&rows)?;
             if status.is_some() {
                 let statuses = reported.iter().map(|(_, state)| state.clone()).collect();
                 self.insert("volume_status", Value::Array(statuses));
             }
-            if rows.len() == volumes.len() && restored(&reported, volumes) {
+            if rows.len() == volumes.len() && each_target_ok(&reported, volumes) {
                 self.remove("fault_end_unconfirmed");
                 return Ok(true);
             }
             if now(seam.clocks())? > deadline {
                 self.insert("fault_end_unconfirmed", Value::Bool(true));
-                self.fail_read(
-                    record,
-                    Verdict::Inconclusive,
-                    Text::from("the volume's I/O was not restored"),
-                    None,
-                )?;
+                let reason = "the volume's I/O was not restored";
+                self.fail_read(record, Verdict::Inconclusive, reason, None)?;
                 return Ok(false);
             }
             self.deadlines
@@ -237,11 +229,11 @@ impl<C: Case> Episode<'_, C> {
         &mut self,
         record: &mut Record<'_>,
         verdict: Verdict,
-        reason: Text,
+        reason: impl Into<Text>,
         status: Option<Status>,
     ) -> Result<(), Failure> {
         record.read()?;
-        self.section.fail(verdict, reason, status);
+        self.section.fail(verdict, reason.into(), status);
         Ok(())
     }
 
@@ -252,6 +244,16 @@ impl<C: Case> Episode<'_, C> {
                 "the episode's run acknowledged the start of no experiment",
             ))
         })
+    }
+
+    /// Whether the section's `abort` is null.
+    pub(super) fn abort_is_null(&self) -> bool {
+        self.section.get("abort") == Some(&Value::Null)
+    }
+
+    /// Whether the section's `abort` is the string `text`.
+    pub(super) fn abort_is(&self, text: &str) -> bool {
+        matches!(self.section.get("abort"), Some(Value::String(abort)) if *abort == text)
     }
 
     pub(super) fn remove(&mut self, key: &str) {
@@ -270,14 +272,6 @@ pub(super) fn status(experiment: &Value) -> Result<Text, Failure> {
             _ => None,
         })
         .ok_or_else(|| Failure::Unreadable(Text::from("the experiment holds no string status")))
-}
-
-pub(super) fn text_value(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
-fn is(value: Option<&Value>, text: &str) -> bool {
-    matches!(value, Some(Value::String(found)) if *found == text)
 }
 
 /// The rows of a status reply: its `VolumeStatuses` where that is an array of objects, and none for
@@ -323,7 +317,7 @@ fn reported(rows: &[&Object]) -> Result<Vec<(Value, Value)>, Failure> {
 }
 
 /// Whether `reported` maps each of `volumes`, counted once, to [`RESTORED`] and holds no other key.
-fn restored(reported: &[(Value, Value)], volumes: &[Text]) -> bool {
+fn each_target_ok(reported: &[(Value, Value)], volumes: &[Text]) -> bool {
     let mut targets: Vec<&Text> = Vec::new();
     for volume in volumes {
         if !targets.contains(&volume) {
@@ -333,7 +327,8 @@ fn restored(reported: &[(Value, Value)], volumes: &[Text]) -> bool {
     reported.len() == targets.len()
         && targets.iter().all(|target| {
             reported.iter().any(|(key, state)| {
-                matches!(key, Value::String(id) if id == *target) && is(Some(state), RESTORED)
+                matches!(key, Value::String(id) if id == *target)
+                    && matches!(state, Value::String(state) if *state == RESTORED)
             })
         })
 }
