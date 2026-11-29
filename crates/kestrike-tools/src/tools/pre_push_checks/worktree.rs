@@ -573,9 +573,11 @@ pub(super) enum Mapping {
     Unread,
     /// The map covers every id from 0 to [`LARGEST`], as the initial namespace's does.
     Whole,
-    /// An entry with an unmapped owner id reports `overflow` as its owner id.
+    /// An entry with an unmapped owner id reports `overflow` as its owner id. `root` is true when the
+    /// initial namespace's root is one such owner.
     Partial { overflow: u32, root: bool },
-    /// An entry with an unmapped owner id reports `overflow` as its owner id.
+    /// An entry with an unmapped owner id reports `overflow` as its owner id. Root's entries or the
+    /// real user's report the same id.
     Indistinct { overflow: u32 },
 }
 
@@ -621,6 +623,8 @@ pub(super) fn barred(owner: u32, holder: u32, user: u32, mapping: Mapping) -> bo
     }
 }
 
+/// `mapping` reads the overflow id from `overflow` and the mapped ranges from `map`. `owner` is the
+/// owner of [`OVERFLOW`] and `user` the real user's id.
 pub(super) fn mapping(overflow: &str, map: &str, owner: u32, user: u32) -> Mapping {
     let overflow = overflow
         .strip_suffix('\n')
@@ -688,8 +692,11 @@ fn disjoint(ranges: &mut [(u32, u32)]) -> bool {
 }
 
 fn overflow(proc: &Path, user: u32) -> Mapping {
-    let read = |name: &str, limit: u64| text(&proc.join(name), limit);
-    match (read(OVERFLOW, OVERFLOW_LIMIT), read(MAP, MAP_LIMIT)) {
+    read(|name, limit| text(&proc.join(name), limit), user)
+}
+
+fn read(file: impl Fn(&str, u64) -> Option<(String, u32)>, user: u32) -> Mapping {
+    match (file(OVERFLOW, OVERFLOW_LIMIT), file(MAP, MAP_LIMIT)) {
         (Some((overflow, owner)), Some((map, _))) => mapping(&overflow, &map, owner, user),
         _ => Mapping::Unread,
     }

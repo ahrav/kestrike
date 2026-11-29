@@ -459,10 +459,14 @@ fn a_text_of_another_form_reads_as_no_mapping() {
         ("an overflow id above the largest id", "4294967295\n", ALONE),
         ("an overflow id of two lines", "65534\n65534\n", ALONE),
         ("an overflow id behind a space", " 65534\n", ALONE),
+        ("an overflow id with a leading zero", "065534\n", ALONE),
+        ("an overflow id of two zeros", "00\n", ALONE),
         ("a line of two numbers", OVERFLOW, "1000 1000\n"),
         ("a line of four numbers", OVERFLOW, "1000 1000 1 1\n"),
         ("a line with a letter", OVERFLOW, "1000 1000 x\n"),
         ("a line with a sign", OVERFLOW, "1000 1000 +1\n"),
+        ("a first id with a leading zero", OVERFLOW, "01000 1000 1\n"),
+        ("a length with a leading zero", OVERFLOW, "1000 1000 01\n"),
         ("a line with a tab", OVERFLOW, "1000\t1000 1\n"),
         ("a line with a carriage return", OVERFLOW, "1000 1000 1\r\n"),
         ("an empty line", OVERFLOW, "1000 1000 1\n\n"),
@@ -828,7 +832,7 @@ pub(in crate::tools::pre_push_checks) fn proc(
     map: Option<&[u8]>,
 ) -> std::path::PathBuf {
     let proc = scratch.join(name);
-    for (file, bytes) in [(super::OVERFLOW, overflow), (super::MAP, map)] {
+    for (file, bytes) in [("sys/kernel/overflowuid", overflow), ("self/uid_map", map)] {
         let path = proc.join(file);
         std::fs::create_dir_all(path.parent().expect("the file has a directory"))
             .expect("the directory is made");
@@ -871,6 +875,23 @@ fn the_reader_gives_the_mapping_of_the_two_files_under_its_directory() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn the_reader_takes_the_owner_of_the_overflow_file_and_each_file_s_own_limit() {
+    let files = |overflow: u32, map: u32| {
+        move |name: &str, limit: u64| match (name, limit) {
+            ("sys/kernel/overflowuid", OVERFLOW_LIMIT) => Some((OVERFLOW.to_owned(), overflow)),
+            ("self/uid_map", MAP_LIMIT) => Some((ALONE.to_owned(), map)),
+            _ => None,
+        }
+    };
+    let partial = |root: bool| Mapping::Partial {
+        overflow: 65_534,
+        root,
+    };
+    assert_eq!(super::read(files(65_534, 1000), 1000), partial(true));
+    assert_eq!(super::read(files(1000, 65_534), 1000), partial(false));
 }
 
 /// The test derives the expected reading directly from `/proc/sys/kernel/overflowuid` and
