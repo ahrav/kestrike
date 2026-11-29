@@ -4,6 +4,7 @@ pub(crate) mod child;
 mod floors;
 mod lister;
 mod patterns;
+mod policy;
 mod records;
 #[cfg(test)]
 pub(crate) mod records_support;
@@ -19,6 +20,7 @@ pub use crate::hit_gate::{Kind, Refusal};
 pub use floors::floor_kind;
 pub use lister::{Declaration, rust_declarations};
 pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
+pub use policy::{check_policy, outcome};
 pub use records::{
     Record, RecordKind, Records, canonical, evidence_problem, fixed, load, pin, repository_path,
     retired,

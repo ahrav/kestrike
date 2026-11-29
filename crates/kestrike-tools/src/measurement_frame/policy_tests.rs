@@ -1,0 +1,765 @@
+use std::sync::LazyLock;
+
+use super::*;
+use crate::hit_gate::Kind;
+use crate::measurement_frame::FIXED;
+use crate::measurement_frame::records_support::{build, committed, object as object_mut};
+use crate::measurement_frame::test_support::{items, members};
+use crate::python::repr;
+
+const WARM: &str = CLASSES[0].0;
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse_unique(include_str!("recorded_policy.json"))
+        .expect("the recorded document is JSON")
+    {
+        Value::Object(document) => document,
+        other => panic!("the recorded document is an object, not {other:?}"),
+    }
+});
+
+fn rows(name: &str) -> &'static [Value] {
+    items(
+        RECORDED
+            .get(name)
+            .unwrap_or_else(|| panic!("the recorded document holds {name}")),
+    )
+}
+
+fn string(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn boolean(value: &Value) -> bool {
+    match value {
+        Value::Bool(flag) => *flag,
+        other => panic!("a boolean, not {other:?}"),
+    }
+}
+
+fn apply(document: &mut Value, operations: &[Value]) {
+    for operation in operations {
+        let parts = items(operation);
+        let path: Vec<&str> = items(&parts[1]).iter().map(string).collect();
+        let Some((last, head)) = path.split_last() else {
+            assert_eq!(string(&parts[0]), "set", "{operation:?}");
+            *document = parts[2].clone();
+            continue;
+        };
+        let mut target = &mut *document;
+        for key in head {
+            target = object_mut(target)
+                .get_mut(key)
+                .unwrap_or_else(|| panic!("the document holds {key} of {operation:?}"));
+        }
+        let target = object_mut(target);
+        match string(&parts[0]) {
+            "set" => target.insert(*last, parts[2].clone()),
+            "pop" => {
+                target.remove(last).expect("a popped key stands");
+            }
+            "last" => {
+                let value = target.remove(last).expect("a moved key stands");
+                target.insert(*last, value);
+            }
+            "remove" | "append" => {
+                let Some(Value::Array(list)) = target.get_mut(last) else {
+                    panic!("{last} is a list in {operation:?}");
+                };
+                if string(&parts[0]) == "append" {
+                    list.push(parts[2].clone());
+                } else {
+                    let at = list.iter().position(|item| equal(item, &parts[2]));
+                    list.remove(at.expect("a removed item stands"));
+                }
+            }
+            "float" => {
+                let Some(Value::Integer(integer)) = target.get(last) else {
+                    panic!("{last} is an integer in {operation:?}");
+                };
+                let float = integer
+                    .to_string()
+                    .parse()
+                    .expect("an integer reads as a float");
+                target.insert(*last, Value::Float(float));
+            }
+            other => panic!("no operation {other}"),
+        }
+    }
+}
+
+fn built(edits: &Value, relog: bool) -> Records {
+    let edits = members(edits);
+    let editing = |kind: &'static str| {
+        move |document: &mut Value| apply(document, edits.get(kind).map_or(&[][..], items))
+    };
+    let (frame, statistics, policy) = (editing("frame"), editing("statistics"), editing("policy"));
+    build(Some(&frame), Some(&statistics), Some(&policy), relog).0
+}
+
+fn frame_unit(records: &Records, member: &str) -> String {
+    let fields = members(
+        members(records.get(RecordKind::Frame).document())
+            .get("fields")
+            .expect("the frame holds fields"),
+    );
+    let field = members(
+        fields
+            .get(member)
+            .expect("the frame holds the member's field"),
+    );
+    repr(field.get("unit").expect("the field holds a unit"))
+}
+
+fn filled(sentence: &str, records: &Records) -> String {
+    let mut sentence = sentence.to_owned();
+    for kind in [RecordKind::Frame, RecordKind::Statistics] {
+        let marker = format!("<pin {}>", kind.name());
+        if sentence.contains(&marker) {
+            let pinned = pin(records, kind).expect("the built record holds its version");
+            sentence = sentence.replace(&marker, &repr(&pinned));
+        }
+    }
+    for member in FAMILY {
+        let marker = format!("<unit {member}>");
+        if sentence.contains(&marker) {
+            sentence = sentence.replace(&marker, &frame_unit(records, member));
+        }
+    }
+    if sentence.contains("<fixed>") {
+        let policy = records.get(RecordKind::Policy).document();
+        let found = fixed(RecordKind::Policy, policy).expect("a checked policy gives its digest");
+        sentence = sentence.replace("<fixed>", &found);
+    }
+    let pinned = FIXED
+        .iter()
+        .find(|(kind, _)| *kind == "policy")
+        .expect("FIXED lists the policy")
+        .1;
+    let sentence = sentence.replace("<FIXED>", pinned);
+    assert!(
+        !sentence.contains('<'),
+        "every marker is filled: {sentence}"
+    );
+    sentence
+}
+
+fn committed_records_pass() {
+    let open = check_policy(&committed().0).expect("the committed records pass");
+    assert!(!open.is_empty(), "the committed policy has open items");
+}
+
+fn refuses_alone(label: &str) {
+    committed_records_pass();
+    let mut seen = 0;
+    for row in rows("refusals") {
+        let row = items(row);
+        if string(&row[0]) != label {
+            continue;
+        }
+        seen += 1;
+        let name = string(&row[1]);
+        let records = built(&row[2], boolean(&row[3]));
+        let refusal = check_policy(&records).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
+        assert_eq!(
+            refusal.sentence().to_str(),
+            Some(filled(string(&row[4]), &records).as_str()),
+            "{name}"
+        );
+    }
+    assert!(seen > 0, "the condition {label} has a recorded row");
+}
+
+macro_rules! conditions {
+    ($($name:ident: $label:literal,)*) => {
+        $(
+            #[test]
+            fn $name() {
+                refuses_alone($label);
+            }
+        )*
+
+        const LABELS: &[&str] = &[$($label),*];
+    };
+}
+
+conditions! {
+    a_policy_off_its_keys_record_name_or_version_refuses_alone: "keys",
+    a_pin_off_the_committed_frame_or_statistics_refuses_alone: "pins",
+    a_family_off_the_member_list_refuses_alone: "family",
+    outcome_rows_off_the_family_order_refuse_alone: "outcome_keys",
+    a_malformed_outcome_row_refuses_alone: "rows",
+    a_unit_off_its_field_without_a_normalization_refuses_alone: "units",
+    an_h_row_with_a_normalization_or_an_effect_refuses_alone: "h_row",
+    h_off_r6_or_its_keys_refuses_alone: "r6",
+    edge_thresholds_off_their_ceilings_refuse_alone: "edge",
+    an_f_off_its_shape_refuses_alone: "f",
+    an_h_boundary_off_its_outcome_row_refuses_alone: "h_boundary",
+    an_f_boundary_off_its_outcome_row_refuses_alone: "f_boundary",
+    readiness_inputs_off_their_keys_or_values_refuse_alone: "readiness",
+    request_tail_thresholds_off_their_keys_or_values_refuse_alone: "tail",
+    a_class_list_off_the_classes_refuses_alone: "class_list",
+    cold_retained_hits_off_an_integer_zero_refuse_alone: "cold",
+    budgets_off_their_class_and_member_order_refuse_alone: "budget_keys",
+    budgets_neither_positive_nor_null_refuse_alone_and_are_listed: "budget_values",
+    an_h_or_f_budget_refuses_alone: "h_f_budgets",
+    a_cold_retained_hit_budget_refuses_alone: "cold_retained",
+    a_cold_held_capacity_budget_refuses_alone: "cold_held",
+    other_counting_tickets_refuse_alone: "counted_by",
+    a_reservation_outside_the_open_unit_interval_refuses_alone: "reservation",
+    a_malformed_campaign_authority_refuses_alone: "authority",
+    a_change_of_fixed_content_refuses_alone: "fixed",
+}
+
+#[test]
+fn the_recorded_rows_cover_each_condition_in_the_order_of_the_checks() {
+    assert_eq!(LABELS.len(), 25);
+    let recorded = members(
+        RECORDED
+            .get("recorded")
+            .expect("the document names its run"),
+    );
+    assert_eq!(recorded.get("python").map(string), Some("3.9.25"));
+    assert_eq!(recorded.get("unicode").map(string), Some("13.0.0"));
+    let mut order: Vec<&str> = Vec::new();
+    let mut names = Vec::new();
+    for row in rows("refusals") {
+        let row = items(row);
+        let label = string(&row[0]);
+        assert!(LABELS.contains(&label), "{label} is a condition");
+        if order.last() != Some(&label) {
+            assert!(
+                !order.contains(&label),
+                "the rows of {label} stand together"
+            );
+            order.push(label);
+        }
+        assert!(
+            !names.contains(&string(&row[1])),
+            "{} is recorded once",
+            string(&row[1])
+        );
+        names.push(string(&row[1]));
+    }
+    assert_eq!(order, LABELS);
+}
+
+fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the policy holds {key}"))
+}
+
+fn null_keys(value: &Value) -> Vec<String> {
+    members(value)
+        .iter()
+        .filter(|(_, value)| matches!(value, Value::Null))
+        .map(|(key, _)| key.to_str().expect("a policy key is UTF-8").to_owned())
+        .collect()
+}
+
+fn scored(class: &str, name: &str) -> bool {
+    name != H && name != F && !(class == COLD && WARM_ONLY.contains(&name))
+}
+
+fn unscored_pairs(policy: &Object) -> usize {
+    let budgets = members(member(policy, "budgets"));
+    CLASSES
+        .iter()
+        .map(|(class, _)| {
+            let rows = members(member(budgets, class));
+            FAMILY
+                .iter()
+                .filter(|name| scored(class, name) && matches!(member(rows, name), Value::Null))
+                .count()
+        })
+        .sum()
+}
+
+fn expected_open(records: &Records) -> Vec<String> {
+    let policy = members(records.get(RecordKind::Policy).document());
+    let f = members(member(policy, "f"));
+    let h = members(member(policy, "h"));
+    let mut open = Vec::new();
+    for key in ["percentile", "budget_ms"] {
+        if matches!(member(f, key), Value::Null) {
+            open.push(format!("F declares no accepted {key}"));
+        }
+    }
+    open.extend(
+        null_keys(member(policy, "readiness"))
+            .into_iter()
+            .map(|key| format!("the policy declares no {key}")),
+    );
+    open.extend(
+        null_keys(member(h, "edge"))
+            .into_iter()
+            .map(|name| format!("H declares no edge threshold for {name}")),
+    );
+    open.extend(
+        null_keys(member(policy, "request_tail_edge_ms"))
+            .into_iter()
+            .map(|name| format!("the request tail declares no edge threshold for {name}")),
+    );
+    for (key, item) in [
+        (
+            "class_list",
+            "the policy names no readiness-review class list",
+        ),
+        (
+            "foreground_reservation",
+            "the policy declares no foreground reservation for the calibration's worker slots",
+        ),
+        (
+            "campaign_authority",
+            "the policy names no campaign authority, budget or host-hour limit",
+        ),
+    ] {
+        if matches!(member(policy, key), Value::Null) {
+            open.push(item.to_owned());
+        }
+    }
+    let outcomes = members(member(policy, "outcomes"));
+    for name in FAMILY.iter().filter(|name| **name != H) {
+        open.extend(
+            null_keys(member(outcomes, name))
+                .into_iter()
+                .map(|key| format!("{name} declares no {key}")),
+        );
+    }
+    let unscored = unscored_pairs(policy);
+    if unscored > 0 {
+        open.push(format!(
+            "{unscored} budget rows hold no accepted budget and read unscored"
+        ));
+    }
+    open
+}
+
+fn open_items(records: &Records) -> Vec<String> {
+    check_policy(records)
+        .unwrap_or_else(|refusal| panic!("the records pass: {refusal}"))
+        .iter()
+        .map(|item| item.to_str().expect("an open item is UTF-8").to_owned())
+        .collect()
+}
+
+#[test]
+fn the_committed_policy_lists_the_open_items_its_nulls_give() {
+    let records = &committed().0;
+    let open = open_items(records);
+    assert_eq!(open, expected_open(records));
+    let policy = members(records.get(RecordKind::Policy).document());
+    let unscored = unscored_pairs(policy);
+    assert!(
+        unscored > 0,
+        "the committed policy has unscored budget rows"
+    );
+    assert_eq!(
+        open.last().map(String::as_str),
+        Some(format!("{unscored} budget rows hold no accepted budget and read unscored").as_str())
+    );
+}
+
+#[test]
+fn each_recorded_passing_edit_passes_with_the_open_items_of_its_nulls() {
+    for row in rows("passes") {
+        let row = items(row);
+        let name = string(&row[0]);
+        let records = built(&row[1], boolean(&row[2]));
+        assert_eq!(open_items(&records), expected_open(&records), "{name}");
+    }
+}
+
+#[test]
+fn each_recorded_policy_gives_the_recorded_open_items() {
+    for row in rows("open_items") {
+        let row = items(row);
+        let name = string(&row[0]);
+        let records = built(&row[1], false);
+        let recorded: Vec<&str> = items(&row[2]).iter().map(string).collect();
+        assert_eq!(open_items(&records), recorded, "{name}");
+        assert_eq!(expected_open(&records), recorded, "{name}");
+    }
+}
+
+fn edited(edit: &dyn Fn(&mut Object)) -> Records {
+    let edit = |document: &mut Value| edit(object_mut(document));
+    build(None, None, Some(&edit), false).0
+}
+
+fn inner<'a>(object: &'a mut Object, key: &str) -> &'a mut Object {
+    object_mut(
+        object
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("the policy holds {key}")),
+    )
+}
+
+fn without(open: &[String], item: &str) -> Vec<String> {
+    let at = open
+        .iter()
+        .position(|found| found == item)
+        .unwrap_or_else(|| panic!("{item} is an open item"));
+    let mut rest = open.to_vec();
+    rest.remove(at);
+    rest
+}
+
+fn number(value: f64) -> Value {
+    Value::Float(value)
+}
+
+#[test]
+fn filling_one_null_input_removes_exactly_its_open_item() {
+    let records = &committed().0;
+    let open = open_items(records);
+    let policy = members(records.get(RecordKind::Policy).document());
+    let mut fills: Vec<(Vec<String>, Value, String)> = Vec::new();
+    let path = |parts: &[&str]| {
+        parts
+            .iter()
+            .map(|part| (*part).to_owned())
+            .collect::<Vec<_>>()
+    };
+    for key in ["percentile", "budget_ms"] {
+        if matches!(member(members(member(policy, "f")), key), Value::Null) {
+            fills.push((
+                path(&["f", key]),
+                number(0.5),
+                format!("F declares no accepted {key}"),
+            ));
+        }
+    }
+    for key in null_keys(member(policy, "readiness")) {
+        let item = format!("the policy declares no {key}");
+        fills.push((path(&["readiness", &key]), number(1.5), item));
+    }
+    for name in null_keys(member(members(member(policy, "h")), "edge")) {
+        let item = format!("H declares no edge threshold for {name}");
+        fills.push((
+            path(&["h", "edge", &name]),
+            Value::String("p90_ms".into()),
+            item,
+        ));
+    }
+    for name in null_keys(member(policy, "request_tail_edge_ms")) {
+        let item = format!("the request tail declares no edge threshold for {name}");
+        fills.push((path(&["request_tail_edge_ms", &name]), number(2.0), item));
+    }
+    let classes = Value::Array(
+        CLASSES
+            .iter()
+            .map(|(class, _)| Value::String((*class).into()))
+            .collect(),
+    );
+    let authority = json::parse(r#"{"approver": "owner", "budget_usd": 100, "host_hours": 10}"#)
+        .expect("the authority is JSON");
+    for (key, value, item) in [
+        (
+            "class_list",
+            classes,
+            "the policy names no readiness-review class list",
+        ),
+        (
+            "foreground_reservation",
+            number(0.5),
+            "the policy declares no foreground reservation for the calibration's worker slots",
+        ),
+        (
+            "campaign_authority",
+            authority,
+            "the policy names no campaign authority, budget or host-hour limit",
+        ),
+    ] {
+        if matches!(member(policy, key), Value::Null) {
+            fills.push((path(&[key]), value, item.to_owned()));
+        }
+    }
+    let outcomes = members(member(policy, "outcomes"));
+    for name in FAMILY.iter().filter(|name| **name != H) {
+        for key in null_keys(member(outcomes, name)) {
+            let value = if key == "smallest_effect" {
+                number(1.0)
+            } else {
+                Value::String("given".into())
+            };
+            fills.push((
+                path(&["outcomes", name, &key]),
+                value,
+                format!("{name} declares no {key}"),
+            ));
+        }
+    }
+    assert_eq!(
+        fills.len() + 1,
+        open.len(),
+        "every item but the count has an input to fill"
+    );
+    for (path, value, item) in fills {
+        let (last, head) = path.split_last().expect("a path names a key");
+        let records = edited(&|policy| {
+            let mut target = &mut *policy;
+            for key in head {
+                target = inner(target, key);
+            }
+            target.insert(last.as_str(), value.clone());
+        });
+        assert!(
+            records.get(RecordKind::Policy).sha256()
+                != committed().0.get(RecordKind::Policy).sha256(),
+            "{item}: the edit moves the digest"
+        );
+        assert_eq!(open_items(&records), without(&open, &item), "{item}");
+    }
+}
+
+fn count_item(open: &[String]) -> Option<usize> {
+    open.last()
+        .and_then(|item| {
+            item.strip_suffix(" budget rows hold no accepted budget and read unscored")
+        })
+        .map(|count| count.parse().expect("the count is decimal"))
+}
+
+fn with_budgets(pairs: &[(&str, &str)]) -> Records {
+    edited(&|policy| {
+        let budgets = inner(policy, "budgets");
+        for (class, name) in pairs {
+            inner(budgets, class).insert(*name, number(5.0));
+        }
+    })
+}
+
+#[test]
+fn filling_budget_rows_lowers_the_count_by_the_classes_each_scores() {
+    let records = &committed().0;
+    let open = open_items(records);
+    let count = count_item(&open).expect("the committed policy counts unscored rows");
+    let policy = members(records.get(RecordKind::Policy).document());
+    let budgets = members(member(policy, "budgets"));
+    let null = |class: &str, name: &str| {
+        matches!(member(members(member(budgets, class)), name), Value::Null)
+    };
+    let [first, second, _] = CLASSES.map(|(class, _)| class);
+    assert!(null(first, "rto") && null(second, "held_capacity") && null(first, "held_capacity"));
+    let one = with_budgets(&[(first, "rto")]);
+    assert_eq!(count_item(&open_items(&one)), Some(count - 1));
+    let every: Vec<(&str, &str)> = CLASSES
+        .iter()
+        .filter(|(class, _)| null(class, "rto"))
+        .map(|(class, _)| (*class, "rto"))
+        .collect();
+    assert_eq!(every.len(), 3);
+    assert_eq!(
+        count_item(&open_items(&with_budgets(&every))),
+        Some(count - 3)
+    );
+    let warm_only = [(first, "held_capacity"), (second, "held_capacity")];
+    assert_eq!(
+        count_item(&open_items(&with_budgets(&warm_only))),
+        Some(count - 2)
+    );
+    let mut all = Vec::new();
+    for (class, _) in CLASSES {
+        for name in FAMILY {
+            if scored(class, name) && null(class, name) {
+                all.push((class, name));
+            }
+        }
+    }
+    assert_eq!(all.len(), count);
+    let filled = open_items(&with_budgets(&all));
+    assert_eq!(count_item(&filled), None);
+    assert_eq!(filled, open[..open.len() - 1]);
+}
+
+#[test]
+fn a_row_in_another_key_order_lists_its_nulls_in_that_order() {
+    let open = open_items(&committed().0);
+    let records = edited(&|policy| {
+        let row = inner(inner(policy, "outcomes"), "rto");
+        for key in ["smallest_effect", "boundary", "normalization", "unit"] {
+            let value = row.remove(key).expect("the row holds the key");
+            row.insert(key, value);
+        }
+    });
+    let found = open_items(&records);
+    let rto = |open: &[String]| {
+        open.iter()
+            .filter(|item| item.starts_with("rto declares no "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut reversed = rto(&open);
+    assert!(
+        reversed.len() > 1,
+        "the committed rto row holds two nulls or more"
+    );
+    reversed.reverse();
+    assert_eq!(rto(&found), reversed);
+    assert_eq!(found, expected_open(&records));
+}
+
+#[test]
+fn outcome_gives_the_recorded_verdict_of_each_class_and_member() {
+    for row in rows("outcome") {
+        let row = items(row);
+        let name = string(&row[0]);
+        let records = built(&row[1], false);
+        let policy = records.get(RecordKind::Policy).document();
+        for cell in items(&row[2]) {
+            let cell = items(cell);
+            let (class, member) = (string(&cell[0]), string(&cell[1]));
+            let found = outcome(policy, class, member);
+            match &cell[2] {
+                Value::Null => {
+                    let fault = found.expect_err(name);
+                    assert_eq!(fault.kind(), Kind::Fault, "{name} {class} {member}");
+                }
+                verdict => assert_eq!(found.ok(), Some(string(verdict)), "{name} {class} {member}"),
+            }
+        }
+    }
+}
+
+fn fault(records: &Records) -> String {
+    let refusal = check_policy(records).expect_err("the records fault");
+    assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+    refusal
+        .sentence()
+        .to_str()
+        .expect("a fault is UTF-8")
+        .to_owned()
+}
+
+type EditFn = dyn Fn(&mut Value);
+
+fn frame_edited(edit: &dyn Fn(&mut Value), policy: &dyn Fn(&mut Value), relog: bool) -> Records {
+    build(Some(edit), None, Some(policy), relog).0
+}
+
+fn fields(frame: &mut Value) -> &mut Object {
+    inner(object_mut(frame), "fields")
+}
+
+#[test]
+fn a_record_without_a_version_faults_where_its_pin_is_read() {
+    let keep = |_: &mut Value| {};
+    let list = |document: &mut Value| *document = Value::Array(Vec::new());
+    let unversioned = |document: &mut Value| {
+        object_mut(document).remove("version");
+    };
+    assert!(check_policy(&build(Some(&keep), Some(&keep), None, false).0).is_ok());
+    for (frame, statistics, sentence) in [
+        (
+            Some(&list as &dyn Fn(&mut Value)),
+            None,
+            "the frame record holds no version",
+        ),
+        (
+            Some(&unversioned),
+            None,
+            "the frame record holds no version",
+        ),
+        (
+            None,
+            Some(&list as &dyn Fn(&mut Value)),
+            "the statistics record holds no version",
+        ),
+        (
+            None,
+            Some(&unversioned),
+            "the statistics record holds no version",
+        ),
+        (
+            Some(&unversioned),
+            Some(&unversioned),
+            "the frame record holds no version",
+        ),
+    ] {
+        assert_eq!(fault(&build(frame, statistics, None, false).0), sentence);
+    }
+}
+
+#[test]
+fn a_frame_without_a_members_unit_faults_where_the_unit_is_read() {
+    let keep = |_: &mut Value| {};
+    assert!(check_policy(&frame_edited(&keep, &keep, true)).is_ok());
+    let normalized = |policy: &mut Value| {
+        let row = inner(inner(object_mut(policy), "outcomes"), "rto");
+        row.insert("normalization", Value::String("per object".into()));
+    };
+    let malformed_rto = |policy: &mut Value| {
+        inner(inner(object_mut(policy), "outcomes"), "rto").insert("extra", number(1.0));
+    };
+    let no_fields = |frame: &mut Value| {
+        object_mut(frame).remove("fields");
+    };
+    let listed = |frame: &mut Value| {
+        object_mut(frame).insert("fields", Value::Array(Vec::new()));
+    };
+    let no_rto = |frame: &mut Value| {
+        fields(frame).remove("rto");
+    };
+    let texted = |frame: &mut Value| {
+        fields(frame).insert("rto", Value::String("s".into()));
+    };
+    let no_unit = |frame: &mut Value| {
+        inner(fields(frame), "rto").remove("unit");
+    };
+    let no_first_unit = |frame: &mut Value| {
+        inner(fields(frame), FAMILY[0]).remove("unit");
+    };
+    let first = format!("the frame record holds no fields.{}.unit", FAMILY[0]);
+    let rto = "the frame record holds no fields.rto.unit".to_owned();
+    let cases: [(&EditFn, &EditFn, &String); 8] = [
+        (&no_fields, &keep, &first),
+        (&listed, &keep, &first),
+        (&no_rto, &keep, &rto),
+        (&texted, &keep, &rto),
+        (&no_unit, &keep, &rto),
+        (&no_unit, &normalized, &rto),
+        (&no_first_unit, &malformed_rto, &first),
+        (&no_first_unit, &normalized, &first),
+    ];
+    for (frame, policy, sentence) in cases {
+        assert_eq!(&fault(&frame_edited(frame, policy, true)), sentence);
+    }
+}
+
+#[test]
+fn outcome_faults_on_a_policy_without_the_budget_it_reads() {
+    let policy = committed().0.get(RecordKind::Policy).document();
+    assert_eq!(outcome(policy, WARM, "rto").ok(), Some("unscored"));
+    let mut bare = policy.clone();
+    object_mut(&mut bare).remove("budgets");
+    object_mut(&mut bare).remove("f");
+    let sentence = |found: Result<&str, Refusal>| {
+        let fault = found.expect_err("the budget is absent");
+        assert_eq!(fault.kind(), Kind::Fault);
+        fault
+            .sentence()
+            .to_str()
+            .expect("a fault is UTF-8")
+            .to_owned()
+    };
+    assert_eq!(
+        sentence(outcome(&bare, WARM, "rto")),
+        format!("the policy record holds no budgets.{WARM}.rto")
+    );
+    assert_eq!(
+        sentence(outcome(&bare, WARM, F)),
+        "the policy record holds no f.budget_ms"
+    );
+    assert_eq!(
+        sentence(outcome(&Value::Array(Vec::new()), WARM, "rto")),
+        format!("the policy record holds no budgets.{WARM}.rto")
+    );
+    assert_eq!(outcome(&bare, WARM, H).ok(), Some("inconclusive"));
+    assert_eq!(outcome(&bare, COLD, RETAINED).ok(), Some("inconclusive"));
+}
