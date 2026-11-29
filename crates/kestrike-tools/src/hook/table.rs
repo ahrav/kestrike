@@ -41,6 +41,8 @@ pub struct Row {
 /// `tools_target` names to Cargo as `CARGO_TARGET_DIR`, so its build outlasts the tip's worktree.
 pub const TOOLS_TARGET: &str = "target/tools";
 
+pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
+
 const CONTRACT: &str = "chaos/ledger.json";
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "scripts/test-gameday-judge.py";

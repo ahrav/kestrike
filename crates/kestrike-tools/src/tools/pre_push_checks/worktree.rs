@@ -63,7 +63,7 @@ use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
-use crate::hook::{Check, TOOLS_TARGET, argument, short};
+use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{
     self, Opened, SHARED, TOOLCHAIN_FILES, foreign_toolchain_paths, ignored, real_uid, status,
     traversed,
@@ -218,7 +218,11 @@ fn checks_in(
         cancel::check().map_err(Ended::Cancelled)?;
         said.map_err(Ended::Stream)?;
         let (program, args) = if row.image {
-            (&SELF_IMAGE, &argv[2..])
+            let tool = argv
+                .strip_prefix(&LAUNCHER[..])
+                .filter(|tool| !tool.is_empty())
+                .expect("an image row's argument vector is the launcher and a tool's name");
+            (&SELF_IMAGE, tool)
         } else {
             argv.split_first().expect("every check has a program")
         };
@@ -279,8 +283,6 @@ fn checks_in(
     Ok(failures)
 }
 
-/// On non-Linux hosts, the push skips the `HostStop` row and reports that the workspace job runs its
-/// cases, which run only on Linux.
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     match check {
         _ if linux => None,

@@ -4,7 +4,7 @@ use crate::git::push_environ;
 use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
-use crate::hook::table::{Check, Held, ORDER, checks_for};
+use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
 use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
@@ -55,6 +55,10 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     for (at, row) in ORDER.iter().enumerate() {
         assert_eq!(row.check as usize, at);
         assert_eq!(row.image, row.check == Check::Replay, "{:?}", row.check);
+        if row.image {
+            let tool = row.argv.strip_prefix(&LAUNCHER[..]);
+            assert!(tool.is_some_and(|tool| tool.len() == 1), "{:?}", row.argv);
+        }
     }
 }
 
